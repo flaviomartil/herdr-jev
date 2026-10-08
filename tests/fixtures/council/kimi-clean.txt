@@ -1,0 +1,11 @@
+exit: 0
+--- stdout ---
+• UserPromptSubmit hook
+
+  [hook] Concise mode enabled.
+
+• NO_FINDINGS
+
+
+--- stderr ---
+
