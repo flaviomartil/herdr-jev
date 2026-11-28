@@ -164,17 +164,17 @@ O juiz (`src/judge/`, cópia em `hooks/judge-core.ts` via `bun scripts/sync-rule
 | Classe | Worker padrão | Effort |
 | --- | --- | --- |
 | explore, search, summary, mechanical | Haiku 5.5, ou `codex` luna, ou `agy` flash | low, ou high se a tarefa for grande |
-| feature, fix | Sonnet 5.5 (codex terra, agy pro) | medium |
+| feature, fix | Haiku 5.5 (codex terra, agy pro) | xhigh |
 | review | Opus 5.5 em contexto novo (codex sol, agy pro) | high |
 | architecture | só a pedido explícito (`use fable`, `T0`, dica `architecture`) | high |
 
 Ids de modelo vêm de uma tabela genérica pública, sobrescrita por `~/.config/jev/models.local.yml` (grupos `claude`, `codex`, `agy`, uma chave por tier). `codex` e `agy` só entram se `command -v` os achar; sem eles o worker volta para subagente Claude.
 
 Com a opção ligada:
-- `session.start` registra um tipo por par modelo e effort: `harness:haiku-low`, `harness:haiku-high`, `harness:sonnet-medium`, `harness:opus-high`, `harness:fable-high`.
+- `session.start` registra um tipo por par modelo e effort: `harness:haiku-low`, `harness:haiku-high`, `harness:haiku-xhigh`, `harness:sonnet-medium`, `harness:opus-high`, `harness:fable-high`.
 - `harness_delegate` aceita `tasks: [{ task, class?, size?, prefer?, cwd?, tab? }]` (sem `tasks` mantém o comportamento antigo de aceitar a consulta). Devolve os `runId` na hora, até `maxWorkers` rodando e o resto na fila. `harness_wait({ runIds, mode?, timeoutMs? })` devolve o estado e o resultado de cada um.
 - Runs de `codex` e `agy` rodam de verdade pelo wrapper `herdr-jev worker-run` (ver Panes). O `runId` volta na hora e `harness_wait` lê o `events.jsonl` do run.
-- O hook `agent.spawn` corrige chamadas diretas da Agent tool: implementar com Opus vira Sonnet, review vira Opus, explorar vira Haiku, effort errado vira o tipo certo. Nunca sobe de tier para implementar. Todo brief ganha o prefixo "Passo 0: localizar e seguir as skills que cobrem a tarefa; reportar quais usou." Se a reescrita falhar, nega com a instrução de usar `harness_delegate`.
+- O hook `agent.spawn` corrige chamadas diretas da Agent tool: implementar (feature, fix) vira Haiku em xhigh, qualquer que seja o modelo pedido, review vira Opus, explorar vira Haiku, effort errado vira o tipo certo. Nunca sobe de tier para implementar. Todo brief ganha o prefixo "Passo 0: localizar e seguir as skills que cobrem a tarefa; reportar quais usou." Se a reescrita falhar, nega com a instrução de usar `harness_delegate`.
 
 ## Panes (opção `panes`, desligada por padrão)
 
@@ -195,7 +195,7 @@ Workers: `herdr-jev worker-run --failover [--chain cli/modelo,cli/modelo]` roda 
 - `Transient` (429 sem quota, 5xx, conexão): até 2 retries no mesmo alvo, com `Retry-After` quando existe, senão 2 s e 8 s com jitter. `Quota`: lockout até o reset lido da mensagem do CLI, senão 30 min, e vai ao próximo. `Auth`: lockout do CLI. `Timeout`: 1 retry. `Failed`: próximo uma vez, de novo devolve. Erro de requisição nunca vai a fallback. Teto de 6 tentativas.
 - Cadeia vazia por lockout: o wrapper espera o menor `until` (contagem no pane) e retoma sozinho, até 6 h.
 - Estado em `~/.local/state/herdr-jev/health.json` (lockouts por `cli/modelo`, breaker por CLI com 3 falhas, 5 s dobrando até 120 s) e `route-log.jsonl`. Escrita atômica com lock de PID e expiração em 10 s. `HERDR_JEV_HEALTH_DIR` troca a pasta. `herdr-jev health check|lock|clear|gc --key cli/modelo` expõe o estado.
-- Cadeia por classe (com `delegation` e `failover`): cheap (explore, search, summary, mechanical) `codex luna, agy flash, claude haiku`; mid (feature, fix) `claude sonnet, codex terra`; review `claude opus, codex sol`; architecture `claude fable, codex astra`. Override em `~/.config/jev/models.local.yml`: `chains:` com uma linha por classe, ex. `search: agy/flash, claude/haiku-high`. Alvos sem o CLI instalado ou com lockout no `health.json` são pulados (se todos estiverem travados a cadeia inteira vai ao wrapper, que espera). Os alvos externos seguintes vão em `--chain` ao `worker-run`. Alvos `claude` ficam fora do wrapper: a delegação cai neles via `$.agent.spawn` quando o wrapper reporta a cadeia esgotada (nunca em erro de requisição), e de um claude que falha vai ao próximo externo.
+- Cadeia por classe (com `delegation` e `failover`): cheap (explore, search, summary, mechanical) `codex luna, agy flash, claude haiku`; mid (feature, fix) `claude haiku, codex terra`; review `claude opus, codex sol`; architecture `claude fable, codex astra`. Override em `~/.config/jev/models.local.yml`: `chains:` com uma linha por classe, ex. `search: agy/flash, claude/haiku-high`. Alvos sem o CLI instalado ou com lockout no `health.json` são pulados (se todos estiverem travados a cadeia inteira vai ao wrapper, que espera). Os alvos externos seguintes vão em `--chain` ao `worker-run`. Alvos `claude` ficam fora do wrapper: a delegação cai neles via `$.agent.spawn` quando o wrapper reporta a cadeia esgotada (nunca em erro de requisição), e de um claude que falha vai ao próximo externo.
 
 - `agy` roda com stdin fechado. Texto de OAuth ou "Authentication required" no começo da saída mata o grupo na hora, vira `Auth` e trava `agy/*`. Timeout esgotado conta no breaker. O teto de 6 tentativas é da tarefa inteira: a delegação passa `--attempts-left` e soma o que o wrapper e os passos claude já gastaram.
 - Limite conhecido: o engine não separa erro de requisição de erro de servidor no `turn.complete` de um subagente claude. Só `reason: error` cai no próximo da cadeia (refusal e abort não caem).
