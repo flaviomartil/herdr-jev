@@ -143,7 +143,7 @@ export function judge(text: string, hints: Hints = {}, models: Models = DEFAULT_
     class: cls,
     worker,
     model,
-    effort,
+    effort: worker === "claude-subagent" ? effort : externalEffort(effort),
     tier,
     level,
     freshContext: cls === "review",

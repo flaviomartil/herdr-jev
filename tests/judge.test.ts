@@ -38,6 +38,12 @@ describe("judge table", () => {
     expect(d.reason).toContain("unavailable");
   });
   test("agent type matches the pair", () => expect(judge("fix the bug").agentType).toBe("harness:haiku-xhigh"));
+  test("codex keeps the medium effort of the external chain", () => expect(judge("fix the bug", { prefer: "codex" }).effort).toBe("medium"));
+  test("agy keeps the medium effort of the external chain", () => expect(judge("fix the bug", { prefer: "agy" }).effort).toBe("medium"));
+  test("claude subagent keeps xhigh for mid work without prefer", () => {
+    const d = judge("fix the bug");
+    expect([d.worker, d.effort, d.agentType]).toEqual(["claude-subagent", "xhigh", "harness:haiku-xhigh"]);
+  });
 });
 
 
