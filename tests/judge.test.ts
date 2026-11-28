@@ -158,14 +158,21 @@ describe("spawn enforcement", () => {
     const fix = enforceSpawn({ model: "opus", prompt: "Olhe o modulo de pagamentos e me diga como o retry funciona", description: "retry no pagamento" });
     expect([fix.subagentType, fix.model]).toEqual(["harness:haiku-xhigh", "haiku"]);
   });
+  test("an unmatched prompt on a harness haiku spawn at low or high is left as requested", () => {
+    const prompt = "Olhe o modulo de pagamentos e me diga como o retry funciona";
+    for (const subagentType of ["harness:haiku-low", "harness:haiku-high"]) {
+      const fix = enforceSpawn({ subagentType, model: "haiku", prompt, description: "retry no pagamento" });
+      expect([fix.subagentType, fix.model, fix.notes]).toEqual([subagentType, "haiku", []]);
+    }
+  });
   test("harness haiku xhigh is a registered type and parses in enforcement", () => {
     expect(isRegisteredType("harness:haiku-xhigh")).toBe(true);
     expect(enforceSpawn({ subagentType: "harness:haiku-xhigh", prompt: "Find where routes are declared", description: "find routes" }).subagentType).toBe("harness:haiku-low");
   });
-  test("mid chain starts on claude haiku at xhigh and keeps the codex terra fallback", () => {
+  test("mid chain starts on claude haiku at xhigh and keeps the codex terra fallback at medium", () => {
     const steps = chainFor("feature", "xhigh");
     expect(steps[0]).toMatchObject({ worker: "claude-subagent", model: "claude-haiku-5-5", effort: "xhigh", agentType: "harness:haiku-xhigh" });
-    expect(steps[1]).toMatchObject({ worker: "codex", model: "terra", effort: "xhigh" });
+    expect(steps[1]).toMatchObject({ worker: "codex", model: "terra", effort: "medium" });
   });
   test("chain step accepts an explicit xhigh suffix", () => {
     expect(chainFor("search", "low", DEFAULT_MODELS, { search: "claude/haiku-xhigh" })[0]).toMatchObject({ agentType: "harness:haiku-xhigh", effort: "xhigh" });

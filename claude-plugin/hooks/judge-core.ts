@@ -206,6 +206,10 @@ function claudePair(tier: ClaudeTier, wanted: Effort | undefined, fallback: Effo
   return exact ?? (REGISTERED_PAIRS.find(p => p.tier === tier) as { tier: ClaudeTier; effort: Effort });
 }
 
+function externalEffort(effort: Effort): Effort {
+  return effort === "xhigh" ? "medium" : effort;
+}
+
 export function chainFor(cls: JudgeClass, effort: Effort, models: Models = DEFAULT_MODELS, overrides: ChainOverrides = {}, available: Hints["available"] = {}): ChainStep[] {
   const spec = overrides[cls] ?? DEFAULT_CHAINS[LEVEL_OF[cls]];
   const steps: ChainStep[] = [];
@@ -222,7 +226,7 @@ export function chainFor(cls: JudgeClass, effort: Effort, models: Models = DEFAU
     } else {
       if (available?.[cli] === false) continue;
       const table = models[cli] as Record<string, string>;
-      steps.push({ worker: cli, model: table[alias] ?? alias, effort: wanted ?? effort, tier: alias });
+      steps.push({ worker: cli, model: table[alias] ?? alias, effort: wanted ?? externalEffort(effort), tier: alias });
     }
   }
   return steps;
@@ -257,9 +261,9 @@ export function enforceSpawn(s: SpawnLike, models: Models = DEFAULT_MODELS): Spa
     const picked = byDescription !== null && byDescription.matched ? byDescription : classify(s.prompt);
     const want = judge(`${s.description ?? ""}\n${s.prompt}`, { class: picked.cls, available: { codex: false, agy: false } }, models);
     const wantTier = want.tier as ClaudeTier;
+    const defaulted = !picked.matched && (cur.tier === "haiku" || (!cur.harness && cur.tier === "sonnet"));
     let target: { tier: ClaudeTier; effort: Effort } | null = null;
     if (want.class === "feature" || want.class === "fix") {
-      const defaulted = !picked.matched && !cur.harness && (cur.tier === "haiku" || cur.tier === "sonnet");
       if (!defaulted && !(cur.harness && cur.tier === "haiku" && cur.effort === "xhigh")) target = { tier: "haiku", effort: "xhigh" };
     } else if (want.class === "review") {
       if (cur.tier !== "opus") target = { tier: "opus", effort: "high" };
@@ -267,7 +271,7 @@ export function enforceSpawn(s: SpawnLike, models: Models = DEFAULT_MODELS): Spa
     } else if (want.level === "cheap") {
       if (cur.tier !== "haiku") target = { tier: "haiku", effort: want.effort };
     }
-    if (target === null && cur.harness && cur.tier === wantTier && cur.effort !== want.effort && want.class !== "architecture") {
+    if (target === null && !defaulted && cur.harness && cur.tier === wantTier && cur.effort !== want.effort && want.class !== "architecture") {
       target = { tier: wantTier, effort: want.effort };
     }
     if (target !== null) {
