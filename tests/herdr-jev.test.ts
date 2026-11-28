@@ -41,17 +41,18 @@ describe("Model Matrix", () => {
     expect(CLIENT_MODEL_MATRIX.claude.reviewer.defaultEffort).toBe("high");
   });
 
-  it("defines Codex models: Astra advisor, Luna implementer with XHIGH, Sol reviewer with XHIGH", () => {
-    expect(CLIENT_MODEL_MATRIX.codex.advisor.model).toBe("gpt-6-astra");
-    expect(CLIENT_MODEL_MATRIX.codex.implementer.model).toBe("gpt-5.6-luna");
+  it("defines Codex models: Astra 6.2 advisor, Terra 6.1 implementer with XHIGH, Sol 6.2 reviewer with HIGH", () => {
+    expect(CLIENT_MODEL_MATRIX.codex.advisor.model).toBe("gpt-6.2-astra");
+    expect(CLIENT_MODEL_MATRIX.codex.implementer.model).toBe("gpt-6.1-terra");
     expect(CLIENT_MODEL_MATRIX.codex.implementer.extraFlags).toContain("-c");
-    expect(CLIENT_MODEL_MATRIX.codex.reviewer.model).toBe("gpt-5.6-sol");
+    expect(CLIENT_MODEL_MATRIX.codex.reviewer.model).toBe("gpt-6.2-sol");
+    expect(CLIENT_MODEL_MATRIX.codex.reviewer.defaultEffort).toBe("high");
   });
 
-  it("defines AntiGravity models: Opus 5.5 advisor, Gemini 3.8 Flash High implementer", () => {
-    expect(CLIENT_MODEL_MATRIX.antigravity.advisor.model).toBe("claude-opus-5-5");
-    expect(CLIENT_MODEL_MATRIX.antigravity.implementer.model).toBe("gemini-3-8-flash");
-    expect(CLIENT_MODEL_MATRIX.antigravity.reviewer.model).toBe("claude-opus-5-5");
+  it("defines AntiGravity models: Gemini Pro Orchestrator advisor, Gemini 4 Hydrogen implementer, Gemini 4 Carbon reviewer", () => {
+    expect(CLIENT_MODEL_MATRIX.antigravity.advisor.model).toBe("gemini-pro-orchestrator");
+    expect(CLIENT_MODEL_MATRIX.antigravity.implementer.model).toBe("gemini-4-hydrogen");
+    expect(CLIENT_MODEL_MATRIX.antigravity.reviewer.model).toBe("gemini-4-carbon");
     expect(CLIENT_MODEL_MATRIX.antigravity.reviewer.defaultEffort).toBe("high");
   });
 });
@@ -139,11 +140,11 @@ describe("Pipeline Planner", () => {
     const plan = planExecution("Fix typo in doc", "codex", trivialTriage, { forceTriad: true });
     expect(plan.stages.length).toBe(3);
     expect(plan.stages[0].role).toBe("advisor");
-    expect(plan.stages[0].model).toBe("gpt-6-astra");
+    expect(plan.stages[0].model).toBe("gpt-6.2-astra");
     expect(plan.stages[1].role).toBe("implementer");
-    expect(plan.stages[1].model).toBe("gpt-5.6-luna");
+    expect(plan.stages[1].model).toBe("gpt-6.1-terra");
     expect(plan.stages[2].role).toBe("reviewer");
-    expect(plan.stages[2].model).toBe("gpt-5.6-sol");
+    expect(plan.stages[2].model).toBe("gpt-6.2-sol");
   });
 });
 
@@ -238,23 +239,23 @@ describe("Dynamic Model Matrix & Quota Cascade", () => {
 
   it("resolves primary model when quota is healthy", () => {
     const active = resolveActiveModel("antigravity", "advisor");
-    expect(active.model).toBe("claude-opus-5-5");
+    expect(active.model).toBe("gemini-pro-orchestrator");
     expect(active.usedFallback).toBe(false);
   });
 
   it("cascades to next fallback model when primary is quota exhausted", () => {
-    markModelExhausted("antigravity", "claude-opus-5-5", 60);
+    markModelExhausted("antigravity", "gemini-pro-orchestrator", 60);
     const active = resolveActiveModel("antigravity", "advisor");
-    expect(active.model).toBe("gemini-4-argon");
+    expect(active.model).toBe("gemini-4-carbon");
     expect(active.usedFallback).toBe(true);
-    expect(active.originalRequested).toBe("claude-opus-5-5");
+    expect(active.originalRequested).toBe("gemini-pro-orchestrator");
     resetQuotas("antigravity");
   });
 
   it("restores primary model after quota reset", () => {
     resetQuotas("antigravity");
     const active = resolveActiveModel("antigravity", "advisor");
-    expect(active.model).toBe("claude-opus-5-5");
+    expect(active.model).toBe("gemini-pro-orchestrator");
     expect(active.usedFallback).toBe(false);
   });
 });
@@ -527,8 +528,9 @@ describe("Cross-Harness Delegation & Peering Matrix", () => {
     expect(initial.delegated).toBe(true);
 
     // Exhaust all models in codex implementer chain
+    markModelExhausted("codex", "gpt-6.1-terra", 60);
+    markModelExhausted("codex", "gpt-6.2-sol", 60);
     markModelExhausted("codex", "gpt-5.6-luna", 60);
-    markModelExhausted("codex", "gpt-5.6-terra", 60);
     expect(isClientExhausted("codex", "implementer")).toBe(true);
 
     // System must cascade to next healthy peer in mapped array (antigravity)
@@ -682,25 +684,25 @@ describe("Client Aliases & Executable Resolution", () => {
     expect(plan.stages[0].client).toBe("claude");
     expect(plan.stages[0].model).toBe("fable-5");
 
-    // Implementer is auto-orchestrated to AntiGravity with Gemini 3.8 Flash
+    // Implementer is auto-orchestrated to AntiGravity with Gemini 4 Hydrogen
     expect(plan.stages[1].role).toBe("implementer");
     expect(plan.stages[1].client).toBe("antigravity");
-    expect(plan.stages[1].model).toBe("gemini-3-8-flash");
+    expect(plan.stages[1].model).toBe("gemini-4-hydrogen");
 
-    // Step 2: Test Level 1 Fallback (Gemini Flash exhausted -> cascades to Gemini Pro)
-    markModelExhausted("antigravity", "gemini-3-8-flash", 60);
+    // Step 2: Test Level 1 Fallback (Gemini 4 Hydrogen exhausted -> cascades to Gemini 4 Carbon)
+    markModelExhausted("antigravity", "gemini-4-hydrogen", 60);
     const planFallback1 = planExecution("Implement payment gateway", "claude", triage, { crossHarness: config });
     expect(planFallback1.stages[1].client).toBe("antigravity");
-    expect(planFallback1.stages[1].model).toBe("gemini-4-argon");
+    expect(planFallback1.stages[1].model).toBe("gemini-4-carbon");
 
-    // Step 3: Test Level 1 Fallback step 2 (Gemini Pro exhausted -> cascades to Claude Sonnet 4.6)
-    markModelExhausted("antigravity", "gemini-4-argon", 60);
+    // Step 3: Test Level 1 Fallback step 2 (Gemini 4 Carbon exhausted -> cascades to Gemini 3.8 Flash)
+    markModelExhausted("antigravity", "gemini-4-carbon", 60);
     const planFallback2 = planExecution("Implement payment gateway", "claude", triage, { crossHarness: config });
     expect(planFallback2.stages[1].client).toBe("antigravity");
-    expect(planFallback2.stages[1].model).toBe("claude-sonnet-5-5");
+    expect(planFallback2.stages[1].model).toBe("gemini-3-8-flash");
 
-    // Step 4: Test Level 2 Cross-Harness Fallback (All AntiGravity models exhausted -> safely falls back to Claude Sonnet 5)
-    markModelExhausted("antigravity", "claude-sonnet-5-5", 60);
+    // Step 4: Test Level 2 Cross-Harness Fallback (All AntiGravity models exhausted -> safely falls back to Claude Haiku 5)
+    markModelExhausted("antigravity", "gemini-3-8-flash", 60);
     const planFallbackFinal = planExecution("Implement payment gateway", "claude", triage, { crossHarness: config });
     expect(planFallbackFinal.stages[1].client).toBe("claude");
     expect(planFallbackFinal.stages[1].model).toBe("haiku-5");
@@ -729,7 +731,7 @@ describe("Harness & Quota Detection & Auto-Config", () => {
     expect(kimiHarness?.binary).toBe("kimi");
     expect(kimiHarness?.installed).toBe(true);
     expect(kimiHarness?.quotaStatus).toBe("healthy");
-    expect(kimiHarness?.availableModels).toContain("kimi-code/k3");
+    expect(kimiHarness?.availableModels).toContain("kimi-code/k3.1-pro");
   });
 
   it("recommends safe zero-config for single or zero healthy harness", () => {
