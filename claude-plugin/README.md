@@ -164,7 +164,7 @@ O juiz (`src/judge/`, cópia em `hooks/judge-core.ts` via `bun scripts/sync-rule
 | Classe | Worker padrão | Effort |
 | --- | --- | --- |
 | explore, search, summary, mechanical | Haiku 5.5, ou `codex` luna, ou `agy` flash | low, ou high se a tarefa for grande |
-| feature, fix | Haiku 5.5 (codex terra, agy pro) | xhigh |
+| feature, fix | Haiku 5.5 (codex terra, agy pro) | xhigh no Haiku; medium em codex e agy |
 | review | Opus 5.5 em contexto novo (codex sol, agy pro) | high |
 | architecture | só a pedido explícito (`use fable`, `T0`, dica `architecture`) | high |
 
@@ -174,7 +174,7 @@ Com a opção ligada:
 - `session.start` registra um tipo por par modelo e effort: `harness:haiku-low`, `harness:haiku-high`, `harness:haiku-xhigh`, `harness:sonnet-medium`, `harness:opus-high`, `harness:fable-high`.
 - `harness_delegate` aceita `tasks: [{ task, class?, size?, prefer?, cwd?, tab? }]` (sem `tasks` mantém o comportamento antigo de aceitar a consulta). Devolve os `runId` na hora, até `maxWorkers` rodando e o resto na fila. `harness_wait({ runIds, mode?, timeoutMs? })` devolve o estado e o resultado de cada um.
 - Runs de `codex` e `agy` rodam de verdade pelo wrapper `herdr-jev worker-run` (ver Panes). O `runId` volta na hora e `harness_wait` lê o `events.jsonl` do run.
-- O hook `agent.spawn` corrige chamadas diretas da Agent tool: implementar (feature, fix) vira Haiku em xhigh, qualquer que seja o modelo pedido, desde que o texto tenha uma classe reconhecida (um brief sem classe reconhecida em sonnet ou haiku fica como está), review vira Opus, explorar vira Haiku, effort errado vira o tipo certo. Nunca sobe de tier para implementar. Todo brief ganha o prefixo "Passo 0: localizar e seguir as skills que cobrem a tarefa; reportar quais usou." Se a reescrita falhar, nega com a instrução de usar `harness_delegate`.
+- O hook `agent.spawn` corrige chamadas diretas da Agent tool: implementar (feature, fix) vira Haiku em xhigh, qualquer que seja o modelo pedido, desde que o texto tenha uma classe reconhecida (sem classe reconhecida, um spawn já em haiku, ou em sonnet sem tipo `harness:`, fica como está), review vira Opus, explorar vira Haiku, effort errado vira o tipo certo. Nunca sobe de tier para implementar. Todo brief ganha o prefixo "Passo 0: localizar e seguir as skills que cobrem a tarefa; reportar quais usou." Se a reescrita falhar, nega com a instrução de usar `harness_delegate`.
 
 ## Panes (opção `panes`, desligada por padrão)
 
