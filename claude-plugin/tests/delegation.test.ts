@@ -20,7 +20,7 @@ test('delegation: judge agent types are registered per model and effort pair', o
   const seen = setup(on)
   await start($)
   const names = seen.specs.map(s => `${s.name}:${s.effort}`)
-  for (const wanted of ['haiku-low:low', 'haiku-high:high', 'sonnet-medium:medium', 'opus-high:high']) expect(names).toContain(wanted)
+  for (const wanted of ['haiku-low:low', 'haiku-high:high', 'haiku-xhigh:xhigh', 'sonnet-medium:medium', 'opus-high:high']) expect(names).toContain(wanted)
   expect(seen.registered).toContain('tool:harness_wait')
 })
 
@@ -33,21 +33,21 @@ test('delegation: off by default registers nothing and leaves spawns alone', asy
   expect(seen.spawns[0]!.prompt).not.toContain('Passo 0')
 })
 
-test('delegation: Agent tool with opus to implement goes out as sonnet with passo 0', opts, async ($, on) => {
+test('delegation: Agent tool with opus to implement goes out as haiku xhigh with passo 0', opts, async ($, on) => {
   const seen = setup(on)
   await start($)
   await $.agent.spawn({ subagentType: 'general-purpose', model: 'opus', prompt: 'Implement the endpoint', description: 'implement endpoint' } as never)
   const out = seen.spawns[0]!
-  expect(out.subagentType).toBe('harness:sonnet-medium')
-  expect(out.model).toBe('sonnet')
+  expect(out.subagentType).toBe('harness:haiku-xhigh')
+  expect(out.model).toBe('haiku')
   expect(out.prompt.startsWith('Passo 0: localizar e seguir as skills que cobrem a tarefa; reportar quais usou.')).toBe(true)
 })
 
 test('delegation: a type with the wrong effort is rewritten to the matching type', opts, async ($, on) => {
   const seen = setup(on)
   await start($)
-  await $.agent.spawn({ subagentType: 'harness:sonnet-high', prompt: 'Fix the parser bug', description: 'fix parser' } as never)
-  expect(seen.spawns[0]!.subagentType).toBe('harness:sonnet-medium')
+  await $.agent.spawn({ subagentType: 'harness:haiku-high', prompt: 'Fix the parser bug', description: 'fix parser' } as never)
+  expect(seen.spawns[0]!.subagentType).toBe('harness:haiku-xhigh')
   await $.agent.spawn({ subagentType: 'harness:sonnet-medium', prompt: 'Review the diff', description: 'review diff' } as never)
   expect(seen.spawns[1]!.subagentType).toBe('harness:opus-high')
   await $.agent.spawn({ model: 'opus', prompt: 'Find where routes live', description: 'find routes' } as never)
@@ -63,9 +63,9 @@ test('delegation: a batch of 3 returns 3 runIds without waiting, and harness_wai
   const started = JSON.parse(String(out.result)) as { runs: { runId: string; state: string; model: string; effort: string }[] }
   expect(started.runs.map(r => r.runId)).toHaveLength(3)
   expect(started.runs.every(r => r.state === 'running')).toBe(true)
-  expect(started.runs.map(r => `${r.model}:${r.effort}`)).toEqual(['claude-haiku-5-5:low', 'claude-sonnet-5-5:medium', 'claude-opus-5-5:high'])
+  expect(started.runs.map(r => `${r.model}:${r.effort}`)).toEqual(['claude-haiku-5-5:low', 'claude-haiku-5-5:xhigh', 'claude-opus-5-5:high'])
   expect(seen.spawns).toHaveLength(3)
-  expect(seen.spawns.map(s => s.model)).toEqual(['haiku', 'sonnet', 'opus'])
+  expect(seen.spawns.map(s => s.model)).toEqual(['haiku', 'haiku', 'opus'])
   expect(seen.specs.filter(s => s.name.startsWith('haiku') || s.name.startsWith('sonnet') || s.name.startsWith('opus')).every(s => ['haiku', 'sonnet', 'opus'].includes(String(s.model)))).toBe(true)
   expect(seen.spawns.every(s => s.prompt.startsWith('Passo 0:'))).toBe(true)
   const waiting = call($, 'harness_wait', { runIds: started.runs.map(r => r.runId) })

@@ -90,7 +90,7 @@ test('chain: a claude first step falls to codex when its turn fails', opts, asyn
   const { seen, starts } = arrange(on)
   await start($)
   await delegate($, 'Fix the parser bug')
-  expect(seen.spawns[0]!.subagentType).toBe('harness:sonnet-medium')
+  expect(seen.spawns[0]!.subagentType).toBe('harness:haiku-xhigh')
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 'x', reason: 'error', agentId: 'agent-1' } as never)
   await seen.clock.advance(5)
   expect(flag(starts[0]!, '--cli')).toBe('codex')

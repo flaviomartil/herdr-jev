@@ -2,7 +2,7 @@ export type JudgeClass = "explore" | "search" | "summary" | "mechanical" | "feat
 export type Worker = "claude-subagent" | "codex" | "agy";
 export type Level = "cheap" | "mid" | "high" | "top";
 export type Size = "small" | "large";
-export type Effort = "low" | "medium" | "high";
+export type Effort = "low" | "medium" | "high" | "xhigh";
 export type Models = {
   claude: { haiku: string; sonnet: string; opus: string; fable: string };
   codex: { luna: string; terra: string; sol: string; astra: string };
@@ -39,6 +39,7 @@ export const DEFAULT_MODELS: Models = {
 export const REGISTERED_PAIRS: readonly { tier: ClaudeTier; effort: Effort }[] = [
   { tier: "haiku", effort: "low" },
   { tier: "haiku", effort: "high" },
+  { tier: "haiku", effort: "xhigh" },
   { tier: "sonnet", effort: "medium" },
   { tier: "opus", effort: "high" },
   { tier: "fable", effort: "high" },
@@ -57,7 +58,7 @@ const LEVEL_OF: Record<JudgeClass, Level> = {
 };
 const TIERS: Record<Level, { claude: ClaudeTier; codex: keyof Models["codex"]; agy: keyof Models["agy"] }> = {
   cheap: { claude: "haiku", codex: "luna", agy: "flash" },
-  mid: { claude: "sonnet", codex: "terra", agy: "pro" },
+  mid: { claude: "haiku", codex: "terra", agy: "pro" },
   high: { claude: "opus", codex: "sol", agy: "pro" },
   top: { claude: "fable", codex: "astra", agy: "pro" },
 };
@@ -115,7 +116,7 @@ export function sizeOf(text: string, hints: Hints = {}): Size {
 
 export function effortOf(level: Level, size: Size): Effort {
   if (level === "cheap") return size === "large" ? "high" : "low";
-  return level === "mid" ? "medium" : "high";
+  return level === "mid" ? "xhigh" : "high";
 }
 
 export function agentTypeFor(tier: ClaudeTier, effort: Effort): string {
@@ -187,7 +188,7 @@ export type ChainOverrides = Partial<Record<JudgeClass, string>>;
 
 const DEFAULT_CHAINS: Record<Level, string> = {
   cheap: "codex/luna, agy/flash, claude/haiku",
-  mid: "claude/sonnet, codex/terra",
+  mid: "claude/haiku, codex/terra",
   high: "claude/opus, codex/sol",
   top: "claude/fable, codex/astra",
 };
@@ -209,7 +210,7 @@ export function chainFor(cls: JudgeClass, effort: Effort, models: Models = DEFAU
   const spec = overrides[cls] ?? DEFAULT_CHAINS[LEVEL_OF[cls]];
   const steps: ChainStep[] = [];
   for (const part of spec.split(",")) {
-    const m = /^\s*(codex|agy|claude)\/([A-Za-z0-9._:-]+?)(?:-(low|medium|high))?\s*$/.exec(part);
+    const m = /^\s*(codex|agy|claude)\/([A-Za-z0-9._:-]+?)(?:-(low|medium|high|xhigh))?\s*$/.exec(part);
     if (m === null) continue;
     const cli = m[1] as "codex" | "agy" | "claude";
     const alias = m[2] as string;
@@ -231,7 +232,7 @@ export function isRegisteredType(name: string | undefined): boolean {
   return REGISTERED_PAIRS.some(pair => agentTypeFor(pair.tier, pair.effort) === name);
 }
 
-const TYPE_RE = /^harness:(haiku|sonnet|opus|fable)-(low|medium|high)$/;
+const TYPE_RE = /^harness:(haiku|sonnet|opus|fable)-(low|medium|high|xhigh)$/;
 
 function currentOf(s: SpawnLike): { tier: ClaudeTier; effort?: Effort; harness: boolean } | null {
   const hit = TYPE_RE.exec(s.subagentType ?? "");
@@ -258,7 +259,7 @@ export function enforceSpawn(s: SpawnLike, models: Models = DEFAULT_MODELS): Spa
     const wantTier = want.tier as ClaudeTier;
     let target: { tier: ClaudeTier; effort: Effort } | null = null;
     if (want.class === "feature" || want.class === "fix") {
-      if (cur.tier === "opus" || cur.tier === "fable") target = { tier: "sonnet", effort: "medium" };
+      if (!(cur.harness && cur.tier === "haiku" && cur.effort === "xhigh")) target = { tier: "haiku", effort: "xhigh" };
     } else if (want.class === "review") {
       if (cur.tier !== "opus") target = { tier: "opus", effort: "high" };
       else if (cur.effort !== undefined && cur.effort !== "high") target = { tier: "opus", effort: "high" };

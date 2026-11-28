@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_MODELS, PASSO_0, enforceSpawn, judge, mergeModels, parseModelOverrides } from "../src/judge/index.js";
+import { DEFAULT_MODELS, PASSO_0, chainFor, enforceSpawn, isRegisteredType, judge, mergeModels, parseModelOverrides } from "../src/judge/index.js";
 
 const table: [string, string, string, string, string][] = [
   ["find where the retry config is defined", "search", "claude-subagent", "claude-haiku-5-5", "low"],
@@ -9,11 +9,11 @@ const table: [string, string, string, string, string][] = [
   ["summarize the last 20 commits", "summary", "claude-subagent", "claude-haiku-5-5", "low"],
   ["rename Foo to Bar everywhere", "mechanical", "claude-subagent", "claude-haiku-5-5", "low"],
   ["resumir o log de deploy", "summary", "claude-subagent", "claude-haiku-5-5", "low"],
-  ["fix the null pointer in the invoice parser", "fix", "claude-subagent", "claude-sonnet-5-5", "medium"],
-  ["add a retry option to the http client", "feature", "claude-subagent", "claude-sonnet-5-5", "medium"],
+  ["fix the null pointer in the invoice parser", "fix", "claude-subagent", "claude-haiku-5-5", "xhigh"],
+  ["add a retry option to the http client", "feature", "claude-subagent", "claude-haiku-5-5", "xhigh"],
   ["review the diff on this branch", "review", "claude-subagent", "claude-opus-5-5", "high"],
   ["use fable to decide the data model", "architecture", "claude-subagent", "claude-fable-5-2", "high"],
-  ["do the thing", "feature", "claude-subagent", "claude-sonnet-5-5", "medium"],
+  ["do the thing", "feature", "claude-subagent", "claude-haiku-5-5", "xhigh"],
 ];
 
 describe("judge table", () => {
@@ -37,7 +37,7 @@ describe("judge table", () => {
     expect(d.worker).toBe("claude-subagent");
     expect(d.reason).toContain("unavailable");
   });
-  test("agent type matches the pair", () => expect(judge("fix the bug").agentType).toBe("harness:sonnet-medium"));
+  test("agent type matches the pair", () => expect(judge("fix the bug").agentType).toBe("harness:haiku-xhigh"));
 });
 
 
@@ -102,10 +102,22 @@ describe("model overrides", () => {
 });
 
 describe("spawn enforcement", () => {
-  test("implementing with opus becomes sonnet with passo 0", () => {
+  test("implementing with opus becomes haiku xhigh with passo 0", () => {
     const fix = enforceSpawn({ model: "opus", subagentType: "general-purpose", prompt: "Implement the pagination endpoint", description: "implement pagination" });
-    expect([fix.subagentType, fix.model]).toEqual(["harness:sonnet-medium", "sonnet"]);
+    expect([fix.subagentType, fix.model]).toEqual(["harness:haiku-xhigh", "haiku"]);
     expect(fix.prompt.startsWith(PASSO_0)).toBe(true);
+  });
+  test("implementing with sonnet or fable becomes haiku xhigh", () => {
+    expect(enforceSpawn({ model: "sonnet", prompt: "Implement the endpoint", description: "implement" }).subagentType).toBe("harness:haiku-xhigh");
+    expect(enforceSpawn({ model: "fable", prompt: "Implement the endpoint", description: "implement" }).subagentType).toBe("harness:haiku-xhigh");
+  });
+  test("implementing with general-purpose on haiku becomes haiku xhigh", () => {
+    const fix = enforceSpawn({ subagentType: "general-purpose", model: "haiku", prompt: "Implement the endpoint", description: "implement" });
+    expect([fix.subagentType, fix.model]).toEqual(["harness:haiku-xhigh", "haiku"]);
+  });
+  test("an implementation spawn already on harness haiku xhigh is unchanged", () => {
+    const fix = enforceSpawn({ subagentType: "harness:haiku-xhigh", model: "haiku", prompt: "Implement the endpoint", description: "implement" });
+    expect([fix.subagentType, fix.model, fix.notes]).toEqual(["harness:haiku-xhigh", "haiku", []]);
   });
   test("review on sonnet becomes opus", () => {
     const fix = enforceSpawn({ subagentType: "harness:sonnet-medium", prompt: "Review the diff", description: "review diff" });
@@ -116,17 +128,33 @@ describe("spawn enforcement", () => {
     expect([fix.subagentType, fix.model]).toEqual(["harness:haiku-low", "haiku"]);
   });
   test("wrong effort on the right tier is rewritten", () => {
-    const fix = enforceSpawn({ subagentType: "harness:sonnet-high", prompt: "Fix the parser bug", description: "fix parser" });
-    expect(fix.subagentType).toBe("harness:sonnet-medium");
+    const fix = enforceSpawn({ subagentType: "harness:haiku-high", prompt: "Fix the parser bug", description: "fix parser" });
+    expect(fix.subagentType).toBe("harness:haiku-xhigh");
   });
   test("a correct spawn only gets passo 0, and never twice", () => {
-    const base = { subagentType: "harness:sonnet-medium", prompt: "Fix the parser bug", description: "fix parser" };
+    const base = { subagentType: "harness:haiku-xhigh", prompt: "Fix the parser bug", description: "fix parser" };
     const once = enforceSpawn(base);
-    expect(once.subagentType).toBe("harness:sonnet-medium");
+    expect(once.subagentType).toBe("harness:haiku-xhigh");
     expect(enforceSpawn({ ...base, prompt: once.prompt }).changed).toBe(false);
   });
-  test("never climbs a tier for implementation", () => {
-    expect(enforceSpawn({ model: "haiku", prompt: "Implement the endpoint", description: "implement" }).subagentType).toBeUndefined();
+  test("review on harness haiku xhigh becomes opus high", () => {
+    expect(enforceSpawn({ subagentType: "harness:haiku-xhigh", prompt: "Review the diff", description: "review diff" }).subagentType).toBe("harness:opus-high");
+  });
+  test("a spawn with no model and no harness type is not rewritten", () => {
+    const fix = enforceSpawn({ prompt: "Implement the endpoint", description: "implement" });
+    expect([fix.subagentType, fix.model]).toEqual([undefined, undefined]);
+  });
+  test("harness haiku xhigh is a registered type and parses in enforcement", () => {
+    expect(isRegisteredType("harness:haiku-xhigh")).toBe(true);
+    expect(enforceSpawn({ subagentType: "harness:haiku-xhigh", prompt: "Find where routes are declared", description: "find routes" }).subagentType).toBe("harness:haiku-low");
+  });
+  test("mid chain starts on claude haiku at xhigh and keeps the codex terra fallback", () => {
+    const steps = chainFor("feature", "xhigh");
+    expect(steps[0]).toMatchObject({ worker: "claude-subagent", model: "claude-haiku-5-5", effort: "xhigh", agentType: "harness:haiku-xhigh" });
+    expect(steps[1]).toMatchObject({ worker: "codex", model: "terra", effort: "xhigh" });
+  });
+  test("chain step accepts an explicit xhigh suffix", () => {
+    expect(chainFor("search", "low", DEFAULT_MODELS, { search: "claude/haiku-xhigh" })[0]).toMatchObject({ agentType: "harness:haiku-xhigh", effort: "xhigh" });
   });
 });
 
