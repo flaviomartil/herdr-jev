@@ -33,10 +33,12 @@ import { join } from "node:path";
 
 
 describe("Model Matrix", () => {
-  it("defines Claude models: Fable 5 advisor, Sonnet 5 implementer with 1M tokens, Opus 5 reviewer", () => {
+  it("defines Claude models: Fable 5 advisor, Haiku 5 implementer at xhigh, Opus 5 reviewer", () => {
     expect(CLIENT_MODEL_MATRIX.claude.advisor.model).toBe("fable-5");
-    expect(CLIENT_MODEL_MATRIX.claude.implementer.model).toBe("sonnet-5");
+    expect(CLIENT_MODEL_MATRIX.claude.implementer.model).toBe("haiku-5");
+    expect(CLIENT_MODEL_MATRIX.claude.implementer.defaultEffort).toBe("xhigh");
     expect(CLIENT_MODEL_MATRIX.claude.reviewer.model).toBe("opus-5");
+    expect(CLIENT_MODEL_MATRIX.claude.reviewer.defaultEffort).toBe("high");
   });
 
   it("defines Codex models: Astra advisor, Luna implementer with XHIGH, Sol reviewer with XHIGH", () => {
@@ -117,7 +119,7 @@ describe("Pipeline Planner", () => {
     const plan = planExecution("Fix typo in doc", "claude", trivialTriage);
     expect(plan.stages.length).toBe(1);
     expect(plan.stages[0].role).toBe("implementer");
-    expect(plan.stages[0].model).toBe("sonnet-5");
+    expect(plan.stages[0].model).toBe("haiku-5");
     expect(plan.spawnResearchSubagent).toBe(false);
   });
 
@@ -127,7 +129,7 @@ describe("Pipeline Planner", () => {
     expect(plan.stages[0].role).toBe("advisor");
     expect(plan.stages[0].model).toBe("fable-5");
     expect(plan.stages[1].role).toBe("implementer");
-    expect(plan.stages[1].model).toBe("sonnet-5");
+    expect(plan.stages[1].model).toBe("haiku-5");
     expect(plan.stages[2].role).toBe("reviewer");
     expect(plan.stages[2].model).toBe("opus-5");
     expect(plan.spawnResearchSubagent).toBe(true);
@@ -625,7 +627,7 @@ describe("Client Aliases & Executable Resolution", () => {
     delete process.env.HERDR_JEV_ALLOW_ALIASES;
   });
 
-  it("executes standard single-client pipeline (Fable 5 -> Sonnet 5 -> Opus 5) when no env is configured", () => {
+  it("executes standard single-client pipeline (Fable 5 -> Haiku 5 -> Opus 5) when no env is configured", () => {
     delete process.env.HERDR_JEV_CROSS_HARNESS;
     delete process.env.HERDR_JEV_ALLOW_ALIASES;
 
@@ -651,7 +653,7 @@ describe("Client Aliases & Executable Resolution", () => {
     // Stage 1: Implementer is Claude with Sonnet 5 (1M tokens context)
     expect(plan.stages[1].role).toBe("implementer");
     expect(plan.stages[1].client).toBe("claude");
-    expect(plan.stages[1].model).toBe("sonnet-5");
+    expect(plan.stages[1].model).toBe("haiku-5");
 
     // Stage 2: Reviewer is Claude with Opus 5
     expect(plan.stages[2].role).toBe("reviewer");
@@ -701,7 +703,7 @@ describe("Client Aliases & Executable Resolution", () => {
     markModelExhausted("antigravity", "claude-sonnet-5-5", 60);
     const planFallbackFinal = planExecution("Implement payment gateway", "claude", triage, { crossHarness: config });
     expect(planFallbackFinal.stages[1].client).toBe("claude");
-    expect(planFallbackFinal.stages[1].model).toBe("sonnet-5");
+    expect(planFallbackFinal.stages[1].model).toBe("haiku-5");
 
     resetQuotas();
   });

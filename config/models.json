@@ -14,14 +14,14 @@
         "description": "Claude Fable 5: Architectural planning and design advisor"
       },
       "implementer": {
-        "model": "sonnet-5",
+        "model": "haiku-5",
         "fallbackChain": [
           "sonnet-5",
           "fable-5"
         ],
-        "defaultEffort": "high",
+        "defaultEffort": "xhigh",
         "extraFlags": [],
-        "description": "Claude Sonnet 5: Code implementer with 1M tokens context window"
+        "description": "Claude Haiku 5.5: Code implementer at XHIGH effort, fallback to Sonnet 5"
       },
       "reviewer": {
         "model": "opus-5",
@@ -29,7 +29,7 @@
           "opus-5",
           "sonnet-5"
         ],
-        "defaultEffort": "xhigh",
+        "defaultEffort": "high",
         "extraFlags": [],
         "description": "Claude Opus 5: Deep code reviewer and verification specialist"
       },
