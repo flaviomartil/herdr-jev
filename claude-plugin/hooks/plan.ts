@@ -677,6 +677,8 @@ function parseTask(raw: unknown): HarnessTask | null {
     report: optionalString(raw.report),
     reviewReport: optionalString(raw.reviewReport),
     reviewedHash: optionalString(raw.reviewedHash),
+    rejections: typeof raw.rejections === 'number' && Number.isSafeInteger(raw.rejections) && raw.rejections >= 0 ? raw.rejections : undefined,
+    escalated: raw.escalated === true ? true : undefined,
     consult: parseConsult(raw.consult),
   }
 }

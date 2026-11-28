@@ -1,7 +1,22 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_MODELS, PASSO_0, chainFor, classify, enforceSpawn, isRegisteredType, judge, mergeModels, parseModelOverrides } from "../src/judge/index.js";
+import {
+  DEFAULT_MODELS,
+  HAIKU_BASELINE_TOKENS,
+  HAIKU_HARD_TOTAL_TOKENS,
+  HAIKU_MAX_BRIEF_TOKENS,
+  HAIKU_WARN_TOTAL_TOKENS,
+  PASSO_0,
+  chainFor,
+  classify,
+  enforceSpawn,
+  guardHaikuBrief,
+  isRegisteredType,
+  judge,
+  mergeModels,
+  parseModelOverrides,
+} from "../src/judge/index.js";
 
 const table: [string, string, string, string, string][] = [
   ["find where the retry config is defined", "search", "claude-subagent", "claude-haiku-5-5", "low"],
@@ -182,6 +197,80 @@ describe("spawn enforcement", () => {
   });
   test("chain step accepts an explicit xhigh suffix", () => {
     expect(chainFor("search", "low", DEFAULT_MODELS, { search: "claude/haiku-xhigh" })[0]).toMatchObject({ agentType: "harness:haiku-xhigh", effort: "xhigh" });
+  });
+});
+
+describe("guardHaikuBrief", () => {
+  test("passes short briefs with no warning or compaction", () => {
+    const res = guardHaikuBrief("Implement endpoint X");
+    expect(res.warn).toBe(false);
+    expect(res.compacted).toBe(false);
+    expect(res.estimatedTotalTokens).toBeLessThan(HAIKU_WARN_TOTAL_TOKENS);
+  });
+
+  test("warns at 80k-100k total tokens without compacting", () => {
+    const warnText = "a".repeat(160_000);
+    const res = guardHaikuBrief(warnText);
+    expect(res.estimatedTotalTokens).toBeGreaterThanOrEqual(HAIKU_WARN_TOTAL_TOKENS);
+    expect(res.estimatedTotalTokens).toBeLessThanOrEqual(HAIKU_HARD_TOTAL_TOKENS);
+    expect(res.warn).toBe(true);
+    expect(res.compacted).toBe(false);
+    expect(res.prompt).toBe(warnText);
+  });
+
+  test("compacts >100k total briefs to <=55k brief / <=98k total preserving prefix and tail idempotently", () => {
+    const huge = `${PASSO_0}\n${"b".repeat(240_000)}\nTAIL_KEEP`;
+    const first = guardHaikuBrief(huge);
+    expect(first.warn).toBe(true);
+    expect(first.compacted).toBe(true);
+    expect(first.estimatedBriefTokens).toBeLessThanOrEqual(HAIKU_MAX_BRIEF_TOKENS);
+    expect(first.estimatedTotalTokens).toBe(HAIKU_BASELINE_TOKENS + first.estimatedBriefTokens);
+    expect(first.estimatedTotalTokens).toBeLessThanOrEqual(98_000);
+    expect(first.prompt.startsWith(PASSO_0)).toBe(true);
+    expect(first.prompt.includes("TAIL_KEEP")).toBe(true);
+
+    const second = guardHaikuBrief(first.prompt);
+    expect(second.compacted).toBe(false);
+    expect(second.prompt).toBe(first.prompt);
+  });
+
+  test("preserves valid UTF-16 surrogate pairs when compacting", () => {
+    const emojiPrompt = "🚀".repeat(70_000);
+    const res = guardHaikuBrief(emojiPrompt);
+    expect(res.compacted).toBe(true);
+    expect(res.estimatedBriefTokens).toBeLessThanOrEqual(HAIKU_MAX_BRIEF_TOKENS);
+    expect(res.prompt.isWellFormed()).toBe(true);
+  });
+
+  test("enforceSpawn emits warn/compact notes for Haiku and leaves Opus reviews uncompacted", () => {
+    const warnSpawn = enforceSpawn({
+      subagentType: "harness:haiku-xhigh",
+      model: "haiku",
+      prompt: `Implement feature: ${"d".repeat(160_000)}`,
+      description: "implement feature",
+    });
+    expect(warnSpawn.notes.some((n) => n.startsWith("haiku-brief-warn:"))).toBe(true);
+
+    const hugePrompt = `Implement feature: ${"e".repeat(240_000)} END_MARKER`;
+    const compactSpawn = enforceSpawn({
+      subagentType: "harness:haiku-xhigh",
+      model: "haiku",
+      prompt: hugePrompt,
+      description: "implement feature",
+    });
+    expect(compactSpawn.notes.some((n) => n.startsWith("haiku-brief-compacted:"))).toBe(true);
+    expect(compactSpawn.prompt).toContain("END_MARKER");
+    expect(compactSpawn.prompt.length).toBeLessThan(hugePrompt.length);
+
+    const opusReview = enforceSpawn({
+      subagentType: "harness:sonnet-medium",
+      prompt: `Review the diff: ${"r".repeat(240_000)} REVIEW_END`,
+      description: "review diff",
+    });
+    expect(opusReview.subagentType).toBe("harness:opus-high");
+    expect(opusReview.notes.some((n) => n.startsWith("haiku-brief-"))).toBe(false);
+    expect(opusReview.prompt).toContain("REVIEW_END");
+    expect(opusReview.prompt.length).toBeGreaterThan(240_000);
   });
 });
 

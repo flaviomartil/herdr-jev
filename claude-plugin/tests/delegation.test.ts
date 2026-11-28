@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
-import { resetDelegation, spawnWithTier } from '../hooks/delegation'
+import { registerJudgeAgents, resetDelegation, spawnWithTier } from '../hooks/delegation'
 import { finish, wire } from './support'
 
 const opts = { options: { delegation: true } }
@@ -118,4 +118,38 @@ test('delegation: a non-type error from next() is rethrown, not turned into a de
     throw new Error('boom')
   }
   await expect(spawnWithTier($ as never, { model: 'opus', prompt: 'Implement x', description: 'implement' }, boom, { delegation: true })).rejects.toThrow('boom')
+})
+
+test('delegation: registerJudgeAgents continues when the host rejects one pair', opts, async () => {
+  const registered: string[] = []
+  const fake$ = {
+    agent: {
+      register: async (spec: { name: string }) => {
+        if (spec.name === 'haiku-low') throw new Error('pair rejected')
+        registered.push(spec.name)
+      },
+    },
+  }
+  const names = await registerJudgeAgents(fake$ as never, { delegation: true })
+  expect(names).not.toContain('haiku-low')
+  expect(names).toContain('haiku-xhigh')
+  expect(names).toContain('opus-high')
+  expect(registered).toEqual(names)
+})
+
+test('delegation: oversized Haiku brief compacts without Buffer in the plugin runtime', opts, async ($, on) => {
+  const seen = setup(on)
+  await start($)
+  const huge = `HEADER_MARKER ${'x'.repeat(245_000)} TAIL_MARKER`
+  await $.agent.spawn({ model: 'opus', prompt: huge, description: 'implement feature' } as never)
+  expect(seen.spawns[0]!.subagentType).toBe('harness:haiku-xhigh')
+  expect(seen.spawns[0]!.prompt).toContain('HEADER_MARKER')
+  expect(seen.spawns[0]!.prompt).toContain('TAIL_MARKER')
+  expect(seen.spawns[0]!.prompt.length).toBeLessThanOrEqual(221_000)
+
+  const out = await call($, 'harness_delegate', { tasks: [{ task: huge, class: 'fix' }] })
+  const started = JSON.parse(String(out.result)) as { runs: { state: string }[] }
+  expect(started.runs[0]!.state).toBe('running')
+  expect(seen.spawns[1]!.prompt).toContain('TAIL_MARKER')
+  expect(seen.spawns[1]!.prompt.length).toBeLessThanOrEqual(221_000)
 })

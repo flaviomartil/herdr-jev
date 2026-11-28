@@ -16,6 +16,7 @@ import {
 } from './judge-core'
 import { publishDelegations } from './jev-state'
 import type { ChainOverrides, ChainStep, Decision, Hints, JudgeClass, Models, Worker } from './judge-core'
+import { guardHaikuBrief } from './judge-core'
 import { summarizeEvents } from './panes-core'
 
 const TOOL_WAIT = /^mcp__harness__harness_wait$/
@@ -183,14 +184,18 @@ export async function registerJudgeAgents($: EngineInterface, options: PluginOpt
   const names: string[] = []
   for (const pair of REGISTERED_PAIRS) {
     const name = agentTypeFor(pair.tier, pair.effort).split(':')[1] as string
-    await $.agent.register({
-      name,
-      description: `Harness ${pair.tier} worker at ${pair.effort} effort, chosen by the delegation judge.`,
-      prompt: 'Do exactly the task you are given. Report what you did and which skills you used.',
-      model: pair.tier,
-      effort: pair.effort,
-    })
-    names.push(name)
+    try {
+      await $.agent.register({
+        name,
+        description: `Harness ${pair.tier} worker at ${pair.effort} effort, chosen by the delegation judge.`,
+        prompt: 'Do exactly the task you are given. Report what you did and which skills you used.',
+        model: pair.tier,
+        effort: pair.effort,
+      })
+      names.push(name)
+    } catch {
+      // Keep registering remaining pairs if the host rejects one combination.
+    }
   }
   return names
 }
@@ -257,7 +262,8 @@ function settle(run: Run, state: 'done' | 'failed' | 'skipped', result: string, 
 async function startClaude($: EngineInterface, run: Run, options: PluginOptions): Promise<void> {
   run.state = 'running'
   void publish($)
-  const prompt = withPasso0(run.task)
+  const rawPrompt = withPasso0(run.task)
+  const prompt = run.decision.tier === 'haiku' ? guardHaikuBrief(rawPrompt).prompt : rawPrompt
   ownPrompts.set(prompt, (ownPrompts.get(prompt) ?? 0) + 1)
   try {
     const spawned = await $.agent.spawn({

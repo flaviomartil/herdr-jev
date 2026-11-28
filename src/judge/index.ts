@@ -246,12 +246,105 @@ function currentOf(s: SpawnLike): { tier: ClaudeTier; effort?: Effort; harness: 
   return m === null ? null : { tier: m[0] as ClaudeTier, harness: false };
 }
 
+export const HAIKU_BASELINE_TOKENS = 43_000;
+export const HAIKU_WARN_TOTAL_TOKENS = 80_000;
+export const HAIKU_HARD_TOTAL_TOKENS = 100_000;
+export const HAIKU_MAX_BRIEF_TOKENS = 55_000;
+
+export interface HaikuBriefGuardResult {
+  prompt: string;
+  estimatedTotalTokens: number;
+  estimatedBriefTokens: number;
+  warn: boolean;
+  compacted: boolean;
+}
+
+function utf8ByteLength(str: string): number {
+  let bytes = 0;
+  for (let i = 0; i < str.length; ) {
+    const cp = str.codePointAt(i)!;
+    bytes += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    i += cp > 0xffff ? 2 : 1;
+  }
+  return bytes;
+}
+
+function sliceUtf8Prefix(str: string, maxBytes: number): string {
+  let bytes = 0;
+  let end = 0;
+  for (let i = 0; i < str.length; ) {
+    const cp = str.codePointAt(i)!;
+    const w = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (bytes + w > maxBytes) break;
+    bytes += w;
+    i += cp > 0xffff ? 2 : 1;
+    end = i;
+  }
+  return str.slice(0, end);
+}
+
+function sliceUtf8Suffix(str: string, maxBytes: number, minStart: number): string {
+  let bytes = 0;
+  let start = str.length;
+  for (let i = str.length; i > minStart; ) {
+    let step = 1;
+    let cp = str.charCodeAt(i - 1);
+    if (cp >= 0xdc00 && cp <= 0xdfff && i - 2 >= minStart) {
+      const hi = str.charCodeAt(i - 2);
+      if (hi >= 0xd800 && hi <= 0xdbff) {
+        cp = ((hi - 0xd800) << 10) + (cp - 0xdc00) + 0x10000;
+        step = 2;
+      }
+    }
+    const w = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (bytes + w > maxBytes) break;
+    bytes += w;
+    i -= step;
+    start = i;
+  }
+  return str.slice(start);
+}
+
+export function guardHaikuBrief(prompt: string): HaikuBriefGuardResult {
+  const rawBytes = utf8ByteLength(prompt);
+  const estimatedBriefTokens = Math.ceil(rawBytes / 4);
+  const estimatedTotalTokens = HAIKU_BASELINE_TOKENS + estimatedBriefTokens;
+  if (estimatedTotalTokens <= HAIKU_HARD_TOTAL_TOKENS) {
+    return {
+      prompt,
+      estimatedTotalTokens,
+      estimatedBriefTokens,
+      warn: estimatedTotalTokens >= HAIKU_WARN_TOTAL_TOKENS,
+      compacted: false,
+    };
+  }
+  const maxBriefBytes = HAIKU_MAX_BRIEF_TOKENS * 4;
+  const marker = "\n\n[Brief compacted to stay within 55k brief / 100k total Haiku token limit; read referenced files on demand.]";
+  const markerBytes = utf8ByteLength(marker);
+  const tailKeepBytes = 4096;
+  const headBudget = Math.max(1024, maxBriefBytes - markerBytes - tailKeepBytes - 1);
+  const head = sliceUtf8Prefix(prompt, headBudget);
+  const tail = sliceUtf8Suffix(prompt, tailKeepBytes, head.length);
+  let compacted = `${head}${marker}\n${tail}`;
+  if (utf8ByteLength(compacted) > maxBriefBytes) {
+    compacted = sliceUtf8Prefix(compacted, maxBriefBytes);
+  }
+  const compactedBriefTokens = Math.ceil(utf8ByteLength(compacted) / 4);
+  return {
+    prompt: compacted,
+    estimatedTotalTokens: HAIKU_BASELINE_TOKENS + compactedBriefTokens,
+    estimatedBriefTokens: compactedBriefTokens,
+    warn: true,
+    compacted: true,
+  };
+}
+
 export function withPasso0(prompt: string): string {
   return prompt.includes("Passo 0:") ? prompt : `${PASSO_0}\n\n${prompt}`;
 }
 
 export function enforceSpawn(s: SpawnLike, models: Models = DEFAULT_MODELS): SpawnFix {
-  const prompt = withPasso0(s.prompt);
+  let prompt = withPasso0(s.prompt);
   const notes: string[] = [];
   let subagentType = s.subagentType;
   let model = s.model;
@@ -278,6 +371,17 @@ export function enforceSpawn(s: SpawnLike, models: Models = DEFAULT_MODELS): Spa
       subagentType = agentTypeFor(target.tier, target.effort);
       model = target.tier;
       notes.push(`${want.class}: ${cur.tier}${cur.effort ? `-${cur.effort}` : ""} -> ${target.tier}-${target.effort}`);
+    }
+  }
+  const effectiveIsHaiku = subagentType?.startsWith("harness:haiku-")
+    || (!subagentType?.startsWith(AGENT_PREFIX) && /haiku/.test((model ?? "").toLowerCase()));
+  if (effectiveIsHaiku) {
+    const guarded = guardHaikuBrief(prompt);
+    if (guarded.compacted) {
+      prompt = guarded.prompt;
+      notes.push(`haiku-brief-compacted:${guarded.estimatedBriefTokens}t`);
+    } else if (guarded.warn) {
+      notes.push(`haiku-brief-warn:${guarded.estimatedTotalTokens}t`);
     }
   }
   return { subagentType, model, prompt, changed: prompt !== s.prompt || subagentType !== s.subagentType || model !== s.model, notes };
