@@ -259,7 +259,8 @@ export function enforceSpawn(s: SpawnLike, models: Models = DEFAULT_MODELS): Spa
     const wantTier = want.tier as ClaudeTier;
     let target: { tier: ClaudeTier; effort: Effort } | null = null;
     if (want.class === "feature" || want.class === "fix") {
-      if (!(cur.harness && cur.tier === "haiku" && cur.effort === "xhigh")) target = { tier: "haiku", effort: "xhigh" };
+      const defaulted = !picked.matched && !cur.harness && (cur.tier === "haiku" || cur.tier === "sonnet");
+      if (!defaulted && !(cur.harness && cur.tier === "haiku" && cur.effort === "xhigh")) target = { tier: "haiku", effort: "xhigh" };
     } else if (want.class === "review") {
       if (cur.tier !== "opus") target = { tier: "opus", effort: "high" };
       else if (cur.effort !== undefined && cur.effort !== "high") target = { tier: "opus", effort: "high" };

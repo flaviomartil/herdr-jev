@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_MODELS, PASSO_0, chainFor, enforceSpawn, isRegisteredType, judge, mergeModels, parseModelOverrides } from "../src/judge/index.js";
+import { DEFAULT_MODELS, PASSO_0, chainFor, classify, enforceSpawn, isRegisteredType, judge, mergeModels, parseModelOverrides } from "../src/judge/index.js";
 
 const table: [string, string, string, string, string][] = [
   ["find where the retry config is defined", "search", "claude-subagent", "claude-haiku-5-5", "low"],
@@ -143,6 +143,20 @@ describe("spawn enforcement", () => {
   test("a spawn with no model and no harness type is not rewritten", () => {
     const fix = enforceSpawn({ prompt: "Implement the endpoint", description: "implement" });
     expect([fix.subagentType, fix.model]).toEqual([undefined, undefined]);
+  });
+  test("an unmatched prompt on a plain haiku or sonnet spawn is not rewritten", () => {
+    const description = "retry no pagamento";
+    const prompt = "Olhe o modulo de pagamentos e me diga como o retry funciona";
+    expect([classify(description).matched, classify(prompt).matched]).toEqual([false, false]);
+    expect(classify("Quais arquivos tratam o login?").matched).toBe(false);
+    const explore = enforceSpawn({ subagentType: "Explore", model: "haiku", prompt, description });
+    expect([explore.subagentType, explore.model, explore.notes]).toEqual(["Explore", "haiku", []]);
+    const sonnet = enforceSpawn({ subagentType: "Explore", model: "sonnet", prompt: "Quais arquivos tratam o login?" });
+    expect([sonnet.subagentType, sonnet.model, sonnet.notes]).toEqual(["Explore", "sonnet", []]);
+  });
+  test("an unmatched prompt on an opus spawn still leaves opus for haiku xhigh", () => {
+    const fix = enforceSpawn({ model: "opus", prompt: "Olhe o modulo de pagamentos e me diga como o retry funciona", description: "retry no pagamento" });
+    expect([fix.subagentType, fix.model]).toEqual(["harness:haiku-xhigh", "haiku"]);
   });
   test("harness haiku xhigh is a registered type and parses in enforcement", () => {
     expect(isRegisteredType("harness:haiku-xhigh")).toBe(true);
