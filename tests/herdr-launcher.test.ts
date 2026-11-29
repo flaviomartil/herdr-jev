@@ -473,18 +473,25 @@ describe("canonical route execution", () => {
     const verify = join(root, "verify.json");
     writeFileSync(verify, JSON.stringify([process.execPath, "-e", "process.exit(0)"]));
     const reviewer = join(bin, "codex");
-    writeFileSync(reviewer, `#!${process.execPath}\nconsole.log("REVIEW_GATE_VERDICT: APPROVE");\n`, { mode: 0o700 });
+    const reviewScript = [
+      'const context = process.env.AI_HARNESS_REVIEW_CONTEXT ? JSON.parse(process.env.AI_HARNESS_REVIEW_CONTEXT) : null;',
+      'const report = { schemaVersion: 1, context, coverage: { changedFiles: "complete", graph: "absent", impact: { source: "source-fallback", limitPerCategory: 50, truncated: false, searchFileLimit: 200, searchByteLimit: 1000000, searches: ["callers", "dependents", "tests"].map((category) => ({ category, query: `__review_no_${category}__`, matches: 0 })), callers: [], dependents: [], tests: [] } }, findings: [] };',
+      'console.log("REVIEW_GATE_REPORT: " + JSON.stringify(report));',
+      'console.log("REVIEW_GATE_VERDICT: APPROVE");',
+    ].join(" ");
+    writeFileSync(reviewer, `#!${process.execPath}\n${reviewScript}\n`, { mode: 0o700 });
     const profile = { id: "fixture", client: "codex", advisor: "advisor", executor: { model: "executor" }, reviewer: { model: "reviewer" } };
     writeFileSync(harness, `#!${process.execPath}
 import * as runs from ${JSON.stringify(join(harnessRoot, "src/control-plane/external-runs.ts"))};
 import {resolveDelegation} from ${JSON.stringify(join(harnessRoot, "src/control-plane/delegation.ts"))};
-import {runReviewCommand} from ${JSON.stringify(join(harnessRoot, "src/control-plane/review.ts"))};
+import {bindWorkspaceReviewContext, runReviewCommand} from ${JSON.stringify(join(harnessRoot, "src/control-plane/review.ts"))};
 import {readFileSync} from "node:fs";
 const args=process.argv.slice(2);
 const option=(key)=>args[args.indexOf(key)+1];
 const control={root:${JSON.stringify(root)},harness:{paths:{state:${JSON.stringify(join(root,"state"))}},clients:{codex:{enabled:true}},delegation:{profiles:[${JSON.stringify(profile)}]}}};
 if(args[0].startsWith("review-")) {
-console.log(JSON.stringify(await runReviewCommand(control,{client:option("--client"),session:option("--session"),cwd:option("--cwd")},args[0]==="review-verify"?"verify":"judge",JSON.parse(readFileSync(option("--command-json"),"utf8")))));
+const cwd=option("--cwd");
+console.log(JSON.stringify(await runReviewCommand(control,{client:option("--client"),session:option("--session"),cwd},args[0]==="review-verify"?"verify":"judge",JSON.parse(readFileSync(option("--command-json"),"utf8")),{reviewBinding:bindWorkspaceReviewContext(cwd,"HEAD","HEAD")})));
 } else if(args[0]==="delegation-plan") {
 console.log(JSON.stringify(resolveDelegation(control.harness.delegation,{client:option("--client"),model:option("--model"),role:"advisor",work:"substantive",availableModels:option("--available-models").split(",")})));
 } else {

@@ -1587,7 +1587,7 @@ async function saveAutomatic($: EngineInterface, run: Automatic, replace = false
     await $.store.set(`harness:auto:${await $.session.id()}:current`, run)
     if (run.state === 'failed' && (current?.turn !== run.turn || current.state !== 'failed')) {
       $.ui.toast('Herdr-Jev: failed', { timeoutMs: 8000 })
-      void $.prompt.submit({ text: `Herdr-Jev: delegated task ${run.id ?? run.turn} failed (${run.reason}). Report this failure. ${run.id ? `Persistent evidence: herdr-jev run-status ${run.id}.` : 'Read harness_status; no implementation was confirmed.'}` })
+      void $.prompt.submit({ text: `Herdr-Jev: delegated task ${run.id ?? run.turn} failed (${run.reason}). Report this failure. ${run.id ? `Persistent evidence: herdr-jev run-status ${run.id}.` : 'Read harness_status; no implementation was confirmed.'}` }).catch(() => {})
     }
     return true
   })
@@ -1659,7 +1659,7 @@ async function launchAutomaticConsult($: EngineInterface, gate: Gate, initial: A
       effort: typeof target.effort === 'string' ? target.effort : null }, run.cwd)
     await saveAutomatic($, outcome.ok ? { ...run, consultAgent: outcome.agentId } : { ...run, state: outcome.uncertain ? 'unknown' : 'failed', reason: outcome.uncertain ? 'consult_dispatch_unconfirmed' : 'consult_launch_rejected' })
     if ((await read($, automaticAtom))?.state === 'consult_ready') {
-      void $.prompt.submit({ text: 'Herdr-Jev consult completed. Read harness_status and call harness_delegate with your decision.' })
+      void $.prompt.submit({ text: 'Herdr-Jev consult completed. Read harness_status and call harness_delegate with your decision.' }).catch(() => {})
     }
 }
 
@@ -1717,7 +1717,7 @@ async function collectAutomatic($: EngineInterface, options: PluginOptions, gate
     }
     if (result.state === 'verified' || result.state === 'returned' && previous.state !== 'returned') {
       $.ui.toast(`Herdr-Jev: ${result.state}`, { timeoutMs: 8000 })
-      void $.prompt.submit({ text: `Herdr-Jev: delegated task ${result.id} ${result.state}. Read harness_status and the bounded handoff before reporting completion.` })
+      void $.prompt.submit({ text: `Herdr-Jev: delegated task ${result.id} ${result.state}. Read harness_status and the bounded handoff before reporting completion.` }).catch(() => {})
     }
   } catch (error) {
     const retry = run.state === 'verifying' && !run.verificationRetried && error instanceof Error && error.message === 'automatic_command_failed'
@@ -2232,7 +2232,7 @@ export const register: Register = (on, options) => {
         if (run.consultAgent !== agentId) return
         await saveAutomatic($, { ...run, state: result.state === 'done' ? 'consult_ready' : 'failed',
           reason: result.state === 'done' ? 'advisor_decision_required' : 'consult_failed', ...(result.report ? { consultReport: result.report } : {}) })
-        if (result.state === 'done') void $.prompt.submit({ text: 'Herdr-Jev consult completed. Read harness_status, decide whether to accept the recommendation, then call harness_delegate.' })
+        if (result.state === 'done') void $.prompt.submit({ text: 'Herdr-Jev consult completed. Read harness_status, decide whether to accept the recommendation, then call harness_delegate.' }).catch(() => {})
       })
       await attempt('codex cleanup', $, () => cleanupAgent(externalPorts($), external, agentId))
       await attempt('external stop', $, async () => {

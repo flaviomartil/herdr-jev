@@ -88,7 +88,7 @@ async function release($: EngineInterface, options: PluginOptions, info: WaitInf
   const name = family(info.model)
   if (autoResume(options)) {
     $.ui.toast(`${name} is back, resuming`, { timeoutMs: 8000 })
-    void $.prompt.submit({ text: RESUME_TEXT })
+    void $.prompt.submit({ text: RESUME_TEXT }).catch(() => {})
     return
   }
   $.ui.toast(`${name} is back. Send a message to continue.`, { timeoutMs: 15000 })
