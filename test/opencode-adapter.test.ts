@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import pluginModule, { HerdrJevPlugin, classifyVerificationCommand, redactSecrets } from "../adapters/opencode/herdr-jev.js";
-import { installAdapter } from "../src/adapters/install.js";
+import { defaultOpencodePluginDest, defaultOpencodePluginSource, installAdapter } from "../src/adapters/install.js";
 import { loadHudState } from "../src/hud/state.js";
 
 const REPO_DIR = resolve(import.meta.dir, "..");
@@ -124,13 +124,47 @@ describe("opencode v2 adapter plugin", () => {
     expect(classifyVerificationCommand("npm run build")).toBe("build");
     expect(classifyVerificationCommand("ls -la")).toBeNull();
 
-    const redacted = redactSecrets("https://user:topsecret@example.com ghp_1234567890abcdef");
+    const redacted = redactSecrets(
+      'https://user:topsecret@example.com ghp_1234567890abcdef --token "my secret value" --api-key \'another secret\' Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.sig12345',
+    );
     expect(redacted).not.toContain("topsecret");
     expect(redacted).not.toContain("ghp_1234567890abcdef");
+    expect(redacted).not.toContain("my secret value");
+    expect(redacted).not.toContain("another secret");
+    expect(redacted).not.toContain("eyJhbGciOiJIUzI1NiJ9");
+    expect(redacted).toContain('--token "[REDACTED]"');
+    expect(redacted).toContain("--api-key '[REDACTED]'");
   });
 });
 
 describe("opencode adapter installer", () => {
+  test("validates absolute env vars, dest/backup paths, and refuses symlinks or directories", () => {
+    const dir = mkdtempSync(join(tmpdir(), "adapter-validate-"));
+    try {
+      const destFromRel = defaultOpencodePluginDest({ XDG_CONFIG_HOME: "relative/path", HOME: "/tmp/valid-home" });
+      expect(destFromRel).toBe("/tmp/valid-home/.config/opencode/plugins/herdr-jev.js");
+
+      expect(() => installAdapter("opencode", { destPath: "relative/herdr-jev.js" })).toThrow("absolute");
+      expect(() => installAdapter("opencode", { destPath: join(dir, "bad.txt") })).toThrow(".js");
+      expect(() => installAdapter("opencode", { destPath: defaultOpencodePluginSource() })).toThrow("source path");
+
+      const same = join(dir, "plugin.js");
+      expect(() => installAdapter("opencode", { destPath: same, backupPath: same })).toThrow("backup path");
+      expect(() => installAdapter("opencode", { destPath: same, backupPath: "rel.bak" })).toThrow("absolute");
+
+      const targetDir = join(dir, "dir.js");
+      mkdirSync(targetDir);
+      expect(() => installAdapter("opencode", { destPath: targetDir })).toThrow("non-file");
+
+      const realFile = join(dir, "real.js");
+      const symFile = join(dir, "sym.js");
+      writeFileSync(realFile, "// real\n");
+      symlinkSync(realFile, symFile);
+      expect(() => installAdapter("opencode", { destPath: symFile })).toThrow("symlink");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   test("dry-run previews without writing and install backs up existing plugin", () => {
     const dir = mkdtempSync(join(tmpdir(), "adapter-install-"));
     try {

@@ -56,6 +56,13 @@ export function tabForKey(key: string): HudTab | "quit" | null {
   return null;
 }
 
+const ANSI_ESCAPE_SEQ = /\x1b(?:\[[0-?]*[ -/]*[@-~]|O[ -~]|.)/g;
+
+function stripEscapeSequences(chunk: string): string {
+  if (!chunk.includes("\x1b")) return chunk;
+  return chunk.replace(ANSI_ESCAPE_SEQ, "").replace(/\x1b/g, "");
+}
+
 export async function runHud(options: HudRunnerOptions = {}): Promise<number> {
   const tab = parseHudTab(options.tab);
   const interval = parseHudInterval(options.interval);
@@ -103,15 +110,22 @@ export async function runHud(options: HudRunnerOptions = {}): Promise<number> {
     stdout.write(`\x1b[H\x1b[2J${frame}\n`);
   };
 
-  return new Promise<number>((resolve) => {
+  return new Promise<number>((resolve, reject) => {
     let closed = false;
     let timer: ReturnType<typeof setInterval> | undefined;
 
-    const cleanup = () => {
+    const removeStdinListener = (event: string, listener: (...args: any[]) => void) => {
+      if (typeof stdin.off === "function") stdin.off(event, listener);
+      else if (typeof stdin.removeListener === "function") stdin.removeListener(event, listener);
+    };
+
+    const cleanup = (error?: unknown) => {
       if (closed) return;
       closed = true;
       if (timer) clearInterval(timer);
-      removeKeyListener();
+      removeStdinListener("data", onData);
+      removeStdinListener("end", onStreamClose);
+      removeStdinListener("close", onStreamClose);
       process.off("SIGINT", onSignal);
       process.off("SIGTERM", onSignal);
       if (stdin.isTTY && typeof stdin.setRawMode === "function") {
@@ -121,15 +135,26 @@ export async function runHud(options: HudRunnerOptions = {}): Promise<number> {
         try { stdin.pause(); } catch {}
       }
       if (isTty) {
-        stdout.write("\x1b[?25h\x1b[?1049l");
+        try { stdout.write("\x1b[?25h\x1b[?1049l"); } catch {}
       }
-      resolve(0);
+      if (error !== undefined) reject(error);
+      else resolve(0);
+    };
+
+    const safeDraw = () => {
+      try {
+        draw();
+      } catch (err) {
+        cleanup(err);
+      }
     };
 
     const onSignal = () => cleanup();
+    const onStreamClose = () => cleanup();
 
     const onData = (chunk: Buffer | string) => {
-      const str = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      const raw = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      const str = stripEscapeSequences(raw);
       for (const ch of str) {
         const action = tabForKey(ch);
         if (action === "quit") {
@@ -138,14 +163,9 @@ export async function runHud(options: HudRunnerOptions = {}): Promise<number> {
         }
         if (action) {
           activeTab = action;
-          draw();
+          safeDraw();
         }
       }
-    };
-
-    const removeKeyListener = () => {
-      if (typeof stdin.off === "function") stdin.off("data", onData);
-      else if (typeof stdin.removeListener === "function") stdin.removeListener("data", onData);
     };
 
     if (isTty) {
@@ -159,10 +179,14 @@ export async function runHud(options: HudRunnerOptions = {}): Promise<number> {
     }
 
     stdin.on("data", onData);
+    stdin.on("end", onStreamClose);
+    stdin.on("close", onStreamClose);
     process.on("SIGINT", onSignal);
     process.on("SIGTERM", onSignal);
 
-    draw();
-    timer = setInterval(draw, interval);
+    safeDraw();
+    if (!closed) {
+      timer = setInterval(safeDraw, interval);
+    }
   });
 }

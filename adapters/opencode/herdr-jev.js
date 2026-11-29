@@ -19,30 +19,69 @@ export function sanitizeRunId(sessionId) {
   return `opencode-${clean}`.slice(0, 64);
 }
 
+const KEY_CHAR = "[a-zA-Z0-9_.-]";
+const SECRET_WORD = "(?:pass(?:word|wd|wrd|phrase)|secret|token|api[_-]?key|bearer|credential)";
+const SEPARATOR = "(?:===|==(?!=)|=>|:=|!==|!=(?!=)|=(?![=>])|:(?!=))";
+const KEY_PART = `(?:(?=${KEY_CHAR}*?${SECRET_WORD})${KEY_CHAR}+|${KEY_CHAR}*?api[ ]key)`;
+const KEY_PREFIX = `(?<!${KEY_CHAR})${KEY_PART}["']?\\]?\\s*${SEPARATOR}`;
+const QUOTED_OR_OPEN = "(?<q>[\"'])(?:(?:\\\\.|(?!\\k<q>)[^\\\\])*(?<c>\\k<q>)|[^\\r\\n]*)";
+const VALUE_CHAR = `[^\\s"';&,}]`;
+const PLAIN_VALUE = `(?:(?:bearer|basic)\\s+)?${VALUE_CHAR}(?:${VALUE_CHAR}|[}"']+(?=${VALUE_CHAR}))*(?:[;&,](?=(?<seg>[^\\s"';&,}=:]+))\\k<seg>(?![=:]))*`;
+
+const QUOTED_KEY_VALUE = new RegExp(`(?<p>${KEY_PREFIX}\\s*)${QUOTED_OR_OPEN}`, "gi");
+const SPACED_KEY_VALUE = new RegExp(`(?<p>${KEY_PREFIX}[ \\t]+)(?=[^\\s"'])[^\\r\\n]+`, "gi");
+const PLAIN_KEY_VALUE = new RegExp(`(?<p>${KEY_PREFIX}\\s*)${PLAIN_VALUE}`, "gi");
+const QUOTED_FLAG_VALUE = new RegExp(
+  `(?<![a-z0-9_-])(?<p>--[a-z0-9_-]*${SECRET_WORD}\\b["']?\\s+)${QUOTED_OR_OPEN}`,
+  "gi",
+);
+const PLAIN_FLAG_VALUE = new RegExp(
+  `(?<![a-z0-9_-])(?<p>--[a-z0-9_-]*${SECRET_WORD}\\b["']?\\s+)${PLAIN_VALUE}`,
+  "gi",
+);
+
+function looksLikeBasicCredential(token) {
+  return /[0-9+=]/.test(token) || /[A-Z]/.test(token.slice(1));
+}
+
+function looksLikeHostAndPort(user, rest) {
+  return /^\d{1,5}\//.test(rest) && (user === "localhost" || user.includes("."));
+}
+
 export function redactSecrets(input) {
   if (!input) return "";
   let text = String(input);
   if (text.length > MAX_REDACT_CHARS) {
     text = text.slice(0, MAX_REDACT_CHARS - 12) + " [TRUNCATED]";
   }
-  text = text.replace(
-    /(\b(?:pass(?:word|wd|wrd|phrase)|secret|token|api[_-]?key|authorization|credential|bearer)[a-zA-Z0-9_.-]*["']?\s*(?:===|==|=>|:=|!=|=|:)\s*)(["'])(?:\\.|(?!\2)[^\\])*\2/gi,
-    "$1$2[REDACTED]$2",
+  text = text.replace(QUOTED_KEY_VALUE, "$<p>$<q>[REDACTED]$<c>");
+  text = text.replace(SPACED_KEY_VALUE, "$<p>[REDACTED]");
+  text = text.replace(PLAIN_KEY_VALUE, "$<p>[REDACTED]");
+  text = text.replace(QUOTED_FLAG_VALUE, "$<p>$<q>[REDACTED]$<c>");
+  text = text.replace(PLAIN_FLAG_VALUE, "$<p>[REDACTED]");
+  text = text.replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/g, "Bearer [REDACTED]");
+  text = text.replace(/\b(bearer)\s+[A-Za-z0-9._~+/-]{8,}=*/gi, "$1 [REDACTED]");
+  text = text.replace(/(\bAuthorization["']?\s*[:=]\s*["']?Basic\s+)[A-Za-z0-9+/_-]+={0,2}/gi, "$1[REDACTED]");
+  text = text.replace(/\bBasic\s+([A-Za-z0-9+/]{8,}={0,2})(?![A-Za-z0-9+/=])/g, (match, token) =>
+    looksLikeBasicCredential(token) ? "Basic [REDACTED]" : match,
   );
-  text = text.replace(
-    /(\b(?:pass(?:word|wd|wrd|phrase)|secret|token|api[_-]?key|authorization|credential|bearer)[a-zA-Z0-9_.-]*["']?\s*(?:===|==|=>|:=|!=|=|:)\s*)[^\s"';&,}\r\n]+/gi,
-    "$1[REDACTED]",
-  );
-  text = text.replace(
-    /(--[a-z0-9_-]*(?:password|secret|token|api[_-]?key|bearer|credential)\s+)(["']?)[^\s"']+\2/gi,
-    "$1[REDACTED]",
-  );
-  text = text.replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [REDACTED]");
-  text = text.replace(/\bBasic\s+[A-Za-z0-9+/]{8,}={0,2}/gi, "Basic [REDACTED]");
-  text = text.replace(/\b(?:sk-[a-zA-Z0-9_-]{8,}|ghp_[a-zA-Z0-9]{8,}|xoxb-[a-zA-Z0-9_-]{8,}|glpat-[a-zA-Z0-9_-]{8,})\b/g, "[REDACTED]");
+  text = text.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)?\b/g, "[REDACTED]");
+  text = text.replace(/\b(?:sk-[a-zA-Z0-9_-]+|ghp_[a-zA-Z0-9]+|xoxb-[a-zA-Z0-9_-]+|glpat-[a-zA-Z0-9_-]+)\b/g, "[REDACTED]");
   text = text.replace(/\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g, "[REDACTED]");
-  text = text.replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s:@/]+):([^\s@]{1,512})@/g, "$1$2:[REDACTED]@");
+  text = text.replace(
+    /(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s:@/]+):([^\s]{1,2048})@/g,
+    (match, scheme, user, rest) => (looksLikeHostAndPort(user, rest) ? match : `${scheme}${user}:[REDACTED]@`),
+  );
+  text = text.replace(/(?<![a-zA-Z0-9_.~%-])([a-zA-Z0-9_.~%-]+):([^\s/]{1,512})@/g, "$1:[REDACTED]@");
   text = text.replace(/\b(?=[0-9a-fA-F]{0,128}[0-9])[0-9a-fA-F]{32,}\b/g, "[REDACTED]");
+  text = text.replace(
+    /\b(?=[A-Za-z0-9_+=~-]{0,128}[0-9])(?=[A-Za-z0-9_+=~-]{0,128}[a-zA-Z])[A-Za-z0-9_+=~-]{32,}={0,2}(?![A-Za-z0-9_+=~-])/g,
+    "[REDACTED]",
+  );
+  text = text.replace(
+    /(?<![/A-Za-z0-9_.+-])(?=[A-Za-z0-9+/]{0,128}[0-9])(?=[A-Za-z0-9+/]{0,128}[a-zA-Z])[A-Za-z0-9+/]{32,}={0,2}(?![/A-Za-z0-9_.=-])/g,
+    "[REDACTED]",
+  );
   return text;
 }
 

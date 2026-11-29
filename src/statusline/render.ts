@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { healthFile, type HealthData } from "../failover/health.js";
+import { readBoundedHead, readBoundedTail } from "../herdr/bounded-read.js";
 import { isTestGuardActive, legacyStateDir, resolveStateDir } from "../herdr/state-dir.js";
 import { parseEvents, summarize } from "../panes/events.js";
 
@@ -385,9 +386,10 @@ function readActiveRunsCount(stateDir: string | null): number {
     for (const entry of readdirSync(runsRoot, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       const evPath = join(runsRoot, entry.name, "events.jsonl");
-      if (!existsSync(evPath)) continue;
+      const raw = readBoundedTail(evPath, 256 * 1024);
+      if (!raw) continue;
       try {
-        const events = parseEvents(readFileSync(evPath, "utf8")) as Array<{ t: number; type: string; [key: string]: unknown }>;
+        const events = parseEvents(raw) as Array<{ t: number; type: string; [key: string]: unknown }>;
         const summary = summarize(entry.name, events as any);
         if (summary.state !== "running") continue;
         const lastStatus = [...events].reverse().find((e) => e.type === "status");
@@ -412,7 +414,9 @@ function readActiveLockouts(stateDir: string | null, env: NodeJS.ProcessEnv, now
   const file = candidates.find((p) => existsSync(p));
   if (!file) return [];
   try {
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<HealthData>;
+    const raw = readBoundedHead(file, 64 * 1024);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Partial<HealthData>;
     const out: StatusLineLockout[] = [];
     for (const [key, lockout] of Object.entries(parsed.lockouts ?? {})) {
       if (!lockout || typeof lockout !== "object") continue;

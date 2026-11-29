@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { healthFile, type HealthData } from "../failover/health.js";
+import { readBoundedHead, readBoundedTail } from "../herdr/bounded-read.js";
 import { redactSecrets } from "../herdr/pane-text.js";
 import { isTestGuardActive, legacyStateDir, resolveStateDir } from "../herdr/state-dir.js";
 import { parseEvents, summarize, type RunEvent } from "../panes/events.js";
@@ -165,10 +166,11 @@ function readRunsAndEvidence(stateDir: string | null): {
 
   for (const runId of entries) {
     const evPath = join(runsRoot, runId, "events.jsonl");
-    if (!existsSync(evPath)) continue;
+    const raw = readBoundedTail(evPath, 256 * 1024);
+    if (!raw) continue;
     let events: Array<{ t: number; type: string; [key: string]: unknown }>;
     try {
-      events = parseEvents(readFileSync(evPath, "utf8"));
+      events = parseEvents(raw);
     } catch {
       continue;
     }
@@ -339,7 +341,9 @@ function readHealthSnapshot(
     return { lockouts: [], breakers: [], activeLockouts: 0, openBreakers: 0 };
   }
   try {
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<HealthData>;
+    const raw = readBoundedHead(file, 64 * 1024);
+    if (!raw) return { lockouts: [], breakers: [], activeLockouts: 0, openBreakers: 0 };
+    const parsed = JSON.parse(raw) as Partial<HealthData>;
     const lockouts: HudLockoutEntry[] = [];
     for (const [key, lockout] of Object.entries(parsed.lockouts ?? {})) {
       if (!lockout || typeof lockout !== "object") continue;

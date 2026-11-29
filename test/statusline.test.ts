@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { installStatusLine } from "../src/statusline/install.js";
@@ -120,6 +120,28 @@ describe("statusline renderer", () => {
       expect(state.activeRuns).toBe(1);
       expect(state.lockouts).toHaveLength(1);
       expect(state.lockouts[0]!.key).toBe("codex/gpt-5");
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test("loadStatusLineState skips symlinked or oversized health.json and bounds oversized events.jsonl", () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "statusline-bound-"));
+    try {
+      const now = 1_700_000_000_000;
+      const runDir = join(stateDir, "runs", "codex-big-1");
+      mkdirSync(runDir, { recursive: true });
+      const padding = `${JSON.stringify({ t: now - 5000, type: "out", line: "x".repeat(500) })}\n`.repeat(600);
+      const tailEvent = `${JSON.stringify({ t: now - 1000, type: "start", pid: 333 })}\n`;
+      writeFileSync(join(runDir, "events.jsonl"), padding + tailEvent);
+
+      const realTarget = join(stateDir, "real-health.json");
+      writeFileSync(realTarget, JSON.stringify({ lockouts: { "codex/a": { reason: "quota", at: now } } }));
+      symlinkSync(realTarget, join(stateDir, "health.json"));
+
+      const state = loadStatusLineState(undefined, { HERDR_JEV_STATE_DIR: stateDir }, now);
+      expect(state.activeRuns).toBe(1);
+      expect(state.lockouts).toEqual([]);
     } finally {
       rmSync(stateDir, { recursive: true, force: true });
     }

@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { renderHudFrame } from "../src/hud/render.js";
@@ -109,6 +109,53 @@ describe("hud state aggregator", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("bounds events.jsonl tail reads and skips oversized or symlinked health.json", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hud-bound-"));
+    try {
+      const now = 1_700_000_000_000;
+      const runDir = join(dir, "runs", "opencode-huge");
+      mkdirSync(runDir, { recursive: true });
+      const padding = `${JSON.stringify({ t: now - 5000, type: "out", line: "a".repeat(500) })}\n`.repeat(650);
+      const receipt = `${JSON.stringify({
+        t: now - 1000,
+        type: "receipt",
+        cli: "opencode",
+        kind: "test",
+        status: "pass",
+        exitCode: 0,
+        command: "bun test",
+        summary: "tail ok",
+      })}\n`;
+      writeFileSync(join(runDir, "events.jsonl"), padding + receipt);
+
+      const oversized = join(dir, "oversized-health.json");
+      writeFileSync(oversized, JSON.stringify({ lockouts: {}, pad: "x".repeat(70 * 1024) }));
+      const stateOversized = loadHudState({
+        stateDir: dir,
+        healthPath: oversized,
+        sessionsDbPath: join(dir, "none.sqlite3"),
+        now,
+      });
+      expect(stateOversized.evidence).toHaveLength(1);
+      expect(stateOversized.evidence[0]!.summary).toBe("tail ok");
+      expect(stateOversized.health.lockouts).toEqual([]);
+
+      const realTarget = join(dir, "real-health.json");
+      writeFileSync(realTarget, JSON.stringify({ lockouts: { "codex/x": { reason: "quota", at: now } } }));
+      const symlinkHealth = join(dir, "symlink-health.json");
+      symlinkSync(realTarget, symlinkHealth);
+      const stateSymlink = loadHudState({
+        stateDir: dir,
+        healthPath: symlinkHealth,
+        sessionsDbPath: join(dir, "none.sqlite3"),
+        now,
+      });
+      expect(stateSymlink.health.lockouts).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("hud renderer and runner", () => {
@@ -162,6 +209,8 @@ describe("hud renderer and runner", () => {
       });
 
       fakeStdin.emit("data", "2");
+      fakeStdin.emit("data", "\x1b[3~");
+      fakeStdin.emit("data", "\x1b[A");
       fakeStdin.emit("data", "3");
       fakeStdin.emit("data", "1");
       fakeStdin.emit("data", "q");
@@ -172,6 +221,67 @@ describe("hud renderer and runner", () => {
       expect(output).toContain("[3:Health]");
       expect(output).toContain("[1:Agents]");
       expect(output).toContain("\x1b[?1049l");
+
+      const afterTab2 = output.split("[2:Evidence]")[1]!.split("[3:Health]")[0]!;
+      expect(afterTab2).not.toContain("[1:Agents]");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("ignores ANSI escape sequences without triggering tabs and cleans up on stdin close or draw error", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hud-cleanup-"));
+    try {
+      let rawMode = false;
+      let paused = false;
+      let output = "";
+      const fakeStdin = Object.assign(new EventEmitter(), {
+        isTTY: true,
+        setRawMode: (mode: boolean) => { rawMode = mode; },
+        resume: () => { paused = false; },
+        pause: () => { paused = true; },
+      });
+      const fakeStdout = {
+        isTTY: true,
+        columns: 100,
+        rows: 24,
+        write: (s: string) => {
+          output += s;
+          return true;
+        },
+      };
+
+      const closeRun = runHud({
+        stateDir: dir,
+        sessionsDbPath: join(dir, "none.sqlite3"),
+        interval: 5000,
+        stdin: fakeStdin as any,
+        stdout: fakeStdout,
+        env: { ...process.env, NO_COLOR: "1" },
+      });
+      expect(rawMode).toBe(true);
+      fakeStdin.emit("data", "\x1b[3~");
+      fakeStdin.emit("data", "\x1b[1~");
+      expect(output).not.toContain("[3:Health]");
+      fakeStdin.emit("end");
+      expect(await closeRun).toBe(0);
+      expect(rawMode).toBe(false);
+      expect(paused).toBe(true);
+      expect(output).toContain("\x1b[?25h\x1b[?1049l");
+
+      output = "";
+      const errRun = runHud({
+        stateDir: dir,
+        sessionsDbPath: join(dir, "none.sqlite3"),
+        interval: 5000,
+        stdin: fakeStdin as any,
+        stdout: fakeStdout,
+        loadState: () => { throw new Error("boom_draw"); },
+      });
+      await expect(errRun).rejects.toThrow("boom_draw");
+      expect(rawMode).toBe(false);
+      expect(paused).toBe(true);
+      expect(output).toContain("\x1b[?25h\x1b[?1049l");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
