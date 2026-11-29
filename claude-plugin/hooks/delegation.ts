@@ -18,6 +18,7 @@ import { publishDelegations } from './jev-state'
 import type { ChainOverrides, ChainStep, Decision, Hints, JudgeClass, Models, Worker } from './judge-core'
 import { guardHaikuBrief } from './judge-core'
 import { summarizeEvents } from './panes-core'
+import { formatAgentFinishReceipt, formatAgentStartReceipt } from './receipts'
 
 const TOOL_WAIT = /^mcp__harness__harness_wait$/
 const HARD_CAP = 20
@@ -400,6 +401,7 @@ async function startExternal($: EngineInterface, run: Run, options: PluginOption
     run.ext = { id, file: body.eventsFile ?? null, name, host: body.host, paneId: body.paneId }
     ensureTail($)
     run.note = body.status === 'queued' ? `queued behind ${maxWorkers(options)} visible workers` : `${body.host ?? 'background'} pane ${body.paneId ?? ''}`.trim()
+    $.ui.log(formatAgentStartReceipt(name, run.decision.worker, run.decision.model, run.task))
   } catch (error) {
     settleAndRecord($, run, 'failed', `worker-run failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 200))
   } finally {
@@ -445,9 +447,14 @@ async function refreshExternal($: EngineInterface, run: Run, options: PluginOpti
   }
   const sum = summarizeEvents(text)
   if (sum.state === 'running') return
-  if (sum.state === 'done') settleAndRecord($, run, 'done', sum.result ?? sum.tail)
-  else if (options.failover === true && sum.outcome !== 'interrupted' && !requestError(text) && (run.used += Math.max(1, attemptsIn(text)), true) && await advanceRun($, run, options, `${sum.outcome} ${sum.tail.slice(0, 80)}`)) return
-  else settleAndRecord($, run, 'failed', `${sum.outcome}${sum.exitCode === null ? '' : ` (exit ${sum.exitCode})`}: ${sum.tail}`.slice(0, 4000))
+  if (sum.state === 'done') {
+    settleAndRecord($, run, 'done', sum.result ?? sum.tail)
+    $.ui.log(formatAgentFinishReceipt(run.ext.name, true, Date.now() - run.startedAt, null, null, sum.result ?? sum.tail))
+  } else if (options.failover === true && sum.outcome !== 'interrupted' && !requestError(text) && (run.used += Math.max(1, attemptsIn(text)), true) && await advanceRun($, run, options, `${sum.outcome} ${sum.tail.slice(0, 80)}`)) return
+  else {
+    settleAndRecord($, run, 'failed', `${sum.outcome}${sum.exitCode === null ? '' : ` (exit ${sum.exitCode})`}: ${sum.tail}`.slice(0, 4000))
+    $.ui.log(formatAgentFinishReceipt(run.ext.name, false, Date.now() - run.startedAt, null, null, sum.tail || sum.outcome))
+  }
   void publish($)
 }
 
