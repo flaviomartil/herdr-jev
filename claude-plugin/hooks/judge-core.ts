@@ -2,7 +2,7 @@ export type JudgeClass = "explore" | "search" | "summary" | "mechanical" | "feat
 export type Worker = "claude-subagent" | "codex" | "agy";
 export type Level = "cheap" | "mid" | "high" | "top";
 export type Size = "small" | "large";
-export type Effort = "low" | "medium" | "high";
+export type Effort = "low" | "medium" | "high" | "xhigh";
 export type Models = {
   claude: { haiku: string; sonnet: string; opus: string; fable: string };
   codex: { luna: string; terra: string; sol: string; astra: string };
@@ -39,6 +39,7 @@ export const DEFAULT_MODELS: Models = {
 export const REGISTERED_PAIRS: readonly { tier: ClaudeTier; effort: Effort }[] = [
   { tier: "haiku", effort: "low" },
   { tier: "haiku", effort: "high" },
+  { tier: "haiku", effort: "xhigh" },
   { tier: "sonnet", effort: "medium" },
   { tier: "opus", effort: "high" },
   { tier: "fable", effort: "high" },
@@ -57,7 +58,7 @@ const LEVEL_OF: Record<JudgeClass, Level> = {
 };
 const TIERS: Record<Level, { claude: ClaudeTier; codex: keyof Models["codex"]; agy: keyof Models["agy"] }> = {
   cheap: { claude: "haiku", codex: "luna", agy: "flash" },
-  mid: { claude: "sonnet", codex: "terra", agy: "pro" },
+  mid: { claude: "haiku", codex: "terra", agy: "pro" },
   high: { claude: "opus", codex: "sol", agy: "pro" },
   top: { claude: "fable", codex: "astra", agy: "pro" },
 };
@@ -115,7 +116,7 @@ export function sizeOf(text: string, hints: Hints = {}): Size {
 
 export function effortOf(level: Level, size: Size): Effort {
   if (level === "cheap") return size === "large" ? "high" : "low";
-  return level === "mid" ? "medium" : "high";
+  return level === "mid" ? "xhigh" : "high";
 }
 
 export function agentTypeFor(tier: ClaudeTier, effort: Effort): string {
@@ -142,7 +143,7 @@ export function judge(text: string, hints: Hints = {}, models: Models = DEFAULT_
     class: cls,
     worker,
     model,
-    effort,
+    effort: worker === "claude-subagent" ? effort : externalEffort(effort),
     tier,
     level,
     freshContext: cls === "review",
@@ -187,7 +188,7 @@ export type ChainOverrides = Partial<Record<JudgeClass, string>>;
 
 const DEFAULT_CHAINS: Record<Level, string> = {
   cheap: "codex/luna, agy/flash, claude/haiku",
-  mid: "claude/sonnet, codex/terra",
+  mid: "claude/haiku, codex/terra",
   high: "claude/opus, codex/sol",
   top: "claude/fable, codex/astra",
 };
@@ -205,11 +206,15 @@ function claudePair(tier: ClaudeTier, wanted: Effort | undefined, fallback: Effo
   return exact ?? (REGISTERED_PAIRS.find(p => p.tier === tier) as { tier: ClaudeTier; effort: Effort });
 }
 
+function externalEffort(effort: Effort): Effort {
+  return effort === "xhigh" ? "medium" : effort;
+}
+
 export function chainFor(cls: JudgeClass, effort: Effort, models: Models = DEFAULT_MODELS, overrides: ChainOverrides = {}, available: Hints["available"] = {}): ChainStep[] {
   const spec = overrides[cls] ?? DEFAULT_CHAINS[LEVEL_OF[cls]];
   const steps: ChainStep[] = [];
   for (const part of spec.split(",")) {
-    const m = /^\s*(codex|agy|claude)\/([A-Za-z0-9._:-]+?)(?:-(low|medium|high))?\s*$/.exec(part);
+    const m = /^\s*(codex|agy|claude)\/([A-Za-z0-9._:-]+?)(?:-(low|medium|high|xhigh))?\s*$/.exec(part);
     if (m === null) continue;
     const cli = m[1] as "codex" | "agy" | "claude";
     const alias = m[2] as string;
@@ -221,7 +226,7 @@ export function chainFor(cls: JudgeClass, effort: Effort, models: Models = DEFAU
     } else {
       if (available?.[cli] === false) continue;
       const table = models[cli] as Record<string, string>;
-      steps.push({ worker: cli, model: table[alias] ?? alias, effort: wanted ?? effort, tier: alias });
+      steps.push({ worker: cli, model: table[alias] ?? alias, effort: wanted ?? externalEffort(effort), tier: alias });
     }
   }
   return steps;
@@ -231,7 +236,7 @@ export function isRegisteredType(name: string | undefined): boolean {
   return REGISTERED_PAIRS.some(pair => agentTypeFor(pair.tier, pair.effort) === name);
 }
 
-const TYPE_RE = /^harness:(haiku|sonnet|opus|fable)-(low|medium|high)$/;
+const TYPE_RE = /^harness:(haiku|sonnet|opus|fable)-(low|medium|high|xhigh)$/;
 
 function currentOf(s: SpawnLike): { tier: ClaudeTier; effort?: Effort; harness: boolean } | null {
   const hit = TYPE_RE.exec(s.subagentType ?? "");
@@ -241,12 +246,105 @@ function currentOf(s: SpawnLike): { tier: ClaudeTier; effort?: Effort; harness: 
   return m === null ? null : { tier: m[0] as ClaudeTier, harness: false };
 }
 
+export const HAIKU_BASELINE_TOKENS = 43_000;
+export const HAIKU_WARN_TOTAL_TOKENS = 80_000;
+export const HAIKU_HARD_TOTAL_TOKENS = 100_000;
+export const HAIKU_MAX_BRIEF_TOKENS = 55_000;
+
+export interface HaikuBriefGuardResult {
+  prompt: string;
+  estimatedTotalTokens: number;
+  estimatedBriefTokens: number;
+  warn: boolean;
+  compacted: boolean;
+}
+
+function utf8ByteLength(str: string): number {
+  let bytes = 0;
+  for (let i = 0; i < str.length; ) {
+    const cp = str.codePointAt(i)!;
+    bytes += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    i += cp > 0xffff ? 2 : 1;
+  }
+  return bytes;
+}
+
+function sliceUtf8Prefix(str: string, maxBytes: number): string {
+  let bytes = 0;
+  let end = 0;
+  for (let i = 0; i < str.length; ) {
+    const cp = str.codePointAt(i)!;
+    const w = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (bytes + w > maxBytes) break;
+    bytes += w;
+    i += cp > 0xffff ? 2 : 1;
+    end = i;
+  }
+  return str.slice(0, end);
+}
+
+function sliceUtf8Suffix(str: string, maxBytes: number, minStart: number): string {
+  let bytes = 0;
+  let start = str.length;
+  for (let i = str.length; i > minStart; ) {
+    let step = 1;
+    let cp = str.charCodeAt(i - 1);
+    if (cp >= 0xdc00 && cp <= 0xdfff && i - 2 >= minStart) {
+      const hi = str.charCodeAt(i - 2);
+      if (hi >= 0xd800 && hi <= 0xdbff) {
+        cp = ((hi - 0xd800) << 10) + (cp - 0xdc00) + 0x10000;
+        step = 2;
+      }
+    }
+    const w = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (bytes + w > maxBytes) break;
+    bytes += w;
+    i -= step;
+    start = i;
+  }
+  return str.slice(start);
+}
+
+export function guardHaikuBrief(prompt: string): HaikuBriefGuardResult {
+  const rawBytes = utf8ByteLength(prompt);
+  const estimatedBriefTokens = Math.ceil(rawBytes / 4);
+  const estimatedTotalTokens = HAIKU_BASELINE_TOKENS + estimatedBriefTokens;
+  if (estimatedTotalTokens <= HAIKU_HARD_TOTAL_TOKENS) {
+    return {
+      prompt,
+      estimatedTotalTokens,
+      estimatedBriefTokens,
+      warn: estimatedTotalTokens >= HAIKU_WARN_TOTAL_TOKENS,
+      compacted: false,
+    };
+  }
+  const maxBriefBytes = HAIKU_MAX_BRIEF_TOKENS * 4;
+  const marker = "\n\n[Brief compacted to stay within 55k brief / 100k total Haiku token limit; read referenced files on demand.]";
+  const markerBytes = utf8ByteLength(marker);
+  const tailKeepBytes = 4096;
+  const headBudget = Math.max(1024, maxBriefBytes - markerBytes - tailKeepBytes - 1);
+  const head = sliceUtf8Prefix(prompt, headBudget);
+  const tail = sliceUtf8Suffix(prompt, tailKeepBytes, head.length);
+  let compacted = `${head}${marker}\n${tail}`;
+  if (utf8ByteLength(compacted) > maxBriefBytes) {
+    compacted = sliceUtf8Prefix(compacted, maxBriefBytes);
+  }
+  const compactedBriefTokens = Math.ceil(utf8ByteLength(compacted) / 4);
+  return {
+    prompt: compacted,
+    estimatedTotalTokens: HAIKU_BASELINE_TOKENS + compactedBriefTokens,
+    estimatedBriefTokens: compactedBriefTokens,
+    warn: true,
+    compacted: true,
+  };
+}
+
 export function withPasso0(prompt: string): string {
   return prompt.includes("Passo 0:") ? prompt : `${PASSO_0}\n\n${prompt}`;
 }
 
 export function enforceSpawn(s: SpawnLike, models: Models = DEFAULT_MODELS): SpawnFix {
-  const prompt = withPasso0(s.prompt);
+  let prompt = withPasso0(s.prompt);
   const notes: string[] = [];
   let subagentType = s.subagentType;
   let model = s.model;
@@ -256,22 +354,34 @@ export function enforceSpawn(s: SpawnLike, models: Models = DEFAULT_MODELS): Spa
     const picked = byDescription !== null && byDescription.matched ? byDescription : classify(s.prompt);
     const want = judge(`${s.description ?? ""}\n${s.prompt}`, { class: picked.cls, available: { codex: false, agy: false } }, models);
     const wantTier = want.tier as ClaudeTier;
+    const defaulted = !picked.matched && (cur.tier === "haiku" || (!cur.harness && cur.tier === "sonnet"));
     let target: { tier: ClaudeTier; effort: Effort } | null = null;
     if (want.class === "feature" || want.class === "fix") {
-      if (cur.tier === "opus" || cur.tier === "fable") target = { tier: "sonnet", effort: "medium" };
+      if (!defaulted && !(cur.harness && cur.tier === "haiku" && cur.effort === "xhigh")) target = { tier: "haiku", effort: "xhigh" };
     } else if (want.class === "review") {
       if (cur.tier !== "opus") target = { tier: "opus", effort: "high" };
       else if (cur.effort !== undefined && cur.effort !== "high") target = { tier: "opus", effort: "high" };
     } else if (want.level === "cheap") {
       if (cur.tier !== "haiku") target = { tier: "haiku", effort: want.effort };
     }
-    if (target === null && cur.harness && cur.tier === wantTier && cur.effort !== want.effort && want.class !== "architecture") {
+    if (target === null && !defaulted && cur.harness && cur.tier === wantTier && cur.effort !== want.effort && want.class !== "architecture") {
       target = { tier: wantTier, effort: want.effort };
     }
     if (target !== null) {
       subagentType = agentTypeFor(target.tier, target.effort);
       model = target.tier;
       notes.push(`${want.class}: ${cur.tier}${cur.effort ? `-${cur.effort}` : ""} -> ${target.tier}-${target.effort}`);
+    }
+  }
+  const effectiveIsHaiku = subagentType?.startsWith("harness:haiku-")
+    || (/haiku/.test((model ?? "").toLowerCase()) && !subagentType?.startsWith("harness:sonnet-") && !subagentType?.startsWith("harness:opus-"));
+  if (effectiveIsHaiku) {
+    const guarded = guardHaikuBrief(prompt);
+    if (guarded.compacted) {
+      prompt = guarded.prompt;
+      notes.push(`haiku-brief-compacted:${guarded.estimatedBriefTokens}t`);
+    } else if (guarded.warn) {
+      notes.push(`haiku-brief-warn:${guarded.estimatedTotalTokens}t`);
     }
   }
   return { subagentType, model, prompt, changed: prompt !== s.prompt || subagentType !== s.subagentType || model !== s.model, notes };

@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
-import { resetDelegation, spawnWithTier } from '../hooks/delegation'
+import { registerJudgeAgents, resetDelegation, spawnWithTier } from '../hooks/delegation'
 import { finish, wire } from './support'
 
 const opts = { options: { delegation: true } }
@@ -20,7 +20,7 @@ test('delegation: judge agent types are registered per model and effort pair', o
   const seen = setup(on)
   await start($)
   const names = seen.specs.map(s => `${s.name}:${s.effort}`)
-  for (const wanted of ['haiku-low:low', 'haiku-high:high', 'sonnet-medium:medium', 'opus-high:high']) expect(names).toContain(wanted)
+  for (const wanted of ['haiku-low:low', 'haiku-high:high', 'haiku-xhigh:xhigh', 'sonnet-medium:medium', 'opus-high:high']) expect(names).toContain(wanted)
   expect(seen.registered).toContain('tool:harness_wait')
 })
 
@@ -33,21 +33,21 @@ test('delegation: off by default registers nothing and leaves spawns alone', asy
   expect(seen.spawns[0]!.prompt).not.toContain('Passo 0')
 })
 
-test('delegation: Agent tool with opus to implement goes out as sonnet with passo 0', opts, async ($, on) => {
+test('delegation: Agent tool with opus to implement goes out as haiku xhigh with passo 0', opts, async ($, on) => {
   const seen = setup(on)
   await start($)
   await $.agent.spawn({ subagentType: 'general-purpose', model: 'opus', prompt: 'Implement the endpoint', description: 'implement endpoint' } as never)
   const out = seen.spawns[0]!
-  expect(out.subagentType).toBe('harness:sonnet-medium')
-  expect(out.model).toBe('sonnet')
+  expect(out.subagentType).toBe('harness:haiku-xhigh')
+  expect(out.model).toBe('haiku')
   expect(out.prompt.startsWith('Passo 0: localizar e seguir as skills que cobrem a tarefa; reportar quais usou.')).toBe(true)
 })
 
 test('delegation: a type with the wrong effort is rewritten to the matching type', opts, async ($, on) => {
   const seen = setup(on)
   await start($)
-  await $.agent.spawn({ subagentType: 'harness:sonnet-high', prompt: 'Fix the parser bug', description: 'fix parser' } as never)
-  expect(seen.spawns[0]!.subagentType).toBe('harness:sonnet-medium')
+  await $.agent.spawn({ subagentType: 'harness:haiku-high', prompt: 'Fix the parser bug', description: 'fix parser' } as never)
+  expect(seen.spawns[0]!.subagentType).toBe('harness:haiku-xhigh')
   await $.agent.spawn({ subagentType: 'harness:sonnet-medium', prompt: 'Review the diff', description: 'review diff' } as never)
   expect(seen.spawns[1]!.subagentType).toBe('harness:opus-high')
   await $.agent.spawn({ model: 'opus', prompt: 'Find where routes live', description: 'find routes' } as never)
@@ -63,9 +63,9 @@ test('delegation: a batch of 3 returns 3 runIds without waiting, and harness_wai
   const started = JSON.parse(String(out.result)) as { runs: { runId: string; state: string; model: string; effort: string }[] }
   expect(started.runs.map(r => r.runId)).toHaveLength(3)
   expect(started.runs.every(r => r.state === 'running')).toBe(true)
-  expect(started.runs.map(r => `${r.model}:${r.effort}`)).toEqual(['claude-haiku-5-5:low', 'claude-sonnet-5-5:medium', 'claude-opus-5-5:high'])
+  expect(started.runs.map(r => `${r.model}:${r.effort}`)).toEqual(['claude-haiku-5-5:low', 'claude-haiku-5-5:xhigh', 'claude-opus-5-5:high'])
   expect(seen.spawns).toHaveLength(3)
-  expect(seen.spawns.map(s => s.model)).toEqual(['haiku', 'sonnet', 'opus'])
+  expect(seen.spawns.map(s => s.model)).toEqual(['haiku', 'haiku', 'opus'])
   expect(seen.specs.filter(s => s.name.startsWith('haiku') || s.name.startsWith('sonnet') || s.name.startsWith('opus')).every(s => ['haiku', 'sonnet', 'opus'].includes(String(s.model)))).toBe(true)
   expect(seen.spawns.every(s => s.prompt.startsWith('Passo 0:'))).toBe(true)
   const waiting = call($, 'harness_wait', { runIds: started.runs.map(r => r.runId) })
@@ -118,4 +118,48 @@ test('delegation: a non-type error from next() is rethrown, not turned into a de
     throw new Error('boom')
   }
   await expect(spawnWithTier($ as never, { model: 'opus', prompt: 'Implement x', description: 'implement' }, boom, { delegation: true })).rejects.toThrow('boom')
+})
+
+test('delegation: registerJudgeAgents continues when the host rejects one pair', opts, async () => {
+  const registered: string[] = []
+  const fake$ = {
+    agent: {
+      register: async (spec: { name: string }) => {
+        if (spec.name === 'haiku-low') throw new Error('pair rejected')
+        registered.push(spec.name)
+      },
+    },
+  }
+  const names = await registerJudgeAgents(fake$ as never, { delegation: true })
+  expect(names).not.toContain('haiku-low')
+  expect(names).toContain('haiku-xhigh')
+  expect(names).toContain('opus-high')
+  expect(registered).toEqual(names)
+})
+
+test('delegation: oversized Haiku brief compacts without Buffer in the plugin runtime', opts, async ($, on) => {
+  const seen = setup(on)
+  await start($)
+  const huge = `HEADER_MARKER ${'x'.repeat(245_000)} TAIL_MARKER`
+  await $.agent.spawn({ model: 'opus', prompt: huge, description: 'implement feature' } as never)
+  expect(seen.spawns[0]!.subagentType).toBe('harness:haiku-xhigh')
+  expect(seen.spawns[0]!.prompt).toContain('HEADER_MARKER')
+  expect(seen.spawns[0]!.prompt).toContain('TAIL_MARKER')
+  expect(seen.spawns[0]!.prompt.length).toBeLessThanOrEqual(221_000)
+
+  const out = await call($, 'harness_delegate', { tasks: [{ task: huge, class: 'fix' }] })
+  const started = JSON.parse(String(out.result)) as { runs: { state: string }[] }
+  expect(started.runs[0]!.state).toBe('running')
+  expect(seen.spawns[1]!.prompt).toContain('TAIL_MARKER')
+  expect(seen.spawns[1]!.prompt.length).toBeLessThanOrEqual(221_000)
+})
+
+test('delegation: 80k-100k Haiku brief warning still surfaces via toast when prompt is unchanged', opts, async ($, on) => {
+  const seen = setup(on)
+  await start($)
+  const warnBrief = `Passo 0: seguir skills aplicaveis.\n\nImplement feature: ${'d'.repeat(160_000)}`
+  await $.agent.spawn({ subagentType: 'harness:haiku-xhigh', model: 'haiku', prompt: warnBrief, description: 'implement feature' } as never)
+  expect(seen.spawns[0]!.prompt).toContain(warnBrief)
+  expect(seen.spawns[0]!.prompt).not.toContain('Brief compacted')
+  expect(seen.toasts.some(msg => msg.includes('haiku-brief-warn:'))).toBe(true)
 })

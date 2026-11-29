@@ -896,11 +896,21 @@ export function resolveAntigravityModel(
   if (
     normalized.endsWith("-high") ||
     normalized.endsWith("-medium") ||
-    normalized.endsWith("-low")
+    normalized.endsWith("-low") ||
+    normalized.endsWith("-xhigh")
   ) {
     return normalized;
   }
 
+  if (normalized.includes("-orchestrator")) return normalized;
+  if (normalized === "gemini-4-hydrogen" || normalized === "gemini-4-neon") {
+    const suffix = effort === "xhigh" ? "xhigh" : effort === "high" ? "high" : effort === "low" ? "low" : "medium";
+    return `${normalized}-${suffix}`;
+  }
+  if (normalized === "gemini-4-carbon") {
+    const suffix = effort === "high" || effort === "xhigh" ? "high" : effort === "low" ? "low" : "medium";
+    return `gemini-4-carbon-${suffix}`;
+  }
   if (normalized.includes("-pro")) {
     const suffix = effort === "high" || effort === "xhigh" ? "-high" : "-low";
     return `${normalized}${suffix}`;
@@ -988,11 +998,11 @@ export function readonlyReviewerArgs(client: ClientKind, stage: StageSpec): stri
 
 const REVIEWER_FORBIDDEN_FLAGS: ReadonlySet<string> = new Set([
   ...Object.values(FALLBACK_BYPASS_ARGS).flat(),
-  "--yolo", "-y", "--full-auto", "--allow-dangerously-skip-permissions", "--trust-all-tools",
+  "--yolo", "-y", "--full-auto", "--auto", "--allow-dangerously-skip-permissions", "--trust-all-tools",
 ]);
 
 const REVIEWER_FORBIDDEN_VALUED: ReadonlySet<string> = new Set([
-  "--permission-mode", "--allowedTools", "--allowed-tools", "--tools", "--sandbox", "-s", "--ask-for-approval", "-a",
+  "--permission-mode", "--mode", "--allowedTools", "--allowed-tools", "--tools", "--sandbox", "-s", "--ask-for-approval", "-a",
 ]);
 
 const REVIEWER_FORBIDDEN_CONFIG = /^\s*["']?(?:sandbox_mode|approval_policy)["']?\s*=/;

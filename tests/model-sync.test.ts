@@ -144,3 +144,38 @@ test('an uninsertable suffix remains drift after apply', () => {
   expect(report.missingInHarness.antigravity).toContain('gemini-high');
   expect(report.status).toBe('drift');
 });
+
+test('discovers antigravity -xhigh and -orchestrator models from agy models', () => {
+  const { deps, files } = fixture();
+  files.set('/h/harness.yml', `clients:
+  antigravity: {enabled: true}
+models:
+  antigravity:
+    effort_style: suffix
+    models: []
+delegation:
+  profiles: []
+`);
+  deps.run = (cmd) => cmd === 'agy'
+    ? {
+        ok: true,
+        stdout: [
+          'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)',
+          'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)',
+          'gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)',
+          'gemini-4-neon-medium\tGemini 4 Neon (Medium)',
+          'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)',
+          'gemini-pro-orchestrator\tOrchestrator (Carbon)',
+          'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
+        ].join('\n'),
+        stderr: '',
+      }
+    : { ok: true, stdout: '', stderr: '' };
+  const report = syncModels({ clients: ['antigravity'], apply: true }, deps);
+  expect(report.status).toBe('in_sync');
+  const updated = files.get('/h/harness.yml')!;
+  expect(updated).toContain('xhigh: gemini-4-hydrogen-xhigh');
+  expect(updated).toContain('xhigh: gemini-4-neon-xhigh');
+  expect(updated).toContain('- id: gemini-pro-orchestrator');
+  expect(updated).toContain('- id: gemini-pro-orchestrator-neon');
+});

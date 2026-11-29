@@ -63,6 +63,8 @@ export type HarnessTask = {
   report?: string
   reviewReport?: string
   reviewedHash?: string
+  rejections?: number
+  escalated?: boolean
   consult?: HarnessConsult
 }
 

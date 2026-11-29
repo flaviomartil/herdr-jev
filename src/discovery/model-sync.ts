@@ -48,7 +48,7 @@ export interface SyncDeps {
 }
 
 const MATRIX_PATH = join(dirname(fileURLToPath(import.meta.url)), "../../config/models.json");
-const EFFORT_SUFFIX = /-(low|medium|high)$/;
+const EFFORT_SUFFIX = /-(low|medium|high|xhigh)$/;
 
 export function defaultSyncDeps(): SyncDeps {
   const home = homedir();
@@ -74,7 +74,10 @@ export function parseCodexCache(text: string): string[] {
 }
 
 export function parseTabbedList(text: string): string[] {
-  return text.split("\n").map((line) => line.split("\t")[0]!.trim()).filter((id) => /^[a-z0-9][\w.-]*-(low|medium|high)$/i.test(id));
+  return text
+    .split("\n")
+    .map((line) => line.split("\t")[0]!.trim())
+    .filter((id) => /^[a-z0-9][\w.-]*(?:-(?:low|medium|high|xhigh)|-orchestrator(?:-[a-z0-9-]+)?)$/i.test(id));
 }
 
 export function parseKimiConfig(text: string): string[] {
@@ -180,13 +183,23 @@ export function harnessEntries(client: string, missing: string[]): { entries: st
   if (client === "antigravity") {
     const bases = [...new Set(missing.map((id) => id.replace(EFFORT_SUFFIX, "")))];
     for (const base of bases) {
+      if (base.includes("-orchestrator") && missing.includes(base)) {
+        names.push(base);
+        entries.push(`      - id: ${base}`, "        effort_style: none", "        efforts: [standard]");
+        continue;
+      }
       const has = (suffix: string) => missing.includes(`${base}-${suffix}`);
       const id = base.replace(/\./g, "-");
       if (has("medium")) {
+        const efforts = ["standard", ...(has("high") ? ["high"] : []), ...(has("xhigh") ? ["xhigh"] : [])];
+        const cliIds = [`standard: ${base}-medium`, ...(has("high") ? [`high: ${base}-high`] : []), ...(has("xhigh") ? [`xhigh: ${base}-xhigh`] : [])];
         names.push(id);
-        entries.push(`      - id: ${id}`, `        cli_id: ${base}-medium`,
-          `        efforts: [standard${has("high") ? ", high" : ""}]`,
-          `        effort_cli_ids: {standard: ${base}-medium${has("high") ? `, high: ${base}-high` : ""}}`);
+        entries.push(
+          `      - id: ${id}`,
+          `        cli_id: ${base}-medium`,
+          `        efforts: [${efforts.join(", ")}]`,
+          `        effort_cli_ids: {${cliIds.join(", ")}}`,
+        );
       }
       if (has("low")) {
         names.push(`${base}-low`);

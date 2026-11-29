@@ -14,14 +14,14 @@
         "description": "Claude Fable 5: Architectural planning and design advisor"
       },
       "implementer": {
-        "model": "sonnet-5",
+        "model": "haiku-5",
         "fallbackChain": [
           "sonnet-5",
           "fable-5"
         ],
-        "defaultEffort": "high",
+        "defaultEffort": "xhigh",
         "extraFlags": [],
-        "description": "Claude Sonnet 5: Code implementer with 1M tokens context window"
+        "description": "Claude Haiku 5.5: Code implementer at XHIGH effort, fallback to Sonnet 5"
       },
       "reviewer": {
         "model": "opus-5",
@@ -29,7 +29,7 @@
           "opus-5",
           "sonnet-5"
         ],
-        "defaultEffort": "xhigh",
+        "defaultEffort": "high",
         "extraFlags": [],
         "description": "Claude Opus 5: Deep code reviewer and verification specialist"
       },
@@ -55,119 +55,116 @@
     },
     "codex": {
       "advisor": {
-        "model": "gpt-6-astra",
+        "model": "gpt-6.2-astra",
         "fallbackChain": [
-          "gpt-6-astra",
-          "gpt-6.1-sol",
-          "gpt-5.6-sol"
+          "gpt-6.2-astra",
+          "gpt-6.2-sol",
+          "gpt-6.1-sol"
         ],
         "defaultEffort": "high",
         "extraFlags": [],
-        "description": "Codex Astra: High-level architectural advisor and reasoning guide"
+        "description": "Codex GPT-6.2 Astra: High-level architectural advisor and reasoning guide"
       },
       "implementer": {
-        "model": "gpt-5.6-luna",
+        "model": "gpt-6.1-terra",
         "fallbackChain": [
-          "gpt-5.6-luna",
-          "gpt-5.6-terra"
+          "gpt-6.1-terra",
+          "gpt-6.2-sol",
+          "gpt-5.6-luna"
         ],
         "defaultEffort": "xhigh",
         "extraFlags": [
           "-c",
           "model_reasoning_effort=\"xhigh\""
         ],
-        "description": "Codex GPT-5.6 Luna: High-velocity implementer at XHIGH reasoning effort"
+        "description": "Codex GPT-6.1 Terra: High-velocity implementer at XHIGH reasoning effort"
       },
       "reviewer": {
-        "model": "gpt-5.6-sol",
+        "model": "gpt-6.2-sol",
         "fallbackChain": [
-          "gpt-5.6-sol",
-          "gpt-5.6-luna"
+          "gpt-6.2-sol",
+          "gpt-6.1-sol"
         ],
-        "defaultEffort": "xhigh",
+        "defaultEffort": "high",
         "extraFlags": [
           "-c",
-          "model_reasoning_effort=\"xhigh\""
+          "model_reasoning_effort=\"high\""
         ],
-        "description": "Codex GPT-5.6 Sol: Strict verification and review at XHIGH reasoning effort"
+        "description": "Codex GPT-6.2 Sol: Independent verification and review at HIGH reasoning effort"
       },
       "researcher": {
-        "model": "gpt-5.6-terra",
+        "model": "gpt-6.1-terra",
         "fallbackChain": [
-          "gpt-5.6-terra",
-          "gpt-5.6-luna"
+          "gpt-6.1-terra",
+          "gpt-6.2-sol"
         ],
         "defaultEffort": "high",
         "extraFlags": [],
-        "description": "Codex GPT-5.6 Terra: Background research and codebase analyst"
+        "description": "Codex GPT-6.1 Terra: Background research and codebase analyst"
       },
       "reader": {
-        "model": "gpt-5.6-terra",
+        "model": "gpt-6.1-terra",
         "fallbackChain": [
-          "gpt-5.6-terra",
-          "gpt-5.6-luna"
+          "gpt-6.1-terra",
+          "gpt-5.6-terra"
         ],
         "defaultEffort": "standard",
         "extraFlags": [],
-        "description": "Codex gpt-5.6-terra: bulk reading and mechanical tasks, read-only"
+        "description": "Codex gpt-6.1-terra: bulk reading and mechanical tasks, read-only"
       }
     },
     "antigravity": {
       "advisor": {
-        "model": "claude-opus-5-5",
+        "model": "gemini-pro-orchestrator",
         "fallbackChain": [
-          "claude-opus-5-5",
-          "gemini-4-argon",
-          "gemini-3-8-flash"
+          "gemini-pro-orchestrator",
+          "gemini-4-carbon",
+          "claude-opus-5-5"
         ],
-        "defaultEffort": "high",
+        "defaultEffort": "standard",
         "extraFlags": [],
-        "description": "AntiGravity Claude Opus 5.5: Senior pair programming and architecture planner (quota cascade to Gemini)"
+        "description": "AntiGravity Orchestrator: Senior pair programming and architecture planner (cascade to Gemini 4 Carbon)"
       },
       "implementer": {
-        "model": "gemini-3-8-flash",
+        "model": "gemini-4-hydrogen",
         "fallbackChain": [
-          "gemini-3-8-flash",
-          "gemini-4-argon",
-          "claude-sonnet-5-5"
-        ],
-        "defaultEffort": "high",
-        "extraFlags": [
-          "--effort",
-          "high"
-        ],
-        "description": "AntiGravity Gemini 3.8 Flash High: Fast high-throughput implementer"
-      },
-      "reviewer": {
-        "model": "claude-opus-5-5",
-        "fallbackChain": [
-          "claude-opus-5-5",
-          "gemini-4-argon",
+          "gemini-4-hydrogen",
+          "gemini-4-carbon",
           "gemini-3-8-flash"
         ],
+        "defaultEffort": "xhigh",
+        "extraFlags": [],
+        "description": "AntiGravity Gemini 4 Hydrogen XHigh: Fast high-throughput implementer"
+      },
+      "reviewer": {
+        "model": "gemini-4-carbon",
+        "fallbackChain": [
+          "gemini-4-carbon",
+          "claude-opus-5-5"
+        ],
         "defaultEffort": "high",
         "extraFlags": [],
-        "description": "AntiGravity Claude Opus 5.5: Comprehensive reviewer and test verifier (quota cascade)"
+        "description": "AntiGravity Gemini 4 Carbon High: Reviewer and verifier with Claude Opus fallback"
       },
       "researcher": {
-        "model": "gemini-3-8-flash",
+        "model": "gemini-4-hydrogen",
         "fallbackChain": [
-          "gemini-3-8-flash",
-          "gpt-oss-120b"
+          "gemini-4-hydrogen",
+          "gemini-4-carbon"
         ],
         "defaultEffort": "standard",
         "extraFlags": [],
-        "description": "AntiGravity Gemini 3.8 Flash: Lightweight read-only research subagent"
+        "description": "AntiGravity Gemini 4 Hydrogen: Lightweight read-only research subagent"
       },
       "reader": {
-        "model": "gemini-3-8-flash",
+        "model": "gemini-4-hydrogen",
         "fallbackChain": [
-          "gemini-3-8-flash",
-          "gpt-oss-120b"
+          "gemini-4-hydrogen",
+          "gemini-3-8-flash"
         ],
         "defaultEffort": "standard",
         "extraFlags": [],
-        "description": "AntiGravity gemini-3-8-flash: bulk reading and mechanical tasks, read-only"
+        "description": "AntiGravity gemini-4-hydrogen: bulk reading and mechanical tasks, read-only"
       }
     },
     "cursor": {
@@ -274,54 +271,54 @@
     },
     "kimi": {
       "advisor": {
-        "model": "kimi-code/k3",
+        "model": "kimi-code/k3.1-pro",
         "fallbackChain": [
-          "kimi-code/k3",
-          "kimi-code/kimi-for-coding"
-        ],
-        "defaultEffort": "high",
-        "extraFlags": [],
-        "description": "Kimi K3: Deep reasoning architectural planner and context advisor"
-      },
-      "implementer": {
-        "model": "kimi-code/k3",
-        "fallbackChain": [
-          "kimi-code/k3",
-          "kimi-code/kimi-for-coding"
-        ],
-        "defaultEffort": "high",
-        "extraFlags": [],
-        "description": "Kimi K3: High-capacity code implementer with extended context"
-      },
-      "reviewer": {
-        "model": "kimi-code/k3",
-        "fallbackChain": [
-          "kimi-code/k3",
-          "kimi-code/kimi-for-coding"
-        ],
-        "defaultEffort": "high",
-        "extraFlags": [],
-        "description": "Kimi K3: Comprehensive code and security reviewer"
-      },
-      "researcher": {
-        "model": "kimi-code/k3",
-        "fallbackChain": [
-          "kimi-code/k3",
-          "kimi-code/kimi-for-coding"
-        ],
-        "defaultEffort": "high",
-        "extraFlags": [],
-        "description": "Kimi K3: Long-context research and codebase search"
-      },
-      "reader": {
-        "model": "kimi-code/k3",
-        "fallbackChain": [
-          "kimi-code/k3",
+          "kimi-code/k3.1-pro",
           "kimi-code/kimi-for-coding"
         ],
         "defaultEffort": "standard",
         "extraFlags": [],
-        "description": "Kimi kimi-code/k3: bulk reading and mechanical tasks, read-only"
+        "description": "Kimi K3.1 Pro: Deep reasoning architectural planner and context advisor"
+      },
+      "implementer": {
+        "model": "kimi-code/kimi-for-coding",
+        "fallbackChain": [
+          "kimi-code/kimi-for-coding",
+          "kimi-code/k3.1-pro"
+        ],
+        "defaultEffort": "standard",
+        "extraFlags": [],
+        "description": "Kimi K2.8 Preview (kimi-for-coding): High-capacity code implementer with extended context"
+      },
+      "reviewer": {
+        "model": "kimi-code/k3.1-pro",
+        "fallbackChain": [
+          "kimi-code/k3.1-pro",
+          "kimi-code/kimi-for-coding"
+        ],
+        "defaultEffort": "standard",
+        "extraFlags": [],
+        "description": "Kimi K3.1 Pro: Comprehensive code and security reviewer"
+      },
+      "researcher": {
+        "model": "kimi-code/k3.1-pro",
+        "fallbackChain": [
+          "kimi-code/k3.1-pro",
+          "kimi-code/kimi-for-coding"
+        ],
+        "defaultEffort": "standard",
+        "extraFlags": [],
+        "description": "Kimi K3.1 Pro: Long-context research and codebase search"
+      },
+      "reader": {
+        "model": "kimi-code/k3.1-pro",
+        "fallbackChain": [
+          "kimi-code/k3.1-pro",
+          "kimi-code/kimi-for-coding"
+        ],
+        "defaultEffort": "standard",
+        "extraFlags": [],
+        "description": "Kimi kimi-code/k3.1-pro: bulk reading and mechanical tasks, read-only"
       }
     }
   }

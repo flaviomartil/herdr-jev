@@ -16,6 +16,7 @@ import {
 } from './judge-core'
 import { publishDelegations } from './jev-state'
 import type { ChainOverrides, ChainStep, Decision, Hints, JudgeClass, Models, Worker } from './judge-core'
+import { guardHaikuBrief } from './judge-core'
 import { summarizeEvents } from './panes-core'
 
 const TOOL_WAIT = /^mcp__harness__harness_wait$/
@@ -179,18 +180,21 @@ function loadAvailable($: EngineInterface): Promise<Partial<Record<Worker, boole
 
 export async function registerJudgeAgents($: EngineInterface, options: PluginOptions): Promise<string[]> {
   if (!delegationEnabled(options)) return []
-  const models = await loadModels($)
   const names: string[] = []
   for (const pair of REGISTERED_PAIRS) {
     const name = agentTypeFor(pair.tier, pair.effort).split(':')[1] as string
-    await $.agent.register({
-      name,
-      description: `Harness ${pair.tier} worker at ${pair.effort} effort, chosen by the delegation judge.`,
-      prompt: 'Do exactly the task you are given. Report what you did and which skills you used.',
-      model: pair.tier,
-      effort: pair.effort,
-    })
-    names.push(name)
+    try {
+      await $.agent.register({
+        name,
+        description: `Harness ${pair.tier} worker at ${pair.effort} effort, chosen by the delegation judge.`,
+        prompt: 'Do exactly the task you are given. Report what you did and which skills you used.',
+        model: pair.tier,
+        effort: pair.effort,
+      })
+      names.push(name)
+    } catch {
+      // Keep registering remaining pairs if the host rejects one combination.
+    }
   }
   return names
 }
@@ -257,7 +261,8 @@ function settle(run: Run, state: 'done' | 'failed' | 'skipped', result: string, 
 async function startClaude($: EngineInterface, run: Run, options: PluginOptions): Promise<void> {
   run.state = 'running'
   void publish($)
-  const prompt = withPasso0(run.task)
+  const rawPrompt = withPasso0(run.task)
+  const prompt = run.decision.tier === 'haiku' ? guardHaikuBrief(rawPrompt).prompt : rawPrompt
   ownPrompts.set(prompt, (ownPrompts.get(prompt) ?? 0) + 1)
   try {
     const spawned = await $.agent.spawn({
@@ -638,6 +643,8 @@ export async function spawnWithTier<E extends SpawnE, R>(
   if (ownPrompts.has(e.prompt)) return next(e)
   const models = await loadModels($)
   const fix = enforceSpawn(e, models)
+  const warnNote = fix.notes.find(n => n.startsWith('haiku-brief-warn:'))
+  if (warnNote !== undefined) $.ui.toast(`harness: ${warnNote} (Haiku perto do cliff de 100k)`)
   if (!fix.changed) return next(e)
   if (fix.subagentType !== e.subagentType && (!isRegisteredType(fix.subagentType) || fix.model === undefined)) {
     return { deny: `harness delegation: ${fix.notes.join('; ') || 'tier rule'} has no registered type. Use harness_delegate.` } as unknown as R

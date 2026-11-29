@@ -76,7 +76,7 @@ Next requested investigation: [Jev video ideas](docs/next-jev-video-analysis.md)
 6. **Downstream Prefix-Cache Preservation**: Renders `<skill_relevance>` blocks appended strictly after system prompt cache breakpoints to prevent provider cache misses.
 7. **Local Latency Auto-Calibration (`calibrate`)**: Measures local network round-trips to `api.typesafe.ai` and records machine-calibrated deadlines in `.env`.
 8. **Advisory Multi-Model Matrix** (automatic execution uses the canonical profile above):
-   - **Claude Code**: Advisor (Fable 5) -> Implementer (Sonnet 5 with 1M tokens window) -> Reviewer (Opus 5).
+   - **Claude Code**: Advisor (Fable 5) -> Implementer (Haiku 5 at xhigh, fallback Sonnet 5) -> Reviewer (Opus 5 at high).
    - **Codex CLI**: Advisor (Astra) -> Implementer (GPT-5.6-Luna at XHIGH effort) -> Reviewer (GPT-5.6-Sol at XHIGH effort).
    - **AntiGravity**: Advisor/Primary (Claude Opus 4.6) -> Implementer/Fallback (Gemini 3.8 Flash High) -> Autonomous Research Subagents.
 9. **Herdr Pane Orchestration**: Splits panes, spawns native agent CLI sessions, and injects handoff prompts via Herdr CLI without stalling the terminal.
@@ -600,7 +600,7 @@ Herdr-Jev incorporates an ultra-fast turn router inspired by empirical benchmark
 
 | Client | Advisor Role | Implementer Role | Reviewer Role | Quota Fallback Cascade (Level 1) |
 | :--- | :--- | :--- | :--- | :--- |
-| **Claude Code** | `fable-5` | `sonnet-5` (1M tokens) | `opus-5` | `fable-5` -> `claude-sonnet-5` -> `opus-5` |
+| **Claude Code** | `fable-5` | `haiku-5` (xhigh) | `opus-5` | `fable-5` -> `claude-haiku-5-5` -> `opus-5` |
 | **Codex CLI** | `astra` | `gpt-5.6-luna` (XHIGH) | `gpt-5.6-sol` (XHIGH) | `gpt-5.6-luna` -> `gpt-5.6-terra` |
 | **AntiGravity** | `claude-opus-4-6` | `gemini-3-8-flash` (High) | `claude-opus-4-6` | `gemini-3-8-flash` -> `gemini-3-8-pro` -> `claude-sonnet-4-6` |
 | **Cursor** | `cursor-smart` | `cursor-fast` | `cursor-smart` | `cursor-fast` -> `cursor-smart` |

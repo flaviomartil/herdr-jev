@@ -1,6 +1,6 @@
 {
   "name": "harness",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "license": "Apache-2.0",
   "author": {
     "name": "flaviomartil"
@@ -95,7 +95,7 @@
     "delegation": {
       "type": "boolean",
       "title": "Judge delegation",
-      "description": "Registers the judge agent types, batch harness_delegate with harness_wait, and enforces tiers on Agent tool spawns: Sonnet implements, Opus reviews, Haiku explores, and every brief gets the skills step.",
+      "description": "Registers the judge agent types, batch harness_delegate with harness_wait, and enforces tiers on Agent tool spawns: Haiku at xhigh implements, Opus reviews, Haiku explores, and every brief gets the skills step.",
       "default": false
     },
     "autoOpenPane": {
