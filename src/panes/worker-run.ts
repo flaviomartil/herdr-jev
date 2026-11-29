@@ -93,6 +93,7 @@ export interface WorkerOptions {
   echo?: (line: string) => void;
   graceMs?: number;
   finalExit?: boolean;
+  telemetryOwned?: boolean;
 }
 
 export interface WorkerReport {
@@ -122,6 +123,82 @@ export function cleanAnswer(lines: string[]): string {
 
 export function boundResult(text: string): string {
   return text.length > RESULT_CHARS ? text.slice(0, RESULT_CHARS) : text;
+}
+
+const TELEMETRY_EFFORTS = new Set(["low", "standard", "medium", "high", "xhigh", "max", "none"]);
+
+function telemetryCompany(cwd?: string): string {
+  if (!cwd) return "unknown";
+  const normalized = cwd.trim().replaceAll("\\", "/").replace(/\/+/g, "/");
+  const direct = /\/projects\/(personal|cast|italents|topfield|coresoft)(?:\/|$)/.exec(normalized);
+  if (direct) return direct[1]!;
+  if (/^\/home\/[^/]+\/projects(?:\/|$)/.test(normalized)) return "personal";
+  if (normalized.includes("/worktrees/")) {
+    if (/(?:^|[/._-])(ai-harness|herdr|conclave|panda|zapforge)/i.test(normalized)) return "personal";
+    if (/(?:^|[/._-])(cast|invoicecon)/i.test(normalized)) return "cast";
+    if (/(?:^|[/._-])(italents|lumen|imp)/i.test(normalized)) return "italents";
+    if (/(?:^|[/._-])(topfield|sgi)/i.test(normalized)) return "topfield";
+    if (/(?:^|[/._-])(coresoft)/i.test(normalized)) return "coresoft";
+  }
+  return "unknown";
+}
+
+function telemetryVerdict(result: string, outcome: string): "APPROVE" | "CHANGES_REQUIRED" | "NEEDS_YOU" | "ERROR" | "NONE" {
+  if (outcome !== "done") return "ERROR";
+  const tail = result.slice(-600);
+  let verdict: "APPROVE" | "CHANGES_REQUIRED" | "NEEDS_YOU" | "NONE" = "NONE";
+  for (const match of tail.matchAll(/REVIEW_GATE_VERDICT:\s*(APPROVE|CHANGES_REQUIRED|NEEDS_YOU)\b/g)) {
+    verdict = match[1] as "APPROVE" | "CHANGES_REQUIRED" | "NEEDS_YOU";
+  }
+  return verdict;
+}
+
+export function emitWorkerTelemetry(opts: {
+  runId: string;
+  cli: WorkerCli;
+  model: string;
+  effort?: string;
+  cwd?: string;
+  promptBytes: number;
+  outcome: string;
+  result: string;
+  latencyMs: number;
+  retryCount?: number;
+  escalated?: boolean;
+  env?: NodeJS.ProcessEnv;
+}): void {
+  const env = opts.env ?? process.env;
+  if (env.HERDR_JEV_NO_TELEMETRY === "1") return;
+  try {
+    const cwd = opts.cwd ?? process.cwd();
+    const verdict = telemetryVerdict(opts.result, opts.outcome);
+    const model = opts.model.trim().replace(/\[[^\]]+\]$/g, "").replace(/[^A-Za-z0-9._:/-]+/g, "-").replace(/^[^A-Za-z0-9]+/, "").slice(0, 160) || "unknown";
+    const effort = opts.effort && TELEMETRY_EFFORTS.has(opts.effort) ? opts.effort : "standard";
+    const payload = {
+      delegation_id: `worker-run-${opts.runId.replace(/[^A-Za-z0-9._:-]/g, "_")}`.slice(0, 128),
+      client: opts.cli === "agy" ? "antigravity" : opts.cli,
+      company: telemetryCompany(cwd),
+      task_type: verdict === "APPROVE" || verdict === "CHANGES_REQUIRED" ? "review" : "feature",
+      brief_input_tokens: Math.ceil(Math.max(0, opts.promptBytes) / 4),
+      role: verdict === "APPROVE" || verdict === "CHANGES_REQUIRED" ? "reviewer" : "executor",
+      model,
+      effort,
+      reviewer_verdict: verdict,
+      retry_count: Math.max(0, opts.retryCount ?? 0),
+      escalated: Boolean(opts.escalated),
+      latency_ms: Math.max(0, Math.round(opts.latencyMs)),
+    };
+    const child = spawn("ai-harness", ["delegation-telemetry-record", "--cwd", cwd, "--payload-json", JSON.stringify(payload)], {
+      cwd,
+      env,
+      stdio: "ignore",
+      detached: true,
+    });
+    child.on("error", () => undefined);
+    child.unref();
+  } catch {
+    void 0;
+  }
 }
 
 export function killGroup(pgid: number, signal: NodeJS.Signals): boolean {
@@ -194,6 +271,7 @@ export async function runWorkerDetailed(opts: WorkerOptions): Promise<WorkerRepo
   const timeoutMs = opts.timeoutMs ?? 1_800_000;
   const inactivityMs = opts.inactivityMs ?? 300_000;
   const grace = opts.graceMs ?? 3000;
+  const startedAt = Date.now();
 
   return new Promise<WorkerReport>((resolve) => {
     const child = spawn(bin, args, { cwd: opts.cwd, detached: true, stdio: ["pipe", "pipe", "pipe"], env });
@@ -296,6 +374,20 @@ export async function runWorkerDetailed(opts: WorkerOptions): Promise<WorkerRepo
       if (opts.finalExit !== false) {
         appendEvent(opts.runId, { type: "exit", code: exitCode, signal, outcome, tail: joined.length > TAIL_CHARS ? joined.slice(-TAIL_CHARS) : joined, ...(result ? { result } : {}) }, env);
         reportHerdr(env, opts.cli, outcome === "done" ? "done" : "blocked", `${outcome} (${exitCode})`);
+        if (!opts.telemetryOwned) {
+          emitWorkerTelemetry({
+            runId: opts.runId,
+            cli: opts.cli,
+            model: opts.model,
+            effort: opts.effort,
+            cwd: opts.cwd,
+            promptBytes: Buffer.byteLength(prompt, "utf8"),
+            outcome,
+            result,
+            latencyMs: Date.now() - startedAt,
+            env,
+          });
+        }
       }
       resolve({ code: exitCode, outcome, output: joined, result });
     };
