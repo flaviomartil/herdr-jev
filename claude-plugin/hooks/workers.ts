@@ -35,6 +35,8 @@ export type Transition = {
   verdict?: HarnessVerdict
   report?: string
   reviewReport?: string
+  rejections?: number
+  escalated?: boolean
   isEnded: boolean
   question?: string
   toast?: string
@@ -319,6 +321,9 @@ export function resolveLaunch(plan: HarnessPlan, task: HarnessTask, kind: AgentK
   if (spawnModel === null) {
     return { ok: false, reason: `model ${entry.cliModel} has no Claude Code alias` }
   }
+  if (kind !== 'reviewer' && (task.escalated === true || (task.rejections ?? 0) >= 2) && /^(?:haiku|claude-haiku-)/i.test(spawnModel)) {
+    return { ok: true, cliModel: 'claude-sonnet-5-5', spawnModel: 'claude-sonnet-5-5', effort: 'high' }
+  }
   const effort = kind === 'reviewer' ? entry.effort : (task.effort ?? entry.effort)
   return { ok: true, cliModel: entry.cliModel, spawnModel, effort: claudeEffort(effort) }
 }
@@ -464,6 +469,8 @@ export function decideReviewTurn(task: HarnessTask, turn: CompletedTurn): Transi
   }
 
   if (verdict === 'CHANGES_REQUIRED') {
+    const nextRejections = (task.rejections ?? 0) + 1
+    const escalated = task.escalated === true || nextRejections >= 2
     return {
       state: 'failed',
       verdict,
@@ -472,6 +479,8 @@ export function decideReviewTurn(task: HarnessTask, turn: CompletedTurn): Transi
       isEnded: true,
       toast: `harness: review requires changes on "${label}"`,
       startReview: false,
+      rejections: nextRejections,
+      escalated,
     }
   }
 

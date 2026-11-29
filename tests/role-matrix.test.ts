@@ -24,8 +24,8 @@ describe("role matrix", () => {
       client: "claude",
       roles: {
         advisor: { model: "fable-5", cliModel: "claude-fable-5-2", effort: "high", readonly: false, fallbackActive: false },
-        implementer: { model: "sonnet-5", cliModel: "claude-sonnet-5-5", effort: "high", readonly: false, fallbackActive: false },
-        reviewer: { model: "opus-5", cliModel: "claude-opus-5-5", effort: "xhigh", readonly: true, fallbackActive: false },
+        implementer: { model: "haiku-5", cliModel: "claude-haiku-5-5", effort: "xhigh", readonly: false, fallbackActive: false },
+        reviewer: { model: "opus-5", cliModel: "claude-opus-5-5", effort: "high", readonly: true, fallbackActive: false },
         researcher: { model: "sonnet-5", cliModel: "claude-sonnet-5-5", effort: "standard", readonly: true, fallbackActive: false },
         reader: { model: "claude-haiku-5-5", cliModel: "claude-haiku-5-5", effort: "standard", readonly: true, fallbackActive: false },
       },

@@ -1056,3 +1056,56 @@ test('a later round falls back to the full diff when no previous hash was record
   expect(prompt).toContain('+the whole change')
   expect(prompt).not.toContain('since your previous round')
 })
+
+test('haiku implementer escalates to sonnet high after 2 reviewer rejections and records delegation telemetry', { options: { autoRun: false } }, async ($, on) => {
+  const seen = wire(on)
+  seen.models.roles.implementer = {
+    model: 'haiku-5',
+    cliModel: 'claude-haiku-5-5',
+    effort: 'xhigh',
+    readonly: false,
+    fallbackActive: false,
+  }
+  await start($)
+  await makePlan($, { objective: 'Harden parser', tasks: [{ title: 'Fix parser EOF', paths: ['src/parser.ts'], checks: ['bun test'] }] })
+  const id = planState(seen)?.tasks[0]?.id
+
+  await runTask($, id)
+  expect(seen.spawns[0]).toMatchObject({ subagentType: 'harness:implementer', model: 'claude-haiku-5-5' })
+  await finish($, 'agent-1', 'attempt 1')
+  await finish($, 'agent-2', 'Still broken.\nREVIEW_GATE_VERDICT: CHANGES_REQUIRED')
+  expect(planState(seen)?.tasks[0]).toMatchObject({ state: 'failed', rejections: 1, escalated: false })
+
+  await runTask($, id)
+  expect(seen.spawns[2]).toMatchObject({ subagentType: 'harness:implementer', model: 'claude-haiku-5-5' })
+  await finish($, 'agent-3', 'attempt 2')
+  await finish($, 'agent-4', 'Still failing.\nREVIEW_GATE_VERDICT: CHANGES_REQUIRED')
+  expect(planState(seen)?.tasks[0]).toMatchObject({ state: 'failed', rejections: 2, escalated: true })
+
+  await runTask($, id)
+  expect(seen.spawns[4]).toMatchObject({ subagentType: 'harness:implementer', model: 'claude-sonnet-5-5' })
+  expect(lastSpec(seen.specs, 'implementer')).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'high' })
+  await finish($, 'agent-5', 'attempt 3 with sonnet')
+  await finish($, 'agent-6', 'All clear.\nREVIEW_GATE_VERDICT: APPROVE')
+  expect(planState(seen)?.tasks[0]).toMatchObject({ state: 'approved', verdict: 'APPROVE', rejections: 2, escalated: true })
+
+  const telemetryRecords = seen.runs
+    .filter(argv => argv[0] === 'ai-harness' && argv[1] === 'delegation-telemetry-record')
+    .map(argv => JSON.parse(argv[argv.indexOf('--payload-json') + 1]!) as Record<string, unknown>)
+
+  expect(telemetryRecords).toHaveLength(3)
+  expect(telemetryRecords[1]).toMatchObject({
+    reviewer_verdict: 'CHANGES_REQUIRED',
+    retry_count: 2,
+    escalated: true,
+    model: 'claude-haiku-5-5',
+    effort: 'xhigh',
+  })
+  expect(telemetryRecords[2]).toMatchObject({
+    reviewer_verdict: 'APPROVE',
+    retry_count: 2,
+    escalated: true,
+    model: 'claude-sonnet-5-5',
+    effort: 'high',
+  })
+})

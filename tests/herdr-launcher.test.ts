@@ -93,7 +93,7 @@ describe("Herdr launch acknowledgement", () => {
       prompt: "Implement caching layer",
     });
     expect(client).toBe("codex");
-    expect(cascadedStage.model).toBe("gpt-5.6-luna");
+    expect(cascadedStage.model).toBe("gpt-6.1-terra");
     expect(cascadedStage.effort).toBe("xhigh");
 
     const herdr = fakeHerdr(commandResult(true));
@@ -628,6 +628,31 @@ describe("Antigravity model and effort resolution", () => {
     };
     expect(buildInlineCommand("antigravity", stage, "task", false)).toEqual(["agy", "-i", "task", "--model", "gemini-3.8-flash-high", "--dangerously-skip-permissions"]);
     expect(buildInlineCommand("antigravity", stage, "task", true)).toEqual(["agy", "-p", "task", "--model", "gemini-3.8-flash-high", "--dangerously-skip-permissions"]);
+  });
+
+  it("maps triad 4-series models and strips reviewer --auto and --mode flags", () => {
+    expect(resolveAntigravityModel("gemini-pro-orchestrator", "standard")).toBe("gemini-pro-orchestrator");
+    expect(resolveAntigravityModel("gemini-4-hydrogen", "xhigh")).toBe("gemini-4-hydrogen-xhigh");
+    expect(resolveAntigravityModel("gemini-4-hydrogen", "high")).toBe("gemini-4-hydrogen-high");
+    expect(resolveAntigravityModel("gemini-4-hydrogen", "standard")).toBe("gemini-4-hydrogen-medium");
+    expect(resolveAntigravityModel("gemini-4-carbon", "high")).toBe("gemini-4-carbon-high");
+    expect(resolveAntigravityModel("gemini-4-carbon", "xhigh")).toBe("gemini-4-carbon-high");
+    expect(resolveAntigravityModel("gemini-4-carbon", "standard")).toBe("gemini-4-carbon-medium");
+    expect(resolveAntigravityModel("gemini-4-neon", "xhigh")).toBe("gemini-4-neon-xhigh");
+    expect(resolveAntigravityModel("gemini-4-neon", "high")).toBe("gemini-4-neon-high");
+    expect(resolveAntigravityModel("gemini-4-hydrogen-xhigh", "standard")).toBe("gemini-4-hydrogen-xhigh");
+
+    const cmd = buildAgentCommand("antigravity", {
+      role: "reviewer",
+      model: "gemini-4-carbon",
+      effort: "high",
+      extraFlags: ["--auto", "--mode", "plan"],
+      description: "reviewer",
+    });
+    expect(cmd).toEqual(["agy", "--model", "gemini-4-carbon-high"]);
+    expect(cmd).not.toContain("--auto");
+    expect(cmd).not.toContain("--mode");
+    expect(cmd).not.toContain("plan");
   });
 });
 

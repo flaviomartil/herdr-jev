@@ -545,13 +545,14 @@ async function startTask(
     return { text: `${task.id} not started: ${outcome.reason}.`, started: false }
   }
 
+  const activeTarget = resolveLaunch(fresh, current, kind)
   await patchTask($, task.id, current => ({ ...current, agentId: outcome.agentId }))
   await setWorker($, {
     taskId: task.id,
     agentId: outcome.agentId,
     role: task.role,
     writes: task.writes,
-    model: task.model,
+    model: activeTarget.ok ? activeTarget.cliModel : target.cliModel,
     lastTool: null,
     toolCount: 0,
     startedAt: now,
@@ -759,6 +760,8 @@ async function onWorkerTurnComplete(
       verdict: move.verdict ?? current.verdict,
       report: move.report ?? current.report,
       reviewReport: isReview ? move.reviewReport : current.reviewReport,
+      rejections: move.rejections ?? current.rejections,
+      escalated: move.escalated ?? current.escalated,
       endedAt: move.isEnded ? now : undefined,
       reviewStarting: undefined,
     }),
@@ -766,6 +769,41 @@ async function onWorkerTurnComplete(
   if (!moved) return idle
 
   await dropWorker($, turn.agentId)
+
+  if (isReview || move.isEnded) {
+    const taskKind = kindOf(task)
+    const activeTarget = taskKind !== null ? resolveLaunch(plan, task, taskKind) : { ok: false as const, reason: 'no worker role' }
+    const rawEffort = activeTarget.ok ? (activeTarget.effort ?? 'standard') : (task.effort ?? 'standard')
+    const validEffort = (['low', 'standard', 'medium', 'high', 'xhigh', 'max', 'none'] as const).includes(rawEffort as 'high')
+      ? rawEffort
+      : 'standard'
+    const rawModel = activeTarget.ok ? activeTarget.cliModel : (task.model ?? 'claude-haiku-5-5')
+    const reviewerVerdict = isReview
+      ? (move.verdict === 'APPROVE' ? 'APPROVE' : move.verdict === 'CHANGES_REQUIRED' ? 'CHANGES_REQUIRED' : move.state === 'needs_you' ? 'NEEDS_YOU' : 'ERROR')
+      : (move.state === 'needs_you' ? 'NEEDS_YOU' : move.state === 'failed' ? 'ERROR' : 'NONE')
+    const retries = move.rejections ?? task.rejections ?? 0
+    const escalated = Boolean(move.escalated ?? task.escalated)
+    const telemetryPayload = {
+      delegation_id: task.id.replace(/[^A-Za-z0-9._:-]/g, '_') || 'task',
+      client: 'claude',
+      company: 'unknown',
+      task_type: task.role === 'reader' ? (task.writes ? 'mechanical' : 'reading') : 'feature',
+      brief_input_tokens: Math.ceil((task.title.length + (move.report ?? task.report ?? '').length) / 4),
+      role: 'executor',
+      model: rawModel.replace(/[^A-Za-z0-9._:/-]/g, '-'),
+      effort: validEffort,
+      reviewer_verdict: reviewerVerdict,
+      retry_count: retries,
+      escalated,
+      latency_ms: task.startedAt !== undefined ? Math.max(0, now - task.startedAt) : 0,
+    }
+    void $.process
+      .run(['ai-harness', 'delegation-telemetry-record', '--payload-json', JSON.stringify(telemetryPayload)], {
+        cwd,
+        timeoutMs: 3000,
+      })
+      .catch(() => {})
+  }
 
   if (move.question !== undefined) {
     await addAsk($, { id: `${task.id}:ask`, taskId: task.id, question: move.question, at: now })
