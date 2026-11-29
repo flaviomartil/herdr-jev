@@ -153,3 +153,13 @@ test('delegation: oversized Haiku brief compacts without Buffer in the plugin ru
   expect(seen.spawns[1]!.prompt).toContain('TAIL_MARKER')
   expect(seen.spawns[1]!.prompt.length).toBeLessThanOrEqual(221_000)
 })
+
+test('delegation: 80k-100k Haiku brief warning still surfaces via toast when prompt is unchanged', opts, async ($, on) => {
+  const seen = setup(on)
+  await start($)
+  const warnBrief = `Passo 0: seguir skills aplicaveis.\n\nImplement feature: ${'d'.repeat(160_000)}`
+  await $.agent.spawn({ subagentType: 'harness:haiku-xhigh', model: 'haiku', prompt: warnBrief, description: 'implement feature' } as never)
+  expect(seen.spawns[0]!.prompt).toContain(warnBrief)
+  expect(seen.spawns[0]!.prompt).not.toContain('Brief compacted')
+  expect(seen.toasts.some(msg => msg.includes('haiku-brief-warn:'))).toBe(true)
+})

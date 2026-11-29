@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { AGY_AUTH_EARLY } from "../failover/outcome/agy.js";
+import { resolveAntigravityModel } from "../herdr/launcher.js";
 import { redactSecrets } from "../herdr/pane-text.js";
 import { parseModelOverrides } from "../judge/index.js";
 import { appendEvent, runDir } from "./events.js";
@@ -73,7 +74,7 @@ export function buildInvocation(input: InvocationInput, deps: InvocationDeps = {
   }
   if (input.cli === "agy") {
     return {
-      argv: ["agy", "--model", input.model, ...(effort ? ["--effort", effort] : []), "--dangerously-skip-permissions", `-p=${input.prompt}`],
+      argv: ["agy", "--model", resolveAntigravityModel(input.model, effort), "--dangerously-skip-permissions", `-p=${input.prompt}`],
     };
   }
   return { argv: ["claude", "-p", "--model", input.model, ...(effort ? ["--effort", effort] : [])], stdin: input.prompt };

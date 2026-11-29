@@ -374,7 +374,7 @@ export function enforceSpawn(s: SpawnLike, models: Models = DEFAULT_MODELS): Spa
     }
   }
   const effectiveIsHaiku = subagentType?.startsWith("harness:haiku-")
-    || (!subagentType?.startsWith(AGENT_PREFIX) && /haiku/.test((model ?? "").toLowerCase()));
+    || (/haiku/.test((model ?? "").toLowerCase()) && !subagentType?.startsWith("harness:sonnet-") && !subagentType?.startsWith("harness:opus-"));
   if (effectiveIsHaiku) {
     const guarded = guardHaikuBrief(prompt);
     if (guarded.compacted) {

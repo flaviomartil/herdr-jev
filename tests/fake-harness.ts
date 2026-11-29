@@ -270,7 +270,14 @@ else if (command === "model-catalog") {
 } else if (command === "quota-normalize") {
   const request = JSON.parse(options["--request-json"]);
   if (process.env.FAKE_QUOTA_FAIL_PERCENT !== undefined && String(request.remainingPercent) === process.env.FAKE_QUOTA_FAIL_PERCENT) fail("quota_down");
-  out({ provider: request.provider, scope: request.scope, freshness: "fresh", status: request.remainingPercent !== null && request.remainingPercent <= 0 ? "exhausted" : "available", via: "harness" });
+  const now = Date.now();
+  const ageMs = typeof request.observedAt === "number" && Number.isFinite(request.observedAt) ? now - request.observedAt : null;
+  const fresh = ageMs !== null && ageMs >= 0 && ageMs <= 120_000;
+  const resetsAt = typeof request.resetsAt === "number" && Number.isFinite(request.resetsAt) && request.resetsAt > 0 ? request.resetsAt : null;
+  const remaining = typeof request.remainingPercent === "number" && Number.isFinite(request.remainingPercent) ? request.remainingPercent : null;
+  const known = remaining !== null && request.scope !== "unknown" && !(resetsAt !== null && resetsAt <= now);
+  const status = !fresh ? "stale" : !known ? "unknown" : remaining <= 0 ? "exhausted" : "available";
+  out({ provider: request.provider, scope: request.scope, ageMs, freshness: fresh ? "fresh" : "stale", remainingPercent: remaining, resetsAt, status, via: "harness" });
 } else if (command === "usage-record") {
   if (process.env.FAKE_SPLIT_UTF8 === "1") {
     const bytes = Buffer.from(JSON.stringify({ recorded: true, note: "日本語😀" }) + "\\n");

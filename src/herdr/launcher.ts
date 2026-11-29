@@ -896,18 +896,19 @@ export function resolveAntigravityModel(
   if (
     normalized.endsWith("-high") ||
     normalized.endsWith("-medium") ||
-    normalized.endsWith("-low")
+    normalized.endsWith("-low") ||
+    normalized.endsWith("-xhigh")
   ) {
     return normalized;
   }
 
   if (normalized.includes("-orchestrator")) return normalized;
-  if (normalized === "gemini-4-hydrogen") {
-    const suffix = effort === "xhigh" ? "xhigh" : effort === "high" ? "high" : "medium";
-    return `gemini-4-hydrogen-${suffix}`;
+  if (normalized === "gemini-4-hydrogen" || normalized === "gemini-4-neon") {
+    const suffix = effort === "xhigh" ? "xhigh" : effort === "high" ? "high" : effort === "low" ? "low" : "medium";
+    return `${normalized}-${suffix}`;
   }
   if (normalized === "gemini-4-carbon") {
-    const suffix = effort === "high" || effort === "xhigh" ? "high" : "medium";
+    const suffix = effort === "high" || effort === "xhigh" ? "high" : effort === "low" ? "low" : "medium";
     return `gemini-4-carbon-${suffix}`;
   }
   if (normalized.includes("-pro")) {

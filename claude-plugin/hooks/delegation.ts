@@ -180,7 +180,6 @@ function loadAvailable($: EngineInterface): Promise<Partial<Record<Worker, boole
 
 export async function registerJudgeAgents($: EngineInterface, options: PluginOptions): Promise<string[]> {
   if (!delegationEnabled(options)) return []
-  const models = await loadModels($)
   const names: string[] = []
   for (const pair of REGISTERED_PAIRS) {
     const name = agentTypeFor(pair.tier, pair.effort).split(':')[1] as string
@@ -644,6 +643,8 @@ export async function spawnWithTier<E extends SpawnE, R>(
   if (ownPrompts.has(e.prompt)) return next(e)
   const models = await loadModels($)
   const fix = enforceSpawn(e, models)
+  const warnNote = fix.notes.find(n => n.startsWith('haiku-brief-warn:'))
+  if (warnNote !== undefined) $.ui.toast(`harness: ${warnNote} (Haiku perto do cliff de 100k)`)
   if (!fix.changed) return next(e)
   if (fix.subagentType !== e.subagentType && (!isRegisteredType(fix.subagentType) || fix.model === undefined)) {
     return { deny: `harness delegation: ${fix.notes.join('; ') || 'tier rule'} has no registered type. Use harness_delegate.` } as unknown as R

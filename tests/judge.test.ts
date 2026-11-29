@@ -271,6 +271,16 @@ describe("guardHaikuBrief", () => {
     expect(opusReview.notes.some((n) => n.startsWith("haiku-brief-"))).toBe(false);
     expect(opusReview.prompt).toContain("REVIEW_END");
     expect(opusReview.prompt.length).toBeGreaterThan(240_000);
+
+    const implHaiku = enforceSpawn({
+      subagentType: "harness:implementer",
+      model: "claude-haiku-5-5",
+      prompt: `Implement step: ${"f".repeat(240_000)} IMPL_END`,
+      description: "implement step",
+    });
+    expect(implHaiku.notes.some((n) => n.startsWith("haiku-brief-compacted:"))).toBe(true);
+    expect(implHaiku.prompt).toContain("IMPL_END");
+    expect(implHaiku.prompt.length).toBeLessThan(240_000);
   });
 });
 

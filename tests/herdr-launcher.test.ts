@@ -638,6 +638,9 @@ describe("Antigravity model and effort resolution", () => {
     expect(resolveAntigravityModel("gemini-4-carbon", "high")).toBe("gemini-4-carbon-high");
     expect(resolveAntigravityModel("gemini-4-carbon", "xhigh")).toBe("gemini-4-carbon-high");
     expect(resolveAntigravityModel("gemini-4-carbon", "standard")).toBe("gemini-4-carbon-medium");
+    expect(resolveAntigravityModel("gemini-4-neon", "xhigh")).toBe("gemini-4-neon-xhigh");
+    expect(resolveAntigravityModel("gemini-4-neon", "high")).toBe("gemini-4-neon-high");
+    expect(resolveAntigravityModel("gemini-4-hydrogen-xhigh", "standard")).toBe("gemini-4-hydrogen-xhigh");
 
     const cmd = buildAgentCommand("antigravity", {
       role: "reviewer",

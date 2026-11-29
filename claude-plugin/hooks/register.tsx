@@ -545,13 +545,14 @@ async function startTask(
     return { text: `${task.id} not started: ${outcome.reason}.`, started: false }
   }
 
+  const activeTarget = resolveLaunch(fresh, current, kind)
   await patchTask($, task.id, current => ({ ...current, agentId: outcome.agentId }))
   await setWorker($, {
     taskId: task.id,
     agentId: outcome.agentId,
     role: task.role,
     writes: task.writes,
-    model: task.model,
+    model: activeTarget.ok ? activeTarget.cliModel : target.cliModel,
     lastTool: null,
     toolCount: 0,
     startedAt: now,
@@ -786,7 +787,7 @@ async function onWorkerTurnComplete(
       delegation_id: task.id.replace(/[^A-Za-z0-9._:-]/g, '_') || 'task',
       client: 'claude',
       company: 'unknown',
-      task_type: task.role === 'reader' ? 'reading' : 'feature',
+      task_type: task.role === 'reader' ? (task.writes ? 'mechanical' : 'reading') : 'feature',
       brief_input_tokens: Math.ceil((task.title.length + (move.report ?? task.report ?? '').length) / 4),
       role: 'executor',
       model: rawModel.replace(/[^A-Za-z0-9._:/-]/g, '-'),
