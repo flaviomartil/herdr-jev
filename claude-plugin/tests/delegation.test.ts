@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
-import { registerJudgeAgents, resetDelegation, spawnWithTier } from '../hooks/delegation'
+import { companyFromCwd, extractVerdict, registerJudgeAgents, resetDelegation, sanitizeModel, spawnWithTier } from '../hooks/delegation'
 import { finish, wire } from './support'
 
 const opts = { options: { delegation: true } }
@@ -162,4 +162,44 @@ test('delegation: 80k-100k Haiku brief warning still surfaces via toast when pro
   expect(seen.spawns[0]!.prompt).toContain(warnBrief)
   expect(seen.spawns[0]!.prompt).not.toContain('Brief compacted')
   expect(seen.toasts.some(msg => msg.includes('haiku-brief-warn:'))).toBe(true)
+})
+
+test('delegation: harness_delegate emits delegation-telemetry-record and passes --telemetry-owned to external panes', opts, async ($, on) => {
+  expect(companyFromCwd('/home/user/projects/acme/api')).toBe('acme')
+  expect(companyFromCwd('/tmp/worktrees/sample-fix')).toBe('personal')
+  expect(extractVerdict('all ok\nREVIEW_GATE_VERDICT: APPROVE')).toBe('APPROVE')
+  expect(sanitizeModel('claude-opus-5-5[1m]')).toBe('claude-opus-5-5')
+
+  const seen = setup(on)
+  seen.runHook = async (argv) => {
+    if (argv[0] === 'sh') return { exitCode: 0, stdout: '/bin/codex', stderr: '' }
+    if (argv[1] === 'panes' && argv[2] === 'start') {
+      return { exitCode: 0, stdout: JSON.stringify({ runId: 'x9', status: 'started', host: 'background', paneId: null, eventsFile: '/tmp/x9.jsonl' }), stderr: '' }
+    }
+    return undefined
+  }
+  await start($)
+  await call($, 'harness_delegate', {
+    tasks: [
+      { task: 'Review the parser diff', cwd: '/home/user/projects/acme/api' },
+      { task: 'Find config', prefer: 'codex', cwd: '/home/user/projects/beta/app' },
+    ],
+  })
+  const panesCall = seen.runs.find(argv => argv[1] === 'panes' && argv[2] === 'start')
+  expect(panesCall).toBeDefined()
+  expect(panesCall).toContain('--telemetry-owned')
+
+  await finish($, 'agent-1', 'Checked all files\nREVIEW_GATE_VERDICT: APPROVE')
+  const telemetryCall = seen.runs.find(argv => argv[0] === 'ai-harness' && argv[1] === 'delegation-telemetry-record')
+  expect(telemetryCall).toBeDefined()
+  expect(telemetryCall).toContain('--cwd')
+  expect(telemetryCall).toContain('/home/user/projects/acme/api')
+  const payload = JSON.parse(telemetryCall![telemetryCall!.indexOf('--payload-json') + 1]!)
+  expect(payload).toMatchObject({
+    client: 'claude',
+    company: 'acme',
+    role: 'reviewer',
+    reviewer_verdict: 'APPROVE',
+    escalated: false,
+  })
 })

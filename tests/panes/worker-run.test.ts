@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { createTestStateDir } from "../helpers";
 import { readEvents, runDir, summarize } from "../../src/panes/events";
 import { boundResult, buildInvocation, cleanAnswer, runWorker, runWorkerDetailed } from "../../src/panes/worker-run";
+import { buildLine } from "../../src/panes/manager";
+import { main as panesMain } from "../../src/panes/cli";
 import { makeFakes, mkTmp, waitFor } from "./fakes";
 
 const fakes = makeFakes();
@@ -141,4 +143,19 @@ test("a successful worker carries its answer in the exit event and result.txt", 
   const sum = summarize("r-result", readEvents("r-result", env));
   expect(sum.result).toBe("out from claude");
   expect(readFileSync(join(runDir("r-result", env), "result.txt"), "utf8").trim()).toBe("out from claude");
+});
+
+test("telemetryOwned suppresses worker-run telemetry emission and --telemetry-owned parses without swallowing adjacent flags", async () => {
+  const env = fakes.env({ HERDR_JEV_STATE_DIR: state.stateDir });
+  const report = await runWorkerDetailed({ runId: "r-owned", cli: "claude", model: "claude-haiku-5-5", promptFile, cwd: work, env, echo: () => undefined, telemetryOwned: true });
+  expect(report.outcome).toBe("done");
+  const line = buildLine({ env, cmd: async () => ({ code: 0, stdout: "", stderr: "" }), bin: "/tmp/herdr-jev" }, {
+    runId: "r-owned", name: "n", cli: "codex", model: "luna", effort: null, cwd: work, promptFile,
+    host: "background", paneId: null, tab: null, status: "queued", session: null, createdAt: 1,
+    lingerSec: 30, timeoutSec: null, inactivitySec: null, telemetryOwned: true, generation: 1,
+  }, false);
+  expect(line).toContain("--telemetry-owned");
+  const cliEnv = fakes.env({ HERDR_JEV_STATE_DIR: state.stateDir, HERDR_JEV_NO_TELEMETRY: "1", FAKE_EXIT: "0" });
+  const code = await panesMain(["panes", "start", "--run", "r-cli-owned", "--cli", "codex", "--model", "gpt-5-5", "--prompt-file", promptFile, "--cwd", work, "--host", "background", "--telemetry-owned", "--session", "s-owned"], cliEnv);
+  expect(code).toBe(0);
 });

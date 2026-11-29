@@ -30,6 +30,46 @@ const WAIT_MARGIN_MS = 2500
 const MODELS_FILE = '.config/jev/models.local.yml'
 const CLASSES: readonly string[] = ['explore', 'search', 'summary', 'mechanical', 'feature', 'fix', 'review', 'architecture']
 const WORKERS: readonly string[] = ['claude-subagent', 'codex', 'agy']
+const VALID_EFFORTS: readonly string[] = ['low', 'standard', 'medium', 'high', 'xhigh', 'max', 'none']
+const KNOWN_COMPANY_RE = /\/projects\/([a-z0-9][a-z0-9_-]*)(?:\/|$)/i
+const WORKTREE_HINTS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?:^|[/._-])(ai-harness|herdr|sample-app)/i, 'personal'],
+  [/(?:^|[/._-])(acme)/i, 'acme'],
+  [/(?:^|[/._-])(beta)/i, 'beta'],
+  [/(?:^|[/._-])(gamma)/i, 'gamma'],
+  [/(?:^|[/._-])(delta)/i, 'delta'],
+]
+
+export function companyFromCwd(cwd?: string): string {
+  if (typeof cwd !== 'string' || cwd.trim() === '') return 'unknown'
+  const normalized = cwd.trim().replaceAll('\\', '/').replace(/\/+/g, '/')
+  const direct = KNOWN_COMPANY_RE.exec(normalized)
+  if (direct) return direct[1] as string
+  if (/^\/home\/[^/]+\/projects(?:\/|$)/.test(normalized)) return 'personal'
+  if (normalized.includes('/worktrees/')) {
+    for (const [pattern, company] of WORKTREE_HINTS) {
+      if (pattern.test(normalized)) return company
+    }
+  }
+  return 'unknown'
+}
+
+export function extractVerdict(text?: string): 'APPROVE' | 'CHANGES_REQUIRED' | 'NEEDS_YOU' | 'NONE' {
+  if (typeof text !== 'string' || text === '') return 'NONE'
+  const tail = text.slice(-600)
+  const regex = /REVIEW_GATE_VERDICT:\s*(APPROVE|CHANGES_REQUIRED|NEEDS_YOU)\b/g
+  let found: 'APPROVE' | 'CHANGES_REQUIRED' | 'NEEDS_YOU' | 'NONE' = 'NONE'
+  let match: RegExpExecArray | null
+  while ((match = regex.exec(tail)) !== null) {
+    found = match[1] as 'APPROVE' | 'CHANGES_REQUIRED' | 'NEEDS_YOU'
+  }
+  return found
+}
+
+export function sanitizeModel(raw: string): string {
+  const cleaned = raw.trim().replace(/\[[^\]]+\]$/g, '').replace(/[^A-Za-z0-9._:/-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 160)
+  return /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$/.test(cleaned) ? cleaned : 'unknown'
+}
 
 type RunState = 'queued' | 'running' | 'done' | 'failed' | 'skipped'
 type Ext = { id: string; file: string | null; name: string; host?: string; paneId?: string | null }
@@ -42,6 +82,8 @@ type Run = {
   rest: ChainStep[]
   used: number
   state: RunState
+  startedAt: number
+  telemetryRecorded?: boolean
   agentId?: string
   watch?: string
   ext?: Ext
@@ -232,7 +274,7 @@ function newRun(task: TaskInput, decision: Decision): Run {
   const done = new Promise<void>(resolve => {
     finish = resolve
   })
-  const run: Run = { id: `run-${counter}`, task: task.task, cwd: task.cwd, tab: typeof task.tab === 'string' && task.tab !== '' ? task.tab : undefined, decision, rest: [], used: 0, state: 'queued', done, finish }
+  const run: Run = { id: `run-${counter}`, task: task.task, cwd: task.cwd, tab: typeof task.tab === 'string' && task.tab !== '' ? task.tab : undefined, decision, rest: [], used: 0, state: 'queued', startedAt: Date.now(), done, finish }
   runs.set(run.id, run)
   evict()
   return run
@@ -258,6 +300,49 @@ function settle(run: Run, state: 'done' | 'failed' | 'skipped', result: string, 
   run.finish()
 }
 
+async function emitDelegationTelemetry($: EngineInterface, run: Run, state: 'done' | 'failed', result: string): Promise<void> {
+  if (run.telemetryRecorded) return
+  run.telemetryRecorded = true
+  let cwd = run.cwd ?? ''
+  if (cwd === '') {
+    try {
+      cwd = await $.session.cwd()
+    } catch {
+      cwd = ''
+    }
+  }
+  const client = run.decision.worker === 'claude-subagent' ? 'claude' : run.decision.worker === 'agy' ? 'antigravity' : 'codex'
+  const role = run.decision.class === 'review' ? 'reviewer' : run.decision.class === 'architecture' ? 'consult' : 'executor'
+  const effort = VALID_EFFORTS.includes(run.decision.effort) ? run.decision.effort : 'standard'
+  const rawId = run.ext?.id ?? `delegate-${salt}-${run.id}`
+  const delegationId = rawId.replace(/[^A-Za-z0-9._:-]/g, '_').slice(0, 128) || 'delegate'
+  const payload = {
+    delegation_id: delegationId,
+    client,
+    company: companyFromCwd(cwd),
+    task_type: run.decision.class,
+    brief_input_tokens: Math.ceil(run.task.length / 4),
+    role,
+    model: sanitizeModel(run.decision.model),
+    effort,
+    reviewer_verdict: state === 'failed' ? 'ERROR' : extractVerdict(result),
+    retry_count: run.used,
+    escalated: run.used > 0,
+    latency_ms: Math.max(0, Date.now() - run.startedAt),
+  }
+  const argv = [
+    'ai-harness', 'delegation-telemetry-record',
+    ...(cwd !== '' ? ['--cwd', cwd] : []),
+    '--payload-json', JSON.stringify(payload),
+  ]
+  void $.process.run(argv, { ...(cwd !== '' ? { cwd } : {}), timeoutMs: 3000 }).catch(() => {})
+}
+
+function settleAndRecord($: EngineInterface, run: Run, state: 'done' | 'failed', result: string, extra: Partial<Run> = {}): void {
+  settle(run, state, result, extra)
+  void emitDelegationTelemetry($, run, state, result)
+}
+
 async function startClaude($: EngineInterface, run: Run, options: PluginOptions): Promise<void> {
   run.state = 'running'
   void publish($)
@@ -272,14 +357,14 @@ async function startClaude($: EngineInterface, run: Run, options: PluginOptions)
       description: run.task.replace(/\s+/g, ' ').slice(0, 60),
       ...(run.cwd === undefined ? {} : { cwd: run.cwd }),
     })
-    if (spawned.deny !== undefined) return settle(run, 'failed', `spawn refused: ${spawned.deny}`)
-    if (spawned.agentId === undefined) return settle(run, 'failed', 'spawn returned no agent id')
+    if (spawned.deny !== undefined) return settleAndRecord($, run, 'failed', `spawn refused: ${spawned.deny}`)
+    if (spawned.agentId === undefined) return settleAndRecord($, run, 'failed', 'spawn returned no agent id')
     run.agentId = spawned.agentId
     byAgent.set(spawned.agentId, run.id)
     void publish($)
     await watchClaude($, run, options)
   } catch (error) {
-    settle(run, 'failed', `spawn failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 200))
+    settleAndRecord($, run, 'failed', `spawn failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 200))
   } finally {
     releaseOwn(prompt)
     void publish($)
@@ -298,6 +383,7 @@ async function startExternal($: EngineInterface, run: Run, options: PluginOption
   const argv = [
     herdrJevBin(options), 'panes', 'start', '--run', id, '--name', name, '--cli', run.decision.worker,
     '--model', run.decision.model, '--effort', run.decision.effort, '--stdin-prompt',
+    '--telemetry-owned',
     '--session', await $.session.id(), '--max', String(maxWorkers(options)),
     ...(options.failover === true ? ['--failover'] : []),
     ...chain,
@@ -309,13 +395,13 @@ async function startExternal($: EngineInterface, run: Run, options: PluginOption
     const out = await $.process.run(argv, { stdin: withPasso0(run.task), timeoutMs: 30_000, ...(cwd === undefined ? {} : { cwd }) })
     const body = JSON.parse(out.stdout.trim().split('\n').pop() ?? '') as { status?: string; eventsFile?: string; host?: string; paneId?: string | null; reason?: string; error?: string }
     if (out.exitCode !== 0 || body.status === 'failed' || body.status === undefined) {
-      return settle(run, 'failed', `worker-run not started: ${body.reason ?? body.error ?? (out.stderr.slice(0, 160) || 'unknown error')}`)
+      return settleAndRecord($, run, 'failed', `worker-run not started: ${body.reason ?? body.error ?? (out.stderr.slice(0, 160) || 'unknown error')}`)
     }
     run.ext = { id, file: body.eventsFile ?? null, name, host: body.host, paneId: body.paneId }
     ensureTail($)
     run.note = body.status === 'queued' ? `queued behind ${maxWorkers(options)} visible workers` : `${body.host ?? 'background'} pane ${body.paneId ?? ''}`.trim()
   } catch (error) {
-    settle(run, 'failed', `worker-run failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 200))
+    settleAndRecord($, run, 'failed', `worker-run failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 200))
   } finally {
     void publish($)
   }
@@ -359,9 +445,9 @@ async function refreshExternal($: EngineInterface, run: Run, options: PluginOpti
   }
   const sum = summarizeEvents(text)
   if (sum.state === 'running') return
-  if (sum.state === 'done') settle(run, 'done', sum.result ?? sum.tail)
+  if (sum.state === 'done') settleAndRecord($, run, 'done', sum.result ?? sum.tail)
   else if (options.failover === true && sum.outcome !== 'interrupted' && !requestError(text) && (run.used += Math.max(1, attemptsIn(text)), true) && await advanceRun($, run, options, `${sum.outcome} ${sum.tail.slice(0, 80)}`)) return
-  else settle(run, 'failed', `${sum.outcome}${sum.exitCode === null ? '' : ` (exit ${sum.exitCode})`}: ${sum.tail}`.slice(0, 4000))
+  else settleAndRecord($, run, 'failed', `${sum.outcome}${sum.exitCode === null ? '' : ` (exit ${sum.exitCode})`}: ${sum.tail}`.slice(0, 4000))
   void publish($)
 }
 
@@ -583,9 +669,9 @@ export async function noteTurnComplete($: EngineInterface, e: { agentId?: string
   const run = id === undefined ? undefined : runs.get(id)
   if (run === undefined || run.state !== 'running') return
   byAgent.delete(e.agentId)
-  if (e.reason === 'answer') settle(run, 'done', e.answer)
+  if (e.reason === 'answer') settleAndRecord($, run, 'done', e.answer)
   else if (options.failover === true && e.reason === 'error' && (run.used += 1, true) && await advanceRun($, run, options, `worker turn ended: ${e.reason}`)) return pump($, options).catch(() => undefined)
-  else settle(run, 'failed', `worker turn ended: ${e.reason}`)
+  else settleAndRecord($, run, 'failed', `worker turn ended: ${e.reason}`)
   await publish($)
   await watchClaudeEnd($, run, options, e.reason === 'answer', e.reason === 'answer' ? e.answer : e.reason)
   await pump($, options).catch(() => undefined)

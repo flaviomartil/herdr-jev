@@ -33,6 +33,7 @@ export interface Entry {
   failover?: boolean;
   chain?: string;
   attemptsLeft?: number;
+  telemetryOwned?: boolean;
   generation: number;
 }
 
@@ -88,7 +89,8 @@ export function buildLine(ctx: Ctx, entry: Entry, interactive: boolean): string 
     "--prompt-file", shq(entry.promptFile), "--run-id", shq(entry.runId), "--cwd", shq(entry.cwd),
     ...(entry.timeoutSec ? ["--timeout", String(entry.timeoutSec)] : []),
     ...(entry.inactivitySec ? ["--inactivity", String(entry.inactivitySec)] : []),
-    ...(entry.failover ? ["--failover"] : []), ...(entry.chain ? ["--chain", shq(entry.chain)] : []), ...(entry.attemptsLeft ? ["--attempts-left", String(entry.attemptsLeft)] : [])].join(" ");
+    ...(entry.failover ? ["--failover"] : []), ...(entry.chain ? ["--chain", shq(entry.chain)] : []), ...(entry.attemptsLeft ? ["--attempts-left", String(entry.attemptsLeft)] : []),
+    ...(entry.telemetryOwned ? ["--telemetry-owned"] : [])].join(" ");
   const pump = `${bin} panes pump >/dev/null 2>&1`;
   if (!interactive) return `${worker}; ${pump}`;
   return `${worker}; rc=$?; ${pump}; if [ "$rc" -eq 0 ]; then sleep ${entry.lingerSec}; exit 0; else echo "worker exited with $rc"; exec "\${SHELL:-sh}"; fi`;
@@ -112,6 +114,7 @@ export interface StartInput {
   failover?: boolean;
   chain?: string;
   attemptsLeft?: number;
+  telemetryOwned?: boolean;
 }
 
 export interface StartResult {
@@ -177,6 +180,7 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
     tab: input.tab ?? null, status: "queued", session: input.session ?? null, createdAt: Date.now(),
     lingerSec: input.lingerSec ?? DEFAULT_LINGER_SEC, timeoutSec: input.timeoutSec ?? null, inactivitySec: input.inactivitySec ?? null, generation: 1,
     ...(input.failover ? { failover: true } : {}), ...(input.chain ? { chain: input.chain } : {}), ...(input.attemptsLeft ? { attemptsLeft: input.attemptsLeft } : {}),
+    ...(input.telemetryOwned ? { telemetryOwned: true } : {}),
   };
   return withLock(ctx, async () => {
     const reg = readRegistry(ctx);
@@ -320,6 +324,7 @@ export async function restart(ctx: Ctx, name: string, yes: boolean): Promise<Out
     runId, name: entry.name, cli: entry.cli, model: entry.model, effort: entry.effort ?? undefined,
     promptFile: entry.promptFile, cwd: entry.cwd, host: entry.host, tab: entry.tab ?? undefined,
     session: entry.session ?? undefined, lingerSec: entry.lingerSec, timeoutSec: entry.timeoutSec ?? undefined, inactivitySec: entry.inactivitySec ?? undefined,
+    telemetryOwned: entry.telemetryOwned,
   });
   await withLock(ctx, async () => {
     const reg = readRegistry(ctx);
