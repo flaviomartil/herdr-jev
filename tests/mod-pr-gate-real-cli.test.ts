@@ -41,7 +41,13 @@ const argvFile = (name: string, argv: string[]): string => {
 };
 
 const pass = argvFile("pass.json", ["true"]);
-const approve = argvFile("approve.json", ["sh", "-c", "echo fine; echo REVIEW_GATE_VERDICT: APPROVE"]);
+const reviewReportScript = [
+  'const context = process.env.AI_HARNESS_REVIEW_CONTEXT ? JSON.parse(process.env.AI_HARNESS_REVIEW_CONTEXT) : null;',
+  'const report = { schemaVersion: 1, context, coverage: { changedFiles: "complete", graph: "absent", impact: { source: "source-fallback", limitPerCategory: 50, truncated: false, searchFileLimit: 200, searchByteLimit: 1000000, searches: ["callers", "dependents", "tests"].map((category) => ({ category, query: `__review_no_${category}__`, matches: 0 })), callers: [], dependents: [], tests: [] } }, findings: [] };',
+  'console.log("REVIEW_GATE_REPORT: " + JSON.stringify(report));',
+  'console.log("REVIEW_GATE_VERDICT: APPROVE");',
+].join(" ");
+const approve = argvFile("approve.json", [process.execPath, "-e", reviewReportScript]);
 
 const identity = (session: string, cwd: string): string[] => ["--client", "claude", "--session", session, "--cwd", cwd];
 
@@ -52,9 +58,9 @@ const status = (session: string, cwd: string): Row => {
 };
 
 function reachReady(session: string, cwd: string): void {
-  const verified = run(["review-verify", ...identity(session, cwd), "--command-json", pass]);
+  const verified = run(["review-verify", ...identity(session, cwd), "--command-json", pass, "--review-base", "HEAD", "--review-workspace"]);
   expect(verified.code).toBe(0);
-  const judged = run(["review-judge", ...identity(session, cwd), "--command-json", approve, "--timeout-ms", "20000"]);
+  const judged = run(["review-judge", ...identity(session, cwd), "--command-json", approve, "--review-base", "HEAD", "--review-workspace", "--timeout-ms", "20000"]);
   expect(judged.code).toBe(0);
   expect(status(session, cwd)?.status).toBe("ready");
 }
