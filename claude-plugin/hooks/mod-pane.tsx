@@ -1,19 +1,35 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On, PluginOptions } from 'claude-code'
-import type { OddView, DelegationRow, HarnessExternalRow, HarnessHumanAsk, HarnessPlan, HarnessUsage, HarnessWorkerRow } from '../types'
+import type {
+  Activity,
+  DelegationRow,
+  DoctorCheck,
+  EvidenceEntry,
+  HarnessCost,
+  HarnessExternalRow,
+  HarnessHumanAsk,
+  HarnessPlan,
+  HarnessUsage,
+  HarnessWorkerRow,
+  JevTab,
+  OddView,
+} from '../types'
 import { CLI_THEME, avatar, cliKind, nameFor, parseRosterFile } from './identity-core'
 import type { CliKind } from './identity-core'
 import { proposalAction, toggleDiff, visibleProposals } from './improve'
 import { noteAgents } from './jev-state'
 import { elapsedWord, percentOf, resetActivity, tokensDown } from './activity'
 import { markUserClosed, paneWanted, resetAutoOpen } from './activity-hooks'
-import type { Activity } from '../types'
 import { roleMarkOf, variantOf } from './art-core'
 import type { RoleMark } from './art-core'
+import { formatDoctorSummary, formatDoctorText, runDoctorChecks } from './doctor'
+import type { DoctorPorts } from './doctor'
 import { Art } from './pane-art'
 import { currentTick, emptyCrew, reducedMotion, resetCrew, syncFrames } from './pane-crew'
 import { buildCrew, fitPageSize, headerText, reportLines } from './pane-rows'
 import type { CrewInput, CrewModel } from './pane-rows'
+import { DoctorTab, EvidenceTab, TabBar, TasksTab, evidenceFallbackText, tasksFallbackText } from './pane-tabs'
+import { costText } from './visual'
 
 export const MOD_PANE_ID = 'jev'
 const ROSTER_FILE = '.config/jev/roster.json'
@@ -41,11 +57,13 @@ export type ModData = {
   external: Record<string, HarnessExternalRow>
   usage: HarnessUsage | null
   activity?: Record<string, Activity>
+  costs?: Record<string, HarnessCost>
 }
 const planAtom = atom({ plugin: 'harness', key: 'plan' } as const, null)
 const workersAtom = atom({ plugin: 'harness', key: 'workers' } as const, {})
 const needsYouAtom = atom({ plugin: 'harness', key: 'needsYou' } as const, [])
 const externalAtom = atom({ plugin: 'harness', key: 'external' } as const, {})
+const costsAtom = atom({ plugin: 'harness', key: 'costs' } as const, {})
 const delegationsAtom = atom({ plugin: 'harness', key: 'delegations' } as const, [], { shape: 'delegations-1' })
 const rosterIdsAtom = atom({ plugin: 'harness', key: 'rosterIds' } as const, {}, { shape: 'roster-1' })
 const oddAtom = atom({ plugin: 'harness', key: 'odd' } as const, { repo: '', current: null, features: [], phase: null } as OddView, { shape: 'odd-1' })
@@ -58,6 +76,11 @@ const crewAtom = atom({ plugin: 'harness', key: 'crew' } as const, emptyCrew())
 const pageAtom = atom({ plugin: 'harness', key: 'crewPage' } as const, 0)
 const progressAtom = atom({ plugin: 'harness', key: 'flowProgress' } as const, null)
 const expandedAtom = atom({ plugin: 'harness', key: 'expandedAgents' } as const, {})
+const jevTabAtom = atom({ plugin: 'harness', key: 'jevTab' } as const, 'agents' as JevTab)
+const evidenceAtom = atom({ plugin: 'harness', key: 'evidence' } as const, [] as EvidenceEntry[])
+const selectedEvidenceIdAtom = atom({ plugin: 'harness', key: 'selectedEvidenceId' } as const, null as string | null)
+const doctorChecksAtom = atom({ plugin: 'harness', key: 'doctorChecks' } as const, [] as DoctorCheck[])
+const doctorShowPassingAtom = atom({ plugin: 'harness', key: 'doctorShowPassing' } as const, false)
 const WORKER_CLI = { 'claude-subagent': 'claude', codex: 'codex', agy: 'agy' } as const
 
 const WORKER_ROLE: Record<string, RoleMark> = { implementer: 'implement', reviewer: 'review', reader: 'explore' }
@@ -146,6 +169,7 @@ export async function readModData($: EngineInterface): Promise<ModData> {
     external: await read($, externalAtom),
     usage: await read($, usageAtom),
     activity: await read($, activityAtom),
+    costs: await read($, costsAtom),
   }
 }
 
@@ -230,6 +254,25 @@ function bar(kit: { Box: any; Text: any }, key: string, percent: number, color: 
   )
 }
 
+const doctorPorts = ($: EngineInterface, options: PluginOptions): DoctorPorts => ({
+  run: async (argv, init) => {
+    const r = await $.process.run(argv, { timeoutMs: init?.timeoutMs ?? 3000 })
+    return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr }
+  },
+  readFile: async path => {
+    try {
+      const raw = await $.fs.read(path)
+      return typeof raw === 'string' ? raw : undefined
+    } catch {
+      return undefined
+    }
+  },
+  env: async key => (key === 'HOME' ? $.env.get('HOME') : key === 'TMUX' ? $.env.get('TMUX') : undefined),
+  options,
+})
+
+const JEV_SUBTABS = new Set<JevTab>(['agents', 'evidence', 'tasks', 'doctor'])
+
 export function registerModPane(on: On, options: PluginOptions): void {
   on('state.set', async ($, e, next) => {
     const done = await next(e)
@@ -241,22 +284,112 @@ export function registerModPane(on: On, options: PluginOptions): void {
   })
   on('command.run', { command: 'jev' }, async ($, e) => {
     paneWanted()
-    const focus = e.args.trim() === 'open'
-    const opened = await $.ui.open({ id: MOD_PANE_ID, title: 'Jev', closeOnEscape: true, ...(focus ? { focus: true } : {}) })
-    if (opened?.isPlaced !== false) return { text: focus ? 'Jev pane focused.' : 'Jev pane opened.' }
-    return { text: reportLines((await crewModelNow($)).model).join('\n') }
+    const arg = e.args.trim().toLowerCase()
+    if (arg === 'open' || arg === '') {
+      const focus = arg === 'open'
+      const opened = await $.ui.open({ id: MOD_PANE_ID, title: 'Jev', closeOnEscape: true, ...(focus ? { focus: true } : {}) })
+      if (opened?.isPlaced !== false) return { text: focus ? 'Jev pane focused.' : 'Jev pane opened.' }
+      return { text: reportLines((await crewModelNow($)).model).join('\n') }
+    }
+    if (JEV_SUBTABS.has(arg as JevTab)) {
+      const tab = arg as JevTab
+      await update($, jevTabAtom, () => tab)
+      if (tab === 'doctor') {
+        const checks = await runDoctorChecks(doctorPorts($, options))
+        await update($, doctorChecksAtom, () => checks)
+        const opened = await $.ui.open({ id: MOD_PANE_ID, title: 'Jev', closeOnEscape: true })
+        if (opened?.isPlaced !== false) return { text: formatDoctorSummary(checks) }
+        return { text: formatDoctorText(checks) }
+      }
+      const opened = await $.ui.open({ id: MOD_PANE_ID, title: 'Jev', closeOnEscape: true })
+      if (opened?.isPlaced !== false) return { text: `Jev pane opened (${tab}).` }
+      if (tab === 'evidence') return { text: evidenceFallbackText(await read($, evidenceAtom)) }
+      if (tab === 'tasks') return { text: tasksFallbackText(await read($, planAtom), await read($, delegationsAtom)) }
+      return { text: reportLines((await crewModelNow($)).model).join('\n') }
+    }
+    return { text: 'Usage: /jev [open|agents|evidence|tasks|doctor]' }
   })
   on('ui.render', { component: 'Pane', requestId: MOD_PANE_ID }, async ($, e) => {
     const table = $.ui.resolve(e) as unknown as Record<string, any>
     const { Box, Button, Text } = table
     const kit = { Box, Text }
-    const names = await personalNames($)
+    const tabKit = { Box, Button, Text }
     const columns = Math.max(24, e.props.bodyColumns)
-    const withFace = columns >= 44
+    const activeTab = await read($, jevTabAtom)
     const data = await readModData($)
+    const odd = await read($, oddAtom)
+    const flow = await read($, progressAtom)
+    const oddNow = odd.current === null ? undefined : odd.features.find(f => f.name === odd.current)
+    const header = headerText(
+      flow,
+      oddNow === undefined ? null : { name: oddNow.name, done: oddNow.done, total: oddNow.total, phase: odd.phase === null ? null : PHASE_WORD[odd.phase] },
+    )
+    const topBar = (
+      <Box key="top-bar" flexDirection="column">
+        <Box flexDirection="row" alignItems="center" columnGap={1}>
+          {TabBar(tabKit, activeTab, tab => update($, jevTabAtom, () => tab))}
+          <Box flexGrow={1} />
+          <Button key="close" plain dimColor label="✕" onPress={() => {
+            markUserClosed()
+            return $.ui.close({ id: MOD_PANE_ID })
+          }} />
+        </Box>
+        {header !== null && <Text key="flow-header" dimColor wrap="truncate-end">{header}</Text>}
+      </Box>
+    )
+
+    if (activeTab !== 'agents') {
+      syncFrames($, options, MOD_PANE_ID, [])
+      if (activeTab === 'evidence') {
+        const evidence = await read($, evidenceAtom)
+        const selectedId = await read($, selectedEvidenceIdAtom)
+        return (
+          <Box flexDirection="column" paddingX={1} rowGap={1}>
+            {topBar}
+            {EvidenceTab(tabKit, {
+              evidence,
+              selectedId,
+              columns,
+              onSelect: id => update($, selectedEvidenceIdAtom, () => id),
+            })}
+          </Box>
+        )
+      }
+      if (activeTab === 'tasks') {
+        return (
+          <Box flexDirection="column" paddingX={1} rowGap={1}>
+            {topBar}
+            {TasksTab(tabKit, {
+              plan: data.plan,
+              delegations: data.delegations,
+              columns,
+            })}
+          </Box>
+        )
+      }
+      const checks = await read($, doctorChecksAtom)
+      const showPassing = await read($, doctorShowPassingAtom)
+      return (
+        <Box flexDirection="column" paddingX={1} rowGap={1}>
+          {topBar}
+          {DoctorTab(tabKit, {
+            checks,
+            showPassing,
+            columns,
+            onRun: async () => {
+              const nextChecks = await runDoctorChecks(doctorPorts($, options))
+              await update($, doctorChecksAtom, () => nextChecks)
+            },
+            onTogglePassing: () => update($, doctorShowPassingAtom, cur => !cur),
+          })}
+        </Box>
+      )
+    }
+
+    const names = await personalNames($)
+    const withFace = columns >= 44
     const openProposal = await read($, proposalExpandedAtom)
     const now = await $.clock.now()
-    const odd = await read($, oddAtom)
     const proposals = visibleProposals(await read($, proposalsAtom))
     const expanded = await read($, expandedAtom)
     const rows = agentRows(data)
@@ -268,17 +401,11 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const showProposals = proposals.shown.length > 0 || proposals.hidden > 0
     const sections = 3 + (showModels ? 1 : 0) + (showProposals ? 1 : 0)
     const overhead =
-      1 + (1 + Math.max(1, needs.length)) + 1 + (share === null ? 0 : 1) + odd.features.length + 2 + (sections - 1) +
+      1 + (header !== null ? 1 : 0) + (1 + Math.max(1, needs.length)) + 1 + (share === null ? 0 : 1) + odd.features.length + 2 + (sections - 1) +
       (showModels ? 1 + limits.length : 0) + (showProposals ? 1 + proposals.shown.length * 3 + 1 : 0) + 1
     const pageSize = fitPageSize((e.props.scroll?.bodyRows ?? 40) - overhead, rows.length, withFace ? 6 : 5)
     const model = buildCrew(crewInputs(rows, data.roster, names), { ...crew, now, page: await read($, pageAtom), pageSize })
     const byId = new Map(rows.map(r => [r.id, r]))
-    const flow = await read($, progressAtom)
-    const oddNow = odd.current === null ? undefined : odd.features.find(f => f.name === odd.current)
-    const header = headerText(
-      flow,
-      oddNow === undefined ? null : { name: oddNow.name, done: oddNow.done, total: oddNow.total, phase: odd.phase === null ? null : PHASE_WORD[odd.phase] },
-    )
     const isTerminal = e.surface === 'terminal'
     const artKit = { Box, Text, Raster: isTerminal ? table.Raster : undefined, Svg: isTerminal ? undefined : table.Svg }
     const drawnArt =
@@ -294,14 +421,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const empty = (key: string, text: string) => <Text key={key} dimColor>{text}</Text>
     return (
       <Box flexDirection="column" paddingX={1} rowGap={1}>
-        <Box flexDirection="row" alignItems="center">
-          {header !== null && <Text key="flow-header" dimColor wrap="truncate-end">{header}</Text>}
-          <Box flexGrow={1} />
-          <Button key="close" plain dimColor label="✕" onPress={() => {
-            markUserClosed()
-            return $.ui.close({ id: MOD_PANE_ID })
-          }} />
-        </Box>
+        {topBar}
         <Box key="needs" flexDirection="column">
           {head('needs-h', 'Precisa de voce')}
           {needs.length === 0 ? empty('needs-0', 'Nada pendente.') : needs.map((line, i) => <Text key={`n${i}`} color="warning">{`☐ ${line}`}</Text>)}
@@ -346,10 +466,14 @@ export function registerModPane(on: On, options: PluginOptions): void {
                 )
                 const tools = act === null ? '' : Object.entries(act.tools).map(([tool, n]) => `${tool} ${n}`).join(' · ')
                 const agentId = act?.id ?? row.id
+                const cost = data.costs?.[agentId] ?? data.costs?.[row.id]
+                const costLine = costText(cost)
+                const tokenSummary = costLine !== '' ? costLine : act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''
                 const tail = isOpen && (
                   <Box key={`log-${row.id}`} flexDirection="column" paddingLeft={2}>
                     {act !== null && act.line !== '' && <Text dimColor wrap="truncate-end">{`agora: ${act.line}`}</Text>}
                     {tools !== '' && <Text dimColor wrap="truncate-end">{`ferramentas: ${tools}`}</Text>}
+                    {tokenSummary !== '' && <Text dimColor wrap="truncate-end">{`tokens: ${tokenSummary}`}</Text>}
                     {act !== null && act.log.slice(-EXPAND_LINES).map((line, i) => (
                       <Text key={`${row.id}-l${i}`} dimColor wrap="truncate-end">{line}</Text>
                     ))}
