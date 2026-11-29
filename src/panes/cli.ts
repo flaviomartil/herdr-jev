@@ -22,7 +22,7 @@ function flags(argv: string[]): { opts: Record<string, string | true>; rest: str
     if (a.startsWith("--")) {
       const key = a.slice(2);
       const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith("--") && !["yes", "stdin-prompt", "json", "background-only", "failover"].includes(key)) {
+      if (next !== undefined && !next.startsWith("--") && !["yes", "stdin-prompt", "json", "background-only", "failover", "telemetry-owned"].includes(key)) {
         opts[key] = next;
         i++;
       } else opts[key] = true;
@@ -57,6 +57,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     return run({
       runId: str(opts["run-id"])!, cli: cli as WorkerCli, model: str(opts.model)!, effort: str(opts.effort),
       promptFile: str(opts["prompt-file"])!, cwd: str(opts.cwd), env,
+      telemetryOwned: opts["telemetry-owned"] === true,
       ...(timeout ? { timeoutMs: timeout * 1000 } : {}), ...(inactivity ? { inactivityMs: inactivity * 1000 } : {}),
     });
   }
@@ -81,6 +82,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           prompt, promptFile: str(opts["prompt-file"]), cwd, host: str(opts.host) as HostKind | undefined, tab: str(opts.tab),
           session: str(opts.session), lingerSec: num(opts.linger), timeoutSec: num(opts.timeout), inactivitySec: num(opts.inactivity),
           failover: opts.failover === true, chain: str(opts.chain), attemptsLeft: num(opts["attempts-left"]),
+          telemetryOwned: opts["telemetry-owned"] === true,
         });
         out({ ...started, eventsFile: eventsFile(started.runId, env) });
         return 0;

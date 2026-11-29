@@ -61,6 +61,7 @@ import { parsePaneCommand } from './panes-core'
 import { registerPrGate } from './pr-gate'
 import { registerRules, rulesPromptContext } from './rules'
 import {
+  companyFromCwd,
   delegateBatch,
   noteTurnComplete,
   registerDelegationHooks,
@@ -69,6 +70,7 @@ import {
   detachPanes,
   paneCommand,
   registerJudgeAgents,
+  sanitizeModel,
   spawnWithTier,
 } from './delegation'
 import { registerModPane } from './mod-pane'
@@ -738,7 +740,7 @@ async function onWorkerTurnComplete(
   if (plan === null) return idle
 
   const consulted = plan.tasks.find(one => one.consult?.state === 'running' && one.consult.agentId === turn.agentId)
-  if (consulted !== undefined) return finishConsult($, consulted, turn)
+  if (consulted !== undefined) return finishConsult($, consulted, turn, cwd)
 
   const task = plan.tasks.find(one => one.agentId === turn.agentId || one.reviewAgentId === turn.agentId)
   if (task === undefined) return idle
@@ -786,11 +788,11 @@ async function onWorkerTurnComplete(
     const telemetryPayload = {
       delegation_id: task.id.replace(/[^A-Za-z0-9._:-]/g, '_') || 'task',
       client: 'claude',
-      company: 'unknown',
+      company: companyFromCwd(cwd),
       task_type: task.role === 'reader' ? (task.writes ? 'mechanical' : 'reading') : 'feature',
       brief_input_tokens: Math.ceil((task.title.length + (move.report ?? task.report ?? '').length) / 4),
       role: 'executor',
-      model: rawModel.replace(/[^A-Za-z0-9._:/-]/g, '-'),
+      model: sanitizeModel(rawModel),
       effort: validEffort,
       reviewer_verdict: reviewerVerdict,
       retry_count: retries,
@@ -798,7 +800,7 @@ async function onWorkerTurnComplete(
       latency_ms: task.startedAt !== undefined ? Math.max(0, now - task.startedAt) : 0,
     }
     void $.process
-      .run(['ai-harness', 'delegation-telemetry-record', '--payload-json', JSON.stringify(telemetryPayload)], {
+      .run(['ai-harness', 'delegation-telemetry-record', '--cwd', cwd, '--payload-json', JSON.stringify(telemetryPayload)], {
         cwd,
         timeoutMs: 3000,
       })
@@ -827,6 +829,7 @@ async function finishConsult(
   $: EngineInterface,
   task: HarnessTask,
   turn: { agentId: string; answer: string; reason: string },
+  cwd: string,
 ): Promise<TurnOutcome> {
   const move = decideConsultTurn(turn)
   const moved = await claimTask(
@@ -837,6 +840,31 @@ async function finishConsult(
   )
   await dropWorker($, turn.agentId)
   if (!moved) return { toast: null, allVerified: false, settled: false }
+  const consultModel = sanitizeModel(task.consult?.cliModel ?? task.consult?.model ?? 'unknown')
+  const rawEffort = task.consult?.effort ?? 'high'
+  const validEffort = (['low', 'standard', 'medium', 'high', 'xhigh', 'max', 'none'] as const).includes(rawEffort as 'high')
+    ? rawEffort
+    : 'high'
+  const consultPayload = {
+    delegation_id: `consult-${task.id}`.replace(/[^A-Za-z0-9._:-]/g, '_').slice(0, 128) || 'consult',
+    client: 'claude',
+    company: companyFromCwd(cwd),
+    task_type: 'architecture',
+    brief_input_tokens: Math.ceil((task.title.length + turn.answer.length) / 4),
+    role: 'consult',
+    model: consultModel,
+    effort: validEffort,
+    reviewer_verdict: move.state === 'done' ? 'NONE' : 'ERROR',
+    retry_count: 0,
+    escalated: false,
+    latency_ms: 0,
+  }
+  void $.process
+    .run(['ai-harness', 'delegation-telemetry-record', '--cwd', cwd, '--payload-json', JSON.stringify(consultPayload)], {
+      cwd,
+      timeoutMs: 3000,
+    })
+    .catch(() => {})
   const label = fit(task.title, 40)
   return {
     toast: move.state === 'done'

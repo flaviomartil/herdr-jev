@@ -1,4 +1,4 @@
-import { runWorkerDetailed } from "../panes/worker-run.js";
+import { emitWorkerTelemetry, runWorkerDetailed } from "../panes/worker-run.js";
 import type { WorkerOptions } from "../panes/worker-run.js";
 import { appendEvent } from "../panes/events.js";
 import { Health } from "./health.js";
@@ -32,6 +32,8 @@ export async function runWorkerFailover(opts: FailoverWorkerOptions): Promise<nu
   const health = opts.health ?? new Health({ env });
   const primary: Target = { cli: opts.cli, model: opts.model, ...(opts.effort ? { effort: opts.effort } : {}) };
   const chain = [primary, ...(opts.chain ?? []).filter((t) => t.cli !== primary.cli || t.model !== primary.model)];
+  const startedAt = Date.now();
+  let attemptCount = 0;
   let lastOutput = "";
   let lastResult = "";
   const controller = new AbortController();
@@ -50,6 +52,7 @@ export async function runWorkerFailover(opts: FailoverWorkerOptions): Promise<nu
       setTitle: opts.setTitle,
       emit: (event) => appendEvent(opts.runId, event, env),
       runAttempt: async (target) => {
+        attemptCount += 1;
         const report = await runWorkerDetailed({ ...opts, cli: target.cli, model: target.model, effort: target.effort ?? opts.effort, finalExit: false });
         lastOutput = report.output;
         lastResult = report.result;
@@ -57,7 +60,24 @@ export async function runWorkerFailover(opts: FailoverWorkerOptions): Promise<nu
       },
     });
     const tail = code === 0 ? "" : lastOutput.slice(-4000) || `failover ended with ${code}`;
-    appendEvent(opts.runId, { type: "exit", code, outcome: code === 0 ? "done" : code === 124 ? "timeout" : code === 130 ? "interrupted" : "failed", tail, ...(code === 0 && lastResult ? { result: lastResult } : {}) }, env);
+    const outcome = code === 0 ? "done" : code === 124 ? "timeout" : code === 130 ? "interrupted" : "failed";
+    appendEvent(opts.runId, { type: "exit", code, outcome, tail, ...(code === 0 && lastResult ? { result: lastResult } : {}) }, env);
+    if (!opts.telemetryOwned) {
+      emitWorkerTelemetry({
+        runId: opts.runId,
+        cli: opts.cli,
+        model: opts.model,
+        effort: opts.effort,
+        cwd: opts.cwd,
+        promptBytes: 0,
+        outcome,
+        result: lastResult,
+        latencyMs: Date.now() - startedAt,
+        retryCount: Math.max(0, attemptCount - 1),
+        escalated: attemptCount > 1,
+        env,
+      });
+    }
     return code;
   } finally {
     for (const s of signals) process.off(s, onSignal);
