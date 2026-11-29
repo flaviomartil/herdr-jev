@@ -1,0 +1,155 @@
+import { expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+import {
+  evidenceSummaryBadges,
+  formatAgentFinishReceipt,
+  formatAgentStartReceipt,
+  formatBashReceipt,
+  latestByKind,
+  recordEvidence,
+  redactSecrets,
+} from '../hooks/receipts'
+import type { EvidenceEntry } from '../types'
+import { BAND_PROPS, CWD, wire } from './support'
+
+const entry = (overrides: Partial<EvidenceEntry> = {}): EvidenceEntry => ({
+  id: 'ev-1',
+  kind: 'test',
+  command: 'bun test',
+  ok: true,
+  at: 1000,
+  ...overrides,
+})
+
+test('redactSecrets masks tokens, keys, passwords, Bearer headers and URL credentials', () => {
+  expect(redactSecrets('curl -H "Authorization: Bearer secret-tok-12345" https://api.example.com')).toBe(
+    'curl -H "Authorization: [REDACTED]" https://api.example.com',
+  )
+  expect(redactSecrets('Bearer my-secret-token-value')).toBe('Bearer [REDACTED]')
+  expect(redactSecrets('git clone https://alice:hunter2@github.com/org/repo.git')).toBe(
+    'git clone https://***:***@github.com/org/repo.git',
+  )
+  expect(redactSecrets('curl https://x-access-token@github.com/org/repo')).toBe(
+    'curl https://***@github.com/org/repo',
+  )
+  expect(redactSecrets('OPENAI_API_KEY=sk-proj-abcdefghijklmnop123456 bun test')).toBe(
+    'OPENAI_API_KEY=[REDACTED] bun test',
+  )
+  expect(redactSecrets('ANTHROPIC_KEY=sk-ant-api03-secretvalue123')).toBe('ANTHROPIC_KEY=[REDACTED]')
+  expect(redactSecrets('GH_TOKEN=ghp_1234567890abcdef123456 gh pr checks')).toBe(
+    'GH_TOKEN=[REDACTED] gh pr checks',
+  )
+  expect(redactSecrets('cli --password="my secret" --token abcdef123')).toBe(
+    'cli --password=[REDACTED] --token [REDACTED]',
+  )
+  expect(redactSecrets('{"api_key":"val-123","password":"pw"}')).toBe(
+    '{"api_key":[REDACTED],"password":[REDACTED]}',
+  )
+  expect(redactSecrets('bun test && bun run typecheck')).toBe('bun test && bun run typecheck')
+})
+
+test('recordEvidence redacts commands and outputs and caps at max entries', () => {
+  let list: EvidenceEntry[] = []
+  for (let i = 1; i <= 5; i += 1) {
+    list = recordEvidence(
+      list,
+      entry({
+        id: `ev-${i}`,
+        command: `TOKEN=tok_${i}_secret bun test`,
+        output: `Bearer output_secret_${i}`,
+        at: i * 100,
+      }),
+      3,
+    )
+  }
+  expect(list).toHaveLength(3)
+  expect(list.map(e => e.id)).toEqual(['ev-3', 'ev-4', 'ev-5'])
+  expect(list[0]?.command).toBe('TOKEN=[REDACTED] bun test')
+  expect(list[0]?.output).toBe('Bearer [REDACTED]')
+})
+
+test('latestByKind and evidenceSummaryBadges track newest entries per kind', () => {
+  const list = [
+    entry({ id: '1', kind: 'test', ok: false, at: 1 }),
+    entry({ id: '2', kind: 'lint', checks: ['lint', 'test'], ok: true, at: 2 }),
+    entry({ id: '3', kind: 'build', ok: false, at: 3 }),
+  ]
+  const latest = latestByKind(list)
+  expect(latest.test?.id).toBe('2')
+  expect(latest.lint?.id).toBe('2')
+  expect(latest.build?.id).toBe('3')
+  expect(latest.ci).toBeUndefined()
+  expect(evidenceSummaryBadges(list)).toBe('test ✓ · lint ✓ · build ✗')
+  expect(evidenceSummaryBadges([])).toBeNull()
+})
+
+test('receipt formatters produce concise redacted single-line receipts', () => {
+  expect(formatBashReceipt(entry({ command: 'API_KEY=secret123 bun test', durationMs: 2500 }))).toBe(
+    '[test] ✓ API_KEY=[REDACTED] bun test (2s)',
+  )
+  expect(formatBashReceipt(entry({ kind: 'lint', ok: false, exitCode: 2, command: 'bun run typecheck' }))).toBe(
+    '[lint] ✗ bun run typecheck (exit 2)',
+  )
+  expect(formatBashReceipt(entry({ kind: 'build', ok: false, isInterrupted: true, command: 'vite build' }))).toBe(
+    '[build] ✗ vite build (interrupted)',
+  )
+  expect(formatAgentStartReceipt('Ada', 'claude', 'claude-haiku-4-5-20251001', 'TOKEN=abc Fix parser')).toBe(
+    '▶ Ada (claude/haiku-4-5) · TOKEN=[REDACTED] Fix parser',
+  )
+  expect(formatAgentFinishReceipt('Ada', true, 12_000, 4, 2400, 'Bearer secret123\nAll done')).toBe(
+    '✓ Ada · 12s · 4 tools · 2.4k tok · Bearer [REDACTED]',
+  )
+  expect(formatAgentFinishReceipt('Bo', false, 500, 0, 0, 'error')).toBe('✗ Bo · 0s · error')
+})
+
+test('bash verification receipts record redacted evidence, log to transcript and enrich turn card', { timeoutMs: 20_000 }, async ($, on) => {
+  on('tool.call', { tool: 'Bash' }, (_$, e) => {
+    const cmd = String((e as { command?: unknown }).command ?? '')
+    if (cmd.includes('FAIL')) return { result: { exitCode: 1, stderr: 'Bearer leaked_in_err', interrupted: false }, isError: true }
+    return { result: { exitCode: 0, stdout: 'ok', interrupted: false } }
+  })
+  const seen = wire(on)
+  on('turn.step', async function* (_$, e) {
+    const usage = { model: 'sonnet', input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+    yield { kind: 'stop', stopReason: 'end_turn', usage }
+    return { turnId: e.turnId, index: e.index, answer: 'done', toolUses: [], stopReason: 'end_turn' as const, usage }
+  })
+  mock.env(on, { HOME: '/home/user' })
+
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.turn.start({ turnId: 't-1', text: 'run checks' } as never)
+  await $.tool.call({ tool: 'Bash', command: 'ls -la' })
+  await $.tool.call({ tool: 'Bash', command: 'API_KEY=secret99 bun test' })
+  await $.tool.call({ tool: 'Bash', command: 'bun run typecheck FAIL' })
+  await $.agent.spawn({ prompt: 'inspect logs', description: 'Log reader', subagentType: 'Explore' } as never)
+  await $.turn.complete({ agentId: 'agent-1', answer: 'Found 0 errors', durationMs: 20, isAborted: false, turnId: 't-a1', reason: 'answer' } as never)
+  const mainStream = $.turn.step({ turnId: 't-1', index: 0, model: 'sonnet', messageCount: 1 })
+  for (;;) {
+    const step = await mainStream.next()
+    if (step.done) break
+  }
+  await $.turn.complete({ answer: 'done', durationMs: 30, isAborted: false, turnId: 't-1', reason: 'answer' } as never)
+
+  const evidence = seen.state.get('harness.evidence') as EvidenceEntry[]
+  expect(evidence).toHaveLength(2)
+  expect(evidence[0]?.kind).toBe('test')
+  expect(evidence[0]?.command).toBe('API_KEY=[REDACTED] bun test')
+  expect(evidence[0]?.ok).toBe(true)
+  expect(evidence[1]?.kind).toBe('lint')
+  expect(evidence[1]?.ok).toBe(false)
+  expect(evidence[1]?.output).toBe('Bearer [REDACTED]')
+
+  expect(seen.logs.some(l => l === '[test] ✓ API_KEY=[REDACTED] bun test')).toBe(true)
+  expect(seen.logs.some(l => l.includes('[lint] ✗ bun run typecheck FAIL'))).toBe(true)
+  expect(seen.logs.some(l => l.startsWith('▶ Log reader'))).toBe(true)
+  expect(seen.logs.some(l => l.startsWith('✓ Log reader') && l.includes('Found 0 errors'))).toBe(true)
+
+  const band = await $.ui.mount({
+    plugin: 'harness',
+    surface: 'terminal',
+    component: 'AbovePrompt',
+    props: { ...BAND_PROPS, isCollapsed: false } as never,
+  })
+  expect(await band.find({ type: 'Text', text: 'turno · testes ✓1 ✗0 · 1 delegado' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /1\.5k tok · test ✓ · lint ✗/ })).toBeDefined()
+})

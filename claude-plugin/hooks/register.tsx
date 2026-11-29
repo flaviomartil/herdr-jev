@@ -2,6 +2,8 @@ import { atom, read, update } from 'claude-code'
 import type { Elements, EngineInterface, PluginOptions, Register, Timer, TurnStepChunk, TurnStepResult } from 'claude-code'
 
 import type {
+  EvidenceEntry,
+  EvidenceKind,
   HarnessCost,
   HarnessExternalRow,
   ScopeState,
@@ -12,7 +14,7 @@ import type {
   HarnessTask,
   HarnessWorkerRow,
 } from '../types'
-import { registerClaims } from './claims'
+import { classifyCommand, registerClaims } from './claims'
 import { autoReview, autoRun, availableModels, cliConfig, maxWorkers, runConsultPlan, runModels, runReview, runTriage } from './cli'
 import type { CliConfig, RunPort } from './cli'
 import {
@@ -75,7 +77,15 @@ import {
 } from './delegation'
 import { registerModPane } from './mod-pane'
 import { paneSpawned, paneToolCall, registerPaneVisual, registerProgressTool } from './pane-hooks'
-import { hideTurnCard, noteTurnCall, noteTurnSpawn, registerTurnCard, resetTurnCard, showTurnCard } from './turn-card'
+import { hideTurnCard, noteTurnCall, noteTurnSpawn, noteTurnTokens, registerTurnCard, resetTurnCard, showTurnCard } from './turn-card'
+import { nameFor } from './identity-core'
+import {
+  formatAgentFinishReceipt,
+  formatAgentStartReceipt,
+  formatBashReceipt,
+  recordEvidence,
+  redactSecrets,
+} from './receipts'
 import { liveStep, liveToolCall, liveTurnComplete, registerActivity, registerStepTool } from './activity-hooks'
 import { STEP_BRIEF, liveEnabled } from './activity'
 import { improveStart, recordShadow } from './improve'
@@ -165,6 +175,37 @@ const waitAtom = atom({ plugin: 'harness', key: 'wait' } as const, null)
 const automaticAtom = atom({ plugin: 'harness', key: 'automatic' } as const, null)
 const automaticPromptsAtom = atom({ plugin: 'harness', key: 'automaticPrompts' } as const, [])
 const permissionModeAtom = atom({ plugin: 'harness', key: 'permissionMode' } as const, '')
+const evidenceAtom = atom({ plugin: 'harness', key: 'evidence' } as const, [] as EvidenceEntry[])
+const selectedEvidenceIdAtom = atom({ plugin: 'harness', key: 'selectedEvidenceId' } as const, null as string | null)
+const rosterIdsAtom = atom({ plugin: 'harness', key: 'rosterIds' } as const, {}, { shape: 'roster-1' })
+const activityAtom = atom({ plugin: 'harness', key: 'activity' } as const, {}, { shape: 'activity-1' })
+
+type SpawnReceiptMeta = { name: string; cli: string; model: string | null; startedAt: number }
+const spawnReceipts = new Map<string, SpawnReceiptMeta>()
+let evidenceSeq = 0
+
+function usageTotal(usage: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number } | null | undefined): number {
+  if (usage === null || usage === undefined) return 0
+  return (usage.input_tokens || 0) + (usage.output_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0)
+}
+
+async function* watchMainTokens(
+  source: AsyncGenerator<TurnStepChunk, TurnStepResult>,
+): AsyncGenerator<TurnStepChunk, TurnStepResult> {
+  let sawStop = false
+  for (;;) {
+    const step = await source.next()
+    if (step.done) {
+      if (!sawStop) noteTurnTokens(usageTotal(step.value.usage))
+      return step.value
+    }
+    if (step.value.kind === 'stop' && step.value.usage !== null) {
+      sawStop = true
+      noteTurnTokens(usageTotal(step.value.usage))
+    }
+    yield step.value
+  }
+}
 
 const PANE_ID = 'harness'
 
@@ -1860,6 +1901,9 @@ export const register: Register = (on, options) => {
     await attempt('register before command', $, () =>
       $.command.register({ name: 'before', description: 'Queue a task ahead of every queued Herdr-Jev prompt' }),
     )
+    await attempt('register jev command', $, () =>
+      $.command.register({ name: 'jev', description: 'Open the Jev pane (/jev [open|agents|evidence|tasks|doctor])' }),
+    )
     await attempt('register harness_plan', $, () =>
       $.tool.register({
         name: 'harness_plan',
@@ -1970,12 +2014,28 @@ export const register: Register = (on, options) => {
     await attempt('note codex spawn', $, () => noteSpawn(externalPorts($), e.subagentType, e.prompt, e.cwd, started.agentId))
     await attempt('pane spawn', $, () => paneSpawned($, options, e.parentAgentId, started.agentId))
     if (e.parentAgentId === undefined && started.agentId !== undefined) noteTurnSpawn()
+    if (started.agentId !== undefined && started.deny === undefined) {
+      const spawnedId = started.agentId
+      const cli = e.subagentType === 'harness:codex' ? 'codex' : 'claude'
+      const model =
+        typeof started.model === 'string'
+          ? started.model
+          : typeof e.model === 'string'
+            ? e.model
+            : typeof e.subagentType === 'string'
+              ? e.subagentType
+              : null
+      const desc = typeof e.description === 'string' ? e.description.trim() : ''
+      const name = desc !== '' ? desc : typeof e.subagentType === 'string' ? e.subagentType : spawnedId
+      spawnReceipts.set(spawnedId, { name, cli, model, startedAt: Date.now() })
+      $.ui.log(formatAgentStartReceipt(name, cli, model, desc !== '' ? desc : e.prompt))
+    }
     return started
   })
 
   on('turn.step', async function* ($, e, next) {
     const agentId = e.agentId
-    if (agentId === undefined) return yield* failoverStep(options, e, next)
+    if (agentId === undefined) return yield* watchMainTokens(failoverStep(options, e, next))
     const ports = externalPorts($)
     const isExternal = options.codex === true && (await externalRole(ports, external, agentId)) === 'codex'
     const source = isExternal
@@ -1996,6 +2056,7 @@ export const register: Register = (on, options) => {
   on('session.end', async ($, e, next) => {
     resetWait()
     resetFailover()
+    spawnReceipts.clear()
     automaticRuntime.pendingVerify = false
     automaticRuntime.dispatchTimer?.cancel()
     automaticRuntime.dispatchTimer = null
@@ -2008,6 +2069,8 @@ export const register: Register = (on, options) => {
       await attempt('claims reset', $, async () => {
         await update($, claimWarningsAtom, () => [])
         await update($, claimLogAtom, () => [])
+        await update($, evidenceAtom, () => [])
+        await update($, selectedEvidenceIdAtom, () => null)
       })
       await attempt('visual reset', $, async () => {
         await update($, externalAtom, () => ({}))
@@ -2229,8 +2292,47 @@ export const register: Register = (on, options) => {
         noteToolCall($, agentId, describeTool(String(e.tool), e as unknown as Record<string, unknown>)),
       )
     }
+    const toolName = String(e.tool)
+    const rawCommand = toolName === 'Bash' ? String((e as unknown as Record<string, unknown>).command ?? '') : ''
+    const detected = rawCommand !== ''
+      ? classifyCommand(rawCommand).filter((c): c is EvidenceKind => c === 'test' || c === 'lint' || c === 'build' || c === 'ci')
+      : []
+    const bashStartedAt = detected.length > 0 ? await $.clock.now().catch(() => Date.now()) : 0
     const ran = await oddToolCall($, options, e, next)
-    if (e.agentId === undefined && ran.deny === undefined) noteTurnCall(String(e.tool), e as unknown as Record<string, unknown>, ran)
+    if (e.agentId === undefined && ran.deny === undefined) noteTurnCall(toolName, e as unknown as Record<string, unknown>, ran)
+    if (detected.length > 0 && ran.deny === undefined) {
+      await attempt('bash evidence receipt', $, async () => {
+        const endedAt = await $.clock.now().catch(() => Date.now())
+        const resObj = isRecord(ran.result) ? ran.result : null
+        const isInterrupted = resObj?.interrupted === true
+        const isOk = ran.isError !== true && !isInterrupted
+        const exitCode = typeof resObj?.exitCode === 'number' ? resObj.exitCode : isOk ? 0 : null
+        const stdout = typeof ran.result === 'string'
+          ? ran.result
+          : typeof resObj?.stdout === 'string'
+            ? resObj.stdout
+            : typeof resObj?.output === 'string'
+              ? resObj.output
+              : ''
+        const stderr = typeof resObj?.stderr === 'string' ? resObj.stderr : ''
+        const combined = [stdout, stderr].filter(Boolean).join('\n').trim()
+        const entry: EvidenceEntry = {
+          id: `ev-${endedAt}-${++evidenceSeq}`,
+          kind: detected[0]!,
+          checks: detected,
+          command: redactSecrets(rawCommand),
+          ok: isOk,
+          isInterrupted,
+          exitCode,
+          ...(combined !== '' ? { output: redactSecrets(combined) } : {}),
+          at: endedAt,
+          ...(e.agentId === undefined ? {} : { agentId: e.agentId }),
+          durationMs: Math.max(0, endedAt - bashStartedAt),
+        }
+        await update($, evidenceAtom, list => recordEvidence(list ?? [], entry))
+        $.ui.log(formatBashReceipt(entry))
+      })
+    }
     return ran
   }).catch(($, e, next) => next(e))
 
@@ -2249,6 +2351,33 @@ export const register: Register = (on, options) => {
     if (e.agentId === undefined) await attempt('turn card show', $, () => showTurnCard($, options))
     if (e.agentId !== undefined) {
       const agentId = e.agentId
+      await attempt('agent finish receipt', $, async () => {
+        const meta = spawnReceipts.get(agentId)
+        spawnReceipts.delete(agentId)
+        const [now, roster, activities, workersMap, costsMap] = await Promise.all([
+          $.clock.now().catch(() => Date.now()),
+          read($, rosterIdsAtom).catch(() => ({} as Record<string, number>)),
+          read($, activityAtom).catch(() => ({} as Record<string, { startedAt: number; endedAt: number | null; toolCount: number; tokens: number }>)),
+          read($, workersAtom).catch(() => ({} as Record<string, HarnessWorkerRow>)),
+          read($, costsAtom).catch(() => ({} as Record<string, HarnessCost>)),
+        ])
+        const act = activities[agentId]
+        const worker = workersMap[agentId]
+        const cost = costsMap[agentId]
+        const name = roster[agentId] !== undefined ? nameFor(roster, agentId, 0) : (meta?.name ?? worker?.taskId ?? agentId)
+        const durationMs =
+          act?.endedAt != null
+            ? act.endedAt - act.startedAt
+            : meta !== undefined
+              ? now - meta.startedAt
+              : worker !== undefined
+                ? now - worker.startedAt
+                : null
+        const toolCount = act?.toolCount ?? worker?.toolCount ?? null
+        const costTotal = cost ? cost.input + cost.output + cost.cacheRead + cost.cacheWrite : 0
+        const tokens = act?.tokens && act.tokens > 0 ? act.tokens : costTotal > 0 ? costTotal : null
+        $.ui.log(formatAgentFinishReceipt(name, e.reason === 'answer', durationMs, toolCount, tokens, e.answer || e.reason))
+      })
       await attempt('automatic consult complete', $, async () => {
         const run = await read($, automaticAtom)
         if (run?.state !== 'consulting') return

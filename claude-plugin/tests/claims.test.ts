@@ -990,8 +990,8 @@ test('the notice also goes to the transcript with the answer', OPTIONS, async ($
   await edit($)
   await answer($, 'All tests pass.')
   expect(seen.logs).toContain('unverified: "All tests pass" · no test ran after the last edit')
-  const before = seen.logs.length
   await bash($, 'bun test')
+  const before = seen.logs.length
   await answer($, 'All tests pass.')
   expect(seen.logs).toHaveLength(before)
 })
