@@ -82,7 +82,7 @@ test("background fallback runs the real worker through the wrapper without any m
   const result = await manager.start(ctxFor(e), { runId, name: "bg", cli: "agy", model: "gemini-flash", effort: "low", prompt: "background task", cwd: work });
   expect(result).toMatchObject({ status: "started", host: "background" });
   expect(await waitFor(() => summarize(runId, readEvents(runId, e)).state === "done")).toBe(true);
-  expect(log().some((l) => l.startsWith("agy --model gemini-flash") && l.endsWith("-p=background task"))).toBe(true);
+  expect(log().some((l) => l.startsWith("agy --model gemini-3.8-flash-low") && !l.includes("--effort") && l.endsWith("-p=background task"))).toBe(true);
   expect(log().some((l) => l.startsWith("herdr ") || l.startsWith("tmux "))).toBe(false);
 });
 
