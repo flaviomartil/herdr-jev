@@ -231,6 +231,28 @@ export type CrewState = {
   listed: string[]
 }
 export type FlowProgressState = { title: string; phase: string; planned: number; accepted: number }
+export type EvidenceKind = 'test' | 'lint' | 'build' | 'ci'
+export type EvidenceEntry = {
+  id: string
+  kind: EvidenceKind
+  checks?: EvidenceKind[]
+  command: string
+  ok: boolean
+  isInterrupted?: boolean
+  exitCode?: number | null
+  output?: string
+  at: number
+  agentId?: string
+  durationMs?: number
+}
+export type JevTab = 'agents' | 'evidence' | 'tasks' | 'doctor'
+export type DoctorCheck = {
+  id: string
+  label: string
+  ok: boolean
+  detail: string
+  fix?: string
+}
 declare module 'claude-code' {
   interface PluginState {
     harness: {
@@ -268,6 +290,11 @@ declare module 'claude-code' {
       crewPage: number
       flowProgress: FlowProgressState | null
       turnCard: string | null
+      evidence: EvidenceEntry[]
+      jevTab: JevTab
+      selectedEvidenceId: string | null
+      doctorChecks: DoctorCheck[]
+      doctorShowPassing: boolean
     }
   }
 }

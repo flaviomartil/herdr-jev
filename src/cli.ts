@@ -1527,4 +1527,78 @@ program.command("diff-gate")
     }));
   });
 
+const statuslineCommand = program
+  .command("statusline")
+  .description("Render adaptive Claude Code status line from stdin JSON and local Jev state")
+  .option("--width <columns>", "Override terminal width in columns")
+  .action(async (options: { width?: string }) => {
+    const { runStatusLineCli } = await import("./statusline/render.js");
+    const parsedWidth = options.width !== undefined ? Number(options.width) : undefined;
+    const output = await runStatusLineCli({
+      width: parsedWidth !== undefined && Number.isFinite(parsedWidth) ? parsedWidth : undefined,
+    });
+    process.stdout.write(`${output}\n`);
+  });
+
+statuslineCommand
+  .command("install")
+  .description("Install or uninstall herdr-jev statusline in Claude Code settings.json")
+  .option("--dry-run", "Show diff without modifying settings.json")
+  .option("--uninstall", "Restore previous statusLine from backup or remove it")
+  .action(async (options: { dryRun?: boolean; uninstall?: boolean }) => {
+    const { installStatusLine } = await import("./statusline/install.js");
+    const result = installStatusLine({
+      dryRun: Boolean(options.dryRun),
+      uninstall: Boolean(options.uninstall),
+    });
+    console.log(result.diff);
+    if (options.dryRun) {
+      console.log(`Dry run: ${result.settingsPath} was not modified.`);
+    } else if (!result.changed) {
+      console.log(`No changes needed in ${result.settingsPath}.`);
+    } else {
+      console.log(`${result.action === "uninstall" ? "Restored" : "Updated"} ${result.settingsPath} (backup: ${result.backupPath}).`);
+    }
+  });
+
+program
+  .command("hud")
+  .description("Shared cross-harness terminal HUD for Agents, Evidence, and Health")
+  .option("--once", "Render a single ANSI frame and exit")
+  .option("--json", "Output aggregated HUD state as JSON")
+  .option("--tab <tab>", "Initial tab: agents, evidence, or health", "agents")
+  .option("--interval <ms>", "Refresh interval in milliseconds", "1000")
+  .action(async (options: { once?: boolean; json?: boolean; tab?: string; interval?: string }) => {
+    const { runHud } = await import("./hud/runner.js");
+    const code = await runHud({
+      once: Boolean(options.once),
+      json: Boolean(options.json),
+      tab: options.tab,
+      interval: options.interval,
+    });
+    if (code !== 0) process.exitCode = code;
+  });
+
+const adapterCommand = program
+  .command("adapter")
+  .description("Manage native harness adapters");
+
+adapterCommand
+  .command("install <target>")
+  .description("Install a native harness adapter (e.g. opencode)")
+  .option("--dry-run", "Preview target paths without writing files")
+  .action(async (target: string, options: { dryRun?: boolean }) => {
+    const { installAdapter } = await import("./adapters/install.js");
+    const result = installAdapter(target, { dryRun: Boolean(options.dryRun) });
+    if (options.dryRun) {
+      console.log(`Dry run (${result.target}): ${result.sourcePath} -> ${result.destPath} (changed: ${result.changed})`);
+      return;
+    }
+    if (!result.changed) {
+      console.log(`Adapter ${result.target} is already up to date at ${result.destPath}.`);
+      return;
+    }
+    console.log(`Installed ${result.target} adapter to ${result.destPath}${result.backedUp ? ` (backup: ${result.backupPath})` : ""}.`);
+  });
+
 program.parse(process.argv);
