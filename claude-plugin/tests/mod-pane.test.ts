@@ -37,10 +37,11 @@ test('mod pane: 3 agents of distinct CLIs get stable names, distinct avatars and
   expect(await ui.find({ type: 'Text', text: 'codex' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'agy' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'claude' })).toBeDefined()
-  for (const section of ['Precisa de voce', 'Trabalhando']) {
-    expect(await ui.find({ type: 'Text', text: new RegExp(section) })).toBeDefined()
-  }
-  for (const section of ['Modelos e proxies', 'Propostas', 'Sem propostas', 'Lockouts']) {
+  expect(await ui.find({ type: 'Text', text: /Trabalhando/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Precisa de voce/ })).toBeDefined()
+  expect(await ui.find({ type: 'Raster' })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'close' })).toBeUndefined()
+  for (const section of ['Nada pendente', 'Modelos e proxies', 'Propostas', 'Sem propostas', 'Lockouts']) {
     expect(await ui.find({ type: 'Text', text: new RegExp(section) })).toBeUndefined()
   }
   const first = (await ui.findAll({ type: 'Text', text: /^(Ada|Bo|Cass)$/ })).map(t => t.text)
@@ -60,7 +61,8 @@ test('mod pane: empty state and no herdr needed', async ($, on) => {
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   const ui = await jevUi($)
   expect(await ui.find({ type: 'Text', text: /Nenhum agente ativo/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /Nada pendente/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Nada pendente/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Precisa de voce/ })).toBeUndefined()
 })
 
 const delegate = ($: Engine, tasks: unknown[]) =>
@@ -98,7 +100,7 @@ test('mod pane: names survive a reload through the stored roster', delegating, a
   expect(seen.saved.get('jev.roster')).toMatchObject({ stored: 5 })
 })
 
-test('mod pane: text uses theme tokens, avatars carry a background, runs are merged', delegating, async ($, on) => {
+test('mod pane: text uses theme tokens, avatars carry a background, runs are merged', { options: { delegation: true, pixelCrew: true } }, async ($, on) => {
   resetDelegation()
   resetModPane()
   const seen = wire(on)
@@ -115,7 +117,7 @@ test('mod pane: text uses theme tokens, avatars carry a background, runs are mer
   expect(cells.length).toBeLessThan(12)
 })
 
-test('mod pane: a narrow pane drops the avatar', delegating, async ($, on) => {
+test('mod pane: a narrow pane drops the avatar', { options: { delegation: true, pixelCrew: true } }, async ($, on) => {
   resetDelegation()
   resetModPane()
   const seen = wire(on)
@@ -142,4 +144,33 @@ test("mod pane: run ids are unique across sessions so stored names never collide
   const ids = Object.keys(seen.saved.get("jev.roster") as Record<string, number>)
   expect(ids).toHaveLength(2)
   for (const id of ids) expect(id).toMatch(/^[0-9a-z]{6,}-run-\d+$/)
+})
+
+test('mod pane: sleek default cards show continuous progress bars, summary card, quota bars and unbroken finished rows', delegating, async ($, on) => {
+  resetDelegation()
+  resetModPane()
+  const seen = wire(on)
+  mock.env(on, { HOME: '/home/user' })
+  on('fs.read', () => ({ value: '' }))
+  seen.runHook = async () => ({ exitCode: 0, stdout: '/bin/x', stderr: '' })
+  seen.usage.rateLimits = [{ kind: 'seven_day', percentUsed: 53 }]
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.session.measure({ context: {}, rateLimits: [{ kind: 'seven_day', percentUsed: 53 }], changed: ['rateLimits'] })
+  await delegate($, [{ task: 'Working task' }, { task: 'Finished task with a very long description that should truncate nicely' }])
+  await $.tool.call({ tool: 'Read', tool_use_id: 'r1', file_path: '/src/a.ts', agentId: 'sub-done' } as never)
+  await $.turn.complete({ turnId: 't-done', reason: 'answer', answer: 'O login funcionou perfeitamente na primeira tela apos validar todos os campos', agentId: 'sub-done' } as never)
+  await seen.clock.advance(300)
+  const ui = await jevUi($)
+  expect(await ui.find({ type: 'Raster' })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'close' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Resumo ·/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Progresso' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Cota 7d' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '53%' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /█/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /░/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Precisa de voce/ })).toBeUndefined()
+  const boxes = await ui.findAll({ type: 'Box' })
+  const rowBoxes = boxes.filter(b => b.props.flexDirection === 'row')
+  expect(rowBoxes.some(b => b.props.flexShrink === 0)).toBe(true)
 })

@@ -40,7 +40,7 @@ test('jev pane renders 4 tabs, defaults to agents, and switches between Evidence
   })
 
   const ui = await jevUi($)
-  for (const label of ['1:Agents', '2:Evidence', '3:Tasks', '4:Doctor']) {
+  for (const label of ['Agents', 'Evidence', 'Tasks', 'Doctor']) {
     expect(await ui.find({ type: 'Button', label })).toBeDefined()
   }
   expect(await ui.find({ type: 'Text', text: /Trabalhando/ })).toBeDefined()

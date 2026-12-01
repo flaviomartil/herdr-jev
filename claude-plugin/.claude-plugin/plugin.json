@@ -1,6 +1,6 @@
 {
   "name": "harness",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "license": "Apache-2.0",
   "author": {
     "name": "flaviomartil"
@@ -162,6 +162,12 @@
       "type": "boolean",
       "title": "Reduced motion",
       "description": "Draws the pixel crew static: no walk, blink, shake or sparkle frames and no frame timer.",
+      "default": false
+    },
+    "pixelCrew": {
+      "type": "boolean",
+      "title": "Pixel-art agent sprites",
+      "description": "Draws 7x5 pixel-art sprites next to active agents. Off uses sleek compact progress-bar cards.",
       "default": false
     },
     "turnCard": {
