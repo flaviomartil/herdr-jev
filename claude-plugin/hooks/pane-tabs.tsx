@@ -12,10 +12,10 @@ export type TabKit = {
 }
 
 export const JEV_TABS: readonly { id: JevTab; label: string; hotkey: string }[] = [
-  { id: 'agents', label: '1:Agents', hotkey: '1' },
-  { id: 'evidence', label: '2:Evidence', hotkey: '2' },
-  { id: 'tasks', label: '3:Tasks', hotkey: '3' },
-  { id: 'doctor', label: '4:Doctor', hotkey: '4' },
+  { id: 'agents', label: 'Agents', hotkey: '1' },
+  { id: 'evidence', label: 'Evidence', hotkey: '2' },
+  { id: 'tasks', label: 'Tasks', hotkey: '3' },
+  { id: 'doctor', label: 'Doctor', hotkey: '4' },
 ]
 
 function hueProps(hue: Hue): { color?: string; dimColor?: boolean } {

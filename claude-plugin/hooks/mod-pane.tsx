@@ -241,15 +241,17 @@ const PHASE_WORD = { explore: 'explorando', implement: 'implementando', verify: 
 const EXPAND_LINES = 8
 const LIMIT_LABEL: Record<string, string> = { five_hour: '5h', seven_day: '7d' }
 const limitLabel = (kind: string): string => LIMIT_LABEL[kind] ?? kind.replace(/_/g, ' ')
+const limitColor = (pct: number): string => (pct >= 90 ? 'error' : pct >= 75 ? 'warning' : 'success')
 
-function bar(kit: { Box: any; Text: any }, key: string, percent: number, color: string) {
+function bar(kit: { Box: any; Text: any }, key: string, percent: number, color: string, width = 16) {
   const { Box, Text } = kit
-  const filled = Math.round(percent / 10)
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)))
+  const filled = Math.round((clamped / 100) * width)
   return (
-    <Box key={key} flexDirection="row" columnGap={1}>
-      <Text color={color}>{'━'.repeat(filled)}</Text>
-      <Text dimColor>{'─'.repeat(10 - filled)}</Text>
-      <Text dimColor>{`${percent}%`}</Text>
+    <Box key={key} flexDirection="row" flexShrink={0}>
+      {filled > 0 && <Text color={color}>{'█'.repeat(filled)}</Text>}
+      {width - filled > 0 && <Text dimColor>{'░'.repeat(width - filled)}</Text>}
+      <Box paddingLeft={1} flexShrink={0}><Text dimColor>{`${clamped}%`}</Text></Box>
     </Box>
   )
 }
@@ -283,8 +285,13 @@ export function registerModPane(on: On, options: PluginOptions): void {
     return done
   })
   on('command.run', { command: 'jev' }, async ($, e) => {
-    paneWanted()
     const arg = e.args.trim().toLowerCase()
+    if (arg === 'close') {
+      markUserClosed()
+      await $.ui.close({ id: MOD_PANE_ID })
+      return { text: 'Jev pane closed.' }
+    }
+    paneWanted()
     if (arg === 'open' || arg === '') {
       const focus = arg === 'open'
       const opened = await $.ui.open({ id: MOD_PANE_ID, title: 'Jev', closeOnEscape: true, ...(focus ? { focus: true } : {}) })
@@ -307,7 +314,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
       if (tab === 'tasks') return { text: tasksFallbackText(await read($, planAtom), await read($, delegationsAtom)) }
       return { text: reportLines((await crewModelNow($)).model).join('\n') }
     }
-    return { text: 'Usage: /jev [open|agents|evidence|tasks|doctor]' }
+    return { text: 'Usage: /jev [open|close|agents|evidence|tasks|doctor]' }
   })
   on('ui.render', { component: 'Pane', requestId: MOD_PANE_ID }, async ($, e) => {
     const table = $.ui.resolve(e) as unknown as Record<string, any>
@@ -315,6 +322,8 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const kit = { Box, Text }
     const tabKit = { Box, Button, Text }
     const columns = Math.max(24, e.props.bodyColumns)
+    const innerW = Math.max(20, columns - 2)
+    const barW = columns >= 52 ? 16 : columns >= 38 ? 12 : 8
     const activeTab = await read($, jevTabAtom)
     const data = await readModData($)
     const odd = await read($, oddAtom)
@@ -325,14 +334,9 @@ export function registerModPane(on: On, options: PluginOptions): void {
       oddNow === undefined ? null : { name: oddNow.name, done: oddNow.done, total: oddNow.total, phase: odd.phase === null ? null : PHASE_WORD[odd.phase] },
     )
     const topBar = (
-      <Box key="top-bar" flexDirection="column">
-        <Box flexDirection="row" alignItems="center" columnGap={1}>
+      <Box key="top-bar" flexDirection="column" width={innerW}>
+        <Box flexDirection="row" alignItems="center">
           {TabBar(tabKit, activeTab, tab => update($, jevTabAtom, () => tab))}
-          <Box flexGrow={1} />
-          <Button key="close" plain dimColor label="✕" onPress={() => {
-            markUserClosed()
-            return $.ui.close({ id: MOD_PANE_ID })
-          }} />
         </Box>
         {header !== null && <Text key="flow-header" dimColor wrap="truncate-end">{header}</Text>}
       </Box>
@@ -344,12 +348,12 @@ export function registerModPane(on: On, options: PluginOptions): void {
         const evidence = await read($, evidenceAtom)
         const selectedId = await read($, selectedEvidenceIdAtom)
         return (
-          <Box flexDirection="column" paddingX={1} rowGap={1}>
+          <Box flexDirection="column" paddingX={1} rowGap={1} width={columns}>
             {topBar}
             {EvidenceTab(tabKit, {
               evidence,
               selectedId,
-              columns,
+              columns: innerW,
               onSelect: id => update($, selectedEvidenceIdAtom, () => id),
             })}
           </Box>
@@ -357,12 +361,12 @@ export function registerModPane(on: On, options: PluginOptions): void {
       }
       if (activeTab === 'tasks') {
         return (
-          <Box flexDirection="column" paddingX={1} rowGap={1}>
+          <Box flexDirection="column" paddingX={1} rowGap={1} width={columns}>
             {topBar}
             {TasksTab(tabKit, {
               plan: data.plan,
               delegations: data.delegations,
-              columns,
+              columns: innerW,
             })}
           </Box>
         )
@@ -370,12 +374,12 @@ export function registerModPane(on: On, options: PluginOptions): void {
       const checks = await read($, doctorChecksAtom)
       const showPassing = await read($, doctorShowPassingAtom)
       return (
-        <Box flexDirection="column" paddingX={1} rowGap={1}>
+        <Box flexDirection="column" paddingX={1} rowGap={1} width={columns}>
           {topBar}
           {DoctorTab(tabKit, {
             checks,
             showPassing,
-            columns,
+            columns: innerW,
             onRun: async () => {
               const nextChecks = await runDoctorChecks(doctorPorts($, options))
               await update($, doctorChecksAtom, () => nextChecks)
@@ -387,7 +391,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
     }
 
     const names = await personalNames($)
-    const withFace = columns >= 44
+    const withFace = options.pixelCrew === true && columns >= 44
     const openProposal = await read($, proposalExpandedAtom)
     const now = await $.clock.now()
     const proposals = visibleProposals(await read($, proposalsAtom))
@@ -397,13 +401,31 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const share = featureShare(data.plan)
     const needs = needsRows(data, rows)
     const limits = data.usage?.limits ?? []
-    const showModels = limits.length > 0
+    const activeCount = rows.filter(r => r.state === 'working' || r.state === 'queued').length
+    const doneCount = rows.filter(r => r.state === 'done').length
+    const failedCount = rows.filter(r => r.state === 'failed').length
+    const finishedCount = doneCount + failedCount
+    const hasProgress = share !== null || (rows.length > 0 && doneCount > 0)
+    const overallPercent = share !== null ? share.percent : Math.round((doneCount / Math.max(1, rows.length)) * 100)
+    const overallDone = share !== null ? share.done : doneCount
+    const overallTotal = share !== null ? share.total : rows.length
+    const totalTokens = rows.reduce((sum, r) => sum + (r.act?.tokens ?? 0), 0)
+    const showSummary = rows.length > 0 || share !== null || odd.features.length > 0 || limits.length > 0
+    const hasNeeds = needs.length > 0
     const showProposals = proposals.shown.length > 0 || proposals.hidden > 0
-    const sections = 3 + (showModels ? 1 : 0) + (showProposals ? 1 : 0)
+    const sections = 2 + (hasNeeds ? 1 : 0) + (showSummary ? 1 : 0) + (showProposals ? 1 : 0)
     const overhead =
-      1 + (header !== null ? 1 : 0) + (1 + Math.max(1, needs.length)) + 1 + (share === null ? 0 : 1) + odd.features.length + 2 + (sections - 1) +
-      (showModels ? 1 + limits.length : 0) + (showProposals ? 1 + proposals.shown.length * 3 + 1 : 0) + 1
-    const pageSize = fitPageSize((e.props.scroll?.bodyRows ?? 40) - overhead, rows.length, withFace ? 6 : 5)
+      1 +
+      (header !== null ? 1 : 0) +
+      (hasNeeds ? 3 + needs.length : 0) +
+      (showSummary ? 3 + (hasProgress ? 1 : 0) + odd.features.length + limits.length : 0) +
+      1 +
+      (rows.length > 0 ? 1 : 0) +
+      Math.max(0, sections - 1) +
+      (showProposals ? 1 + proposals.shown.length * 3 + 1 : 0) +
+      1
+    const rowHeight = withFace ? 6 : activeCount > 0 ? 5 : 2
+    const pageSize = fitPageSize((e.props.scroll?.bodyRows ?? 40) - overhead, rows.length, rowHeight)
     const model = buildCrew(crewInputs(rows, data.roster, names), { ...crew, now, page: await read($, pageAtom), pageSize })
     const byId = new Map(rows.map(r => [r.id, r]))
     const isTerminal = e.surface === 'terminal'
@@ -416,34 +438,55 @@ export function registerModPane(on: On, options: PluginOptions): void {
         : []
     syncFrames($, options, MOD_PANE_ID, drawnArt)
     const head = (key: string, label: string) => (
-      <Text key={key} bold dimColor>{`── ${label}`}</Text>
+      <Text key={key} bold dimColor wrap="truncate-end">{`── ${label}`}</Text>
     )
-    const empty = (key: string, text: string) => <Text key={key} dimColor>{text}</Text>
+    const empty = (key: string, text: string) => <Text key={key} dimColor wrap="truncate-end">{text}</Text>
     return (
-      <Box flexDirection="column" paddingX={1} rowGap={1}>
+      <Box flexDirection="column" paddingX={1} rowGap={1} width={columns}>
         {topBar}
-        <Box key="needs" flexDirection="column">
-          {head('needs-h', 'Precisa de voce')}
-          {needs.length === 0 ? empty('needs-0', 'Nada pendente.') : needs.map((line, i) => <Text key={`n${i}`} color="warning">{`☐ ${line}`}</Text>)}
-        </Box>
-        <Box key="work" flexDirection="column">
-          {head('work-h', 'Trabalhando')}
-          {share !== null && (
-            <Box key="feature" flexDirection="row" columnGap={1}>
-              <Text wrap="truncate-end">{data.plan?.objective ?? ''}</Text>
-              {bar(kit, 'feature-bar', share.percent, 'success')}
-              <Text dimColor>{`${share.done}/${share.total}`}</Text>
+        {hasNeeds && (
+          <Box key="needs" flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1} width={innerW}>
+            {head('needs-h', 'Precisa de voce')}
+            {needs.map((line, i) => <Text key={`n${i}`} color="warning" wrap="truncate-end">{`☐ ${line}`}</Text>)}
+          </Box>
+        )}
+        {showSummary && (
+          <Box key="summary" flexDirection="column" borderStyle="round" borderDimColor paddingX={1} width={innerW}>
+            <Box flexDirection="row" columnGap={1}>
+              <Box flexShrink={0}><Text bold>{`Resumo · ${activeCount} ${activeCount === 1 ? 'ativo' : 'ativos'} · ${doneCount} ${doneCount === 1 ? 'pronto' : 'prontos'}`}</Text></Box>
+              {failedCount > 0 && <Box flexShrink={0}><Text color="error">{`· ${failedCount} erro`}</Text></Box>}
+              <Box flexGrow={1} />
+              {totalTokens > 0 && <Box flexShrink={0}><Text dimColor>{tokensDown(totalTokens)}</Text></Box>}
             </Box>
-          )}
-          {odd.features.map(f => (
-            <Box key={`odd-${f.name}`} flexDirection="row" columnGap={1}>
-              <Text wrap="truncate-end">{f.name}</Text>
-              {bar(kit, `odd-bar-${f.name}`, f.percent, 'success')}
-              <Text dimColor>{`${f.done}/${f.total}`}</Text>
-              {odd.current === f.name && odd.phase !== null && <Text dimColor>{PHASE_WORD[odd.phase]}</Text>}
-            </Box>
-          ))}
-          {model.hub !== null && <Text key="hub" bold>{`◆ lead · ${model.hub.running}/${model.hub.total} trabalhando`}</Text>}
+            {hasProgress && (
+              <Box key="overall-progress" flexDirection="row" columnGap={1}>
+                <Box flexShrink={0}><Text dimColor>Progresso</Text></Box>
+                {bar(kit, 'feature-bar', overallPercent, failedCount > 0 && share === null ? 'warning' : 'success', barW)}
+                <Box flexShrink={0}><Text dimColor>{`${overallDone}/${overallTotal}`}</Text></Box>
+              </Box>
+            )}
+            {odd.features.map(f => (
+              <Box key={`odd-${f.name}`} flexDirection="row" columnGap={1}>
+                <Box flexGrow={1} flexShrink={1}><Text wrap="truncate-end">{f.name}</Text></Box>
+                {bar(kit, `odd-bar-${f.name}`, f.percent, 'success', barW)}
+                <Box flexShrink={0}><Text dimColor>{`${f.done}/${f.total}`}</Text></Box>
+                {odd.current === f.name && odd.phase !== null && <Box flexShrink={0}><Text dimColor>{PHASE_WORD[odd.phase]}</Text></Box>}
+              </Box>
+            ))}
+            {limits.map(limit => {
+              const pct = Math.max(0, Math.min(100, Math.round(limit.percentUsed)))
+              return (
+                <Box key={`lim-row-${limit.kind}`} flexDirection="row" columnGap={1}>
+                  <Box flexShrink={0}><Text dimColor>{`Cota ${limitLabel(limit.kind)}`}</Text></Box>
+                  {bar(kit, `lim-${limit.kind}`, pct, limitColor(pct), barW)}
+                </Box>
+              )
+            })}
+          </Box>
+        )}
+        <Box key="work" flexDirection="column" width={innerW}>
+          {head('work-h', activeCount > 0 ? `Trabalhando · ATIVOS (${activeCount})` : 'Trabalhando')}
+          {model.hub !== null && <Text key="hub" bold wrap="truncate-end">{`◆ lead · ${model.hub.running}/${model.hub.total} trabalhando`}</Text>}
           {rows.length === 0
             ? empty('work-0', 'Nenhum agente ativo.')
             : model.pageRows.map(view => {
@@ -484,17 +527,17 @@ export function registerModPane(on: On, options: PluginOptions): void {
                 )
                 if (isFinished) {
                   const mark = row.state === 'done' ? '✓' : '✗'
-                  const result = clip(act?.snippet ?? row.detail, Math.max(10, columns - 34))
+                  const result = clip(act?.snippet ?? row.detail, Math.max(10, innerW - 30))
                   return (
-                    <Box key={row.id} flexDirection="column" paddingLeft={view.depth * 2}>
+                    <Box key={row.id} flexDirection="column" paddingLeft={view.depth * 2} width={innerW}>
                       <Box flexDirection="row" columnGap={1}>
-                        {toggle}
-                        <Text bold color={color}>{name}</Text>
-                        <Text dimColor>{row.cli}</Text>
-                        <Text color={STATE_COLOR[row.state]}>{`${mark} ${STATE_WORD[row.state]}`}</Text>
-                        <Text dimColor wrap="truncate-end">{result}</Text>
-                        {elapsed !== '' && <Text dimColor>{elapsed}</Text>}
-                        {act !== null && act.tokens > 0 && <Text dimColor>{tokensDown(act.tokens)}</Text>}
+                        <Box flexShrink={0}>{toggle}</Box>
+                        <Box flexShrink={0}><Text bold color={color}>{name}</Text></Box>
+                        <Box flexShrink={0}><Text dimColor>{row.cli}</Text></Box>
+                        <Box flexShrink={0}><Text color={STATE_COLOR[row.state]}>{`${mark} ${STATE_WORD[row.state]}`}</Text></Box>
+                        <Box flexGrow={1} flexShrink={1}><Text dimColor wrap="truncate-end">{result}</Text></Box>
+                        {elapsed !== '' && <Box flexShrink={0}><Text dimColor>{elapsed}</Text></Box>}
+                        {act !== null && act.tokens > 0 && <Box flexShrink={0}><Text dimColor>{tokensDown(act.tokens)}</Text></Box>}
                       </Box>
                       {tail}
                     </Box>
@@ -503,17 +546,45 @@ export function registerModPane(on: On, options: PluginOptions): void {
                 const steps = act === null ? 0 : act.steps
                 const progress =
                   realPercent(row.percent) !== null ? (
-                    <Box key={`pr-${row.id}`} flexDirection="row" columnGap={1}>
-                      {bar(kit, `pb-${row.id}`, row.percent as number, color)}
-                      {act?.stepTotal != null && <Text dimColor>{`passo ${act.stepDone ?? 0}/${act.stepTotal}`}</Text>}
+                    <Box key={`pr-${row.id}`} flexDirection="row" columnGap={1} flexShrink={0}>
+                      {bar(kit, `pb-${row.id}`, row.percent as number, color, barW)}
+                      {act?.stepTotal != null && <Box flexShrink={0}><Text dimColor>{`passo ${act.stepDone ?? 0}/${act.stepTotal}`}</Text></Box>}
                     </Box>
                   ) : row.state === 'queued' ? null : (
-                    <Text key={`pr-${row.id}`} dimColor>{`· ${steps > 0 ? `${steps} passos` : 'iniciando'}`}</Text>
+                    <Box key={`pr-${row.id}`} flexShrink={0}><Text dimColor>{`· ${steps > 0 ? `${steps} passos` : 'iniciando'}`}</Text></Box>
                   )
                 const doing = act !== null && act.line !== '' ? act.line : row.detail
+                if (!withFace) {
+                  const cardBorderW = Math.max(20, innerW - view.depth * 2)
+                  const cardTextW = Math.max(10, cardBorderW - 4)
+                  return (
+                    <Box key={row.id} flexDirection="column" paddingLeft={view.depth * 2}>
+                      <Box flexDirection="column" borderStyle="round" borderColor={view.color} borderDimColor={row.state === 'queued'} paddingX={1} width={cardBorderW}>
+                        <Box flexDirection="row" columnGap={1}>
+                          <Box flexShrink={0}>{toggle}</Box>
+                          <Box flexShrink={0}><Text bold color={color}>{name}</Text></Box>
+                          <Box flexShrink={0}><Text dimColor>{row.cli}</Text></Box>
+                          {row.model !== '?' && <Box flexShrink={0}><Text color={color}>{`[${chip}]`}</Text></Box>}
+                          <Box flexShrink={0}><Text color={view.color}>{`${view.glyph} ${row.state === 'queued' ? STATE_WORD.queued : view.word}`}</Text></Box>
+                          <Box flexGrow={1} />
+                          {elapsed !== '' && <Box flexShrink={0}><Text dimColor>{elapsed}</Text></Box>}
+                          {act !== null && act.tokens > 0 && <Box flexShrink={0}><Text dimColor>{tokensDown(act.tokens)}</Text></Box>}
+                        </Box>
+                        <Box flexDirection="row" columnGap={1}>
+                          <Box flexShrink={0}><Text dimColor>{act?.phase ?? row.phase}</Text></Box>
+                          {act?.attempt != null && act.attempt > 1 && <Box flexShrink={0}><Text dimColor>{`tentativa ${act.attempt}`}</Text></Box>}
+                          {progress}
+                        </Box>
+                        <Text dimColor wrap="truncate-end">{clip(doing, cardTextW)}</Text>
+                        {act !== null && act.snippet !== '' && <Text dimColor wrap="truncate-end">{`» ${clip(act.snippet, Math.max(10, cardTextW - 2))}`}</Text>}
+                        {tail}
+                      </Box>
+                    </Box>
+                  )
+                }
                 return (
                   <Box key={row.id} flexDirection="row" columnGap={1} marginTop={1} paddingLeft={view.depth * 2}>
-                    {withFace && Art(artKit, { key: `av-${row.id}`, kind: row.kind, variant: variantOf(row.id), state: view.artState, role: row.role, lead: view.isLead, ageMs: view.ageMs, animate: view.signal === 'running' && row.state !== 'queued', tick: currentTick(), reducedMotion: reducedMotion(options), fallback: avatar(row.kind, row.id) })}
+                    {Art(artKit, { key: `av-${row.id}`, kind: row.kind, variant: variantOf(row.id), state: view.artState, role: row.role, lead: view.isLead, ageMs: view.ageMs, animate: view.signal === 'running' && row.state !== 'queued', tick: currentTick(), reducedMotion: reducedMotion(options), fallback: avatar(row.kind, row.id) })}
                     <Box flexDirection="column" flexGrow={1} flexShrink={1}>
                       <Box flexDirection="row" columnGap={1}>
                         {toggle}
@@ -530,14 +601,14 @@ export function registerModPane(on: On, options: PluginOptions): void {
                         {act?.attempt != null && act.attempt > 1 && <Text dimColor>{`tentativa ${act.attempt}`}</Text>}
                         {progress}
                       </Box>
-                      <Text dimColor wrap="truncate-end">{clip(doing, Math.max(10, columns - (withFace ? 12 : 4)))}</Text>
-                      {act !== null && act.snippet !== '' && <Text dimColor wrap="truncate-end">{`» ${clip(act.snippet, Math.max(10, columns - (withFace ? 14 : 6)))}`}</Text>}
+                      <Text dimColor wrap="truncate-end">{clip(doing, Math.max(10, innerW - 12))}</Text>
+                      {act !== null && act.snippet !== '' && <Text dimColor wrap="truncate-end">{`» ${clip(act.snippet, Math.max(10, innerW - 14))}`}</Text>}
                       {tail}
                     </Box>
                   </Box>
                 )
               })}
-          {model.unknown.length > 0 && <Text key="unknown" dimColor>{`? ${model.unknown.length} agentes desconhecidos`}</Text>}
+          {model.unknown.length > 0 && <Text key="unknown" dimColor wrap="truncate-end">{`? ${model.unknown.length} agentes desconhecidos`}</Text>}
           {model.pages > 1 && (
             <Box key="pager" flexDirection="row" columnGap={1}>
               <Button key="pg-prev" plain hotkey="p" label="◀" onPress={() => update($, pageAtom, cur => Math.max(0, cur - 1))} />
@@ -546,16 +617,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
             </Box>
           )}
         </Box>
-        {showModels && <Box key="models" flexDirection="column">
-          {head('models-h', 'Modelos e proxies')}
-          {limits.map(limit => (
-            <Box key={limit.kind} flexDirection="row" columnGap={1}>
-              <Text>{limitLabel(limit.kind)}</Text>
-              {bar(kit, `lim-${limit.kind}`, Math.max(0, Math.min(100, Math.round(limit.percentUsed))), limit.percentUsed >= 90 ? 'error' : 'success')}
-            </Box>
-          ))}
-        </Box>}
-        {showProposals && <Box key="proposals" flexDirection="column">
+        {showProposals && <Box key="proposals" flexDirection="column" width={innerW}>
           {head('prop-h', 'Propostas')}
           {proposals.shown.map(p => (
             <Box key={`prop-${p.id}`} flexDirection="column">

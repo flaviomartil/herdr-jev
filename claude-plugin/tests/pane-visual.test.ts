@@ -206,7 +206,9 @@ test('pane: shows all agents when they fit, else pages by available height', liv
   expect(await ui.findAll({ type: 'Text', text: NAMES })).toHaveLength(3)
 })
 
-test('terminal draws a Raster per agent and the desktop an Svg', live, async ($, on) => {
+const pixel = { options: { delegation: true, pixelCrew: true } }
+
+test('terminal draws a Raster per agent and the desktop an Svg', pixel, async ($, on) => {
   const seen = setup(on)
   await start($)
   await seed($, 2)
@@ -241,7 +243,7 @@ const watchBlits = (on: Parameters<typeof wire>[0]) => {
   return blits
 }
 
-test('frames blit the keyed raster of a running agent at 8 fps, without redrawing', live, async ($, on) => {
+test('frames blit the keyed raster of a running agent at 8 fps, without redrawing', pixel, async ($, on) => {
   const seen = setup(on)
   const blits = watchBlits(on)
   await start($)
@@ -260,7 +262,7 @@ test('frames blit the keyed raster of a running agent at 8 fps, without redrawin
   await ui.unmount()
 })
 
-test('frames stop when no drawn agent is running and nothing animates for slow agents', live, async ($, on) => {
+test('frames stop when no drawn agent is running and nothing animates for slow agents', pixel, async ($, on) => {
   const seen = setup(on)
   const blits = watchBlits(on)
   await start($)
@@ -276,7 +278,7 @@ test('frames stop when no drawn agent is running and nothing animates for slow a
   await ui.unmount()
 })
 
-test('a waiting agent does not animate', live, async ($, on) => {
+test('a waiting agent does not animate', pixel, async ($, on) => {
   const seen = setup(on)
   const blits = watchBlits(on)
   on('tool.check', { tool: 'Write' }, () => ({ decision: 'ask' }) as never)
@@ -291,7 +293,7 @@ test('a waiting agent does not animate', live, async ($, on) => {
   await ui.unmount()
 })
 
-test('reduced motion never blits and keeps the frame static', { options: { delegation: true, reducedMotion: true } }, async ($, on) => {
+test('reduced motion never blits and keeps the frame static', { options: { delegation: true, pixelCrew: true, reducedMotion: true } }, async ($, on) => {
   const seen = setup(on)
   const blits = watchBlits(on)
   await start($)

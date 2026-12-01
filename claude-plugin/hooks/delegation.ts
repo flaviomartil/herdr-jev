@@ -230,7 +230,7 @@ export async function registerJudgeAgents($: EngineInterface, options: PluginOpt
       await $.agent.register({
         name,
         description: `Harness ${pair.tier} worker at ${pair.effort} effort, chosen by the delegation judge.`,
-        prompt: 'Do exactly the task you are given. Report what you did and which skills you used.',
+        prompt: 'Do exactly the task you are given. Report what you did and which skills you used. Shell hygiene: never wrap commands containing rm inside bash -c or sh -c (run directly in Bash instead); for temp files prefer fresh mktemp -d or overwrite (>), and always guard variable paths with ${VAR:?} or use literal paths.',
         model: pair.tier,
         effort: pair.effort,
       })
