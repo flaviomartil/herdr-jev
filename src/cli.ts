@@ -1601,4 +1601,42 @@ adapterCommand
     console.log(`Installed ${result.target} adapter to ${result.destPath}${result.backedUp ? ` (backup: ${result.backupPath})` : ""}.`);
   });
 
+program
+  .command("filter-capabilities <query>")
+  .description("Rank the most relevant Skills and MCP servers for a task using Jev System One (with fail-open lexical fallback)")
+  .option("--cwd <dir>", "Project directory for project-local skill boost", process.cwd())
+  .option("--kind <kind>", "Filter target: both, skills, or mcps", "both")
+  .option("--limit <n>", "Max entries per category", "5")
+  .option("--no-jev", "Skip Jev API call and use fast local lexical ranking only")
+  .option("--json", "Output structured JSON")
+  .action(async (query: string, options: { cwd?: string; kind?: string; limit?: string; jev?: boolean; json?: boolean }) => {
+    const { filterCapabilitiesWithJev } = await import("./routing/capability-filter.js");
+    const kind = options.kind === "skills" || options.kind === "mcps" ? options.kind : "both";
+    const limit = Number.parseInt(options.limit ?? "5", 10) || 5;
+    const res = await filterCapabilitiesWithJev({
+      query,
+      cwd: options.cwd,
+      kind,
+      limit,
+      useJev: options.jev !== false,
+    });
+    if (options.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    console.log(`[filter-capabilities] source=${res.source}${res.fallbackReason ? ` (${res.fallbackReason})` : ""} scanned=${res.totalScanned.skills} skills / ${res.totalScanned.mcps} mcps (${res.latencyMs}ms, jev=${res.jevMs}ms)`);
+    if (res.skills.length) {
+      console.log("\nSkills:");
+      for (const s of res.skills) {
+        console.log(`  - ${s.id}${s.bestPick ? " [BEST]" : ""} (score=${s.score}, jev=${s.jevScore ?? "n/a"}, scope=${s.scope}): ${s.description}`);
+      }
+    }
+    if (res.mcps.length) {
+      console.log("\nMCPs:");
+      for (const m of res.mcps) {
+        console.log(`  - ${m.id} (score=${m.score}, jev=${m.jevScore ?? "n/a"}${m.tags.length ? `, tags=${m.tags.join(",")}` : ""}): ${m.description}`);
+      }
+    }
+  });
+
 program.parse(process.argv);
