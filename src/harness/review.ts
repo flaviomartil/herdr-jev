@@ -341,7 +341,9 @@ export function buildJudgePrompt(scope: ReviewScope, base: string | null, ranges
   }
   lines.push(
     "Inspect only these files and the minimum surrounding code needed to judge them. Report concrete defects with file and line.",
+    "Read and obey the Exact review context and REVIEW_GATE_REPORT instructions provided on stdin (or AI_HARNESS_REVIEW_CONTEXT env).",
     "Include one line prefixed EVIDENCE: citing the concrete commands or file:line checks you verified before the final verdict.",
+    "Emit exactly one compact single-line JSON prefixed REVIEW_GATE_REPORT: immediately before the final verdict line (no blank line or code fence between them).",
     "End with exactly one final line: REVIEW_GATE_VERDICT: APPROVE or REVIEW_GATE_VERDICT: CHANGES_REQUIRED",
   );
   return lines.join("\n");
