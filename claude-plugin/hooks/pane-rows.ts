@@ -112,8 +112,10 @@ export function orderTree(inputs: readonly CrewInput[], parents: Readonly<Record
 
 export function buildCrew(inputs: readonly CrewInput[], ctx: CrewContext): CrewModel {
   const tree = orderTree(inputs, ctx.parents)
-  const delegating = inputs.some(i => i.state === 'working' || i.state === 'queued')
-  const hub = inputs.length > 0 && delegating ? { running: inputs.filter(i => i.state === 'working').length, total: inputs.length } : null
+  const isGone = (i: CrewInput) => ctx.gone[i.actId ?? i.id] === true || ctx.gone[i.id] === true
+  const live = inputs.filter(i => !isGone(i))
+  const delegating = live.some(i => i.state === 'working' || i.state === 'queued')
+  const hub = inputs.length > 0 && delegating ? { running: live.filter(i => i.state === 'working').length, total: inputs.length } : null
   const base = hub === null ? 0 : 1
   const rows: CrewRow[] = tree.map(({ input, depth, isLead }) => {
     const end = input.act?.end ?? (input.state === 'done' ? 'done' : input.state === 'failed' ? 'failed' : null)

@@ -20,12 +20,13 @@ import { proposalAction, toggleDiff, visibleProposals } from './improve'
 import { noteAgents } from './jev-state'
 import { elapsedWord, percentOf, resetActivity, tokensDown } from './activity'
 import { markUserClosed, paneWanted, resetAutoOpen } from './activity-hooks'
+import { clearCrewMember, currentTick, emptyCrew, reducedMotion, resetCrew, syncFrames } from './pane-crew'
+import { terminateAgent } from './terminate'
 import { roleMarkOf, variantOf } from './art-core'
 import type { RoleMark } from './art-core'
 import { formatDoctorSummary, formatDoctorText, runDoctorChecks } from './doctor'
 import type { DoctorPorts } from './doctor'
 import { Art } from './pane-art'
-import { currentTick, emptyCrew, reducedMotion, resetCrew, syncFrames } from './pane-crew'
 import { buildCrew, fitPageSize, headerText, reportLines } from './pane-rows'
 import type { CrewInput, CrewModel } from './pane-rows'
 import { DoctorTab, EvidenceTab, TabBar, TasksTab, evidenceFallbackText, tasksFallbackText } from './pane-tabs'
@@ -275,6 +276,14 @@ const doctorPorts = ($: EngineInterface, options: PluginOptions): DoctorPorts =>
 
 const JEV_SUBTABS = new Set<JevTab>(['agents', 'evidence', 'tasks', 'doctor'])
 
+async function terminateRow($: EngineInterface, options: PluginOptions, row: AgentRow, reason: string): Promise<void> {
+  const primaryId = row.act?.id ?? row.id
+  const extraId = row.act?.id !== undefined && row.act.id !== row.id ? row.id : undefined
+  await clearCrewMember($, primaryId)
+  if (extraId !== undefined) await clearCrewMember($, extraId)
+  await terminateAgent($, options, primaryId, reason, extraId)
+}
+
 export function registerModPane(on: On, options: PluginOptions): void {
   on('state.set', async ($, e, next) => {
     const done = await next(e)
@@ -285,11 +294,53 @@ export function registerModPane(on: On, options: PluginOptions): void {
     return done
   })
   on('command.run', { command: 'jev' }, async ($, e) => {
-    const arg = e.args.trim().toLowerCase()
+    const rawArgs = e.args.trim()
+    const arg = rawArgs.toLowerCase()
     if (arg === 'close') {
       markUserClosed()
       await $.ui.close({ id: MOD_PANE_ID })
       return { text: 'Jev pane closed.' }
+    }
+    if (arg === 'clean') {
+      const { rows } = await crewModelNow($)
+      const crew = await read($, crewAtom)
+      const targets = rows.filter(
+        r => (r.state === 'working' || r.state === 'queued') && (crew.gone[r.act?.id ?? r.id] === true || crew.gone[r.id] === true),
+      )
+      for (const r of targets) await terminateRow($, options, r, 'manual clean')
+      return {
+        text: targets.length > 0 ? `Encerrados ${targets.length} agente(s) sumido(s).` : 'Nenhum agente sumido para encerrar.',
+      }
+    }
+    if (arg === 'kill' || arg.startsWith('kill ')) {
+      const query = rawArgs.slice(4).trim()
+      if (query === '') return { text: 'Uso: /jev kill <nome|id>' }
+      const { model, rows } = await crewModelNow($)
+      const q = query.toLowerCase()
+      const rowById = new Map(rows.map(r => [r.id, r]))
+      const matchOrder = (pred: (view: (typeof model.rows)[number], row: AgentRow) => boolean) => {
+        const activeHit = model.rows.find(v => {
+          const r = rowById.get(v.id)
+          return r !== undefined && r.state !== 'done' && r.state !== 'failed' && pred(v, r)
+        })
+        if (activeHit !== undefined) return activeHit
+        return model.rows.find(v => {
+          const r = rowById.get(v.id)
+          return r !== undefined && pred(v, r)
+        })
+      }
+      const hit =
+        matchOrder(v => v.name.toLowerCase() === q) ??
+        matchOrder((_v, r) => r.id.toLowerCase() === q || r.act?.id.toLowerCase() === q) ??
+        matchOrder((_v, r) => r.id.toLowerCase().startsWith(q) || (r.act?.id.toLowerCase().startsWith(q) ?? false))
+      if (hit === undefined) return { text: `Agente nao encontrado: ${query}` }
+      const targetRow = rowById.get(hit.id)
+      if (targetRow === undefined) return { text: `Agente nao encontrado: ${query}` }
+      if (targetRow.state === 'done' || targetRow.state === 'failed') {
+        return { text: `Agente ${hit.name} ja finalizado.` }
+      }
+      await terminateRow($, options, targetRow, 'manual kill')
+      return { text: `Agente ${hit.name} (${targetRow.id}) encerrado.` }
     }
     paneWanted()
     if (arg === 'open' || arg === '') {
@@ -314,7 +365,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
       if (tab === 'tasks') return { text: tasksFallbackText(await read($, planAtom), await read($, delegationsAtom)) }
       return { text: reportLines((await crewModelNow($)).model).join('\n') }
     }
-    return { text: 'Usage: /jev [open|close|agents|evidence|tasks|doctor]' }
+    return { text: 'Usage: /jev [open|close|clean|kill <nome|id>|agents|evidence|tasks|doctor]' }
   })
   on('ui.render', { component: 'Pane', requestId: MOD_PANE_ID }, async ($, e) => {
     const table = $.ui.resolve(e) as unknown as Record<string, any>
@@ -401,7 +452,9 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const share = featureShare(data.plan)
     const needs = needsRows(data, rows)
     const limits = data.usage?.limits ?? []
-    const activeCount = rows.filter(r => r.state === 'working' || r.state === 'queued').length
+    const isGoneRow = (r: AgentRow) => crew.gone[r.act?.id ?? r.id] === true || crew.gone[r.id] === true
+    const goneRows = rows.filter(r => (r.state === 'working' || r.state === 'queued') && isGoneRow(r))
+    const activeCount = rows.filter(r => (r.state === 'working' || r.state === 'queued') && !isGoneRow(r)).length
     const doneCount = rows.filter(r => r.state === 'done').length
     const failedCount = rows.filter(r => r.state === 'failed').length
     const finishedCount = doneCount + failedCount
@@ -454,6 +507,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
           <Box key="summary" flexDirection="column" borderStyle="round" borderDimColor paddingX={1} width={innerW}>
             <Box flexDirection="row" columnGap={1}>
               <Box flexShrink={0}><Text bold>{`Resumo · ${activeCount} ${activeCount === 1 ? 'ativo' : 'ativos'} · ${doneCount} ${doneCount === 1 ? 'pronto' : 'prontos'}`}</Text></Box>
+              {goneRows.length > 0 && <Box flexShrink={0}><Text dimColor>{`· ${goneRows.length} ${goneRows.length === 1 ? 'sumido' : 'sumidos'}`}</Text></Box>}
               {failedCount > 0 && <Box flexShrink={0}><Text color="error">{`· ${failedCount} erro`}</Text></Box>}
               <Box flexGrow={1} />
               {totalTokens > 0 && <Box flexShrink={0}><Text dimColor>{tokensDown(totalTokens)}</Text></Box>}
@@ -485,7 +539,20 @@ export function registerModPane(on: On, options: PluginOptions): void {
           </Box>
         )}
         <Box key="work" flexDirection="column" width={innerW}>
-          {head('work-h', activeCount > 0 ? `Trabalhando · ATIVOS (${activeCount})` : 'Trabalhando')}
+          <Box flexDirection="row" justifyContent="space-between" columnGap={2}>
+            {head('work-h', activeCount > 0 ? `Trabalhando · ATIVOS (${activeCount})` : 'Trabalhando')}
+            {goneRows.length > 0 && (
+              <Button
+                key="kill-gone"
+                plain
+                dimColor
+                label={`encerrar sumidos (${goneRows.length})`}
+                onPress={async () => {
+                  for (const goneRow of goneRows) await terminateRow($, options, goneRow, 'encerrar sumidos')
+                }}
+              />
+            )}
+          </Box>
           {model.hub !== null && <Text key="hub" bold wrap="truncate-end">{`◆ lead · ${model.hub.running}/${model.hub.total} trabalhando`}</Text>}
           {rows.length === 0
             ? empty('work-0', 'Nenhum agente ativo.')
@@ -522,7 +589,12 @@ export function registerModPane(on: On, options: PluginOptions): void {
                     ))}
                     {act !== null && act.snippet !== '' && <Text dimColor wrap="truncate-end">{`» ${act.snippet}`}</Text>}
                     {act === null && <Text dimColor>sem atividade registrada</Text>}
-                    <Button key={`tr-${row.id}`} plain dimColor label="abrir transcript" onPress={() => $.ui.view({ agentId }).then(() => undefined)} />
+                    <Box flexDirection="row" columnGap={2}>
+                      <Button key={`tr-${row.id}`} plain dimColor label="abrir transcript" onPress={() => $.ui.view({ agentId }).then(() => undefined)} />
+                      {!isFinished && (
+                        <Button key={`kill-exp-${row.id}`} plain dimColor label="encerrar" onPress={() => void terminateRow($, options, row, 'encerrar (painel)')} />
+                      )}
+                    </Box>
                   </Box>
                 )
                 if (isFinished) {
@@ -554,6 +626,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
                     <Box key={`pr-${row.id}`} flexShrink={0}><Text dimColor>{`· ${steps > 0 ? `${steps} passos` : 'iniciando'}`}</Text></Box>
                   )
                 const doing = act !== null && act.line !== '' ? act.line : row.detail
+                const canKill = view.signal === 'gone' || view.signal === 'quiet' || view.signal === 'slow'
                 if (!withFace) {
                   const cardBorderW = Math.max(20, innerW - view.depth * 2)
                   const cardTextW = Math.max(10, cardBorderW - 4)
@@ -574,6 +647,11 @@ export function registerModPane(on: On, options: PluginOptions): void {
                           <Box flexShrink={0}><Text dimColor>{act?.phase ?? row.phase}</Text></Box>
                           {act?.attempt != null && act.attempt > 1 && <Box flexShrink={0}><Text dimColor>{`tentativa ${act.attempt}`}</Text></Box>}
                           {progress}
+                          {canKill && (
+                            <Box flexShrink={0}>
+                              <Button key={`kill-${row.id}`} plain dimColor label="× encerrar" onPress={() => void terminateRow($, options, row, `encerrar (${view.signal})`)} />
+                            </Box>
+                          )}
                         </Box>
                         <Text dimColor wrap="truncate-end">{clip(doing, cardTextW)}</Text>
                         {act !== null && act.snippet !== '' && <Text dimColor wrap="truncate-end">{`» ${clip(act.snippet, Math.max(10, cardTextW - 2))}`}</Text>}
@@ -600,6 +678,9 @@ export function registerModPane(on: On, options: PluginOptions): void {
                         <Text dimColor>{act?.phase ?? row.phase}</Text>
                         {act?.attempt != null && act.attempt > 1 && <Text dimColor>{`tentativa ${act.attempt}`}</Text>}
                         {progress}
+                        {canKill && (
+                          <Button key={`kill-${row.id}`} plain dimColor label="× encerrar" onPress={() => void terminateRow($, options, row, `encerrar (${view.signal})`)} />
+                        )}
                       </Box>
                       <Text dimColor wrap="truncate-end">{clip(doing, Math.max(10, innerW - 12))}</Text>
                       {act !== null && act.snippet !== '' && <Text dimColor wrap="truncate-end">{`» ${clip(act.snippet, Math.max(10, innerW - 14))}`}</Text>}

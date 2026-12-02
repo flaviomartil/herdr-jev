@@ -174,3 +174,72 @@ test('mod pane: sleek default cards show continuous progress bars, summary card,
   const rowBoxes = boxes.filter(b => b.props.flexDirection === 'row')
   expect(rowBoxes.some(b => b.props.flexShrink === 0)).toBe(true)
 })
+
+test('mod pane: kill-gone and per-card encerrar buttons terminate gone agents, call TaskStop, and drop active count', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
+  resetDelegation()
+  resetModPane()
+  const stopped: string[] = []
+  on('tool.call', { tool: 'TaskStop' }, (_$, e) => {
+    stopped.push(String((e as unknown as Record<string, unknown>).task_id ?? ''))
+    return { result: 'stopped' }
+  })
+  const seen = wire(on)
+  mock.env(on, { HOME: '/home/user' })
+  on('fs.read', () => ({ value: '' }))
+  seen.runHook = async () => ({ exitCode: 0, stdout: '/bin/x', stderr: '' })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Read', tool_use_id: 'r1', file_path: '/a', agentId: 'sub-a' } as never)
+  await $.tool.call({ tool: 'Read', tool_use_id: 'r2', file_path: '/b', agentId: 'sub-b' } as never)
+  await seen.clock.advance(2000)
+  await seen.clock.advance(2000)
+
+  let ui = await jevUi($)
+  expect(await ui.find({ type: 'Button', key: 'kill-gone', label: 'encerrar sumidos (2)' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'kill-sub-a', label: '× encerrar' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Resumo · 0 ativos/ })).toBeDefined()
+
+  await ui.press({ key: 'kill-sub-a' })
+  expect(stopped).toContain('sub-a')
+  await ui.unmount()
+
+  ui = await jevUi($)
+  expect(await ui.find({ type: 'Button', key: 'kill-gone', label: 'encerrar sumidos (1)' })).toBeDefined()
+  await ui.press({ key: 'kill-gone' })
+  expect(stopped).toContain('sub-b')
+  await ui.unmount()
+
+  ui = await jevUi($)
+  expect(await ui.find({ type: 'Button', key: 'kill-gone' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /sumiu/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('mod pane: /jev clean and /jev kill terminate gone or named agents', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
+  resetDelegation()
+  resetModPane()
+  const stopped: string[] = []
+  on('tool.call', { tool: 'TaskStop' }, (_$, e) => {
+    stopped.push(String((e as unknown as Record<string, unknown>).task_id ?? ''))
+    return { result: 'stopped' }
+  })
+  const seen = wire(on)
+  mock.env(on, { HOME: '/home/user' })
+  on('fs.read', () => ({ value: '' }))
+  seen.runHook = async () => ({ exitCode: 0, stdout: '/bin/x', stderr: '' })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  seen.alive.push({ id: 'sub-1', status: 'running' })
+  await $.tool.call({ tool: 'Read', tool_use_id: 'r1', file_path: '/a', agentId: 'sub-1' } as never)
+  await $.tool.call({ tool: 'Read', tool_use_id: 'r2', file_path: '/b', agentId: 'sub-2' } as never)
+  await seen.clock.advance(2000)
+  await seen.clock.advance(2000)
+
+  const run = (args: string) => $.command.run({ command: 'jev', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as never)
+  expect(await run('clean')).toEqual({ text: 'Encerrados 1 agente(s) sumido(s).' })
+  expect(stopped).toContain('sub-2')
+  expect(await run('clean')).toEqual({ text: 'Nenhum agente sumido para encerrar.' })
+
+  expect(await run('kill Ada')).toMatchObject({ text: 'Agente Ada (sub-1) encerrado.' })
+  expect(stopped).toContain('sub-1')
+  expect(await run('kill nope')).toEqual({ text: 'Agente nao encontrado: nope' })
+  expect(await run('kill')).toEqual({ text: 'Uso: /jev kill <nome|id>' })
+})

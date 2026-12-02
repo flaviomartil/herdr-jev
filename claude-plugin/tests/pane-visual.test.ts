@@ -358,3 +358,56 @@ test('autoOpenMode any opens on the first subagent tool call', { options: { dele
   await $.tool.call({ tool: 'Read', tool_use_id: 'r', file_path: '/a', agentId: 'sub-1' } as never)
   expect(seen.opened).toContain('jev')
 })
+
+test('terminal status in agent.list closes Activity immediately without waiting for turn.complete', { ...live, timeoutMs: 20_000 }, async ($, on) => {
+  const seen = setup(on)
+  await start($)
+  seen.alive.push({ id: 'sub-1', status: 'running' })
+  await $.tool.call({ tool: 'Read', tool_use_id: 'r', file_path: '/a', agentId: 'sub-1' } as never)
+  await seen.clock.advance(2000)
+  let ui = await jevUi($)
+  expect(await ui.find({ type: 'Text', text: /Resumo · 1 ativo/ })).toBeDefined()
+  await ui.unmount()
+
+  seen.alive[0]!.status = 'completed'
+  await seen.clock.advance(2000)
+  ui = await jevUi($)
+  expect(await ui.find({ type: 'Text', text: /Resumo · 0 ativos · 1 pronto/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /sumiu/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('gone agent stays tracked past sumiu and auto-reaps after 30s calling TaskStop and dropping ATIVOS to 0', { ...live, timeoutMs: 20_000 }, async ($, on) => {
+  const stopped: string[] = []
+  on('tool.call', { tool: 'TaskStop' }, (_$, e) => {
+    stopped.push(String((e as unknown as Record<string, unknown>).task_id ?? ''))
+    return { result: 'stopped' }
+  })
+  const seen = setup(on)
+  await start($)
+  await $.tool.call({ tool: 'Read', tool_use_id: 'r', file_path: '/a', agentId: 'sub-gone' } as never)
+  await seen.clock.advance(2000)
+  await seen.clock.advance(2000)
+  let ui = await jevUi($)
+  expect(await ui.find({ type: 'Text', text: /sumiu/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /ATIVOS/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Resumo · 0 ativos · 0 prontos/ })).toBeDefined()
+  expect(stopped).toEqual([])
+  await ui.unmount()
+
+  for (let i = 0; i < 16; i += 1) await seen.clock.advance(2000)
+  expect(stopped).toContain('sub-gone')
+  ui = await jevUi($)
+  expect(await ui.find({ type: 'Text', text: /○ sumiu/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /✗ falhou/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Resumo · 0 ativos/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('buildCrew excludes gone rows from delegating and hub running count', () => {
+  const onlyGone = buildCrew([input('g1')], ctx({ gone: { g1: true } }))
+  expect(onlyGone.hub).toBeNull()
+  expect(onlyGone.rows[0]?.signal).toBe('gone')
+  const mixed = buildCrew([input('g1'), input('w1')], ctx({ gone: { g1: true } }))
+  expect(mixed.hub).toEqual({ running: 1, total: 2 })
+})

@@ -504,6 +504,34 @@ export async function abortPanes($: EngineInterface, options: PluginOptions, bac
   }
 }
 
+export async function terminateDelegation($: EngineInterface, options: PluginOptions, targetId: string): Promise<string[]> {
+  const associated = new Set<string>()
+  const matched: Run[] = []
+  for (const run of runs.values()) {
+    if (finished(run)) continue
+    if (run.id === targetId || run.agentId === targetId || run.ext?.id === targetId || run.ext?.paneId === targetId) {
+      matched.push(run)
+      associated.add(run.id)
+      if (run.agentId !== undefined) associated.add(run.agentId)
+      if (run.ext?.id !== undefined) associated.add(run.ext.id)
+      if (run.ext?.paneId != null) associated.add(run.ext.paneId)
+    }
+  }
+  if (matched.length === 0) return []
+  for (const run of matched) {
+    const qi = queue.indexOf(run.id)
+    if (qi >= 0) queue.splice(qi, 1)
+    if (run.agentId !== undefined) byAgent.delete(run.agentId)
+    settleAndRecord($, run, 'failed', 'terminated by user/reaper', { note: 'terminated' })
+    if (run.ext !== undefined && panesEnabled(options)) {
+      await paneCli($, options, ['close', run.ext.paneId ?? run.ext.id, '--yes']).catch(() => undefined)
+    }
+  }
+  await publish($)
+  await pump($, options)
+  return [...associated]
+}
+
 export async function detachPanes($: EngineInterface, options: PluginOptions): Promise<void> {
   if (!delegationEnabled(options)) return
   try {
