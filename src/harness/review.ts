@@ -341,9 +341,29 @@ export function buildJudgePrompt(scope: ReviewScope, base: string | null, ranges
   }
   lines.push(
     "Inspect only these files and the minimum surrounding code needed to judge them. Report concrete defects with file and line.",
+    "Include one line prefixed EVIDENCE: citing the concrete commands or file:line checks you verified before the final verdict.",
     "End with exactly one final line: REVIEW_GATE_VERDICT: APPROVE or REVIEW_GATE_VERDICT: CHANGES_REQUIRED",
   );
   return lines.join("\n");
+}
+
+export function extractJudgeEvidence(output: string): string | null {
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^\s*EVIDENCE:\s*(.+?)\s*$/.exec(line);
+    if (match?.[1]) return match[1];
+  }
+  return null;
+}
+
+export function validateJudgeEvidence(
+  output: string,
+  verdict: "APPROVE" | "CHANGES_REQUIRED",
+): { ok: boolean; evidence: string | null; reason?: string } {
+  const evidence = extractJudgeEvidence(output);
+  if (verdict === "APPROVE" && !evidence) {
+    return { ok: false, evidence: null, reason: "missing_judge_evidence" };
+  }
+  return { ok: true, evidence };
 }
 
 const SAFE_SCRIPT_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
