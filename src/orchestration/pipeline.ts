@@ -10,6 +10,7 @@ import { isModelExhausted } from "../config/catalog.js";
 import type { PipelinePlan, StageSpec } from "../types/index.js";
 import { assertRunId, retryableStages } from "./run-history.js";
 import type { ConsultDeps, CouncilAlongside } from "../council/command.js";
+import { runSettlingPhase } from "./settling.js";
 
 interface RunOptions {
   stagePreflight?: (stage: StageSpec) => Promise<boolean>;
@@ -32,6 +33,8 @@ interface RunOptions {
   dispatchTurn?: string;
   poll?: boolean;
   verifyTimeoutMs?: number;
+  settleBudgetMs?: number;
+  settleMaxTurns?: number;
 }
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -241,6 +244,16 @@ async function continueRun(run: any, task: string, options: RunOptions) {
             await Bun.sleep(250);
           }
           if (options.poll && observed !== "blocked" && (observed !== "done" || !existsSync(handoff))) break;
+          if (!options.poll && !existsSync(handoff) && observed !== "blocked") {
+            const settledPhase = await runSettlingPhase({
+              herdr,
+              agent: claim.agent,
+              handoffPath: handoff,
+              ...(options.settleBudgetMs !== undefined ? { budgetMs: options.settleBudgetMs } : {}),
+              ...(options.settleMaxTurns !== undefined ? { maxTurns: options.settleMaxTurns } : {}),
+            });
+            if (settledPhase.settled) observed = "done";
+          }
           if (observed === "done" && !existsSync(handoff)) {
             let text = "";
             try {
