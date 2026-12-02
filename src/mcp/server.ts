@@ -11,6 +11,7 @@ import type { ClientKind, RoleKind, TaskComplexity } from "../types/index.js";
 
 import { evaluateQuestions, evaluateConfidenceGate, type JevQuestion } from "../triage/evaluator.js";
 import { checkExecutionGuard, verifyContractAdvisory, checkSignalSufficiency } from "../orchestration/execution-guard.js";
+import { filterCapabilitiesWithJev, type CapabilityKind } from "../routing/capability-filter.js";
 
 interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -253,6 +254,33 @@ const TOOLS = [
       required: ["state", "question"],
     },
   },
+  {
+    name: "herdr_filter_capabilities",
+    description: "Uses Jev System One (with deterministic lexical pre-filter and fail-open fallback) to rank which installed Skills and MCP servers best match a user task/query, avoiding loading hundreds of irrelevant skills.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description: "The user request or task description to match against skills and MCP servers",
+        },
+        cwd: {
+          type: "string",
+          description: "Optional project directory to boost project-scoped skills",
+        },
+        kind: {
+          type: "string",
+          enum: ["both", "skills", "mcps"],
+          description: "Which capability catalogs to filter (default: both)",
+        },
+        limit: {
+          type: "number",
+          description: "Max items per category to return (1-20, default: 5)",
+        },
+      },
+      required: ["query"],
+    },
+  },
 ];
 
 async function handleToolCall(name: string, args: any): Promise<string> {
@@ -308,6 +336,16 @@ async function handleToolCall(name: string, args: any): Promise<string> {
 
   if (name === "herdr_fit_check") {
     const res = checkSignalSufficiency(args.state || "", args.question || "");
+    return JSON.stringify(res, null, 2);
+  }
+
+  if (name === "herdr_filter_capabilities") {
+    const res = await filterCapabilitiesWithJev({
+      query: String(args.query || ""),
+      cwd: typeof args.cwd === "string" ? args.cwd : undefined,
+      kind: (args.kind === "skills" || args.kind === "mcps" ? args.kind : "both") as CapabilityKind,
+      limit: typeof args.limit === "number" ? args.limit : 5,
+    });
     return JSON.stringify(res, null, 2);
   }
 
