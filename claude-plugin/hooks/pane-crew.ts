@@ -1,28 +1,34 @@
 import { atom, update } from 'claude-code'
 import type { EngineInterface, PluginOptions, Timer } from 'claude-code'
-import { snapshotActivity } from './activity'
+import { noteEnd, publishActivity, snapshotActivity } from './activity'
 import { cachedArt, frameFor } from './art-core'
 import type { ArtSpec } from './art-core'
 import { SIGNAL_VIEW } from './pane-signal'
+import { terminateAgent } from './terminate'
 import type { CrewState, FlowProgressState } from '../types'
 
 export const FRAME_MS = 125
 export const RECONCILE_MS = 2000
 export const MISSES_TO_GONE = 2
+export const GONE_REAP_MS = 30_000
+export const ACTIVE_AGENT_STATUS = new Set(['pending', 'running', 'waiting', 'idle'])
 
 const crewAtom = atom({ plugin: 'harness', key: 'crew' } as const, { parents: {}, gone: {}, waiting: {}, listed: [] } as CrewState)
 const progressAtom = atom({ plugin: 'harness', key: 'flowProgress' } as const, null)
 
 export const emptyCrew = (): CrewState => ({ parents: {}, gone: {}, waiting: {}, listed: [] })
 
-export type Listed = { id: string; parentId?: string }
+export type Listed = { id: string; parentId?: string; status?: string }
 
 let crew: CrewState = emptyCrew()
 let misses = new Map<string, number>()
+let goneSince = new Map<string, number>()
+let crewOptions: PluginOptions = {}
 let tick = 0
 let frameTimer: Timer | null = null
 let reconcileTimer: Timer | null = null
 const toasted = new Set<string>()
+const reaped = new Set<string>()
 
 export const crewNow = (): CrewState => crew
 export const currentTick = (): number => tick
@@ -30,6 +36,8 @@ export const currentTick = (): number => tick
 export function resetCrew(): void {
   crew = emptyCrew()
   misses = new Map()
+  goneSince = new Map()
+  crewOptions = {}
   tick = 0
   drawn = []
   frameTimer?.cancel()
@@ -37,6 +45,21 @@ export function resetCrew(): void {
   reconcileTimer?.cancel()
   reconcileTimer = null
   toasted.clear()
+  reaped.clear()
+}
+
+export async function clearCrewMember($: EngineInterface, id: string): Promise<void> {
+  misses.delete(id)
+  goneSince.delete(id)
+  toasted.delete(`gone.${id}`)
+  reaped.delete(id)
+  if (crew.gone[id] === undefined && crew.waiting[id] === undefined) return
+  const gone = { ...crew.gone }
+  const waiting = { ...crew.waiting }
+  delete gone[id]
+  delete waiting[id]
+  crew = { ...crew, gone, waiting }
+  await publish($)
 }
 
 export const reducedMotion = (options: PluginOptions): boolean => options.reducedMotion === true
@@ -97,18 +120,65 @@ export async function setWaiting($: EngineInterface, id: string, waiting: boolea
 
 const trackedIds = (): string[] => Object.values(snapshotActivity()).filter(a => a.end === null).map(a => a.id)
 
-const liveIds = (): string[] => trackedIds().filter(id => crew.gone[id] === undefined)
-
 export async function reconcileNow($: EngineInterface): Promise<void> {
-  let listed: Listed[]
+  let raw: { id: string; parentId?: string; status?: string }[]
   try {
-    listed = (await $.agent.list()).map(a => ({ id: a.id, ...(a.parentId === undefined ? {} : { parentId: a.parentId }) }))
+    raw = (await $.agent.list()).map(a => ({
+      id: a.id,
+      status: a.status,
+      ...(a.parentId === undefined ? {} : { parentId: a.parentId }),
+    }))
   } catch {
     return
   }
-  const result = reconcileCrew(crew, misses, listed, trackedIds())
+  const now = await $.clock.now().catch(() => Date.now())
+  const trackedBefore = new Set(trackedIds())
+  let endedAny = false
+  let crewPatched = false
+  const nextWaiting = { ...crew.waiting }
+  const nextGone = { ...crew.gone }
+  for (const item of raw) {
+    if (item.status !== undefined && !ACTIVE_AGENT_STATUS.has(item.status) && trackedBefore.has(item.id)) {
+      noteEnd(item.id, now, item.status === 'completed', `status: ${item.status}`)
+      misses.delete(item.id)
+      goneSince.delete(item.id)
+      reaped.delete(item.id)
+      if (nextWaiting[item.id] !== undefined) {
+        delete nextWaiting[item.id]
+        crewPatched = true
+      }
+      if (nextGone[item.id] !== undefined) {
+        delete nextGone[item.id]
+        crewPatched = true
+      }
+      endedAny = true
+    }
+  }
+  if (crewPatched) crew = { ...crew, waiting: nextWaiting, gone: nextGone }
+  if (endedAny) await publishActivity($)
+
+  const listed: Listed[] = raw
+    .filter(a => a.status === undefined || ACTIVE_AGENT_STATUS.has(a.status))
+    .map(a => ({ id: a.id, status: a.status, ...(a.parentId === undefined ? {} : { parentId: a.parentId }) }))
+  const tracked = trackedIds()
+  const result = reconcileCrew(crew, misses, listed, tracked)
   misses = result.misses
-  const changed = !sameCrew(crew, result.crew)
+
+  const toReap: string[] = []
+  for (const id of tracked) {
+    if (result.crew.gone[id] === true) {
+      const since = goneSince.get(id)
+      if (since === undefined) {
+        goneSince.set(id, now)
+      } else if (now - since >= GONE_REAP_MS && !reaped.has(id)) {
+        toReap.push(id)
+      }
+    } else {
+      goneSince.delete(id)
+    }
+  }
+
+  const changed = crewPatched || !sameCrew(crew, result.crew)
   crew = result.crew
   if (changed) await publish($)
   for (const id of result.newlyGone) {
@@ -116,6 +186,12 @@ export async function reconcileNow($: EngineInterface): Promise<void> {
     if (toasted.has(key)) continue
     toasted.add(key)
     $.ui.toast(SIGNAL_VIEW.gone.toast?.(id) ?? '')
+  }
+
+  for (const id of toReap) {
+    reaped.add(id)
+    await clearCrewMember($, id)
+    await terminateAgent($, crewOptions, id, 'sumiu (reaped)').catch(() => undefined)
   }
 }
 
@@ -150,10 +226,11 @@ export function syncFrames($: EngineInterface, options: PluginOptions, paneId: s
   })
 }
 
-export function ensureCrewTimers($: EngineInterface, _options: PluginOptions): void {
+export function ensureCrewTimers($: EngineInterface, options: PluginOptions): void {
+  crewOptions = options
   if (reconcileTimer !== null) return
   reconcileTimer = $.clock.every(RECONCILE_MS, () => {
-    if (liveIds().length === 0) {
+    if (trackedIds().length === 0) {
       reconcileTimer?.cancel()
       reconcileTimer = null
       return

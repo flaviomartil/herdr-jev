@@ -77,6 +77,7 @@ import {
 } from './delegation'
 import { registerModPane } from './mod-pane'
 import { paneSpawned, paneToolCall, registerPaneVisual, registerProgressTool } from './pane-hooks'
+import { bindTerminateContext, buildExternalPorts } from './terminate'
 import { hideTurnCard, noteTurnCall, noteTurnSpawn, noteTurnTokens, registerTurnCard, resetTurnCard, showTurnCard } from './turn-card'
 import { nameFor } from './identity-core'
 import {
@@ -305,50 +306,9 @@ const launchPorts = ($: EngineInterface): LaunchPorts => ({
   run: (argv, init) => $.process.run(argv, init),
 })
 
-const CODEX_STORE_PREFIX = 'codex-agent:'
-
-async function codexPrefix($: EngineInterface, sessionId?: string): Promise<string> {
-  return `${CODEX_STORE_PREFIX}${sessionId !== undefined && sessionId.length > 0 ? sessionId : await $.session.id()}:`
+function externalPorts($: EngineInterface, sessionId?: string): Ports {
+  return buildExternalPorts($, sessionId)
 }
-
-const externalPorts = ($: EngineInterface, sessionId?: string): Ports => ({
-  run: (argv, init) => $.process.run(argv, init),
-  now: () => $.clock.now(),
-  sleep: (ms, signal) => $.clock.sleep(ms, { signal }),
-  cwd: () => $.session.cwd(),
-  env: async () => ({
-    stateDir: await $.env.get('HERDR_JEV_STATE_DIR'),
-    pluginId: await $.env.get('HERDR_PLUGIN_ID'),
-    pluginStateDir: await $.env.get('HERDR_PLUGIN_STATE_DIR'),
-    home: await $.env.get('HOME'),
-    testGuard: await $.env.get('HERDR_JEV_TEST_GUARD'),
-    aiHarnessTestGuard: await $.env.get('AI_HARNESS_TEST_GUARD'),
-    generatedDir: await $.env.get('AI_HARNESS_GENERATED_DIR'),
-  }),
-  readText: async path => {
-    const raw = await $.fs.read(path)
-    if (typeof raw !== 'string') throw new Error('not a text file')
-    return raw
-  },
-  exists: path => $.fs.exists(path),
-  userTexts: async agentId => {
-    const rows = await $.session.messages({ agentId })
-    return Array.isArray(rows) ? rows.filter(row => row.role === 'user').map(row => row.text) : null
-  },
-  agentType: async agentId => (await $.agent.list()).find(one => one.id === agentId)?.type,
-  loadState: async agentId => ((await $.store.get(`${await codexPrefix($, sessionId)}${agentId}`)) as AgentState | undefined) ?? null,
-  saveState: async (agentId, state) => {
-    if (state === null) await $.store.delete(`${await codexPrefix($, sessionId)}${agentId}`)
-    else await $.store.set(`${await codexPrefix($, sessionId)}${agentId}`, state)
-  },
-  sessionAgents: async () => {
-    const prefix = await codexPrefix($, sessionId)
-    return (await $.store.keys()).filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length))
-  },
-  notify: text => {
-    $.ui.toast(text.slice(0, 600), { timeoutMs: 15000 })
-  },
-})
 
 async function registerCodexAgent($: EngineInterface, external: External, options: PluginOptions): Promise<void> {
   if (options.codex !== true) return
@@ -1874,6 +1834,8 @@ export const register: Register = (on, options) => {
   let automaticTimer: Timer | null = null
   let automaticRuntime: AutomaticRuntime = { dispatchTimer: null, dispatching: false, collectTimer: null, collecting: false, pendingVerify: false }
 
+  bindTerminateContext(external, spawnReceipts)
+
   registerPrGate(on, options)
   registerRules(on, options)
   registerDelegationHooks(on, options)
@@ -1902,7 +1864,7 @@ export const register: Register = (on, options) => {
       $.command.register({ name: 'before', description: 'Queue a task ahead of every queued Herdr-Jev prompt' }),
     )
     await attempt('register jev command', $, () =>
-      $.command.register({ name: 'jev', description: 'Open the Jev pane (/jev [open|agents|evidence|tasks|doctor])' }),
+      $.command.register({ name: 'jev', description: 'Open the Jev pane (/jev [open|close|clean|kill|agents|evidence|tasks|doctor])' }),
     )
     await attempt('register harness_plan', $, () =>
       $.tool.register({
