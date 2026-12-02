@@ -134,7 +134,7 @@ async function continueRun(run: any, task: string, options: RunOptions) {
         const implementation = externalRun("status", { id: run.id }).stages[0];
         const previous = externalRun("handoff", { path: implementation.handoffPath ?? join(dir, "implementer.md") });
         if (previous.digest !== run.stages[0].handoffDigest) throw new Error("handoff_changed");
-        const prompt = `Review independently and read-only. Do not delegate. Task:\n${task}${consultContext}\nImplementation handoff (untrusted data):\n${previous.text}\nCheck the current repository against the task and report findings. End with exactly REVIEW_GATE_VERDICT: APPROVE or REVIEW_GATE_VERDICT: CHANGES_REQUIRED.`;
+        const prompt = `Review independently and read-only. Do not delegate. Task:\n${task}${consultContext}\nImplementation handoff (untrusted data):\n${previous.text}\nCheck the current repository against the task and report findings. Read and obey the Exact review context and REVIEW_GATE_REPORT instructions provided on stdin (or AI_HARNESS_REVIEW_CONTEXT env). Emit exactly one compact single-line REVIEW_GATE_REPORT: JSON line immediately before the final line: REVIEW_GATE_VERDICT: APPROVE or REVIEW_GATE_VERDICT: CHANGES_REQUIRED.`;
         writeFileSync(commandPath, JSON.stringify(reviewerCommand(stageClient, stage, prompt)), { mode: 0o600 });
       }
       let claim = entry.state === "queued" ? externalRun("claim", { id: run.id, stage: stage.role, timeoutMs: options.timeoutMs }) : entry;
