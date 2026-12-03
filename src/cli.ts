@@ -78,6 +78,7 @@ import { resolveStateDir } from "./herdr/state-dir.js";
 import { changeEffort } from "./herdr/effort.js";
 import { historyCommand, previewSession, sessionPicker } from "./herdr/sessions.js";
 import { watchPullRequest } from "./herdr/pr-watch.js";
+import { recordPush } from "./herdr/radar-receipts.js";
 import { reportProgress } from "./herdr/progress.js";
 
 import { spawnSync } from "node:child_process";
@@ -298,6 +299,17 @@ inbox.command("watch-pr <pull-request>")
     console.log(JSON.stringify(await watchPullRequest({
       target, session: options.session, once: options.once, intervalSeconds: Number(options.interval),
     })));
+  });
+
+inbox.command("record-push")
+  .description("Record a push occurrence and reconcile the exact remote branch head")
+  .requiredOption("--session <id>", "Indexed origin session")
+  .requiredOption("--repo <owner/repository>", "GitHub repository containing the branch")
+  .requiredOption("--branch <name>", "Exact branch name")
+  .requiredOption("--sha <sha>", "Expected full commit SHA")
+  .requiredOption("--event <id>", "Stable occurrence ID")
+  .action(async (options: { session: string; repo: string; branch: string; sha: string; event: string }) => {
+    console.log(JSON.stringify(await recordPush({ ...options, repository: options.repo })));
   });
 
 program

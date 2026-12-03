@@ -2,6 +2,7 @@ import { createProcessCommandAdapter, type RunCommand } from "./client.js";
 import { listRunHistory, runStateSummary, formatRunAge, type RunHistoryEntry } from "../orchestration/run-history.js";
 import { progressForAgent, progressAttention, PROGRESS_TTL_MS } from "./progress.js";
 import { resolveAgentRepoMetadata } from "./sidebar-status.js";
+import { basename, isAbsolute } from "node:path";
 
 function runReferencesPane(
   projection: Record<string, any>,
@@ -93,7 +94,7 @@ export async function readOverview(
   run: RunCommand = createProcessCommandAdapter(),
   runsOrStateDir?: readonly RunHistoryEntry[] | string,
   now?: number,
-  options?: { radar?: boolean },
+  options?: { radar?: boolean; worktreeRoots?: Map<string, Promise<string | null>> },
 ) {
   const result = await run([process.env.HERDR_BIN_PATH || "herdr", "api", "snapshot"]);
   if (!result.ok) throw new Error(result.stderr || "Herdr snapshot unavailable");
@@ -105,6 +106,12 @@ export async function readOverview(
     ? runsOrStateDir
     : listRunHistory(typeof runsOrStateDir === "string" ? runsOrStateDir : undefined);
   const branches = new Map<string, Promise<string | null>>();
+  const radarRoots: Array<{ path: string; workspaceId: string }> = options?.radar ? snapshot.workspaces.flatMap((item: any) => {
+    const path = item?.worktree?.checkout_path || item?.worktree?.path || item?.worktree?.repo_root || item?.cwd
+      || (Array.isArray(snapshot.worktrees) ? snapshot.worktrees.find((tree: any) => tree?.open_workspace_id === item?.workspace_id)?.path : null);
+    return typeof path === "string" && typeof item?.workspace_id === "string" ? [{ path, workspaceId: item.workspace_id }] : [];
+  }) : [];
+  const projectRoots = [...radarRoots];
   const siblingCwds: Array<string | null> = snapshot.agents.map((a: any) => {
     const c = a.foreground_cwd || a.cwd;
     return typeof c === "string" ? c : null;
@@ -112,7 +119,17 @@ export async function readOverview(
   const agents = await Promise.all(snapshot.agents.map(async (agent: any) => {
     const cwd = agent.foreground_cwd || agent.cwd;
     const repoMeta = resolveAgentRepoMetadata(agent, snapshot);
-    if (repoMeta.branch === null && typeof cwd === "string" && !branches.has(cwd)) {
+    let worktreePath = repoMeta.worktreePath;
+    if (options?.radar && typeof cwd === "string" && isAbsolute(cwd)) {
+      const cache = options.worktreeRoots ?? new Map<string, Promise<string | null>>();
+      if (!cache.has(cwd)) cache.set(cwd, run(["git", "-C", cwd, "rev-parse", "--show-toplevel"]).then(result => {
+        const path = result.ok ? result.stdout.trim() : "";
+        return isAbsolute(path) && !/[\r\n\0]/.test(path) ? path : null;
+      }).catch(() => null));
+      worktreePath = await cache.get(cwd)! || null;
+    }
+    if (options?.radar && worktreePath && repoMeta.workspaceId) radarRoots.push({ path: worktreePath, workspaceId: repoMeta.workspaceId });
+    if (!options?.radar && repoMeta.branch === null && typeof cwd === "string" && !branches.has(cwd)) {
       branches.set(cwd, run(["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"])
         .then((git) => git.ok ? git.stdout.trim() : null));
     }
@@ -136,7 +153,8 @@ export async function readOverview(
     }, { siblingCwds, unreferencedCwdOnly: true, includeLocators: true }) : undefined;
     const stages = radarRun?.projection.tasks ?? radarRun?.projection.stages;
     return {
-      project: repoMeta.project ?? agent.workspace_id,
+      project: options?.radar && worktreePath && (!repoMeta.project || repoMeta.project === agent.workspace_id)
+        ? basename(worktreePath) : repoMeta.project ?? agent.workspace_id,
       pane: agent.pane_id,
       state,
       report: report ? { ...report, expiresAt: report.reportedAt + PROGRESS_TTL_MS } : null,
@@ -152,6 +170,11 @@ export async function readOverview(
       context: tokens.quota_context || null,
       run: formatOverviewRun(matchedRun, now),
       ...(options?.radar ? {
+        nativeSession: agent.agent_session?.kind === "id" && typeof agent.agent_session.value === "string"
+          && ["claude", "codex", "kimi", "opencode"].includes(agent.agent)
+          ? `${agent.agent}:${agent.agent_session.value}` : null,
+        terminalId: typeof agent.terminal_id === "string" ? agent.terminal_id : null,
+        worktreePath,
         workspaceId: repoMeta.workspaceId,
         focusedWorkspaceId: typeof snapshot.focused_workspace_id === "string" ? snapshot.focused_workspace_id : null,
         focusedPaneId: typeof snapshot.focused_pane_id === "string" ? snapshot.focused_pane_id : null,
@@ -164,5 +187,11 @@ export async function readOverview(
     };
   }));
   const rank: Record<string, number> = { now: 2, soon: 1, none: 0 };
-  return agents.sort((a, b) => rank[b.attention]! - rank[a.attention]!);
+  const sorted = agents.sort((a, b) => rank[b.attention]! - rank[a.attention]!) as typeof agents & { radarContext?: { focusedWorkspaceId: string | null; roots: Array<{ path: string; workspaceId: string }>; projectRoots: Array<{ path: string; workspaceId: string }> } };
+  if (options?.radar) Object.defineProperty(sorted, "radarContext", { value: {
+    focusedWorkspaceId: typeof snapshot.focused_workspace_id === "string" ? snapshot.focused_workspace_id : null,
+    roots: radarRoots,
+    projectRoots,
+  } });
+  return sorted;
 }
