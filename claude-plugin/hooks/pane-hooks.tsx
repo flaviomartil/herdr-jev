@@ -71,12 +71,13 @@ export function registerPaneVisual(on: On, options: PluginOptions): void {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const rendered = await next(e)
     if (!liveEnabled(options) || e.props.hasSurvey) return rendered
+    const placed = (await $.ui.panes().catch(() => [])).some(p => p.id === JEV_PANE_ID && p.isPlaced)
+    if (placed) return rendered
     const { model } = await crewModelNow($)
     const queued = (await read($, automaticAtom))?.pending?.length ?? 0
     const summary = bandText(model, await $.clock.now(), queued)
     if (summary === null) return rendered
-    const placed = (await $.ui.panes().catch(() => [])).some(p => p.id === JEV_PANE_ID && p.isPlaced)
-    const lines = placed ? [] : attentionLines(model)
+    const lines = attentionLines(model)
     const { Box, Button, Text } = $.ui.resolve(e)
     return (
       <Box key="crew-band" flexDirection="column">

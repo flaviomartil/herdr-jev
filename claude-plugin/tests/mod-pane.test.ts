@@ -1,9 +1,9 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import { resetDelegation } from '../hooks/delegation'
-import { resetModPane, agentRows } from '../hooks/mod-pane'
+import { resetModPane, agentRows, cleanSnippet } from '../hooks/mod-pane'
 import { avatar, avatarSignature } from '../hooks/identity-core'
-import { CWD, PANE_PROPS, wire } from './support'
+import { BAND_PROPS, CWD, PANE_PROPS, wire } from './support'
 
 const row = (agentId: string, client: string, model: string | null, status: string, lastLine: string) => ({
   agentId,
@@ -242,4 +242,64 @@ test('mod pane: /jev clean and /jev kill terminate gone or named agents', { ...d
   expect(stopped).toContain('sub-1')
   expect(await run('kill nope')).toEqual({ text: 'Agente nao encontrado: nope' })
   expect(await run('kill')).toEqual({ text: 'Uso: /jev kill <nome|id>' })
+})
+
+test('cleanSnippet strips markdown formatting from agent summaries', () => {
+  expect(cleanSnippet('**APROVADO.** Os sete achados')).toBe('APROVADO. Os sete achados')
+  expect(cleanSnippet('Skill usada: `topfield-f3a0`')).toBe('Skill usada: topfield-f3a0')
+  expect(cleanSnippet('## Titulo\n- **BLOQUEANTE**, por um achado')).toBe('Titulo BLOQUEANTE, por um achado')
+  expect(cleanSnippet('> citacao simples')).toBe('citacao simples')
+})
+
+test('mod pane separates recent history and reaped agents cleanly and hides band when pane is placed', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
+  resetDelegation()
+  resetModPane()
+  const seen = wire(on)
+  mock.env(on, { HOME: '/home/user' })
+  on('fs.read', () => ({ value: '' }))
+  on('ui.panes', () => ({ value: [{ id: 'jev', title: 'Jev', isPlaced: true, isShown: true, isFocused: false }] }))
+  seen.runHook = async () => ({ exitCode: 0, stdout: '/bin/x', stderr: '' })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  for (let i = 0; i < 7; i += 1) {
+    const id = `done-${i}`
+    await $.tool.call({ tool: 'Read', tool_use_id: `r-d-${i}`, file_path: `/src/d${i}.ts`, agentId: id } as never)
+    await $.turn.complete({
+      turnId: `t-d-${i}`,
+      reason: 'answer',
+      answer: i === 6 ? '**APROVADO.** Skill usada: `topfield-f3a0`' : `Concluido item ${i}`,
+      agentId: id,
+    } as never)
+    await seen.clock.advance(5)
+  }
+  for (let i = 0; i < 5; i += 1) {
+    const id = `reaped-${i}`
+    await $.tool.call({ tool: 'Read', tool_use_id: `r-p-${i}`, file_path: `/src/p${i}.ts`, agentId: id } as never)
+    await $.turn.complete({ turnId: `t-p-${i}`, reason: 'error', answer: 'sumiu (reaped)', agentId: id } as never)
+    await seen.clock.advance(5)
+  }
+  await seen.clock.advance(300)
+
+  const band = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
+  expect(await band.find({ type: 'Button', label: /falharam|ativo|pronto/ })).toBeUndefined()
+  await band.unmount()
+
+  const ui = await jevUi($)
+  expect(await ui.find({ type: 'Text', text: /Trabalhando/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Recentes \(7\)/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /7\/7/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /erro/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /5 reaped/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /APROVADO\. Skill usada: topfield-f3a0/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /\*\*APROVADO\.\*\*/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'Concluido item 0' })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'hist-toggle', label: '▸ ver todos (7)' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'reaped-toggle', label: '▸ 5 encerrados (reaped)' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /sumiu \(reaped\)/ })).toBeUndefined()
+
+  await ui.press({ key: 'hist-toggle' })
+  expect(await ui.find({ type: 'Text', text: 'Concluido item 0' })).toBeDefined()
+  await ui.press({ key: 'reaped-toggle' })
+  expect(await ui.find({ type: 'Text', text: /sumiu \(reaped\)/ })).toBeDefined()
+  await ui.unmount()
 })

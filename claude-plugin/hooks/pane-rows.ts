@@ -192,9 +192,12 @@ const BAND_DONE_MAX = 5
 
 const elapsed = (ms: number): string => (ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.round(ms / 60_000)}m`)
 
+export const isReapedLine = (text: string | null | undefined): boolean =>
+  /^(?:sumiu \(reaped\)|encerrar\b)/.test((text ?? '').trim())
+
 export function bandText(model: CrewModel, now: number, queued = 0): string | null {
   const live = model.rows.filter(row => LIVE_SIGNALS.includes(row.signal))
-  const failed = model.rows.filter(row => row.signal === 'failed')
+  const failed = model.rows.filter(row => row.signal === 'failed' && !isReapedLine(row.line))
   const done = model.rows.filter(row => row.signal === 'done')
   if (live.length === 0 && failed.length === 0 && queued === 0) return null
   const parts: string[] = []

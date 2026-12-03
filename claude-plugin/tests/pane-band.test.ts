@@ -49,3 +49,10 @@ test('queued prompts show their count beside the active agents', () => {
 test('queued prompts keep the band visible with no live agents', () => {
   expect(bandText(model([]), NOW, 2)).toBe('⏳ 2 na fila')
 })
+
+test('reaped-only failures do not keep the band visible when no agent is active', () => {
+  const reaped = { ...row('ada', 'failed'), line: 'sumiu (reaped)' }
+  const manuallyStopped = { ...row('bo', 'failed'), line: 'encerrar (painel)' }
+  expect(bandText(model([reaped, manuallyStopped]), NOW)).toBeNull()
+  expect(bandText(model([row('api', 'running', 40), reaped]), NOW)).toBe('● 1 ativo · api 40s')
+})

@@ -1,6 +1,6 @@
 {
   "name": "harness",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "license": "Apache-2.0",
   "author": {
     "name": "flaviomartil"
@@ -175,6 +175,12 @@
       "title": "Turn summary card",
       "description": "After each main turn shows one line above the prompt with files changed, tests passed and failed, commits and delegated runs. Hidden on the next prompt.",
       "default": true
+    },
+    "agentReceipts": {
+      "type": "boolean",
+      "title": "Native subagent chat receipts",
+      "description": "Logs start/finish lines in the chat transcript for native Claude subagents (duplicates Claude Code's built-in Agent finished line). Off keeps receipts for external Codex/Agy delegations only.",
+      "default": false
     }
   }
 }
