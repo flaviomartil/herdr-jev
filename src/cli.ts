@@ -64,6 +64,7 @@ import { classifyPaneText, parseClassifyInput, readClassifyInput } from "./triag
 import { TurnRouter, isShortcut, type RouteMode } from "./routing/router.js";
 import { systemPromptParts } from "./routing/prompt.js";
 import { readOverview } from "./herdr/overview.js";
+import { runRadar } from "./herdr/radar.js";
 import { buildDailyReport, formatDailyText, formatDailyMarkdown, writeDailyMarkdown } from "./herdr/daily.js";
 import { buildAgentsView, formatAgentsTable } from "./herdr/agents.js";
 import { assertRunId, formatRunHistory, listRunHistory, mergeRunHistory } from "./orchestration/run-history.js";
@@ -305,8 +306,13 @@ program
   .option("--json", "Output compact JSON")
   .option("--attention", "Show agents waiting for input or review")
   .option("--watch", "Refresh the dashboard every two seconds")
-  .action(async (options: { json?: boolean; attention?: boolean; watch?: boolean }) => {
+  .option("--interactive", "Open the interactive Radar in a terminal")
+  .action(async (options: { json?: boolean; attention?: boolean; watch?: boolean; interactive?: boolean }) => {
     if (options.watch && options.json) throw new Error("Use --watch or --json, not both");
+    if (options.interactive && !options.json && !options.watch && !options.attention && process.stdin.isTTY && process.stdout.isTTY) {
+      await runRadar();
+      return;
+    }
     do {
       const agents = (await readOverview()).filter((agent) => !options.attention || agent.attention !== "none");
       if (options.json) { console.log(JSON.stringify(agents)); return; }

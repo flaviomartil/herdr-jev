@@ -6,6 +6,10 @@ New agents launched through Jev report their parent pane, role, model and handle
 
 The **Jev: Radar overview** action opens Jev Radar and **Jev: Lantern assistant** opens the native Lantern assistant using the existing Claude settings and approval policy. Both are Command Palette actions declared in `herdr-plugin.toml`; bind them to keys in the Herdr configuration if you want shortcuts. The assistant uses the overview for status and Jev for routing work.
 
+Radar starts in the current workspace. Press `g` to switch between that workspace and all workspaces, `d` to show completed agents, `s` to cycle through run stages, and `↑`/`↓` or `j`/`k` to select an agent. `Enter` focuses its Herdr pane and `Esc` or `q` closes Radar. You can open the same view with `herdr-jev overview --interactive`.
+
+The execution summary uses the Harness run projection for verified stages. An agent’s progress bar shows its own fresh report, which can end at 100% while verification is still pending.
+
 Agents can report activity from their own pane:
 
 ```sh
