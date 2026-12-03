@@ -27,6 +27,30 @@ export function sameRadarWorktree(a: Source, b: Source): boolean {
   return !roots.some(root => within(a.cwd!, root) !== within(b.cwd!, root));
 }
 
+export function sharedWorktreeFiles(
+  selectedPane: string,
+  peerPanes: readonly string[],
+  editedFiles?: ReadonlyMap<string, readonly string[]> | Record<string, readonly string[]>,
+): string[] {
+  if (!editedFiles || !peerPanes.length) return [];
+  const read = (pane: string): readonly string[] => {
+    if (editedFiles instanceof Map) return editedFiles.get(pane) ?? [];
+    if (typeof (editedFiles as ReadonlyMap<string, readonly string[]>).get === "function") {
+      return (editedFiles as ReadonlyMap<string, readonly string[]>).get(pane) ?? [];
+    }
+    return (editedFiles as Record<string, readonly string[]>)[pane] ?? [];
+  };
+  const mine = new Set(read(selectedPane));
+  if (!mine.size) return [];
+  const shared = new Set<string>();
+  for (const peer of peerPanes) {
+    for (const file of read(peer)) {
+      if (mine.has(file)) shared.add(file);
+    }
+  }
+  return [...shared].sort();
+}
+
 export function radarAttention(agents: Source[], items: unknown, workspaceRoots: Array<{ path: string; workspaceId: string }> = [], sessionRoots: ReadonlyMap<string, string | null> = new Map()): RadarAttention[] {
   const roots = [...workspaceRoots, ...agents.flatMap(a => [...(a.workspaceRoots || []), ...(a.worktreePath && a.workspaceId ? [{ path: a.worktreePath, workspaceId: a.workspaceId }] : [])])];
   const result: RadarAttention[] = [];

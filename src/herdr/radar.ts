@@ -4,11 +4,11 @@ import { createProcessCommandAdapter, type RunCommand } from "./client.js";
 import { readOverview } from "./overview.js";
 import { progressAttention } from "./progress.js";
 import { historyCommand, openSession } from "./sessions.js";
-import { radarAttention, safeRadarText, sameRadarWorktree, type RadarAttention } from "./radar-attention.js";
+import { radarAttention, safeRadarText, sameRadarWorktree, sharedWorktreeFiles, type RadarAttention } from "./radar-attention.js";
 
 type Agent = Awaited<ReturnType<typeof readOverview>>[number];
 type Activity = { id: string; observedAt: number; kind: string; label: string; state: string; branch?: string; evidence?: string; snapshot?: string; sha?: string; stale?: boolean; details?: string[] };
-type View = { global: boolean; expanded: boolean; selected: string | null; notice: string; stageOffset?: number; workspaceId?: string | null; attention?: RadarAttention[]; timeline?: boolean; activity?: Activity[]; activityIndex?: number; activityStatus?: string; visibleSelection?: string | null; disarmed?: boolean };
+type View = { global: boolean; expanded: boolean; selected: string | null; notice: string; stageOffset?: number; workspaceId?: string | null; attention?: RadarAttention[]; timeline?: boolean; activity?: Activity[]; activityIndex?: number; activityStatus?: string; visibleSelection?: string | null; disarmed?: boolean; worktreeEditedFiles?: ReadonlyMap<string, readonly string[]> | Record<string, readonly string[]> };
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const tone = {
   accent: "1;38;5;80",
@@ -192,7 +192,13 @@ export function renderRadar(agents: Agent[], view: View, columns: number, rows: 
       top.push(`  ${clean(selected.report.activity)}${bar}`);
     } else top.push("  Update unavailable");
     const peers = scoped.filter(agent => agent.pane !== selected.pane && sameRadarWorktree(selected, agent));
-    if (peers.length) top.push(`  PRESENÇA · mesma worktree: ${peers.map(agent => clean(agent.handle || agent.pane)).join(", ")}`);
+    if (peers.length) {
+      const shared = sharedWorktreeFiles(selected.pane, peers.map(peer => peer.pane), view.worktreeEditedFiles);
+      const filesSuffix = shared.length
+        ? ` · mesmo arquivo: ${shared.slice(0, 2).map(clean).join(", ")}${shared.length > 2 ? ` (+${shared.length - 2})` : ""}`
+        : "";
+      top.push(`  PRESENÇA · mesma worktree: ${peers.map(agent => clean(agent.handle || agent.pane)).join(", ")}${filesSuffix}`);
+    }
   }
   if (selectedItem && !selectedItem.pane && height >= 9) top.push(`  SESSÃO FECHADA · ${clean(selectedItem.session?.client)} · r retomar`);
   if (view.notice && height >= 9) top.push(`  ${clean(view.notice)}`);
@@ -312,6 +318,10 @@ export async function runRadar(): Promise<void> {
   const worktreeRoots = new Map<string, Promise<string | null>>();
   const sessionRoots = new Map<string, string | null>();
   let activityRequest = 0;
+  let worktreeFilesRequest = 0;
+  let worktreeFilesLoading = false;
+  let worktreeFilesUpdated = 0;
+  let worktreeFilesSignature = "";
   let closed = false;
   let finish: () => void = () => {};
   let timer: ReturnType<typeof setInterval>;
@@ -326,6 +336,26 @@ export async function runRadar(): Promise<void> {
       agents = await readOverview(run, undefined, undefined, { radar: true, worktreeRoots });
       if (view.workspaceId === undefined) view.workspaceId = workspace(agents, process.env);
       { const next = radarAttention(agents, inboxItems, agents.radarContext?.roots, sessionRoots); reconcileRadarSelection(view, view.attention || [], next); view.attention = next; }
+      const colliding = agents.filter(agent => agents.some(other => other.pane !== agent.pane && sameRadarWorktree(agent, other)));
+      if (!colliding.length) {
+        worktreeFilesRequest++;
+        view.worktreeEditedFiles = undefined;
+        worktreeFilesSignature = "";
+      } else {
+        const sig = colliding.map(agent => `${agent.pane}:${agent.nativeSession || ""}:${agent.worktreePath || ""}:${agent.cwd || ""}`).sort().join("|");
+        if (!worktreeFilesLoading && (sig !== worktreeFilesSignature || Date.now() - worktreeFilesUpdated >= 10000)) {
+          const request = ++worktreeFilesRequest;
+          worktreeFilesLoading = true;
+          worktreeFilesUpdated = Date.now();
+          worktreeFilesSignature = sig;
+          const path = "./radar-activity.js";
+          void import(path).then(({ readWorktreeEditedFiles }) =>
+            readWorktreeEditedFiles(colliding.map(agent => ({ pane: agent.pane, session: agent.nativeSession, worktreePath: agent.worktreePath, cwd: agent.cwd })))
+          ).then(edited => {
+            if (!closed && request === worktreeFilesRequest) { view.worktreeEditedFiles = edited; draw(); }
+          }).catch(() => {}).finally(() => { worktreeFilesLoading = false; });
+        }
+      }
       if (view.notice.startsWith("Update unavailable:")) view.notice = "";
       if (!inboxLoading && Date.now() - inboxUpdated >= 15000) {
         inboxLoading = true;
