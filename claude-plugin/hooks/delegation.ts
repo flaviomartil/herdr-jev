@@ -1,5 +1,9 @@
+import { atom, read } from 'claude-code'
 import type { EngineInterface, On, PluginOptions, Timer } from 'claude-code'
+import type { HarnessUsage } from '../types'
 import { applyTail, cursorOf, isEnded, parseTail, publishActivity, setCursor } from './activity'
+import { isWaiting } from './wait'
+import type { WaitView } from './wait'
 import { maybeAutoOpen } from './activity-hooks'
 import {
   DEFAULT_MODELS,
@@ -22,6 +26,10 @@ import { formatAgentFinishReceipt, formatAgentStartReceipt } from './receipts'
 
 const TOOL_WAIT = /^mcp__harness__harness_wait$/
 const HARD_CAP = 20
+const FAN_OUT_QUOTA_THRESHOLD = 4
+const QUOTA_LIMIT_PERCENT = 90
+const usageAtom = atom({ plugin: 'harness', key: 'usage' } as const, null as HarnessUsage | null)
+const waitAtom = atom({ plugin: 'harness', key: 'wait' } as const, null as WaitView | null)
 const MAX_CHAIN_ATTEMPTS = 6
 const MAX_RUNS = 200
 const MAX_QUEUE = 100
@@ -667,6 +675,20 @@ export async function delegateBatch($: EngineInterface, input: Record<string, un
   if (tasks.length > 0 && queue.length + tasks.length > MAX_QUEUE) return `harness_delegate batch: queue is full (${MAX_QUEUE}); wait for runs to finish.`
   if (tasks.length === 0) return 'harness_delegate batch: tasks must be a non-empty array of { task }.'
   if (tasks.length > HARD_CAP) return `harness_delegate batch: at most ${HARD_CAP} tasks per call.`
+  if (tasks.length >= FAN_OUT_QUOTA_THRESHOLD) {
+    const waitView = await read($, waitAtom).catch(() => null)
+    if (waitView !== null || isWaiting()) {
+      return `harness_delegate batch refused: model lockout active (${waitView?.text ?? 'waiting for quota/overload reset'}) for fan-out of ${tasks.length} tasks. Wait for reset, run /harness wait cancel, or split below ${FAN_OUT_QUOTA_THRESHOLD} tasks.`
+    }
+    const usage = await read($, usageAtom).catch(() => null)
+    const hot = (usage?.limits ?? []).filter(l => l.percentUsed >= QUOTA_LIMIT_PERCENT)
+    if (hot.length > 0) {
+      const detail = hot
+        .map(l => `${l.kind === 'five_hour' ? '5h' : l.kind === 'seven_day' ? '7d' : l.kind} ${Math.round(l.percentUsed)}%`)
+        .join(', ')
+      return `harness_delegate batch refused: quota near limit (${detail}) for fan-out of ${tasks.length} tasks. Reduce batch below ${FAN_OUT_QUOTA_THRESHOLD} tasks or wait for quota reset.`
+    }
+  }
   void maybeAutoOpen($, options)
   const [models, available, chains] = await Promise.all([loadModels($), loadAvailable($), loadChains($)])
   const created: Run[] = []

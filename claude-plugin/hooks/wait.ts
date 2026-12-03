@@ -24,6 +24,7 @@ type Current = {
 }
 
 let current: Current | null = null
+let lastWaitView: WaitView | null = null
 
 export const waitEnabled = (options: PluginOptions): boolean => options.failover === true
 export const autoResume = (options: PluginOptions): boolean => options.autoResume === true
@@ -60,6 +61,7 @@ export function resetWait(): void {
   current?.wake?.cancel()
   current?.tick?.cancel()
   current = null
+  lastWaitView = null
 }
 
 async function health($: EngineInterface, options: PluginOptions, argv: string[]): Promise<void> {
@@ -75,6 +77,8 @@ async function clear($: EngineInterface): Promise<void> {
   current?.wake?.cancel()
   current?.tick?.cancel()
   current = null
+  if (lastWaitView === null) return
+  lastWaitView = null
   try {
     await update($, waitAtom, () => null)
   } catch {
@@ -137,7 +141,10 @@ export async function startWait($: EngineInterface, options: PluginOptions, info
   schedule($, options, wait, now)
   const paint = async (at: number) => {
     if (current !== wait) return
-    await update($, waitAtom, () => viewOf(wait, at))
+    const next = viewOf(wait, at)
+    if (lastWaitView !== null && lastWaitView.text === next.text && lastWaitView.until === next.until) return
+    lastWaitView = next
+    await update($, waitAtom, () => next)
   }
   await paint(now)
   wait.tick = $.clock.every(1000, () => {

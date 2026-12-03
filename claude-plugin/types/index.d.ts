@@ -220,6 +220,9 @@ export type Activity = {
   attempt: number | null
   phase: string | null
   end: 'done' | 'failed' | null
+  model?: string | null
+  effort?: string | null
+  title?: string | null
 }
 export type ProposalRow = { id: string; kind: 'agent' | 'runbook' | 'skill' | 'rule'; name: string; count: number; sessions: number; evidence: string[]; diff: string }
 export type OddFeatureRow = { name: string; path: string; done: number; total: number; percent: number }

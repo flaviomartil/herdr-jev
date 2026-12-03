@@ -2,6 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import { resetDelegation } from '../hooks/delegation'
 import { resetModPane, agentRows, cleanSnippet } from '../hooks/mod-pane'
+import { resetActivity } from '../hooks/activity'
 import { avatar, avatarSignature } from '../hooks/identity-core'
 import { BAND_PROPS, CWD, PANE_PROPS, wire } from './support'
 
@@ -302,4 +303,98 @@ test('mod pane separates recent history and reaped agents cleanly and hides band
   await ui.press({ key: 'reaped-toggle' })
   expect(await ui.find({ type: 'Text', text: /sumiu \(reaped\)/ })).toBeDefined()
   await ui.unmount()
+})
+
+test('mod pane shows [model·effort] chip and task title across active, recent and reaped cards with deduplication', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
+  resetDelegation()
+  resetModPane()
+  const seen = wire(on)
+  mock.env(on, { HOME: '/home/user' })
+  on('fs.read', () => ({ value: '' }))
+  seen.runHook = async () => ({ exitCode: 0, stdout: '/bin/x', stderr: '' })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  await $.agent.spawn({ subagentType: 'harness:haiku-xhigh', prompt: 'Fix auth parser', description: 'Fix auth parser' } as never)
+  await $.tool.call({ tool: 'Read', tool_use_id: 'r-auth', file_path: '/src/auth.ts', agentId: 'agent-1' } as never)
+  await $.agent.spawn({ subagentType: 'Explore', model: 'claude-opus-5-5', prompt: 'Audit routes', description: 'Audit routes' } as never)
+  await seen.clock.advance(300)
+
+  let ui = await jevUi($)
+  expect(await ui.find({ type: 'Text', text: '[haiku·xhigh]' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Fix auth parser' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Read auth.ts' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '[opus-5.5]' })).toBeDefined()
+  expect(await ui.findAll({ type: 'Text', text: 'Audit routes' })).toHaveLength(1)
+  await ui.unmount()
+
+  await $.turn.complete({ turnId: 't-1', reason: 'answer', answer: 'Found 2 bugs in parser', agentId: 'agent-1' } as never)
+  await $.turn.complete({ turnId: 't-2', reason: 'answer', answer: 'Audit routes', agentId: 'agent-2' } as never)
+  await $.agent.spawn({ subagentType: 'harness:haiku-xhigh', prompt: 'Stale job', description: 'Stale job' } as never)
+  await $.turn.complete({ turnId: 't-3', reason: 'error', answer: 'sumiu (reaped)', agentId: 'agent-3' } as never)
+  await seen.clock.advance(300)
+
+  ui = await jevUi($)
+  expect(await ui.find({ type: 'Text', text: '[haiku·xhigh]' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '[opus-5.5]' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Fix auth parser' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '» Found 2 bugs in parser' })).toBeDefined()
+  expect(await ui.findAll({ type: 'Text', text: 'Audit routes' })).toHaveLength(1)
+  expect(await ui.find({ type: 'Text', text: '» Audit routes' })).toBeUndefined()
+  await ui.press({ key: 'reaped-toggle' })
+  expect(await ui.findAll({ type: 'Text', text: '[haiku·xhigh]' })).toHaveLength(2)
+  expect(await ui.find({ type: 'Text', text: 'Stale job' })).toBeDefined()
+  await ui.unmount()
+
+  const rows = agentRows({
+    delegations: [{ id: 'del-1', worker: 'claude-subagent', model: 'claude-haiku-5-5', effort: 'xhigh', class: 'fix', state: 'running', task: 'Fix bug', act: 'a-del' }],
+    workers: { 'a-wrk': { taskId: 't-1', agentId: 'a-wrk', role: 'reviewer', writes: false, model: 'opus-5', lastTool: null, toolCount: 0, startedAt: 1 } },
+    plan: { objective: 'Obj', advisorModel: 'fable', roles: {}, tasks: [{ id: 't-1', title: 'Review PR', role: 'reviewer', writes: false, model: 'opus-5', effort: 'high', reason: '', deps: [], paths: [], checks: [], state: 'running', review: false, reviewModel: null, toolCount: 0 }] },
+    external: { 'a-ext': { agentId: 'a-ext', client: 'codex', model: 'luna', status: 'running', startedAt: 1, lastLine: 'scanning' } },
+    activity: {
+      'a-del': { id: 'a-del', startedAt: 1, updatedAt: 2, endedAt: null, steps: 0, toolCount: 0, tools: {}, line: '', snippet: '', log: [], percent: null, stepDone: null, stepTotal: null, tokens: 0, attempt: null, phase: null, end: null, model: 'haiku', effort: 'low', title: 'Custom act title' },
+      'a-act': { id: 'a-act', startedAt: 1, updatedAt: 2, endedAt: null, steps: 0, toolCount: 0, tools: {}, line: 'Read a.ts', snippet: '', log: [], percent: null, stepDone: null, stepTotal: null, tokens: 0, attempt: null, phase: null, end: null, model: 'haiku', effort: 'xhigh', title: 'Native task' },
+    },
+    roster: {},
+    asks: [],
+    usage: null,
+  })
+  expect(rows.find(r => r.id === 'del-1')).toMatchObject({ model: 'claude-haiku-5-5', effort: 'xhigh', title: 'Custom act title' })
+  expect(rows.find(r => r.id === 'a-wrk')).toMatchObject({ model: 'opus-5', effort: 'high', title: 'Review PR' })
+  expect(rows.find(r => r.id === 'a-ext')).toMatchObject({ model: 'luna', effort: null, title: null })
+  expect(rows.find(r => r.id === 'a-act')).toMatchObject({ kind: 'haiku', model: 'haiku', effort: 'xhigh', title: 'Native task' })
+})
+
+test('waiting and unchanged activity flushes are suppressed cleanly', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
+  resetDelegation()
+  resetModPane()
+  resetActivity()
+  on('tool.check', { tool: 'Write' }, () => ({ decision: 'ask' }) as never)
+  const seen = wire(on)
+  let body = `${JSON.stringify({ type: 'start' })}\n`
+  seen.runHook = async (argv) => {
+    if (argv[0] === 'tail') return { exitCode: 0, stdout: body.slice(Number(argv[2]?.slice(1)) - 1), stderr: '' }
+    if (argv.includes('panes')) return { exitCode: 0, stdout: JSON.stringify({ status: 'started', eventsFile: '/state/runs/x/events.jsonl', host: 'background' }), stderr: '' }
+    return { exitCode: 0, stdout: '/bin/x', stderr: '' }
+  }
+  on('fs.stat', () => ({ value: { kind: 'file', size: new TextEncoder().encode(body).length, mtimeMs: 0, isLink: false } }))
+  mock.env(on, { HOME: '/home/user' })
+  on('fs.read', () => ({ value: '' }))
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  await $.tool.call({ tool: 'Read', tool_use_id: 'r-w', file_path: '/src/w.ts', agentId: 'sub-w' } as never)
+  await $.tool.check({ tool: 'Write', tool_use_id: 'w1', file_path: '/src/w.ts', agentId: 'sub-w' } as never)
+  const crewSetsAfterFirst = seen.sets['harness.crew'] ?? 0
+  const toastsAfterFirst = seen.toasts.length
+  await $.tool.check({ tool: 'Write', tool_use_id: 'w2', file_path: '/src/w.ts', agentId: 'sub-w' } as never)
+  expect(seen.sets['harness.crew']).toBe(crewSetsAfterFirst)
+  expect(seen.toasts).toHaveLength(toastsAfterFirst)
+
+  await $.tool.call({ tool: 'mcp__harness__harness_delegate', tool_use_id: 'd-dup', tasks: [{ task: 'Find a', prefer: 'codex' }] } as never)
+  await seen.clock.advance(1100)
+  await seen.clock.advance(300)
+  const actSetsAfterStart = seen.sets['harness.activity'] ?? 0
+  body += 'not-json-ignored-line\n'
+  await seen.clock.advance(1100)
+  await seen.clock.advance(300)
+  expect(seen.sets['harness.activity']).toBe(actSetsAfterStart)
 })

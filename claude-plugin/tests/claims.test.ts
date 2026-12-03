@@ -1271,3 +1271,31 @@ test('nothing is ever denied, held or submitted', OPTIONS, async ($, on) => {
   expect('drop' in out).toBe(false)
   expect(submitted).toEqual(['next'])
 })
+
+test('wt-4406 escaped quotes, regex alternations, non-runners and for-loops do not trigger false positives', () => {
+  const safeCommands = [
+    'grep -rn -i -E "paralelo|per..." src/',
+    'grep -rn -i -E "paralelo|permit.*\\"|pytest" src/',
+    'grep -n "timeline?\\|overrun" src/',
+    'grep -n timeline\\?\\|overrun src/',
+    'grep -n timeline\\?\\|pytest src/',
+    'for r in sgi-api sgi-front; do git -C $r branch -vv; done',
+    'for r in sgi-api sgi-front; do echo "=== $r ==="; git -C $r branch -a; git -C $r status -sb; git -C $r log -n 5 --oneline; done',
+    'for r in sgi-api sgi-front; do git -C "$r" branch --format="%(refname:short)|%(upstream:short)" | grep -E "feat|pytest"; done',
+    'for f in $(rg -l "pytest|eslint" src/); do echo "$f"; done',
+    'find . -name "*.ts" -exec grep -l "pytest" {} \\;',
+    'find . -name "*.ts" | xargs grep -n "jest|tsc"',
+    'sed -n "s/\\"/x/g;p" src/a.ts',
+    'awk -F"\\"" \'{if ($1 > 0) print $1}\' file.txt',
+    'out="$(grep -rn -i -E "paralelo|pytest" src/)"',
+    'bash -c "grep -rn \\"a|bun test\\" src/"',
+    'grep -rn "foo; bash -c \'bun test\'" src/',
+    'grep -rn -- --fix src/',
+  ]
+  for (const command of safeCommands) {
+    expect(classifyCommand(command), command).toEqual([])
+    expect(isMutatingCommand(command), command).toBe(false)
+  }
+  expect(classifyCommand('xargs bun test')).toEqual(['test'])
+  expect(classifyCommand('for r in sgi-api sgi-front; do git -C $r branch -vv; done && bun test')).toEqual(['test'])
+})
