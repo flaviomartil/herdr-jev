@@ -99,7 +99,7 @@ test('receipt formatters produce concise redacted single-line receipts', () => {
   expect(formatAgentFinishReceipt('Bo', false, 500, 0, 0, 'error')).toBe('✗ Bo · 0s · error')
 })
 
-test('bash verification receipts record redacted evidence, log to transcript and enrich turn card', { timeoutMs: 20_000 }, async ($, on) => {
+test('bash verification receipts record redacted evidence, log to transcript and enrich turn card', { options: { agentReceipts: true }, timeoutMs: 20_000 }, async ($, on) => {
   on('tool.call', { tool: 'Bash' }, (_$, e) => {
     const cmd = String((e as { command?: unknown }).command ?? '')
     if (cmd.includes('FAIL')) return { result: { exitCode: 1, stderr: 'Bearer leaked_in_err', interrupted: false }, isError: true }
@@ -149,4 +149,20 @@ test('bash verification receipts record redacted evidence, log to transcript and
   })
   expect(await band.find({ type: 'Text', text: 'turno · testes ✓1 ✗0 · 1 delegado' })).toBeDefined()
   expect(await band.find({ type: 'Text', text: /1\.5k tok · test ✓ · lint ✗/ })).toBeDefined()
+})
+
+test('default agentReceipts=false suppresses duplicate native Claude subagent chat logs while keeping bash receipts', { timeoutMs: 20_000 }, async ($, on) => {
+  on('tool.call', { tool: 'Bash' }, () => ({ result: { exitCode: 0, stdout: 'ok', interrupted: false } }))
+  const seen = wire(on)
+  mock.env(on, { HOME: '/home/user' })
+
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await $.turn.start({ turnId: 't-1', text: 'run checks' } as never)
+  await $.tool.call({ tool: 'Bash', command: 'bun test' })
+  await $.agent.spawn({ prompt: 'inspect logs', description: 'Log reader', subagentType: 'Explore' } as never)
+  await $.turn.complete({ agentId: 'agent-1', answer: 'Found 0 errors', durationMs: 20, isAborted: false, turnId: 't-a1', reason: 'answer' } as never)
+
+  expect(seen.logs.some(l => l === '[test] ✓ bun test')).toBe(true)
+  expect(seen.logs.some(l => l.startsWith('▶ Log reader'))).toBe(false)
+  expect(seen.logs.some(l => l.startsWith('✓ Log reader'))).toBe(false)
 })

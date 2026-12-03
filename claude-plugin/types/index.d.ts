@@ -295,6 +295,8 @@ declare module 'claude-code' {
       selectedEvidenceId: string | null
       doctorChecks: DoctorCheck[]
       doctorShowPassing: boolean
+      showAllHistory: boolean
+      showReaped: boolean
     }
   }
 }

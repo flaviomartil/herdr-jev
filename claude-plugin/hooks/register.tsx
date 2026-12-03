@@ -1990,7 +1990,9 @@ export const register: Register = (on, options) => {
       const desc = typeof e.description === 'string' ? e.description.trim() : ''
       const name = desc !== '' ? desc : typeof e.subagentType === 'string' ? e.subagentType : spawnedId
       spawnReceipts.set(spawnedId, { name, cli, model, startedAt: Date.now() })
-      $.ui.log(formatAgentStartReceipt(name, cli, model, desc !== '' ? desc : e.prompt))
+      if (options.agentReceipts === true || cli !== 'claude') {
+        $.ui.log(formatAgentStartReceipt(name, cli, model, desc !== '' ? desc : e.prompt))
+      }
     }
     return started
   })
@@ -2338,7 +2340,9 @@ export const register: Register = (on, options) => {
         const toolCount = act?.toolCount ?? worker?.toolCount ?? null
         const costTotal = cost ? cost.input + cost.output + cost.cacheRead + cost.cacheWrite : 0
         const tokens = act?.tokens && act.tokens > 0 ? act.tokens : costTotal > 0 ? costTotal : null
-        $.ui.log(formatAgentFinishReceipt(name, e.reason === 'answer', durationMs, toolCount, tokens, e.answer || e.reason))
+        if (options.agentReceipts === true || (meta !== undefined && meta.cli !== 'claude')) {
+          $.ui.log(formatAgentFinishReceipt(name, e.reason === 'answer', durationMs, toolCount, tokens, e.answer || e.reason))
+        }
       })
       await attempt('automatic consult complete', $, async () => {
         const run = await read($, automaticAtom)
