@@ -26,9 +26,44 @@ export async function previewSession(key: string) {
     ...annotations.slice(-4).map((note: any) => `${note.kind}: ${note.text.slice(0,1000)}`)].join("\n\n"));
 }
 
-export async function openSession(session: any, run: RunCommand = createProcessCommandAdapter()) {
+export async function openSession(session: any, run: RunCommand = createProcessCommandAdapter(), options: { workspaceId?: string | null; verifyIdentity?: boolean; pane?: { pane: string; terminalId?: string | null; workspaceId?: string | null } } = {}) {
   sessionRow(session);
   if (!["claude", "codex", "kimi", "opencode"].includes(session.client) || !isAbsolute(session.cwd)) throw new Error("Unsupported session destination");
+  if (options.verifyIdentity) {
+    const data = await historyCommand(["list", "--no-index", "--client", session.client, "--search", session.native_id, "--limit", "10000"], run);
+    if (!Array.isArray(data.sessions) || data.sessions.length >= 10000) throw new Error("Session alias unresolved");
+    const aliases = data.sessions.filter((entry: any) => entry.client === session.client && entry.native_id === session.native_id);
+    const exact = aliases.filter((entry: any) => entry.key === session.key && entry.cwd === session.cwd
+      && (session.origin_account === undefined || entry.origin_account === session.origin_account));
+    if (exact.length !== 1) throw new Error("Canonical session identity unresolved");
+    const snapshot = await run([process.env.HERDR_BIN_PATH || "herdr", "api", "snapshot"]);
+    if (!snapshot.ok) throw new Error("Live sessions unavailable; resume was not dispatched");
+    const agents = JSON.parse(snapshot.stdout).result?.snapshot?.agents;
+    if (!Array.isArray(agents)) throw new Error("Invalid live sessions snapshot");
+    const live = agents.filter((agent: any) => agent.agent === session.client && agent.agent_session?.kind === "id" && agent.agent_session.value === session.native_id);
+    if (live.length) {
+      if (live.length !== 1) throw new Error("Session is live in multiple panes; select it explicitly");
+      if (aliases.length !== 1) throw new Error("Session identity ambiguous");
+      const agent = live[0];
+      if (!agent.pane_id || !agent.terminal_id || !agent.workspace_id || (agent.foreground_cwd || agent.cwd) !== session.cwd
+        || (options.pane && (agent.pane_id !== options.pane.pane || !options.pane.terminalId || agent.terminal_id !== options.pane.terminalId
+          || !options.pane.workspaceId || agent.workspace_id !== options.pane.workspaceId))) throw new Error("Live pane identity changed");
+      const focused = await run([process.env.HERDR_BIN_PATH || "herdr", "agent", "focus", agent.pane_id]);
+      if (!focused.ok) throw new Error(focused.stderr || "Session focus unresolved");
+      return { status: "focused", session: session.key };
+    }
+    if (options.pane) throw new Error("Live pane identity changed");
+    if (!options.workspaceId) throw new Error("Workspace unavailable; resume was not dispatched");
+    if (agents.some((agent: any) => agent.agent === session.client && (agent.foreground_cwd || agent.cwd) === session.cwd && agent.agent_session?.kind !== "id")) {
+      throw new Error("A live pane in this repository has no native session identity; select it explicitly before resuming");
+    }
+    const opened = await run([process.env.HERDR_BIN_PATH || "herdr", "plugin", "pane", "open", "--plugin", "herdr-jev", "--entrypoint", "session-resume",
+      "--placement", "tab", "--workspace", options.workspaceId, "--cwd", session.cwd, "--env", `HERDR_JEV_RESUME_CLIENT=${session.client}`,
+      "--env", `HERDR_JEV_RESUME_SESSION=${session.key}`, "--focus"]);
+    if (!opened.ok) throw new Error(opened.stderr || "Session dispatch unresolved; inspect panes before retrying");
+    return { status: "dispatched", session: session.key };
+  }
+
   const herdr = process.env.HERDR_BIN_PATH || "herdr";
   const snapshot = await run([herdr, "api", "snapshot"]);
   if (!snapshot.ok) throw new Error("Live sessions unavailable; resume was not dispatched");
@@ -44,7 +79,7 @@ export async function openSession(session: any, run: RunCommand = createProcessC
   const result = matches.length
     ? await run([herdr, "agent", "focus", matches[0].pane_id])
     : await run([herdr, "plugin", "pane", "open", "--plugin", "herdr-jev", "--entrypoint", "session-resume",
-      "--placement", "tab", "--cwd", session.cwd, "--env", `HERDR_JEV_RESUME_CLIENT=${session.client}`,
+      "--placement", "tab", ...(options.workspaceId ? ["--workspace", options.workspaceId] : []), "--cwd", session.cwd, "--env", `HERDR_JEV_RESUME_CLIENT=${session.client}`,
       "--env", `HERDR_JEV_RESUME_SESSION=${session.key}`, "--focus"]);
   if (!result.ok) throw new Error(result.stderr || "Session dispatch unresolved; inspect panes before retrying");
   return { status: matches.length ? "focused" : "dispatched", session: session.key };

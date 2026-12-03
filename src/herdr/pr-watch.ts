@@ -5,6 +5,7 @@ import { createProcessCommandAdapter, type RunCommand } from "./client.js";
 import { reserveHerdrHandle } from "./reservation.js";
 import { historyCommand } from "./sessions.js";
 import { resolveStateDir } from "./state-dir.js";
+import { receiptId, validBranch, writeRadarReceipts, type RadarReceipt } from "./radar-receipts.js";
 
 const ALERTS = {
   checks_failed: { kind: "error", title: "Checks failed" },
@@ -13,14 +14,15 @@ const ALERTS = {
   merged: { kind: "review", title: "Merged" },
 } as const;
 
-const FAILED_CONCLUSIONS = new Set(["FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
+const FAILED_CONCLUSIONS = new Set(["FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "CANCELLED", "STALE"]);
 const SESSION_KEY = /^[a-zA-Z0-9][a-zA-Z0-9:_-]{0,239}$/;
 
 type Alert = keyof typeof ALERTS;
 type State = "OPEN" | "CLOSED" | "MERGED";
 type Review = "" | "APPROVED" | "REVIEW_REQUIRED" | "CHANGES_REQUESTED";
 type Snapshot = { state: State; checksFailed: boolean; review: Review };
-type Cursor = Snapshot & { sequence: number; pending: Alert[] };
+type RadarSnapshot = Snapshot & { branch: string; sha: string; headRepository?: string; checks: "failed" | "pending" | "confirmed" | "reconciling" };
+type Cursor = Snapshot & { sequence: number; pending: Alert[]; radar?: RadarSnapshot; radarSequence?: number; alertSha?: string; pendingReceipts?: RadarReceipt[] };
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -45,26 +47,83 @@ function parseTarget(target: string) {
 }
 
 function checkFailed(value: unknown): boolean {
-  if (record(value) && value.__typename === "CheckRun" && typeof value.status === "string" && typeof value.conclusion === "string") {
-    return value.status === "COMPLETED" && FAILED_CONCLUSIONS.has(value.conclusion);
+  if (record(value) && value.__typename === "CheckRun" && typeof value.status === "string") {
+    if (["QUEUED", "IN_PROGRESS", "REQUESTED", "WAITING", "PENDING"].includes(value.status)) return false;
+    if (value.status === "COMPLETED" && typeof value.conclusion === "string"
+      && [...FAILED_CONCLUSIONS, "SUCCESS", "NEUTRAL", "SKIPPED"].includes(value.conclusion)) return FAILED_CONCLUSIONS.has(value.conclusion);
   }
-  if (record(value) && value.__typename === "StatusContext" && typeof value.state === "string") {
+  if (record(value) && value.__typename === "StatusContext" && typeof value.state === "string"
+    && ["SUCCESS", "FAILURE", "ERROR", "PENDING", "EXPECTED"].includes(value.state)) {
     return value.state === "FAILURE" || value.state === "ERROR";
   }
   throw new Error("GitHub returned an invalid check status");
 }
 
-function parseSnapshot(raw: string, number: number): Snapshot {
+function parseSnapshot(raw: string, number: number, checks: RadarSnapshot["checks"]): RadarSnapshot {
   let value: unknown;
   try { value = JSON.parse(raw); } catch { throw new Error("GitHub returned invalid pull request data"); }
   if (!record(value) || value.number !== number || !isState(value.state) || !isReview(value.reviewDecision)
-    || !Array.isArray(value.reviewRequests) || !Array.isArray(value.statusCheckRollup)) {
+    || !Array.isArray(value.reviewRequests)) {
     throw new Error("GitHub returned invalid pull request data");
   }
-  if (value.state !== "OPEN") return { state: value.state, checksFailed: false, review: "" };
-  const failures = value.statusCheckRollup.map(checkFailed);
-  const review = value.reviewRequests.length && value.reviewDecision !== "CHANGES_REQUESTED" ? "REVIEW_REQUIRED" : value.reviewDecision;
-  return { state: value.state, checksFailed: failures.includes(true), review };
+  if (typeof value.headRefName !== "string" || !validBranch(value.headRefName)
+    || typeof value.headRefOid !== "string" || !/^[a-f0-9]{40}$/i.test(value.headRefOid)) throw new Error("GitHub returned invalid pull request head");
+  const owner = record(value.headRepositoryOwner) && typeof value.headRepositoryOwner.login === "string" ? value.headRepositoryOwner.login : "";
+  const name = record(value.headRepository) && typeof value.headRepository.name === "string" ? value.headRepository.name : "";
+  const headRepository = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(owner) && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(name) ? `${owner}/${name}` : undefined;
+  const review = value.state !== "OPEN" ? "" : value.reviewRequests.length && value.reviewDecision !== "CHANGES_REQUESTED" ? "REVIEW_REQUIRED" : value.reviewDecision;
+  return { state: value.state, checksFailed: value.state === "OPEN" && checks === "failed", review, branch: value.headRefName, sha: value.headRefOid.toLowerCase(), headRepository, checks };
+}
+
+const CHECKS_QUERY = `query($owner: String!, $name: String!, $sha: GitObjectID!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $sha) {
+      ... on Commit {
+        oid
+        statusCheckRollup {
+          contexts(first: 100, after: $endCursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              __typename
+              ... on CheckRun { status conclusion }
+              ... on StatusContext { state }
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+async function readChecks(run: RunCommand, gh: string, repository: string, sha: string): Promise<RadarSnapshot["checks"]> {
+  try {
+    const [owner, name] = repository.split("/");
+    const result = await run([gh, "api", "graphql", "--hostname", "github.com", "--paginate", "--slurp", "-f", `query=${CHECKS_QUERY}`,
+      "-f", `owner=${owner}`, "-f", `name=${name}`, "-f", `sha=${sha}`,
+      "--jq", "[.[] | {object: .data.repository.object, errors: .errors}]"]);
+    if (!result.ok) return "reconciling";
+    const pages: unknown = JSON.parse(result.stdout);
+    if (!Array.isArray(pages) || !pages.length) return "reconciling";
+    const checks: unknown[] = [];
+    for (let i = 0; i < pages.length; i++) {
+      const envelope = pages[i];
+      if (!record(envelope) || (envelope.errors !== null && envelope.errors !== undefined)) return "reconciling";
+      const page = envelope.object;
+      if (!record(page) || typeof page.oid !== "string" || page.oid.toLowerCase() !== sha) return "reconciling";
+      if (page.statusCheckRollup === null && pages.length === 1) return "pending";
+      if (!record(page.statusCheckRollup) || !record(page.statusCheckRollup.contexts)) return "reconciling";
+      const contexts = page.statusCheckRollup.contexts;
+      if (!record(contexts.pageInfo) || typeof contexts.pageInfo.hasNextPage !== "boolean"
+        || contexts.pageInfo.hasNextPage !== (i < pages.length - 1) || !Array.isArray(contexts.nodes)) return "reconciling";
+      checks.push(...contexts.nodes);
+    }
+    const failures = checks.map(checkFailed);
+    if (failures.includes(true)) return "failed";
+    if (!checks.length || checks.some(check => record(check) && (check.__typename === "CheckRun"
+      ? check.status !== "COMPLETED" || !["SUCCESS", "NEUTRAL", "SKIPPED"].includes(String(check.conclusion))
+      : check.state !== "SUCCESS"))) return "pending";
+    return "confirmed";
+  } catch { return "reconciling"; }
 }
 
 function loadCursor(file: string): Cursor {
@@ -93,15 +152,22 @@ function saveCursor(file: string, cursor: Cursor): void {
   } finally { rmSync(temporary, { force: true }); }
 }
 
-function advance(cursor: Cursor, snapshot: Snapshot): Cursor {
-  const { state, checksFailed, review } = snapshot;
-  if (state === cursor.state && checksFailed === cursor.checksFailed && review === cursor.review) return cursor;
+function advance(cursor: Cursor, snapshot: RadarSnapshot): Cursor {
+  const { state, review } = snapshot;
+  const knownChecks = snapshot.checks !== "reconciling";
+  const checksFailed = knownChecks ? snapshot.checksFailed : cursor.checksFailed;
+  const priorSha = cursor.alertSha ?? cursor.radar?.sha;
+  const newFailedHead = knownChecks && checksFailed && priorSha !== undefined && snapshot.sha !== priorSha;
+  if (state === cursor.state && checksFailed === cursor.checksFailed && review === cursor.review && !newFailedHead
+    && (knownChecks ? cursor.alertSha === snapshot.sha : cursor.alertSha !== undefined || priorSha === undefined)) return cursor;
   const pending: Alert[] = [];
-  if (state === "MERGED") pending.push("merged");
-  if (checksFailed && !cursor.checksFailed) pending.push("checks_failed");
+  if (state === "MERGED" && cursor.state !== "MERGED") pending.push("merged");
+  if (checksFailed && (!cursor.checksFailed || newFailedHead)) pending.push("checks_failed");
   if (review !== cursor.review && review === "REVIEW_REQUIRED") pending.push("review_required");
   if (review !== cursor.review && review === "CHANGES_REQUESTED") pending.push("changes_requested");
-  return { ...snapshot, sequence: cursor.sequence + 1, pending };
+  const changed = state !== cursor.state || checksFailed !== cursor.checksFailed || review !== cursor.review || newFailedHead;
+  return { ...cursor, state, checksFailed, review, sequence: cursor.sequence + (changed ? 1 : 0), pending,
+    ...(knownChecks ? { alertSha: snapshot.sha } : priorSha ? { alertSha: priorSha } : {}) };
 }
 
 export async function watchPullRequest(
@@ -151,14 +217,43 @@ export async function watchPullRequest(
       try {
         await deliver();
         const result = await run([gh, "pr", "view", String(number), "--repo", `github.com/${repository}`,
-          "--json", "number,state,reviewDecision,reviewRequests,statusCheckRollup"]);
+          "--json", "number,state,reviewDecision,reviewRequests,headRefName,headRefOid,headRepository,headRepositoryOwner"]);
         if (!result.ok) throw new Error("GitHub pull request unavailable; check repository access and gh authentication");
-        const next = advance(cursor, parseSnapshot(result.stdout, number));
+        const head = parseSnapshot(result.stdout, number, "reconciling");
+        const snapshot = { ...head, checks: await readChecks(run, gh, repository, head.sha) };
+        snapshot.checksFailed = snapshot.state === "OPEN" && snapshot.checks === "failed";
+        const previous = cursor.radar;
+        const changed = !previous || JSON.stringify(previous) !== JSON.stringify(snapshot);
+        let next = advance(cursor, snapshot);
+        if (changed) {
+          const sequence = (cursor.radarSequence ?? 0) + 1;
+          const common = { observedAt: Date.now(), session, branch: snapshot.branch, sha: snapshot.sha, evidence: url,
+            ...(snapshot.headRepository ? { details: [`Head repository: ${snapshot.headRepository}`] } : {}) };
+          const receipts: RadarReceipt[] = [];
+          if (!previous || previous.state !== snapshot.state || previous.review !== snapshot.review || previous.branch !== snapshot.branch || previous.sha !== snapshot.sha || previous.headRepository !== snapshot.headRepository) {
+            receipts.push({ ...common, id: receiptId([key, sequence, "pr", JSON.stringify(snapshot)]), kind: "pr", label: `PR #${number} · ${snapshot.state}${snapshot.review ? ` · ${snapshot.review}` : ""}`, state: "confirmed" });
+          }
+          if (!previous || previous.checks !== snapshot.checks || previous.sha !== snapshot.sha) {
+            receipts.push({ ...common, id: receiptId([key, sequence, "checks", JSON.stringify(snapshot)]), kind: "checks", label: `Checks · PR #${number}`, state: snapshot.checks });
+          }
+          if (previous && previous.sha !== snapshot.sha) {
+            receipts.push({ ...common, id: receiptId([key, sequence, "head", JSON.stringify(snapshot)]), kind: "push", label: `Branch head observed · PR #${number}`, state: "reported" });
+          }
+          next = { ...next, radar: snapshot, radarSequence: sequence, pendingReceipts: [...(cursor.pendingReceipts ?? []), ...receipts] };
+        }
         if (next !== cursor) {
           saveCursor(file, next);
           cursor = next;
         }
         await deliver();
+        if (cursor.pendingReceipts?.length) {
+          try {
+            writeRadarReceipts(cursor.pendingReceipts, input.session, deps.stateRoot);
+            const cleared = { ...cursor, pendingReceipts: [] };
+            saveCursor(file, cleared);
+            cursor = cleared;
+          } catch { console.error("PR watch receipt ledger unavailable; retrying later"); }
+        }
         if (input.once || cursor.state !== "OPEN") return { url, session, state: cursor.state, delivered };
       } catch (error) {
         if (input.once) throw error;
