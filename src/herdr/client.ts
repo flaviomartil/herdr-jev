@@ -89,7 +89,7 @@ function appendCapped(chunks: Buffer[], totalBytes: number, incoming: Buffer, li
 }
 
 export function createProcessCommandAdapter(
-  options: { timeoutMs?: number; maxOutputBytes?: number; env?: NodeJS.ProcessEnv } = {},
+  options: { timeoutMs?: number; maxOutputBytes?: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {},
 ): RunCommand {
   const timeoutMs = options.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
   const maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
@@ -98,6 +98,10 @@ export function createProcessCommandAdapter(
       const [command, ...args] = argv;
       if (!command) {
         resolve({ ok: false, code: 1, stdout: "", stderr: "missing command" });
+        return;
+      }
+      if (options.signal?.aborted) {
+        resolve({ ok: false, code: 1, stdout: "", stderr: "command cancelled" });
         return;
       }
       if (isTestGuardActive() && (command === "herdr" || command.endsWith("/herdr") || command === process.env.HERDR_BIN_PATH)) {
@@ -110,7 +114,7 @@ export function createProcessCommandAdapter(
           }
         }
       }
-      const child = spawn(command, args, { detached: true, stdio: ["ignore", "pipe", "pipe"], env: options.env ?? process.env });
+      const child = spawn(command, args, { detached: true, stdio: ["ignore", "pipe", "pipe"], env: options.env ?? process.env, signal: options.signal, killSignal: "SIGKILL" });
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
       let stdoutBytes = 0;

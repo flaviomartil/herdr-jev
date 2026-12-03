@@ -8,22 +8,29 @@ function runReferencesPane(
   paneId: string,
   handle?: string | null,
   agentName?: string | null,
+  includeLocators = false,
 ): boolean {
   const targets = new Set([paneId, handle, agentName].filter((id): id is string => typeof id === "string" && id.length > 0));
   if (!targets.size) return false;
 
   const matches = (value: unknown) => typeof value === "string" && targets.has(value);
+  const references = (item: any) => {
+    if (!includeLocators) return matches(item.pane) || matches(item.agent) || matches(item.pane_id);
+    const explicitPane = [item.locator?.pane, item.pane, item.pane_id].find(value => typeof value === "string" && value.length > 0);
+    if (explicitPane) return explicitPane === paneId;
+    return Boolean(handle && [item.locator?.agent, item.agent, item.actor].includes(handle));
+  };
 
-  if (matches(projection.pane) || matches(projection.agent) || matches(projection.pane_id)) return true;
+  if (references(projection)) return true;
 
   const tasks = Array.isArray(projection.tasks) ? projection.tasks : Array.isArray(projection.stages) ? projection.stages : [];
   for (const task of tasks) {
     if (!task || typeof task !== "object") continue;
-    if (matches(task.pane) || matches(task.agent) || matches(task.pane_id)) return true;
+    if (references(task)) return true;
     if (Array.isArray(task.attempts)) {
       for (const attempt of task.attempts) {
         if (!attempt || typeof attempt !== "object") continue;
-        if (matches(attempt.pane) || matches(attempt.agent) || matches(attempt.pane_id)) return true;
+        if (references(attempt)) return true;
       }
     }
   }
@@ -40,13 +47,21 @@ function runMatchesCwd(projection: Record<string, any>, paneCwd?: string | null)
   return typeof cwd === "string" && cwd.length > 0 && normalizeCwd(cwd) === normalizeCwd(paneCwd);
 }
 
+function hasRunReferences(projection: Record<string, any>): boolean {
+  const has = (item: any) => [item?.pane, item?.pane_id, item?.agent, item?.actor,
+    item?.locator?.pane, item?.locator?.agent].some((value) => typeof value === "string" && value.length > 0);
+  if (has(projection)) return true;
+  const tasks = Array.isArray(projection.tasks) ? projection.tasks : Array.isArray(projection.stages) ? projection.stages : [];
+  return tasks.some((task: any) => has(task) || (Array.isArray(task?.attempts) && task.attempts.some(has)));
+}
+
 export function matchRunForPane(
   runs: readonly RunHistoryEntry[],
   pane: { pane: string; handle?: string | null; agent?: string | null; cwd?: string | null },
-  options?: { siblingCwds?: readonly (string | null | undefined)[] },
+  options?: { siblingCwds?: readonly (string | null | undefined)[]; unreferencedCwdOnly?: boolean; includeLocators?: boolean },
 ): RunHistoryEntry | undefined {
   const sorted = [...runs].sort((a, b) => b.timestampMs - a.timestampMs || b.mtimeMs - a.mtimeMs);
-  const directMatch = sorted.find((r) => runReferencesPane(r.projection, pane.pane, pane.handle, pane.agent));
+  const directMatch = sorted.find((r) => runReferencesPane(r.projection, pane.pane, pane.handle, pane.agent, options?.includeLocators));
   if (directMatch) return directMatch;
   if (pane.cwd) {
     if (options?.siblingCwds) {
@@ -56,7 +71,7 @@ export function matchRunForPane(
       ).length;
       if (matchingPanes >= 2) return undefined;
     }
-    return sorted.find((r) => runMatchesCwd(r.projection, pane.cwd));
+    return sorted.find((r) => (!options?.unreferencedCwdOnly || !hasRunReferences(r.projection)) && runMatchesCwd(r.projection, pane.cwd));
   }
   return undefined;
 }
@@ -78,6 +93,7 @@ export async function readOverview(
   run: RunCommand = createProcessCommandAdapter(),
   runsOrStateDir?: readonly RunHistoryEntry[] | string,
   now?: number,
+  options?: { radar?: boolean },
 ) {
   const result = await run([process.env.HERDR_BIN_PATH || "herdr", "api", "snapshot"]);
   if (!result.ok) throw new Error(result.stderr || "Herdr snapshot unavailable");
@@ -113,6 +129,12 @@ export async function readOverview(
     }, { siblingCwds });
     const report = progressForAgent(agent, now);
     const state = agent.agent_status ?? "unknown";
+    const radarHandle = handle && !["codex", "claude", "kimi", "opencode"].includes(String(handle).toLowerCase())
+      && snapshot.agents.filter((item: any) => item.tokens?.jev_handle === handle).length === 1 ? handle : null;
+    const radarRun = options?.radar ? matchRunForPane(runs, {
+      pane, handle: radarHandle, cwd: typeof cwd === "string" ? cwd : null,
+    }, { siblingCwds, unreferencedCwdOnly: true, includeLocators: true }) : undefined;
+    const stages = radarRun?.projection.tasks ?? radarRun?.projection.stages;
     return {
       project: repoMeta.project ?? agent.workspace_id,
       pane: agent.pane_id,
@@ -129,6 +151,16 @@ export async function readOverview(
       weekly: weekly.map((key) => tokens[key]).find(Boolean) ?? null,
       context: tokens.quota_context || null,
       run: formatOverviewRun(matchedRun, now),
+      ...(options?.radar ? {
+        workspaceId: repoMeta.workspaceId,
+        focusedWorkspaceId: typeof snapshot.focused_workspace_id === "string" ? snapshot.focused_workspace_id : null,
+        focusedPaneId: typeof snapshot.focused_pane_id === "string" ? snapshot.focused_pane_id : null,
+        stages: Array.isArray(stages) ? stages.flatMap((stage: any) => stage && typeof stage === "object"
+          && typeof stage.id === "string" && typeof stage.state === "string"
+          ? [{ id: stage.id, state: stage.state }] : []) : [],
+        hasRun: Boolean(radarRun),
+        runTimestamp: radarRun?.timestampMs ?? null,
+      } : {}),
     };
   }));
   const rank: Record<string, number> = { now: 2, soon: 1, none: 0 };
