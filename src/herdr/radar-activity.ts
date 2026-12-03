@@ -1,9 +1,9 @@
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { listRunHistory, type RunHistoryEntry } from "../orchestration/run-history.js";
 import { resolveHarnessRoot } from "../harness/bridge.js";
 import { createProcessCommandAdapter, type RunCommand } from "./client.js";
@@ -240,28 +240,180 @@ function reviewEvidence(runs: readonly RunHistoryEntry[], subject: Subject, deps
 
 type TurnOperation = { kind: "edições" | "testes" | "commits"; path?: string };
 
-function operation(text: unknown): TurnOperation | null {
-  if (typeof text !== "string") return null;
+function splitShellSegments(command: string): string[] {
+  const segments: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  let inPipeSkip = false;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < command.length) {
+        const next = command[++i]!;
+        if (!inPipeSkip) current += ch + next;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      if (!inPipeSkip) current += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      if (!inPipeSkip) current += ch;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < command.length) {
+      const next = command[++i]!;
+      if (!inPipeSkip) current += ch + next;
+      continue;
+    }
+    if (ch === "\n" || ch === ";") {
+      if (!inPipeSkip && current.trim()) segments.push(current.trim());
+      current = "";
+      inPipeSkip = false;
+      continue;
+    }
+    if ((ch === "&" || ch === "|") && command[i + 1] === ch) {
+      if (!inPipeSkip && current.trim()) segments.push(current.trim());
+      current = "";
+      inPipeSkip = false;
+      i++;
+      continue;
+    }
+    if (ch === "|") {
+      // Keep the left-hand command of a pipe when checking what binary ran, then skip consumers until the next command separator.
+      if (command[i + 1] === "&") i++;
+      if (!inPipeSkip && current.trim()) segments.push(current.trim());
+      current = "";
+      inPipeSkip = true;
+      continue;
+    }
+    if (!inPipeSkip) current += ch;
+  }
+  if (!inPipeSkip && current.trim()) segments.push(current.trim());
+  return segments;
+}
+
+function stripCommandPrefixes(segment: string): string {
+  let rest = segment.trim();
+  for (;;) {
+    const envAssign = rest.match(/^(?:env\s+)?[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]*)\s+(.*)$/);
+    if (envAssign) { rest = envAssign[1]!.trim(); continue; }
+    const wrapper = rest.match(/^(?:command|rtk|env|sudo|nohup|setsid)\s+(.*)$/);
+    if (wrapper) { rest = wrapper[1]!.trim(); continue; }
+    const timeout = rest.match(/^timeout\s+(?:-\S+\s+)*\d+[smhd]?\s+(.*)$/);
+    if (timeout) { rest = timeout[1]!.trim(); continue; }
+    break;
+  }
+  return rest;
+}
+
+function patchPaths(patch: unknown): string[] {
+  if (typeof patch !== "string") return [];
+  const paths: string[] = [];
+  for (const line of patch.split(/\r?\n/)) {
+    const match = line.match(/^\*\*\*\s+(?:Update File|Add File|Delete File|Move to):\s+(.+?)\s*$/);
+    if (match?.[1]) paths.push(match[1]);
+  }
+  return paths;
+}
+
+function operations(text: unknown): TurnOperation[] {
+  if (typeof text !== "string") return [];
   try {
     const call = JSON.parse(text);
     const tool = typeof call.tool === "string" ? call.tool.toLowerCase() : "";
-    let args = call.arguments;
-    if (typeof args === "string") { try { args = JSON.parse(args); } catch { return null; } }
-    if (["edit", "write", "multiedit", "notebookedit", "apply_patch"].includes(tool)) {
-      const path = args?.file_path ?? args?.notebook_path;
-      return { kind: "edições", path: typeof path === "string" && path ? path : undefined };
+    const rawArgs = call.arguments;
+    let args = rawArgs;
+    if (typeof args === "string") { try { args = JSON.parse(args); } catch { args = undefined; } }
+    if (tool === "apply_patch") {
+      const files = patchPaths(args?.input ?? args?.patch ?? rawArgs);
+      return files.length ? files.map(path => ({ kind: "edições" as const, path })) : [{ kind: "edições" }];
     }
-    if (!["bash", "shell", "exec_command", "terminal"].includes(tool)) return null;
+    if (!args && typeof rawArgs === "string") return [];
+    if (["edit", "write", "multiedit", "notebookedit", "edit_file", "write_file"].includes(tool)) {
+      const path = args?.file_path ?? args?.notebook_path ?? args?.path ?? args?.Path;
+      return [{ kind: "edições", path: typeof path === "string" && path ? path : undefined }];
+    }
+    if (!["bash", "shell", "exec_command", "terminal"].includes(tool)) return [];
     const command = typeof args?.command === "string" ? args.command.trim() : typeof args?.cmd === "string" ? args.cmd.trim() : "";
-    if (/[\n;&|`$<>]/.test(command)) return null;
-    if (/^git\s+commit(?:\s|$)/.test(command)) return { kind: "commits" };
-    if (/^(?:bun|npm|pnpm|yarn)\s+(?:run\s+)?test(?:\s|$)/.test(command) || /^(?:pytest|vitest|jest|cargo\s+test|go\s+test)(?:\s|$)/.test(command)) return { kind: "testes" };
+    if (!command) return [];
+    const ops: TurnOperation[] = [];
+    for (const rawSegment of splitShellSegments(command)) {
+      const segment = stripCommandPrefixes(rawSegment);
+      if (!segment || /[<>`]|(?:\$\()/.test(segment.split(/\s+/)[0] || "")) continue;
+      if (/^git(?:\s+-[Cc]\s+(?:"[^"]+"|'[^']+'|\S+))*\s+commit(?:\s|$)/.test(segment)) ops.push({ kind: "commits" });
+      else if (/^(?:bun|npm|pnpm|yarn)\s+(?:run\s+)?test(?:\s|$)/.test(segment) || /^(?:pytest|vitest|jest|cargo\s+test|go\s+test)(?:\s|$)/.test(segment)) ops.push({ kind: "testes" });
+    }
+    return ops;
   } catch {}
-  return null;
+  return [];
+}
+
+function canonicalPath(path: string): string {
+  try { return realpathSync(path); } catch { return resolve(path); }
+}
+
+function normalizeEditedPath(path: string, worktreeRoot?: string | null, cwd?: string | null): string | null {
+  const trimmed = path.trim();
+  if (!trimmed) return null;
+  if (worktreeRoot) {
+    const resolved = isAbsolute(trimmed) ? resolve(trimmed) : resolve(cwd || worktreeRoot, trimmed);
+    const rel = relative(canonicalPath(worktreeRoot), canonicalPath(resolved));
+    if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+    return rel.split(sep).join("/");
+  }
+  return trimmed.replace(/^\.\//, "");
+}
+
+export function editedFilesFromHistory(history: History, worktreeRoot?: string | null, cwd?: string | null): string[] {
+  const items: Array<{ callId: string | null; paths: string[] }> = [];
+  const failed = new Set<string>();
+  for (const message of history.messages ?? []) {
+    if (message.kind === "tool_call") {
+      const paths: string[] = [];
+      for (const op of operations(message.text)) {
+        if (op.kind !== "edições" || !op.path) continue;
+        const normalized = normalizeEditedPath(op.path, worktreeRoot, cwd);
+        if (normalized) paths.push(normalized);
+      }
+      if (!paths.length) continue;
+      const callId = typeof message.meta?.callId === "string" && message.meta.callId ? message.meta.callId : null;
+      items.push({ callId, paths });
+    } else if (message.kind === "tool_result" && typeof message.meta?.callId === "string") {
+      const { error, exitCode } = message.meta;
+      if (error === true || (Number.isInteger(exitCode) && exitCode !== 0)) failed.add(message.meta.callId);
+    }
+  }
+  const files = new Set<string>();
+  for (const item of items) {
+    if (item.callId && failed.has(item.callId)) continue;
+    for (const path of item.paths) files.add(path);
+  }
+  return [...files];
+}
+
+export async function readWorktreeEditedFiles(
+  agents: ReadonlyArray<{ pane: string; session?: string | null; worktreePath?: string | null; cwd?: string | null }>,
+  deps: { historyPath?: string; history?: (args: string[]) => Promise<History> } = {},
+): Promise<Map<string, string[]>> {
+  const result = new Map<string, string[]>();
+  const path = deps.historyPath ?? historyPath();
+  await Promise.all(agents.map(async agent => {
+    if (!agent.session || !identity.test(agent.session)) return;
+    try {
+      const history = deps.history
+        ? await deps.history(["show", "--session", agent.session, "--no-index", "--limit", "120", "--budget", "32768"])
+        : readHistory(agent.session, path);
+      const files = editedFilesFromHistory(history, agent.worktreePath || agent.cwd, agent.cwd);
+      if (files.length) result.set(agent.pane, files);
+    } catch {}
+  }));
+  return result;
 }
 
 function turnEntries(history: History): RadarActivityEntry[] {
-  const turns: Array<{ id: string; observedAt: number; calls: Map<string, TurnOperation & { result: "ok" | "failed" | "reported" }> }> = [];
+  const turns: Array<{ id: string; observedAt: number; calls: Map<string, Array<TurnOperation & { result: "ok" | "failed" | "reported" }>> }> = [];
   let current: typeof turns[number] | undefined;
   let lastUserGroup: string | undefined;
   for (const message of history.messages ?? []) {
@@ -276,20 +428,24 @@ function turnEntries(history: History): RadarActivityEntry[] {
     }
     if (!current) continue;
     if (message.kind === "tool_call" && typeof message.meta?.callId === "string") {
-      const op = operation(message.text);
-      if (op && !current.calls.has(message.meta.callId)) current.calls.set(message.meta.callId, { ...op, result: "reported" });
+      const ops = operations(message.text);
+      if (ops.length && !current.calls.has(message.meta.callId)) {
+        current.calls.set(message.meta.callId, ops.map(op => ({ ...op, result: "reported" })));
+      }
     } else if (message.kind === "tool_result" && typeof message.meta?.callId === "string") {
-      const call = current.calls.get(message.meta.callId);
-      if (call) {
+      const group = current.calls.get(message.meta.callId);
+      if (group) {
         current.observedAt = Math.max(current.observedAt, time(message.timestamp, 0));
         const { error, exitCode } = message.meta;
-        if (error === true || Number.isInteger(exitCode) && exitCode !== 0) call.result = "failed";
-        else if (exitCode === 0 || call.kind === "edições" && error === false) call.result = "ok";
+        for (const call of group) {
+          if (error === true || Number.isInteger(exitCode) && exitCode !== 0) call.result = "failed";
+          else if (exitCode === 0 || call.kind === "edições" && error === false) call.result = "ok";
+        }
       }
     }
   }
   return turns.filter(turn => turn.calls.size).map(turn => {
-    const calls = [...turn.calls.values()];
+    const calls = [...turn.calls.values()].flat();
     const files = new Set(calls.filter(call => call.kind === "edições" && call.result !== "failed" && call.path).map(call => call.path));
     const details = files.size ? [`${files.size} ${files.size === 1 ? "arquivo" : "arquivos"}`] : [];
     for (const kind of ["edições", "testes", "commits"] as const) {

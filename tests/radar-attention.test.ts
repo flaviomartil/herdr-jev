@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { radarAttention, sameRadarWorktree } from "../src/herdr/radar-attention.js";
+import { radarAttention, sameRadarWorktree, sharedWorktreeFiles } from "../src/herdr/radar-attention.js";
 import { radarAge, radarEvidence, radarKey, renderRadar, focusVerifiedRadarAgent } from "../src/herdr/radar.js";
 import { readOverview } from "../src/herdr/overview.js";
 
@@ -204,4 +204,41 @@ test("narrow view keeps the selected pending item visible and Enter targets that
   expect(screen).toContain("❯ codex · pergunta");
   expect(view.visibleSelection).toBe("work:third");
   expect(radarKey(agents, view, { name: "return" }, {})).toBe("focus:work:third");
+});
+
+test("worktree presence reports colliding files only for peers in the same worktree", async () => {
+  expect(sharedWorktreeFiles("p1", ["p2"], new Map([["p1", ["src/b.ts", "src/a.ts"]], ["p2", ["src/a.ts", "src/c.ts"]]]))).toEqual(["src/a.ts"]);
+  expect(sharedWorktreeFiles("p1", ["p2"], { p1: ["src/b.ts", "src/a.ts"], p2: ["src/a.ts", "src/c.ts"] })).toEqual(["src/a.ts"]);
+
+  const agents = await readOverview(run, [], now, { radar: true });
+  const viewOne = {
+    global: false,
+    expanded: false,
+    selected: "p1",
+    notice: "",
+    workspaceId: "w1",
+    worktreeEditedFiles: new Map([["p1", ["src/a.ts", "src/d.ts"]], ["p2", ["src/a.ts"]]]),
+  };
+  expect(renderRadar(agents, viewOne, 120, 24, false, {})).toContain("PRESENÇA · mesma worktree: p2 · mesmo arquivo: src/a.ts");
+
+  const viewThree = {
+    ...viewOne,
+    worktreeEditedFiles: new Map([
+      ["p1", ["src/a.ts", "src/b.ts", "src/c.ts"]],
+      ["p2", ["src/c.ts", "src/b.ts", "src/a.ts"]],
+    ]),
+  };
+  expect(renderRadar(agents, viewThree, 120, 24, false, {})).toContain("PRESENÇA · mesma worktree: p2 · mesmo arquivo: src/a.ts, src/b.ts (+1)");
+
+  const viewDisjoint = {
+    ...viewOne,
+    worktreeEditedFiles: new Map([
+      ["p1", ["src/a.ts"]],
+      ["p2", ["src/only-p2.ts"]],
+      ["p3", ["src/a.ts"]],
+    ]),
+  };
+  const screenDisjoint = renderRadar(agents, viewDisjoint, 120, 24, false, {});
+  expect(screenDisjoint).toContain("PRESENÇA · mesma worktree: p2");
+  expect(screenDisjoint).not.toContain("mesmo arquivo");
 });

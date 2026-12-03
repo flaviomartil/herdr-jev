@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readRadarActivity } from "../src/herdr/radar-activity.js";
+import { editedFilesFromHistory, readRadarActivity, readWorktreeEditedFiles } from "../src/herdr/radar-activity.js";
 
 const subject = { pane: "p1", handle: "worker-1", session: "claude:s1", branch: "main" };
 const old = "a".repeat(40);
@@ -54,7 +54,7 @@ test("turns count only recognizable tool calls and preserve reported versus veri
   const entries = await readRadarActivity(subject, { runs: [], uniqueHandle: false, receipts: () => [], history: async input => { args = input; return { session: { key: "canonical", client: "claude", native_id: "s1" }, messages }; } });
   expect(args).toContain("--no-index");
   expect(entries).toHaveLength(2);
-  expect(entries[1]?.details).toEqual(["1 arquivo", "edições: 2 ok", "testes: 1 relatados", "commits: 1 ok"]);
+  expect(entries[1]?.details).toEqual(["1 arquivo", "edições: 2 ok", "testes: 2 relatados", "commits: 1 ok, 1 relatados"]);
   expect(entries[0]?.details).toEqual(["edições: 1 falharam"]);
   expect(JSON.stringify(entries)).not.toContain(privateText);
 });
@@ -156,4 +156,43 @@ test("reads bound Harness evidence metadata and compares the snapshot without fi
       uniqueHandle: true, currentSnapshot: null, history: async () => ({ messages: [] }), receipts: () => [] });
     expect(unknown.find(entry => entry.id === `evidence:${verify}`)?.stale).toBeUndefined();
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("parses compound shell commands, ignores quoted text, and extracts patch paths", async () => {
+  const messages = [
+    { event_id: "u1", role: "user", kind: "text", text: "run checks", timestamp: "2026-01-01T00:00:00Z" },
+    { kind: "tool_call", text: JSON.stringify({ tool: "Bash", arguments: { command: "bun run typecheck && bun test 2>&1 | tail -n 20" } }), meta: { callId: "c1" } },
+    { kind: "tool_result", meta: { callId: "c1", exitCode: 0 } },
+    { kind: "tool_call", text: JSON.stringify({ tool: "Bash", arguments: { command: 'cd /repo && git -C /repo commit -m "fix"' } }), meta: { callId: "c2" } },
+    { kind: "tool_result", meta: { callId: "c2", exitCode: 0 } },
+    { kind: "tool_call", text: JSON.stringify({ tool: "Bash", arguments: { command: 'CI=1 timeout 30s bun test | grep "a;b" || true' } }), meta: { callId: "c3" } },
+    { kind: "tool_call", text: JSON.stringify({ tool: "Bash", arguments: { command: 'echo "bun test && git commit"' } }), meta: { callId: "c4" } },
+    { kind: "tool_result", meta: { callId: "c4", exitCode: 0 } },
+    { kind: "tool_call", text: JSON.stringify({ tool: "apply_patch", arguments: { input: "*** Update File: src/a.ts\n*** Add File: src/b.ts\n" } }), meta: { callId: "c5" } },
+    { kind: "tool_result", meta: { callId: "c5", error: false } },
+    { kind: "tool_call", text: JSON.stringify({ tool: "apply_patch", arguments: "*** Update File: src/c.ts\n*** Move to: src/d.ts\n" }), meta: { callId: "c6" } },
+    { kind: "tool_result", meta: { callId: "c6", error: false } },
+  ];
+  const entries = await readRadarActivity(subject, { runs: [], uniqueHandle: false, receipts: () => [], history: async () => ({ session: { key: "canonical", client: "claude", native_id: "s1" }, messages }) });
+  expect(entries).toHaveLength(1);
+  expect(entries[0]?.details).toEqual(["4 arquivos", "edições: 4 ok", "testes: 1 ok, 1 relatados", "commits: 1 ok"]);
+});
+
+test("editedFilesFromHistory and readWorktreeEditedFiles normalize subdir paths and drop failed or external edits", async () => {
+  const messages = [
+    { kind: "tool_call", text: JSON.stringify({ tool: "Edit", arguments: { file_path: "radar.ts" } }), meta: { callId: "e1" } },
+    { kind: "tool_result", meta: { callId: "e1", error: false } },
+    { kind: "tool_call", text: JSON.stringify({ tool: "edit_file", arguments: { Path: "/repo/one/sub/radar.ts" } }), meta: { callId: "e2" } },
+    { kind: "tool_result", meta: { callId: "e2", error: false } },
+    { kind: "tool_call", text: JSON.stringify({ tool: "Write", arguments: { file_path: "broken.ts" } }), meta: { callId: "e3" } },
+    { kind: "tool_result", meta: { callId: "e3", error: true } },
+    { kind: "tool_call", text: JSON.stringify({ tool: "Write", arguments: { file_path: "/tmp/outside.txt" } }), meta: { callId: "e4" } },
+    { kind: "tool_result", meta: { callId: "e4", error: false } },
+  ];
+  expect(editedFilesFromHistory({ messages }, "/repo/one", "/repo/one/sub")).toEqual(["sub/radar.ts"]);
+  const map = await readWorktreeEditedFiles(
+    [{ pane: "p1", session: "claude:s1", worktreePath: "/repo/one", cwd: "/repo/one/sub" }],
+    { history: async () => ({ messages }) },
+  );
+  expect(map.get("p1")).toEqual(["sub/radar.ts"]);
 });
