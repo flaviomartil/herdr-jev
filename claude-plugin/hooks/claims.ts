@@ -164,17 +164,171 @@ const SEPARATOR = /(\|\||&&|\|&|\||;|\n)/
 
 const ELSEWHERE = /^(?:(?:\/tmp|\/var\/tmp|\/dev)(?:\/|$)|\$[A-Za-z_{])/
 
-const stripQuoted = (command: string) =>
-  command
-    .replace(/'([^']*)'|"([^"]*)"/g, (_whole, single: string | undefined, double: string | undefined) =>
-      ELSEWHERE.test(single ?? double ?? '') ? '/tmp/""' : '""',
-    )
-    .replace(/(^|\s)#.*$/gm, '$1')
+const ESCAPED_META = new Set(['|', ';', '&', '>', '<', '(', ')', "'", '"', '#', '`', '$', '{', '}', ' ', '\t'])
+const MAX_QUOTE_DEPTH = 16
+
+function scanAnsiQuote(command: string, start: number): { inner: string; next: number } | null {
+  let inner = ''
+  let i = start + 2
+  while (i < command.length) {
+    const ch = command[i]!
+    if (ch === "'") return { inner, next: i + 1 }
+    if (ch === '\\' && i + 1 < command.length) {
+      inner += command[i + 1]!
+      i += 2
+      continue
+    }
+    inner += ch
+    i += 1
+  }
+  return null
+}
+
+function skipBacktick(command: string, start: number): number {
+  let i = start
+  while (i < command.length) {
+    const ch = command[i]!
+    if (ch === '\\' && i + 1 < command.length) {
+      i += 2
+      continue
+    }
+    if (ch === '`') return i + 1
+    i += 1
+  }
+  return i
+}
+
+function skipBalancedSubshell(command: string, start: number, depth: number): number {
+  let parens = 1
+  let i = start
+  while (i < command.length && parens > 0) {
+    const ch = command[i]!
+    if (ch === '\\' && i + 1 < command.length) {
+      i += 2
+      continue
+    }
+    if (ch === "'") {
+      const close = command.indexOf("'", i + 1)
+      if (close >= 0) {
+        i = close + 1
+        continue
+      }
+    }
+    if (ch === '"') {
+      const q = scanDoubleQuote(command, i, depth + 1)
+      if (q !== null) {
+        i = q.next
+        continue
+      }
+    }
+    if (ch === '(') parens += 1
+    else if (ch === ')') parens -= 1
+    i += 1
+  }
+  return i
+}
+
+function scanDoubleQuote(command: string, start: number, depth: number): { inner: string; next: number } | null {
+  let inner = ''
+  let i = start + 1
+  while (i < command.length) {
+    const ch = command[i]!
+    if (ch === '"') return { inner, next: i + 1 }
+    if (ch === '\\' && i + 1 < command.length) {
+      const next = command[i + 1]!
+      if (next === '\n') {
+        i += 2
+        continue
+      }
+      if (next === '"' || next === '\\' || next === '$' || next === '`') inner += next
+      else inner += `\\${next}`
+      i += 2
+      continue
+    }
+    if (depth < MAX_QUOTE_DEPTH && ch === '$' && command[i + 1] === '(') {
+      const end = skipBalancedSubshell(command, i + 2, depth + 1)
+      inner += command.slice(i, end)
+      i = end
+      continue
+    }
+    if (ch === '`') {
+      const end = skipBacktick(command, i + 1)
+      inner += command.slice(i, end)
+      i = end
+      continue
+    }
+    inner += ch
+    i += 1
+  }
+  return null
+}
+
+const stripQuoted = (command: string): string => {
+  const out: string[] = []
+  let i = 0
+  while (i < command.length) {
+    const ch = command[i]!
+    if (ch === '\\' && i + 1 < command.length) {
+      const next = command[i + 1]!
+      if (next === '\n') {
+        i += 2
+        continue
+      }
+      if (next === '\\') {
+        out.push('__')
+        i += 2
+        continue
+      }
+      if (ESCAPED_META.has(next)) {
+        out.push('_')
+        i += 2
+        continue
+      }
+      out.push(ch, next)
+      i += 2
+      continue
+    }
+    if (ch === '#' && (i === 0 || /\s/.test(command[i - 1]!))) {
+      const nl = command.indexOf('\n', i + 1)
+      if (nl < 0) break
+      i = nl
+      continue
+    }
+    if (ch === '$' && command[i + 1] === "'") {
+      const q = scanAnsiQuote(command, i)
+      if (q !== null) {
+        out.push(ELSEWHERE.test(q.inner) ? '/tmp/""' : '""')
+        i = q.next
+        continue
+      }
+    }
+    if (ch === "'") {
+      const close = command.indexOf("'", i + 1)
+      if (close >= 0) {
+        const inner = command.slice(i + 1, close)
+        out.push(ELSEWHERE.test(inner) ? '/tmp/""' : '""')
+        i = close + 1
+        continue
+      }
+    }
+    if (ch === '"') {
+      const q = scanDoubleQuote(command, i, 0)
+      if (q !== null) {
+        out.push(ELSEWHERE.test(q.inner) ? '/tmp/""' : '""')
+        i = q.next
+        continue
+      }
+    }
+    out.push(ch)
+    i += 1
+  }
+  return out.join('')
+}
 
 export const COMMAND_SIZE_LIMIT = 64 * 1024
 const UNWRAP_DEPTH = 16
 
-const WORD_PREFIX = /^(?:exec|time|command(?!\s+-[vV])|if|then|do|while|until|else|rtk(?:\s+-u)?(?:\s+(?:test|err|proxy|summary))?)\s+/
+const WORD_PREFIX = /^(?:exec|time|command(?!\s+-[vV])|if|then|do|while|until|else|elif|rtk(?:\s+-u)?(?:\s+(?:test|err|proxy|summary))?)\s+/
 const GROUPING = /^[({!]+\s*/
 const ASSIGN_SUBST = /^\w+=(?:\$\(|`)\s*/
 const ASSIGN = /^\w+=\S*\s+/
@@ -187,6 +341,7 @@ const WRAPPERS = new Map<string, Wrapper>(Object.entries({
   corepack: { flagsWithValue: [], operands: 0 },
   timeout: { flagsWithValue: ['-s', '-k', '--signal', '--kill-after'], operands: 1 },
   env: { flagsWithValue: ['-u', '-C', '-S', '--unset', '--chdir', '--split-string'], operands: 0 },
+  xargs: { flagsWithValue: ['-I', '-n', '-P', '-L', '-d', '-E', '-s', '-a', '--max-args', '--max-procs', '--replace', '--delimiter'], operands: 0 },
 } satisfies Record<string, Wrapper>))
 
 const COMPOSE_FLAGS = ['-e', '-v', '-u', '-w', '-p', '-l', '--env', '--volume', '--user', '--workdir', '--name', '--entrypoint', '--publish', '--label', '--cap-add', '--cap-drop', '--index', '--env-from-file', '--pull']
@@ -249,13 +404,113 @@ function segmentOf(raw: string): Segment {
   return { program, args: tokens.slice(1), text }
 }
 
-const SHELL_C =
-  /(?<=(?:^|[;&|({\n]|\b(?:sudo|exec|time|then|do|else)\s)\s*)(?:ba|z|da)?sh\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*c\s+(?:'([^']*)'|"([^"]*)")/g
+const SH_C_HEAD = /(?:ba|z|da)?sh\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*c\s+/y
+const BOUNDARY_WORD = /(?:sudo|exec|time|then|do|else|elif|if|while|until)(?=\s)/y
+
+function unwrapShellsOnce(command: string): string {
+  const out: string[] = []
+  let i = 0
+  let atBoundary = true
+  while (i < command.length) {
+    const ch = command[i]!
+    if (ch === '\\' && i + 1 < command.length) {
+      out.push(command.slice(i, i + 2))
+      i += 2
+      atBoundary = false
+      continue
+    }
+    if (ch === '#' && (i === 0 || /\s/.test(command[i - 1]!))) {
+      const nl = command.indexOf('\n', i + 1)
+      if (nl < 0) {
+        out.push(command.slice(i))
+        break
+      }
+      out.push(command.slice(i, nl))
+      i = nl
+      continue
+    }
+    if (ch === '$' && command[i + 1] === "'") {
+      const q = scanAnsiQuote(command, i)
+      if (q !== null) {
+        out.push(command.slice(i, q.next))
+        i = q.next
+        atBoundary = false
+        continue
+      }
+    }
+    if (ch === "'") {
+      const close = command.indexOf("'", i + 1)
+      if (close >= 0) {
+        out.push(command.slice(i, close + 1))
+        i = close + 1
+        atBoundary = false
+        continue
+      }
+    }
+    if (ch === '"') {
+      const q = scanDoubleQuote(command, i, 0)
+      if (q !== null) {
+        out.push(command.slice(i, q.next))
+        i = q.next
+        atBoundary = false
+        continue
+      }
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
+      let end = i + 1
+      while (end < command.length && (command[end] === ' ' || command[end] === '\t' || command[end] === '\r')) end += 1
+      out.push(command.slice(i, end))
+      i = end
+      continue
+    }
+    if (ch === ';' || ch === '&' || ch === '|' || ch === '(' || ch === '{' || ch === '\n') {
+      out.push(ch)
+      i += 1
+      atBoundary = true
+      continue
+    }
+    if (atBoundary) {
+      SH_C_HEAD.lastIndex = i
+      const sh = SH_C_HEAD.exec(command)
+      if (sh !== null) {
+        const qPos = i + sh[0].length
+        if (command[qPos] === "'") {
+          const close = command.indexOf("'", qPos + 1)
+          if (close >= 0) {
+            out.push(command.slice(qPos + 1, close))
+            i = close + 1
+            atBoundary = false
+            continue
+          }
+        } else if (command[qPos] === '"') {
+          const q = scanDoubleQuote(command, qPos, 0)
+          if (q !== null) {
+            out.push(q.inner)
+            i = q.next
+            atBoundary = false
+            continue
+          }
+        }
+      }
+      BOUNDARY_WORD.lastIndex = i
+      const bw = BOUNDARY_WORD.exec(command)
+      if (bw !== null) {
+        out.push(bw[0])
+        i += bw[0].length
+        continue
+      }
+    }
+    out.push(ch)
+    i += 1
+    atBoundary = false
+  }
+  return out.join('')
+}
 
 function unwrapShells(command: string): string {
   let text = command
   for (let round = 0; round < 4; round += 1) {
-    const next = text.replace(SHELL_C, (_whole, single: string | undefined, double: string | undefined) => single ?? double ?? '')
+    const next = unwrapShellsOnce(text)
     if (next === text) break
     text = next
   }
@@ -294,9 +549,12 @@ function segmentsOf(command: string): Segment[] {
 }
 
 const NON_RUNNERS = new Set([
-  'grep', 'rg', 'ag', 'echo', 'printf', 'cat', 'less', 'head', 'tail', 'which', 'type', 'man', 'ls', 'command',
-  'find', 'sed', 'awk', 'hash', 'whereis', 'stat', 'file', 'wc', 'diff', 'cut', 'sort', 'tr', 'pwd', 'cd',
-  'pip', 'pip3', 'pipx', 'test', '[', '[[',
+  'grep', 'egrep', 'fgrep', 'zgrep', 'rg', 'ag', 'fd', 'echo', 'printf', 'cat', 'bat', 'less', 'more', 'head', 'tail',
+  'which', 'type', 'man', 'ls', 'command', 'find', 'sed', 'awk', 'gawk', 'mawk', 'hash', 'whereis', 'stat', 'file',
+  'wc', 'diff', 'cut', 'sort', 'uniq', 'tr', 'pwd', 'cd', 'jq', 'yq', 'tee', 'basename', 'dirname', 'realpath',
+  'readlink', 'pip', 'pip3', 'pipx', 'test', '[', '[[',
+  'for', 'done', 'fi', 'case', 'esac', 'select', 'in', 'do', 'then', 'else', 'elif', 'if', 'while', 'until',
+  'export', 'local', 'declare', 'typeset', 'readonly', 'unset', 'alias', 'true', 'false', 'read', 'sleep', 'wait',
 ])
 
 const INSTALLS =
@@ -374,7 +632,7 @@ function gitCommand(args: readonly string[]): { name: string; rest: string[]; fl
   while (index < args.length) {
     const arg = args[index] ?? ''
     if (arg === '-C') dir = args[index + 1]
-    if (['-C', '-c', '--git-dir', '--work-tree'].includes(arg)) {
+    if (['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env'].includes(arg)) {
       index += 2
       continue
     }
@@ -473,6 +731,7 @@ function segmentMutates(segment: Segment, cwd: string | undefined, depth = 0): b
     default:
       break
   }
+  if (NON_RUNNERS.has(program)) return false
   return (
     /--(?:fix|write)(?![\w-])/.test(text) ||
     /\bgofmt\s+-w\b/.test(text) ||

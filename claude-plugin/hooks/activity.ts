@@ -19,6 +19,7 @@ export const expandedAtom = atom({ plugin: 'harness', key: 'expandedAgents' } as
 const acts = new Map<string, Activity>()
 const cursors = new Map<string, number>()
 let lastFlush = Number.NEGATIVE_INFINITY
+let lastFlushedJson = ''
 let pending: Timer | null = null
 let ticker: Timer | null = null
 const toasted = new Set<string>()
@@ -36,6 +37,7 @@ export function resetActivity(): void {
   cursors.clear()
   toasted.clear()
   lastFlush = Number.NEGATIVE_INFINITY
+  lastFlushedJson = ''
   pending?.cancel()
   pending = null
   ticker?.cancel()
@@ -68,6 +70,61 @@ function push(act: Activity, line: string): void {
   if (act.log.length > RING) act.log.splice(0, act.log.length - RING)
 }
 
+export function compactModelName(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim().replace(/\[[^\]]+\]$/, '')
+  if (trimmed === '' || trimmed === '?') return null
+  const noPrefix = trimmed.replace(/^claude-/i, '').replace(/-\d{8}$/, '')
+  return noPrefix.replace(/-(\d+)-(\d+)$/, '-$1.$2')
+}
+
+export function parseSpawnMeta(input: {
+  subagentType?: string | null
+  model?: string | null
+  resolvedModel?: string | null
+  effort?: string | null
+  description?: string | null
+}): { model: string | null; effort: string | null; title: string | null } {
+  const desc = typeof input.description === 'string' ? clip(input.description, LINE) : ''
+  const title = desc !== '' ? desc : null
+  const rawType = typeof input.subagentType === 'string' ? input.subagentType.trim() : ''
+  const harnessMatch = /^harness:(haiku|sonnet|opus|fable)(?:-(low|medium|high|xhigh|max|standard))?$/i.exec(rawType)
+  if (harnessMatch !== null) {
+    const rawEffort = harnessMatch[2]?.toLowerCase() ?? (typeof input.effort === 'string' && input.effort.trim() !== '' ? input.effort.trim().toLowerCase() : null)
+    return {
+      model: harnessMatch[1]!.toLowerCase(),
+      effort: rawEffort,
+      title,
+    }
+  }
+  const model = compactModelName(input.resolvedModel) ?? compactModelName(input.model)
+  const effort = typeof input.effort === 'string' && input.effort.trim() !== '' ? input.effort.trim().toLowerCase() : null
+  return { model, effort, title }
+}
+
+export function noteSpawnMeta(
+  id: string,
+  now: number,
+  meta: { model?: string | null; effort?: string | null; title?: string | null },
+): void {
+  const existing = acts.get(id)
+  const nextModel = meta.model !== undefined && meta.model !== null && meta.model !== '' ? meta.model : undefined
+  const nextEffort = meta.effort !== undefined && meta.effort !== null && meta.effort !== '' ? meta.effort : undefined
+  const nextTitle = meta.title !== undefined && meta.title !== null && meta.title !== '' ? clip(meta.title, LINE) : undefined
+  if (
+    existing !== undefined &&
+    (nextModel === undefined || existing.model === nextModel) &&
+    (nextEffort === undefined || existing.effort === nextEffort) &&
+    (nextTitle === undefined || existing.title === nextTitle)
+  ) {
+    return
+  }
+  const act = touch(id, now)
+  if (nextModel !== undefined) act.model = nextModel
+  if (nextEffort !== undefined) act.effort = nextEffort
+  if (nextTitle !== undefined) act.title = nextTitle
+}
+
 export function noteStep(id: string, now: number): void {
   const act = touch(id, now)
   act.steps += 1
@@ -84,11 +141,17 @@ export function noteTool(id: string, now: number, tool: string, summary: string)
 
 export function noteSnippet(id: string, now: number, text: string): void {
   const flat = clip(text, SNIPPET)
-  if (flat !== '') touch(id, now).snippet = flat
+  if (flat === '') return
+  const existing = acts.get(id)
+  if (existing !== undefined && existing.snippet === flat) return
+  touch(id, now).snippet = flat
 }
 
 export function noteUsage(id: string, now: number, tokens: number): void {
-  touch(id, now).tokens = Math.max(0, Math.round(tokens))
+  const rounded = Math.max(0, Math.round(tokens))
+  const existing = acts.get(id)
+  if (existing !== undefined && existing.tokens === rounded) return
+  touch(id, now).tokens = rounded
 }
 
 export function noteSelfReport(id: string, now: number, input: { done?: unknown; total?: unknown; note?: unknown; percent?: unknown }): void {
@@ -107,12 +170,18 @@ export function noteSelfReport(id: string, now: number, input: { done?: unknown;
 }
 
 export function noteEnd(id: string, now: number, ok: boolean, text: string): void {
-  const act = touch(id, now)
-  act.end = ok ? 'done' : 'failed'
-  act.endedAt = now
+  const end = ok ? 'done' : 'failed'
+  const line = ok ? 'pronto' : 'falhou'
   const snippet = clip(text, SNIPPET)
+  const existing = acts.get(id)
+  if (existing !== undefined && existing.end === end && existing.line === line && (snippet === '' || existing.snippet === snippet)) {
+    return
+  }
+  const act = touch(id, now)
+  act.end = end
+  act.endedAt = now
   if (snippet !== '') act.snippet = snippet
-  act.line = ok ? 'pronto' : 'falhou'
+  act.line = line
 }
 
 export type TailEvent = { type: string; [key: string]: unknown }
@@ -132,6 +201,7 @@ export function parseTail(text: string): TailEvent[] {
 }
 
 export function applyTail(id: string, now: number, events: TailEvent[]): void {
+  if (events.length === 0) return
   const act = touch(id, now)
   for (const ev of events) {
     if (ev.type === 'queued') act.phase = 'na fila'
@@ -174,7 +244,12 @@ export const snapshotActivity = (): Record<string, Activity> =>
 
 async function flush($: EngineInterface, now: number): Promise<void> {
   lastFlush = now
-  await update($, activityAtom, () => snapshotActivity()).catch(() => undefined)
+  const snap = snapshotActivity()
+  const json = JSON.stringify(snap)
+  if (json !== lastFlushedJson) {
+    lastFlushedJson = json
+    await update($, activityAtom, () => snap).catch(() => undefined)
+  }
   if (hasRunning()) ensureTicker($)
 }
 

@@ -88,7 +88,7 @@ import {
   redactSecrets,
 } from './receipts'
 import { liveStep, liveToolCall, liveTurnComplete, registerActivity, registerStepTool } from './activity-hooks'
-import { STEP_BRIEF, liveEnabled } from './activity'
+import { STEP_BRIEF, liveEnabled, noteSpawnMeta, parseSpawnMeta, publishActivity } from './activity'
 import { improveStart, recordShadow } from './improve'
 import { oddAfterPlan, oddCommand, oddStart, oddToolCall, registerOdd } from './odd'
 import { proxyNote, startProxies } from './proxies'
@@ -1972,22 +1972,45 @@ export const register: Register = (on, options) => {
     const denial = spawnDenial(e, options.codex === true)
     if (denial !== null) return { deny: denial }
     const briefed = <T extends { prompt: string; subagentType?: string }>(x: T): T => liveEnabled(options) && x.subagentType !== 'harness:codex' && !x.prompt.includes('harness_step') ? { ...x, prompt: x.prompt + STEP_BRIEF } : x
-    const started = await spawnWithTier($, e, x => next(briefed(x)), options)
+    let effectiveSubagentType = e.subagentType
+    let effectiveModel = e.model
+    const started = await spawnWithTier(
+      $,
+      e,
+      x => {
+        effectiveSubagentType = x.subagentType
+        effectiveModel = x.model
+        return next(briefed(x))
+      },
+      options,
+    )
     await attempt('note codex spawn', $, () => noteSpawn(externalPorts($), e.subagentType, e.prompt, e.cwd, started.agentId))
     await attempt('pane spawn', $, () => paneSpawned($, options, e.parentAgentId, started.agentId))
     if (e.parentAgentId === undefined && started.agentId !== undefined) noteTurnSpawn()
     if (started.agentId !== undefined && started.deny === undefined) {
       const spawnedId = started.agentId
       const cli = e.subagentType === 'harness:codex' ? 'codex' : 'claude'
+      const desc = typeof e.description === 'string' ? e.description.trim() : ''
+      if (liveEnabled(options)) {
+        const now = await $.clock.now().catch(() => Date.now())
+        const meta = parseSpawnMeta({
+          subagentType: effectiveSubagentType,
+          model: effectiveModel,
+          resolvedModel: typeof started.model === 'string' ? started.model : null,
+          effort: typeof (e as { effort?: unknown }).effort === 'string' ? (e as { effort?: string }).effort : null,
+          description: desc,
+        })
+        noteSpawnMeta(spawnedId, now, meta)
+        await attempt('publish spawn activity', $, () => publishActivity($))
+      }
       const model =
         typeof started.model === 'string'
           ? started.model
-          : typeof e.model === 'string'
-            ? e.model
-            : typeof e.subagentType === 'string'
-              ? e.subagentType
+          : typeof effectiveModel === 'string'
+            ? effectiveModel
+            : typeof effectiveSubagentType === 'string'
+              ? effectiveSubagentType
               : null
-      const desc = typeof e.description === 'string' ? e.description.trim() : ''
       const name = desc !== '' ? desc : typeof e.subagentType === 'string' ? e.subagentType : spawnedId
       spawnReceipts.set(spawnedId, { name, cli, model, startedAt: Date.now() })
       if (options.agentReceipts === true || cli !== 'claude') {
@@ -2294,7 +2317,7 @@ export const register: Register = (on, options) => {
           durationMs: Math.max(0, endedAt - bashStartedAt),
         }
         await update($, evidenceAtom, list => recordEvidence(list ?? [], entry))
-        $.ui.log(formatBashReceipt(entry))
+        if (options.bashReceipts === true) $.ui.log(formatBashReceipt(entry))
       })
     }
     return ran

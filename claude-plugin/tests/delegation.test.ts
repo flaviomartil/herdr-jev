@@ -1,6 +1,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import { companyFromCwd, extractVerdict, registerJudgeAgents, resetDelegation, sanitizeModel, spawnWithTier } from '../hooks/delegation'
+import { resetFailover } from '../hooks/failover'
+import { resetWait } from '../hooks/wait'
 import { finish, wire } from './support'
 
 const opts = { options: { delegation: true } }
@@ -202,4 +204,49 @@ test('delegation: harness_delegate emits delegation-telemetry-record and passes 
     reviewer_verdict: 'APPROVE',
     escalated: false,
   })
+})
+
+test('delegation: fan-out of >= 4 tasks refuses when quota >= 90% or wait lockout is active, while < 4 proceeds', { options: { delegation: true, failover: true }, timeoutMs: 20_000 }, async ($, on) => {
+  resetWait()
+  resetFailover()
+  const seen = setup(on)
+  on('turn.step', async function* (_$, e) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: null, usage: null } as never
+  })
+  seen.runHook = async argv =>
+    argv[1] === 'health' && argv[2] === 'check'
+      ? { exitCode: 0, stdout: JSON.stringify({ locked: true, until: seen.clock.now() + 60_000 }), stderr: '' }
+      : undefined
+  await start($)
+  await $.session.measure({ context: { tokens: 100, window: 1000 }, rateLimits: [{ kind: 'seven_day', percentUsed: 92 }], changed: ['rateLimits'] })
+
+  const fourTasks = [{ task: 'Find a' }, { task: 'Find b' }, { task: 'Find c' }, { task: 'Find d' }]
+  const refusedQuota = await call($, 'harness_delegate', { tasks: fourTasks })
+  expect(String(refusedQuota.result)).toContain('quota near limit')
+  expect(String(refusedQuota.result)).toContain('7d 92%')
+  expect(seen.spawns).toHaveLength(0)
+
+  const threeTasks = [
+    { task: 'Find a', prefer: 'claude-subagent' },
+    { task: 'Find b', prefer: 'claude-subagent' },
+    { task: 'Find c', prefer: 'claude-subagent' },
+  ]
+  const allowedSmall = await call($, 'harness_delegate', { tasks: threeTasks })
+  expect(JSON.parse(String(allowedSmall.result)).runs).toHaveLength(3)
+  expect(seen.spawns).toHaveLength(3)
+
+  await $.session.measure({ context: { tokens: 100, window: 1000 }, rateLimits: [{ kind: 'seven_day', percentUsed: 40 }], changed: ['rateLimits'] })
+  const stepStream = $.turn.step({ turnId: 't-lock', index: 0, model: 'claude-opus-5-5' } as never)
+  for (;;) {
+    const step = await stepStream.next()
+    if (step.done) break
+  }
+  await $.turn.complete({ answer: '', durationMs: 10, isAborted: false, turnId: 't-lock', reason: 'error' } as never)
+  await seen.clock.advance(10)
+
+  const refusedWait = await call($, 'harness_delegate', { tasks: fourTasks })
+  expect(String(refusedWait.result)).toContain('model lockout active')
+  expect(seen.spawns).toHaveLength(3)
+  resetWait()
+  resetFailover()
 })

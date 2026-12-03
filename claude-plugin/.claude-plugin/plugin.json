@@ -1,6 +1,6 @@
 {
   "name": "harness",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "license": "Apache-2.0",
   "author": {
     "name": "flaviomartil"
@@ -180,6 +180,12 @@
       "type": "boolean",
       "title": "Native subagent chat receipts",
       "description": "Logs start/finish lines in the chat transcript for native Claude subagents (duplicates Claude Code's built-in Agent finished line). Off keeps receipts for external Codex/Agy delegations only.",
+      "default": false
+    },
+    "bashReceipts": {
+      "type": "boolean",
+      "title": "Bash verification chat receipts",
+      "description": "Logs concise one-line test, lint, build and CI receipts in the chat transcript after Bash calls. Off keeps them in the Jev Evidence tab without adding lines to chat.",
       "default": false
     }
   }

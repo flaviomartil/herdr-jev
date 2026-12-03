@@ -42,6 +42,7 @@ export type AgentRow = {
   cli: string
   model: string
   effort: string | null
+  title?: string | null
   phase: string
   state: AgentState
   percent: number | null
@@ -107,60 +108,70 @@ export function agentRows(data: ModData): AgentRow[] {
     const cli = WORKER_CLI[run.worker as keyof typeof WORKER_CLI] ?? run.worker
     const state: AgentState =
       run.state === 'running' ? 'working' : run.state === 'queued' ? 'queued' : run.state === 'done' ? 'done' : 'failed'
+    const act = data.activity?.[run.act ?? ''] ?? null
+    const cleanTask = clip(cleanSnippet(run.task), 60)
     rows.set(run.id, {
       id: run.id,
       kind: cliKind(cli, run.model),
       cli,
       model: run.model,
       effort: run.effort,
+      title: act?.title ?? (cleanTask !== '' ? cleanTask : null),
       phase: run.class,
       state,
-      percent: percentOf(data.activity?.[run.act ?? '']),
-      detail: clip(run.task, 60),
+      percent: percentOf(act ?? undefined),
+      detail: cleanTask,
       role: roleMarkOf(run.class),
-      act: data.activity?.[run.act ?? ''] ?? null,
+      act,
     })
   }
   for (const worker of Object.values(data.workers)) {
     const task = data.plan?.tasks.find(t => t.id === worker.taskId)
+    const act = data.activity?.[worker.agentId] ?? null
+    const taskTitle = task?.title ? clip(cleanSnippet(task.title), 60) : null
     rows.set(worker.agentId, {
       id: worker.agentId,
-      kind: cliKind('claude', worker.model),
+      kind: cliKind('claude', worker.model ?? act?.model ?? null),
       cli: 'claude',
-      model: worker.model ?? '?',
-      effort: task?.effort ?? null,
+      model: worker.model ?? act?.model ?? '?',
+      effort: task?.effort ?? act?.effort ?? null,
+      title: taskTitle ?? act?.title ?? null,
       phase: task?.state ?? 'running',
       state: task?.state === 'failed' ? 'failed' : task?.state === 'done' ? 'done' : 'working',
-      percent: percentOf(data.activity?.[worker.agentId]),
-      detail: worker.lastTool ?? clip(task?.title ?? '', 60),
+      percent: percentOf(act ?? undefined),
+      detail: worker.lastTool ?? taskTitle ?? '',
       role: WORKER_ROLE[worker.role] ?? null,
-      act: data.activity?.[worker.agentId] ?? null,
+      act,
     })
   }
   for (const ext of Object.values(data.external)) {
+    const act = data.activity?.[ext.agentId] ?? null
     rows.set(ext.agentId, {
       id: ext.agentId,
-      kind: cliKind(ext.client, ext.model),
+      kind: cliKind(ext.client, ext.model ?? act?.model ?? null),
       cli: ext.client,
-      model: ext.model ?? '?',
-      effort: null,
+      model: ext.model ?? act?.model ?? '?',
+      effort: act?.effort ?? null,
+      title: act?.title ?? null,
       phase: ext.status,
       state: ext.status === 'running' ? 'working' : ext.status === 'done' ? 'done' : 'failed',
-      percent: percentOf(data.activity?.[ext.agentId]),
+      percent: percentOf(act ?? undefined),
       detail: clip(ext.lastLine, 60),
       role: null,
-      act: data.activity?.[ext.agentId] ?? null,
+      act,
     })
   }
   const claimed = new Set([...rows.values()].map(r => r.act?.id).filter((id): id is string => id !== undefined))
   for (const act of Object.values(data.activity ?? {})) {
     if (claimed.has(act.id)) continue
+    const model = act.model && act.model !== '' ? act.model : '?'
     rows.set(`act-${act.id}`, {
       id: act.id,
-      kind: cliKind('claude', null),
+      kind: cliKind('claude', model === '?' ? null : model),
       cli: 'claude',
-      model: '?',
-      effort: null,
+      model,
+      effort: act.effort ?? null,
+      title: act.title ?? null,
       phase: 'subagente',
       state: act.end === 'done' ? 'done' : act.end === 'failed' ? 'failed' : 'working',
       percent: percentOf(act),
@@ -565,19 +576,30 @@ export function registerModPane(on: On, options: PluginOptions): void {
         </Box>
       )
       const mark = row.state === 'done' ? '✓' : '✗'
-      const rawSummary = act?.snippet && act.snippet !== '' ? act.snippet : act?.line && act.line !== '' ? act.line : row.detail
-      const result = clip(cleanSnippet(rawSummary), Math.max(10, innerW - 30))
+      const chip = row.effort === null || row.effort === '' ? row.model : `${row.model}·${row.effort}`
+      const title = row.title ? cleanSnippet(row.title) : ''
+      const snippet = act?.snippet && act.snippet !== '' ? cleanSnippet(act.snippet) : ''
+      const rawSummary = snippet !== '' ? snippet : act?.line && act.line !== '' ? cleanSnippet(act.line) : cleanSnippet(row.detail)
+      const headerSummary = title !== '' ? title : rawSummary
+      const result = clip(headerSummary, Math.max(10, innerW - 30))
+      const showSubSnippet = !isOpen && title !== '' && snippet !== '' && snippet !== title
       return (
         <Box key={row.id} flexDirection="column" width={innerW}>
           <Box flexDirection="row" columnGap={1}>
             <Box flexShrink={0}>{toggle}</Box>
             <Box flexShrink={0}><Text bold color={color}>{name}</Text></Box>
             <Box flexShrink={0}><Text dimColor>{row.cli}</Text></Box>
+            {row.model !== '?' && row.model !== '' && <Box flexShrink={0}><Text color={color}>{`[${chip}]`}</Text></Box>}
             <Box flexShrink={0}><Text color={STATE_COLOR[row.state]}>{`${mark} ${STATE_WORD[row.state]}`}</Text></Box>
-            <Box flexGrow={1} flexShrink={1}><Text dimColor wrap="truncate-end">{result}</Text></Box>
+            <Box flexGrow={1} flexShrink={1}><Text dimColor={title === ''} wrap="truncate-end">{result}</Text></Box>
             {elapsed !== '' && <Box flexShrink={0}><Text dimColor>{elapsed}</Text></Box>}
             {act !== null && act.tokens > 0 && <Box flexShrink={0}><Text dimColor>{tokensDown(act.tokens)}</Text></Box>}
           </Box>
+          {showSubSnippet && (
+            <Box paddingLeft={2}>
+              <Text dimColor wrap="truncate-end">{`» ${clip(snippet, Math.max(10, innerW - 4))}`}</Text>
+            </Box>
+          )}
           {tail}
         </Box>
       )
@@ -652,7 +674,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
                   const row = byId.get(view.id) as AgentRow
                   const name = view.name
                   const color = CLI_THEME[row.kind]
-                  const chip = row.effort === null ? row.model : `${row.model}·${row.effort}`
+                  const chip = row.effort === null || row.effort === '' ? row.model : `${row.model}·${row.effort}`
                   const act = row.act
                   const isOpen = expanded[row.id] === true
                   const elapsed = act === null ? '' : elapsedWord((act.endedAt ?? now) - act.startedAt)
@@ -696,7 +718,11 @@ export function registerModPane(on: On, options: PluginOptions): void {
                     ) : row.state === 'queued' ? null : (
                       <Box key={`pr-${row.id}`} flexShrink={0}><Text dimColor>{`· ${steps > 0 ? `${steps} passos` : 'iniciando'}`}</Text></Box>
                     )
+                  const title = row.title ? cleanSnippet(row.title) : ''
                   const doing = cleanSnippet(act !== null && act.line !== '' ? act.line : row.detail)
+                  const snippet = act !== null && act.snippet !== '' ? cleanSnippet(act.snippet) : ''
+                  const showDoing = doing !== '' && doing !== title
+                  const showSnippet = snippet !== '' && snippet !== title && snippet !== doing
                   const canKill = view.signal === 'gone' || view.signal === 'quiet' || view.signal === 'slow'
                   if (!withFace) {
                     const cardBorderW = Math.max(20, innerW - view.depth * 2)
@@ -708,7 +734,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
                             <Box flexShrink={0}>{toggle}</Box>
                             <Box flexShrink={0}><Text bold color={color}>{name}</Text></Box>
                             <Box flexShrink={0}><Text dimColor>{row.cli}</Text></Box>
-                            {row.model !== '?' && <Box flexShrink={0}><Text color={color}>{`[${chip}]`}</Text></Box>}
+                            {row.model !== '?' && row.model !== '' && <Box flexShrink={0}><Text color={color}>{`[${chip}]`}</Text></Box>}
                             <Box flexShrink={0}><Text color={view.color}>{`${view.glyph} ${row.state === 'queued' ? STATE_WORD.queued : view.word}`}</Text></Box>
                             <Box flexGrow={1} />
                             {elapsed !== '' && <Box flexShrink={0}><Text dimColor>{elapsed}</Text></Box>}
@@ -724,8 +750,9 @@ export function registerModPane(on: On, options: PluginOptions): void {
                               </Box>
                             )}
                           </Box>
-                          <Text dimColor wrap="truncate-end">{clip(doing, cardTextW)}</Text>
-                          {act !== null && act.snippet !== '' && <Text dimColor wrap="truncate-end">{`» ${clip(cleanSnippet(act.snippet), Math.max(10, cardTextW - 2))}`}</Text>}
+                          {title !== '' && <Text wrap="truncate-end">{clip(title, cardTextW)}</Text>}
+                          {showDoing && <Text dimColor wrap="truncate-end">{clip(doing, cardTextW)}</Text>}
+                          {showSnippet && <Text dimColor wrap="truncate-end">{`» ${clip(snippet, Math.max(10, cardTextW - 2))}`}</Text>}
                           {tail}
                         </Box>
                       </Box>
@@ -739,7 +766,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
                           {toggle}
                           <Text bold color={color}>{name}</Text>
                           <Text dimColor>{row.cli}</Text>
-                          {row.model !== '?' && <Text color={color}>{`[${chip}]`}</Text>}
+                          {row.model !== '?' && row.model !== '' && <Text color={color}>{`[${chip}]`}</Text>}
                           <Text color={view.color}>{`${view.glyph} ${row.state === 'queued' ? STATE_WORD.queued : view.word}`}</Text>
                           <Box flexGrow={1} />
                           {elapsed !== '' && <Text dimColor>{elapsed}</Text>}
@@ -753,8 +780,9 @@ export function registerModPane(on: On, options: PluginOptions): void {
                             <Button key={`kill-${row.id}`} plain dimColor label="× encerrar" onPress={() => void terminateRow($, options, row, `encerrar (${view.signal})`)} />
                           )}
                         </Box>
-                        <Text dimColor wrap="truncate-end">{clip(doing, Math.max(10, innerW - 12))}</Text>
-                        {act !== null && act.snippet !== '' && <Text dimColor wrap="truncate-end">{`» ${clip(cleanSnippet(act.snippet), Math.max(10, innerW - 14))}`}</Text>}
+                        {title !== '' && <Text wrap="truncate-end">{clip(title, Math.max(10, innerW - 12))}</Text>}
+                        {showDoing && <Text dimColor wrap="truncate-end">{clip(doing, Math.max(10, innerW - 12))}</Text>}
+                        {showSnippet && <Text dimColor wrap="truncate-end">{`» ${clip(snippet, Math.max(10, innerW - 14))}`}</Text>}
                         {tail}
                       </Box>
                     </Box>

@@ -21,6 +21,8 @@ export const emptyCrew = (): CrewState => ({ parents: {}, gone: {}, waiting: {},
 export type Listed = { id: string; parentId?: string; status?: string }
 
 let crew: CrewState = emptyCrew()
+let lastPublishedCrew: CrewState | null = null
+let lastProgress: FlowProgressState | null = null
 let misses = new Map<string, number>()
 let goneSince = new Map<string, number>()
 let crewOptions: PluginOptions = {}
@@ -35,6 +37,8 @@ export const currentTick = (): number => tick
 
 export function resetCrew(): void {
   crew = emptyCrew()
+  lastPublishedCrew = null
+  lastProgress = null
   misses = new Map()
   goneSince = new Map()
   crewOptions = {}
@@ -88,17 +92,21 @@ export function reconcileCrew(
       newlyGone.push(id)
     }
   }
-  return { crew: { ...state, parents, gone, listed: [...ids] }, misses: nextMisses, newlyGone }
+  return { crew: { ...state, parents, gone, listed: [...ids].sort() }, misses: nextMisses, newlyGone }
 }
 
 const sameCrew = (a: CrewState, b: CrewState): boolean => JSON.stringify(a) === JSON.stringify(b)
 
 async function publish($: EngineInterface): Promise<void> {
   const next = crew
+  if (lastPublishedCrew !== null && sameCrew(lastPublishedCrew, next)) return
+  lastPublishedCrew = next
   await update($, crewAtom, () => next).catch(() => undefined)
 }
 
 export async function setProgress($: EngineInterface, value: FlowProgressState): Promise<void> {
+  if (lastProgress !== null && JSON.stringify(lastProgress) === JSON.stringify(value)) return
+  lastProgress = value
   await update($, progressAtom, () => value).catch(() => undefined)
 }
 
