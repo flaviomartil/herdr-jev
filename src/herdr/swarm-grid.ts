@@ -94,11 +94,41 @@ function truncatePlain(text: string, maxWidth: number): string {
 function clipAnsiLine(line: string, maxWidth: number, useColor: boolean): string {
   if (maxWidth <= 0) return "";
   if (visibleWidth(line) <= maxWidth) return line;
-  const plain = stripAnsi(line);
-  const short = truncatePlain(plain, maxWidth);
-  if (!useColor) return short;
-  const leading = line.match(/^\x1b\[[0-9;]*m/)?.[0];
-  return leading ? `${leading}${short}\x1b[0m` : short;
+  if (!useColor) return truncatePlain(stripAnsi(line), maxWidth);
+  const target = maxWidth > 1 ? maxWidth - 1 : maxWidth;
+  let out = "";
+  let used = 0;
+  let hasAnsi = false;
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] === "\x1b") {
+      ANSI_ESCAPE_RE.lastIndex = i;
+      const match = ANSI_ESCAPE_RE.exec(line);
+      if (match && match.index === i) {
+        out += match[0];
+        hasAnsi = true;
+        i += match[0].length;
+        continue;
+      }
+    }
+    const nextEsc = line.indexOf("\x1b", i);
+    const chunk = nextEsc === -1 ? line.slice(i) : line.slice(i, nextEsc);
+    let exhausted = false;
+    for (const { segment } of GRAPHEMES.segment(chunk)) {
+      const segW = visibleWidth(segment);
+      if (used + segW > target) {
+        exhausted = true;
+        break;
+      }
+      out += segment;
+      used += segW;
+    }
+    if (exhausted) break;
+    i = nextEsc === -1 ? line.length : nextEsc;
+  }
+  if (maxWidth > 1) out += "…";
+  if (hasAnsi) out += "\x1b[0m";
+  return out;
 }
 
 /**
@@ -288,18 +318,21 @@ export function renderSwarmGridDetailed(agents: readonly SwarmGridAgent[], opts:
   const blocked = agents.filter((a) => a.state === "blocked" || a.state === "waiting").length;
   const failed = agents.filter((a) => a.state === "failed").length;
 
-  const cols = swarmGridColumns(width);
+  const cols = swarmGridColumns(innerWidth);
   const gutter = cols > 1 ? "  " : "";
   const gutterWidth = gutter.length;
   const cellWidth = Math.max(1, Math.floor((innerWidth - (cols - 1) * gutterWidth) / cols));
 
   // Header + thin accent rule
   const dot = paint(TONE.rule, "·", useColor);
-  const headerLine = clipAnsiLine(
-    `${indent}${paint(TONE.accent, `◈ ${title}`, useColor)} ${dot} ${paint(active > 0 ? TONE.emerald : TONE.muted, `${active} working`, useColor)} ${dot} ${paint(done === total && total > 0 ? TONE.emeraldBold : TONE.text, `${done}/${total} done`, useColor)}`,
-    width,
-    useColor,
-  );
+  const headerParts = [
+    paint(TONE.accent, `◈ ${title}`, useColor),
+    paint(active > 0 ? TONE.emerald : TONE.muted, `${active} working`, useColor),
+    paint(done === total && total > 0 ? TONE.emeraldBold : TONE.text, `${done}/${total} done`, useColor),
+    ...(blocked > 0 ? [paint(TONE.amber, `${blocked} waiting`, useColor)] : []),
+    ...(failed > 0 ? [paint(TONE.red, `${failed} failed`, useColor)] : []),
+  ];
+  const headerLine = clipAnsiLine(`${indent}${headerParts.join(` ${dot} `)}`, width, useColor);
   const ruleLine = clipAnsiLine(`${indent}${paint(TONE.rule, "─".repeat(innerWidth), useColor)}`, width, useColor);
 
   // Build grid rows
@@ -352,6 +385,7 @@ export function renderSwarmGridDetailed(agents: readonly SwarmGridAgent[], opts:
 
   // Respect optional vertical line budget while keeping header + rule + footer visible
   const maxLines = opts.maxLines !== undefined ? Math.max(1, Math.floor(opts.maxLines)) : undefined;
+  const useFooterGap = maxLines === undefined || maxLines >= 6;
   let selectedRows = allRows;
   if (maxLines !== undefined) {
     if (maxLines <= 1) {
@@ -363,7 +397,8 @@ export function renderSwarmGridDetailed(agents: readonly SwarmGridAgent[], opts:
     if (maxLines === 3) {
       return { lines: [headerLine, ruleLine, footerLine], columns: cols, visibleIds: new Set() };
     }
-    const maxBodyRows = Math.max(0, maxLines - 3);
+    const chromeLines = useFooterGap ? 4 : 3;
+    const maxBodyRows = Math.max(0, maxLines - chromeLines);
     if (allRows.length > maxBodyRows) {
       const selRow = Math.max(0, allRows.findIndex((r) => r.hasSelected));
       const startRow = Math.max(0, Math.min(selRow - Math.floor(maxBodyRows / 2), allRows.length - maxBodyRows));
@@ -376,7 +411,13 @@ export function renderSwarmGridDetailed(agents: readonly SwarmGridAgent[], opts:
     for (const id of row.ids) visibleIds.add(id);
   }
 
-  const lines = [headerLine, ruleLine, ...selectedRows.map((r) => r.line), footerLine];
+  const lines = [
+    headerLine,
+    ruleLine,
+    ...selectedRows.map((r) => r.line),
+    ...(useFooterGap ? [""] : []),
+    footerLine,
+  ];
   return { lines, columns: cols, visibleIds };
 }
 

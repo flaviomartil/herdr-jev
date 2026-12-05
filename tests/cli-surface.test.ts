@@ -125,6 +125,20 @@ describe("simplified human CLI surface and herdr-plugin.toml", () => {
       expect(listRes.status).toBe(0);
       expect(JSON.parse(listRes.stdout).pins).toHaveLength(1);
 
+      const statusText = runCli(["status"], env);
+      expect(statusText.status).toBe(0);
+      expect(statusText.stdout).toContain("◈ Herdr-Jev Status");
+      expect(statusText.stdout).toContain("─".repeat(64));
+      expect(statusText.stdout).not.toContain("=== Herdr-Jev Status ===");
+      expect(statusText.stdout).not.toContain("\x1b");
+      expect(statusText.stdout).toMatch(/^Pinned Routes\s{13}claude\.implementer -> codex\/gpt-6-luna · xhigh$/m);
+
+      const coloredEnv = { ...env, FORCE_COLOR: "1" };
+      delete coloredEnv.NO_COLOR;
+      const statusColored = runCli(["status"], coloredEnv);
+      expect(statusColored.status).toBe(0);
+      expect(statusColored.stdout).toContain("\x1b[1;38;5;80m◈ Herdr-Jev Status\x1b[0m");
+
       const statusRes = runCli(["status", "--json"], env);
       expect(statusRes.status).toBe(0);
       const statusJson = JSON.parse(statusRes.stdout);

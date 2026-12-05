@@ -59,6 +59,7 @@ const ROSTER_FILE = '.config/jev/roster.json'
 export type AgentState = 'working' | 'queued' | 'done' | 'failed'
 export type AgentRow = {
   id: string
+  actId?: string | null
   kind: CliKind
   cli: string
   model: string
@@ -136,6 +137,7 @@ export function agentRows(data: ModData): AgentRow[] {
     const cleanTask = clip(cleanSnippet(run.task), 60)
     rows.set(run.id, {
       id: run.id,
+      actId: act?.id ?? run.act ?? null,
       kind: cliKind(cli, run.model),
       cli,
       model: run.model,
@@ -226,7 +228,7 @@ export function crewInputs(rows: AgentRow[], roster: Record<string, number>, nam
     const unknown = rows.slice(0, at).filter(r => roster[r.id] === undefined).length
     return {
       id: row.id,
-      actId: row.act?.id ?? null,
+      actId: row.act?.id ?? row.actId ?? null,
       name: nameFor(roster, row.id, unknown, names.length > 0 ? names : undefined),
       kind: row.kind,
       cli: row.cli,
@@ -356,7 +358,7 @@ export async function readPaneHeaderData($: EngineInterface): Promise<{ badges: 
     read($, progressAtom),
   ])
   const rows = agentRows(data)
-  const isGoneRow = (r: AgentRow) => crew.gone[r.act?.id ?? r.id] === true || crew.gone[r.id] === true
+  const isGoneRow = (r: AgentRow) => crew.gone[r.act?.id ?? r.actId ?? r.id] === true || crew.gone[r.id] === true
   const activeCount = rows.filter(r => (r.state === 'working' || r.state === 'queued') && !isGoneRow(r)).length
   const share = featureShare(data.plan)
   const oddNow = odd.current === null ? undefined : odd.features.find(f => f.name === odd.current)
@@ -564,7 +566,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const doctorChecks = await read($, doctorChecksAtom)
     const rows = agentRows(data)
     const crew = await read($, crewAtom)
-    const isGoneRow = (r: AgentRow) => crew.gone[r.act?.id ?? r.id] === true || crew.gone[r.id] === true
+    const isGoneRow = (r: AgentRow) => crew.gone[r.act?.id ?? r.actId ?? r.id] === true || crew.gone[r.id] === true
     const isReapedRow = (r: AgentRow) => r.state === 'failed' && isReapedLine(r.act?.snippet || r.act?.line || r.detail)
     const goneRows = rows.filter(r => (r.state === 'working' || r.state === 'queued') && isGoneRow(r))
     const activeAndGoneRows = rows.filter(r => r.state === 'working' || r.state === 'queued')
@@ -859,24 +861,26 @@ export function registerModPane(on: On, options: PluginOptions): void {
       const headerSummary = title !== '' ? title : rawSummary
       const result = clip(headerSummary, Math.max(10, innerW - 30))
       const showSubSnippet = !isOpen && title !== '' && snippet !== '' && snippet !== title
+      const showFinishedChip = innerW >= 58
       const toggle = () => update($, expandedAtom, cur => ({ ...cur, [row.id]: !cur[row.id] }))
       return (
         <Box key={row.id} flexDirection="column" width={innerW}>
           <Button key={`tg-${row.id}`} plain label={`${name} ${STATE_WORD[row.state]}`} onPress={toggle}>
-            <Box flexDirection="column" width={Math.max(18, innerW - 2)}>
+            <Box flexDirection="column" width={innerW}>
               <Box flexDirection="row" columnGap={1}>
                 <Box flexShrink={0}><Text color={STATE_COLOR[row.state]}>{mark}</Text></Box>
                 <Box flexShrink={0}><Text weight="semibold" color={color}>{name}</Text></Box>
                 {row.cli !== 'claude' && <Box flexShrink={0}><Text dimColor>{row.cli}</Text></Box>}
-                {row.model !== '?' && row.model !== '' && <Box flexShrink={0}><Text dimColor>{`[${chip}]`}</Text></Box>}
-                <Box flexShrink={0}><Text color={STATE_COLOR[row.state]}>{STATE_WORD[row.state]}</Text></Box>
-                <Box flexGrow={1} flexShrink={1}><Text dimColor={title === ''} wrap="truncate-end">{result}</Text></Box>
+                {showFinishedChip && row.model !== '?' && row.model !== '' && <Box flexShrink={0}><Text dimColor>{`[${chip}]`}</Text></Box>}
+                {row.state !== 'done' && <Box flexShrink={0}><Text color={STATE_COLOR[row.state]}>{STATE_WORD[row.state]}</Text></Box>}
+                <Box flexGrow={1} flexShrink={1}><Text dimColor={row.state === 'done' || title === ''} wrap="truncate-end">{result}</Text></Box>
                 {elapsed !== '' && <Box flexShrink={0}><Text dimColor tabular>{elapsed}</Text></Box>}
+                {elapsed !== '' && act !== null && act.tokens > 0 && <Box flexShrink={0}><Text dimColor>·</Text></Box>}
                 {act !== null && act.tokens > 0 && <Box flexShrink={0}><Text dimColor tabular>{tokensDown(act.tokens)}</Text></Box>}
               </Box>
               {showSubSnippet && (
                 <Box paddingLeft={2}>
-                  <Text dimColor wrap="truncate-end">{`» ${clip(snippet, Math.max(10, innerW - 6))}`}</Text>
+                  <Text dimColor wrap="truncate-end">{`» ${clip(snippet, Math.max(10, innerW - 4))}`}</Text>
                 </Box>
               )}
             </Box>
@@ -908,10 +912,12 @@ export function registerModPane(on: On, options: PluginOptions): void {
               {reapedCount > 0 && <Box flexShrink={0}><Text dimColor tabular>{`· ${reapedCount} reaped`}</Text></Box>}
               <Box flexGrow={1} />
               {totalTokens > 0 && <Box flexShrink={0}><Text dimColor tabular>{tokensDown(totalTokens)}</Text></Box>}
-              {limits.map(limit => {
+              {limits.map((limit, idx) => {
                 const pct = Math.max(0, Math.min(100, Math.round(limit.percentUsed)))
+                const showSep = totalTokens > 0 || idx > 0
                 return (
-                  <Box key={`lim-${limit.kind}`} flexShrink={0}>
+                  <Box key={`lim-${limit.kind}`} flexDirection="row" columnGap={1} flexShrink={0}>
+                    {showSep && <Text dimColor>·</Text>}
                     <Text {...limitTone(pct)} tabular>{`${limitLabel(limit.kind)} ${pct}%`}</Text>
                   </Box>
                 )
@@ -931,6 +937,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
                   <>
                     <Box width={9} flexShrink={0}><Text dimColor>Progress</Text></Box>
                     {sleekBar(kit, 'feature-bar', overallPercent, realFailedCount > 0 && share === null ? 'warning' : 'success', barW)}
+                    <Box flexShrink={0}><Text dimColor>·</Text></Box>
                     <Box flexShrink={0}><Text dimColor tabular>{`${overallDone}/${overallTotal}`}</Text></Box>
                   </>
                 )}
@@ -976,10 +983,12 @@ export function registerModPane(on: On, options: PluginOptions): void {
             {(totalTokens > 0 || limits.length > 0) && (
               <Box key="swarm-meta" flexDirection="row" columnGap={1} width={innerW}>
                 {totalTokens > 0 && <Box flexShrink={0}><Text size="caption" dimColor tabular>{tokensDown(totalTokens)}</Text></Box>}
-                {limits.map(limit => {
+                {limits.map((limit, idx) => {
                   const pct = Math.max(0, Math.min(100, Math.round(limit.percentUsed)))
+                  const showSep = totalTokens > 0 || idx > 0
                   return (
-                    <Box key={`sw-lim-${limit.kind}`} flexShrink={0}>
+                    <Box key={`sw-lim-${limit.kind}`} flexDirection="row" columnGap={1} flexShrink={0}>
+                      {showSep && <Text size="caption" dimColor>·</Text>}
                       <Text size="caption" {...limitTone(pct)} tabular>{`${limitLabel(limit.kind)} ${pct}%`}</Text>
                     </Box>
                   )
@@ -1034,11 +1043,13 @@ export function registerModPane(on: On, options: PluginOptions): void {
                   const toggle = () => update($, expandedAtom, cur => ({ ...cur, [row.id]: !cur[row.id] }))
                   const steps = act === null ? 0 : act.steps
                   const pct = realPercent(row.percent)
+                  const cardW = Math.max(18, innerW - view.depth * 2)
+                  const compactRow = cardW < 58
                   const inlineProgress =
                     pct !== null ? (
                       <Box key={`pr-${row.id}`} flexDirection="row" columnGap={1} flexShrink={0}>
                         {sleekBar(kit, `pb-${row.id}`, pct, color, Math.min(barW, 10))}
-                        {act?.stepTotal != null && (
+                        {!compactRow && act?.stepTotal != null && (
                           <Box flexShrink={0}><Text dimColor tabular>{`step ${act.stepDone ?? 0}/${act.stepTotal}`}</Text></Box>
                         )}
                       </Box>
@@ -1054,12 +1065,11 @@ export function registerModPane(on: On, options: PluginOptions): void {
                   const statusWord = row.state === 'queued' ? STATE_WORD.queued : view.word
                   const showStatusWord = row.state === 'queued' || view.signal !== 'running'
                   const canKill = view.signal === 'gone' || view.signal === 'quiet' || view.signal === 'slow'
-                  const cardW = Math.max(18, innerW - view.depth * 2 - 2)
                   const line2 = title !== '' && showDoing ? `${title} · ${doing}` : title !== '' ? title : doing !== '' ? doing : snippet
 
                   if (!withFace) {
                     return (
-                      <Box key={row.id} flexDirection="column" paddingLeft={view.depth * 2} width={Math.max(20, innerW - view.depth * 2)}>
+                      <Box key={row.id} flexDirection="column" paddingLeft={view.depth * 2} width={cardW}>
                         <Button
                           key={`tg-${row.id}`}
                           plain
@@ -1072,11 +1082,12 @@ export function registerModPane(on: On, options: PluginOptions): void {
                               <Box flexShrink={0}><Text color={view.color}>{view.glyph}</Text></Box>
                               <Box flexShrink={0}><Text weight="semibold" color={color}>{name}</Text></Box>
                               {row.cli !== 'claude' && <Box flexShrink={0}><Text dimColor>{row.cli}</Text></Box>}
-                              {row.model !== '?' && row.model !== '' && <Box flexShrink={0}><Text dimColor>{`[${chip}]`}</Text></Box>}
+                              {!compactRow && row.model !== '?' && row.model !== '' && <Box flexShrink={0}><Text dimColor>{`[${chip}]`}</Text></Box>}
                               {showStatusWord && <Box flexShrink={0}><Text color={view.color}>{statusWord}</Text></Box>}
                               {inlineProgress}
                               <Box flexGrow={1} />
                               {elapsed !== '' && <Box flexShrink={0}><Text dimColor tabular>{elapsed}</Text></Box>}
+                              {elapsed !== '' && act !== null && act.tokens > 0 && <Box flexShrink={0}><Text dimColor>·</Text></Box>}
                               {act !== null && act.tokens > 0 && <Box flexShrink={0}><Text dimColor tabular>{tokensDown(act.tokens)}</Text></Box>}
                             </Box>
                             {line2 !== '' && (

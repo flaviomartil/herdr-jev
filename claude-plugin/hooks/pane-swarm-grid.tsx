@@ -118,7 +118,8 @@ export function statusGlyphFor(state: SwarmGridState, signal: Signal): { glyph: 
   if (signal === 'waiting') return { glyph: '!', color: 'warning' }
   if (signal === 'slow') return { glyph: '…', color: 'warning' }
   if (state === 'queued' || signal === 'gone') return { glyph: '○', color: 'inactive', dimColor: true }
-  return { glyph: '' }
+  if (signal === 'quiet') return { glyph: '●', color: 'inactive', dimColor: true }
+  return { glyph: '●', color: 'success' }
 }
 
 export function aggregateProgressLabel(activeCount: number, doneCount: number, failedCount: number, totalCount: number): {
@@ -188,7 +189,9 @@ export function SwarmGridView(
   const cellW = Math.max(20, Math.floor((width - colGap * (cols - 1)) / cols))
   const barSlots = cellW >= 40 ? 8 : 6
 
-  const activeCount = items.filter(i => (i.state === 'working' || i.state === 'queued') && !i.isGone).length
+  const waitingCount = items.filter(i => i.state === 'working' && !i.isGone && i.signal === 'waiting').length
+  const workingCount = items.filter(i => (i.state === 'working' || i.state === 'queued') && !i.isGone && i.signal !== 'waiting').length
+  const activeCount = workingCount + waitingCount
   const doneCount = items.filter(i => i.state === 'done').length
   const failedCount = items.filter(i => i.state === 'failed').length
   const totalCount = items.length
@@ -212,9 +215,21 @@ export function SwarmGridView(
     <Box key="swarm-grid" flexDirection="column" width={width}>
       <Box key="swarm-header" flexDirection="column" width={width}>
         <Box flexDirection="row" justifyContent="space-between" columnGap={1}>
-          <Text weight="semibold" color="suggestion" tabular wrap="truncate-end">
-            {`Agent Swarm · ${activeCount} working · ${doneCount}/${totalCount} done`}
-          </Text>
+          <Box flexDirection="row" columnGap={1} flexShrink={1}>
+            <Text weight="semibold" color="suggestion" tabular wrap="truncate-end">
+              {`Agent Swarm · ${workingCount} working · ${doneCount}/${totalCount} done`}
+            </Text>
+            {waitingCount > 0 && (
+              <Box flexShrink={0}>
+                <Text color="warning" tabular>{`· ${waitingCount} waiting`}</Text>
+              </Box>
+            )}
+            {failedCount > 0 && (
+              <Box flexShrink={0}>
+                <Text color="error" tabular>{`· ${failedCount} failed`}</Text>
+              </Box>
+            )}
+          </Box>
           <Box flexDirection="row" columnGap={1} flexShrink={0}>
             {goneCount > 0 && onStopMissing !== undefined && (
               <Button

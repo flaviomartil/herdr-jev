@@ -583,21 +583,95 @@ program
       return;
     }
 
-    console.log("=== Herdr-Jev Status ===");
-    console.log(`TypeSafe API Key: ${apiKey ? "Active (resolved from Env/Vault)" : "Not found (using deterministic fallback)"}`);
-    console.log(`Herdr Environment: ${isHerdr ? "Active (inside Herdr pane)" : "Standalone terminal (outside Herdr)"}`);
-    console.log(`AI-Harness Core: ${harness.available ? `Connected (${harness.harnessPath})` : "Not detected"}`);
-    console.log(`Subagent Mode: ${splitSubagents ? "Split Pane (side-by-side in Herdr)" : "Inline Native Harness (live visible execution)"}`);
-    console.log(`Split Direction: ${splitDir === "auto" ? "Auto (Jev role-based layout)" : splitDir.toUpperCase()}`);
-    console.log(`Cross-Harness Delegation: ${crossConfig.mode === "disabled" ? "Disabled (self-only)" : crossConfig.mode === "auto" ? "Auto (Jev dynamic delegation)" : "Mapped (peering matrix)"}`);
-    console.log(`Active Crew Runs: ${activeRuns}`);
-    console.log(`Exhausted Quotas: ${activeQuotas.length === 0 ? "None recorded (availability unknown)" : activeQuotas.map((q) => `${q.client}:${q.model}`).join(", ")}`);
-    console.log(`Pinned Routes: ${pins.length === 0 ? "None" : pins.map((p) => `${p.key} -> ${p.pin.client}/${p.pin.model}${p.pin.effort ? ` (${p.pin.effort})` : ""}`).join(", ")}`);
-    console.log(`Local Model Sync: ${localCatalog?.updatedAt ? `Updated ${localCatalog.updatedAt}` : "Not synced yet (run: herdr-jev models sync)"}`);
+    const useColor = process.env.NO_COLOR === undefined
+      && (Boolean(process.stdout.isTTY) || (process.env.FORCE_COLOR !== undefined && process.env.FORCE_COLOR !== "0"));
+    const paint = (code: string, text: string) => (useColor ? `\x1b[${code}m${text}\x1b[0m` : text);
+    const tones = {
+      accent: "1;38;5;80",
+      ok: "38;5;114",
+      warn: "1;38;5;221",
+      text: "38;5;252",
+      muted: "38;5;248",
+      rule: "38;5;243",
+    };
+    const dot = paint(tones.rule, " · ");
+    const row = (label: string, value: string) => `${paint(tones.muted, label.padEnd(24))}  ${value}`;
+    const flatSchedule = scheduleStatus.schedule.replace(/\s*\(([^)]+)\)/g, ", $1").trim();
+
+    console.log(paint(tones.accent, "◈ Herdr-Jev Status"));
+    console.log(paint(tones.rule, "─".repeat(64)));
+    console.log(row(
+      "TypeSafe API Key",
+      apiKey
+        ? `${paint(tones.ok, "Active")}${dot}${paint(tones.muted, "env/vault")}`
+        : `${paint(tones.warn, "Fallback")}${dot}${paint(tones.muted, "deterministic local")}`,
+    ));
+    console.log(row(
+      "Herdr Environment",
+      isHerdr
+        ? `${paint(tones.ok, "Active")}${dot}${paint(tones.muted, "inside Herdr pane")}`
+        : `${paint(tones.text, "Standalone")}${dot}${paint(tones.muted, "outside Herdr")}`,
+    ));
+    console.log(row(
+      "AI-Harness Core",
+      harness.available
+        ? `${paint(tones.ok, "Connected")}${dot}${paint(tones.muted, harness.harnessPath)}`
+        : paint(tones.muted, "Not detected"),
+    ));
+    console.log(row(
+      "Subagent Mode",
+      splitSubagents
+        ? `${paint(tones.text, "Split Pane")}${dot}${paint(tones.muted, "side-by-side in Herdr")}`
+        : `${paint(tones.text, "Inline Native")}${dot}${paint(tones.muted, "live visible execution")}`,
+    ));
+    console.log(row(
+      "Split Direction",
+      splitDir === "auto"
+        ? `${paint(tones.text, "Auto")}${dot}${paint(tones.muted, "role-based layout")}`
+        : paint(tones.text, splitDir.toUpperCase()),
+    ));
+    console.log(row(
+      "Cross-Harness Delegation",
+      crossConfig.mode === "disabled"
+        ? `${paint(tones.muted, "Disabled")}${dot}${paint(tones.muted, "self-only")}`
+        : crossConfig.mode === "auto"
+          ? `${paint(tones.ok, "Auto")}${dot}${paint(tones.muted, "Jev dynamic delegation")}`
+          : `${paint(tones.ok, "Mapped")}${dot}${paint(tones.muted, "peering matrix")}`,
+    ));
+    console.log(row(
+      "Active Crew Runs",
+      activeRuns > 0 ? paint(tones.ok, `${activeRuns} active`) : paint(tones.muted, "0"),
+    ));
+    console.log(row(
+      "Exhausted Quotas",
+      activeQuotas.length === 0
+        ? paint(tones.muted, "None recorded")
+        : paint(tones.warn, activeQuotas.map((q) => `${q.client}:${q.model}`).join(", ")),
+    ));
+    console.log(row(
+      "Pinned Routes",
+      pins.length === 0
+        ? paint(tones.muted, "None")
+        : pins.map((p) => `${paint(tones.text, `${p.key} -> ${p.pin.client}/${p.pin.model}`)}${p.pin.effort ? `${dot}${paint(tones.muted, p.pin.effort)}` : ""}`).join(", "),
+    ));
+    console.log(row(
+      "Local Model Sync",
+      localCatalog?.updatedAt
+        ? `${paint(tones.ok, "Updated")}${dot}${paint(tones.muted, localCatalog.updatedAt)}`
+        : `${paint(tones.warn, "Not synced")}${dot}${paint(tones.muted, "run: herdr-jev models sync")}`,
+    ));
     if (localCatalog?.stalePins?.length) {
-      console.log(`Stale Pin Warnings: ${localCatalog.stalePins.map((p) => `${p.key} (${p.client}/${p.model})`).join(", ")}`);
+      console.log(row(
+        "Stale Pin Warnings",
+        paint(tones.warn, localCatalog.stalePins.map((p) => `${p.key} · ${p.client}/${p.model}`).join(", ")),
+      ));
     }
-    console.log(`Daily Sync Schedule: ${scheduleStatus.installed ? `${scheduleStatus.active ? "Active" : "Installed"} (${scheduleStatus.backend}, ${scheduleStatus.schedule})` : `Not scheduled (${scheduleStatus.backend})`}`);
+    console.log(row(
+      "Daily Sync Schedule",
+      scheduleStatus.installed
+        ? `${paint(scheduleStatus.active ? tones.ok : tones.warn, scheduleStatus.active ? "Active" : "Installed")}${dot}${paint(tones.muted, `${scheduleStatus.backend} · ${flatSchedule}`)}`
+        : `${paint(tones.muted, "Not scheduled")}${dot}${paint(tones.muted, scheduleStatus.backend)}`,
+    ));
   });
 
 const pinCommand = program

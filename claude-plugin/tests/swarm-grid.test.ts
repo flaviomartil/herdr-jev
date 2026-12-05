@@ -100,7 +100,8 @@ test('swarm grid helpers: responsive column breakpoints, braille bars, glyphs an
   expect(statusGlyphFor('done', 'done')).toEqual({ glyph: '✓', color: 'success' })
   expect(statusGlyphFor('failed', 'failed')).toEqual({ glyph: '✗', color: 'error' })
   expect(statusGlyphFor('working', 'waiting')).toEqual({ glyph: '!', color: 'warning' })
-  expect(statusGlyphFor('working', 'running')).toEqual({ glyph: '' })
+  expect(statusGlyphFor('working', 'running')).toEqual({ glyph: '●', color: 'success' })
+  expect(statusGlyphFor('working', 'quiet')).toEqual({ glyph: '●', color: 'inactive', dimColor: true })
 
   expect(aggregateProgressLabel(8, 12, 0, 20)).toEqual({ glyph: '●', color: 'success', label: 'Working (12/20)', percent: 60 })
   expect(aggregateProgressLabel(0, 20, 0, 20)).toEqual({ glyph: '✓', color: 'success', label: 'Complete (20/20)', percent: 100 })
@@ -254,4 +255,55 @@ test('delegation: configurable swarmConcurrency and per-call maxConcurrency thro
   const cappedRuns = JSON.parse(String(capped.result)) as { runs: { state: string }[] }
   expect(cappedRuns.runs.filter(r => r.state === 'running')).toHaveLength(3)
   expect(cappedRuns.runs.filter(r => r.state === 'queued')).toHaveLength(3)
+})
+
+test('swarm & cards polish: working glyph alignment, waiting/failed header counts, KPI separators, calm Recent rows, and narrow-pane chip drop', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
+  const seen = setup(on)
+  on('tool.check', { tool: 'Write' }, () => ({ decision: 'ask' }) as never)
+  await start($)
+  await $.session.measure({
+    context: { window: 200_000 },
+    rateLimits: [
+      { kind: 'five_hour', percentUsed: 42 },
+      { kind: 'seven_day', percentUsed: 18 },
+    ],
+    changed: ['rateLimits'],
+  })
+
+  // Launch 8 workers -> Swarm Grid auto-mode with 1 waiting, 1 failed, 1 done, 5 working
+  const tasks = DEMO_MODULES.slice(0, 8).map(m => ({ task: `Audit ${m}`, class: 'explore' }))
+  await delegate($, tasks)
+  await finish($, 'agent-1', 'All checks passed')
+  await $.turn.complete({ turnId: 't-fail-2', reason: 'error', answer: 'lint error in billing-web', agentId: 'agent-2' } as never)
+  // Trigger waiting approval state on agent-3 via tool.check asking
+  await $.tool.check({ tool: 'Write', tool_use_id: 'w-wait', file_path: '/src/billing-web/schema.ts', agentId: 'agent-3' } as never)
+  await seen.clock.advance(100)
+
+  const gridUi = await jevUi($, 100)
+  expect(await gridUi.find({ type: 'Text', text: 'Agent Swarm · 5 working · 1/8 done' })).toBeDefined()
+  expect((await gridUi.find({ type: 'Text', text: '· 1 waiting' }))?.props.color).toBe('warning')
+  expect((await gridUi.find({ type: 'Text', text: '· 1 failed' }))?.props.color).toBe('error')
+  // Active working rows render emerald ● aligned vertically with ✓/!/✗
+  const workingGlyphs = (await gridUi.findAll({ type: 'Text', text: '●' })).filter(t => t.props.color === 'success')
+  expect(workingGlyphs.length).toBeGreaterThanOrEqual(5)
+  await gridUi.unmount()
+
+  // Switch to Cards mode -> check KPI separators, calm Recent row (no redundant green 'done'), and narrow-pane chip drop
+  await runJev($, 'cards')
+  const wideCards = await jevUi($, 100)
+  expect(await wideCards.find({ type: 'Text', text: '5h 42%' })).toBeDefined()
+  expect(await wideCards.find({ type: 'Text', text: '7d 18%' })).toBeDefined()
+  const dots = await wideCards.findAll({ type: 'Text', text: '·' })
+  expect(dots.length).toBeGreaterThanOrEqual(2)
+  // Recent done row omits redundant 'done' badge while keeping red 'failed'
+  expect(await wideCards.find({ type: 'Text', text: /^done$/ })).toBeUndefined()
+  expect((await wideCards.find({ type: 'Text', text: /^failed$/ }))?.props.color).toBe('error')
+  // Wide card shows [chip]
+  expect(await wideCards.find({ type: 'Text', text: '[claude-haiku-5-5·xhigh]' })).toBeDefined()
+  await wideCards.unmount()
+
+  // Narrow 48-col docked side pane drops [chip] on row 1 so elapsed/tokens never clip
+  const narrowCards = await jevUi($, 48)
+  expect(await narrowCards.find({ type: 'Text', text: '[claude-haiku-5-5·xhigh]' })).toBeUndefined()
+  await narrowCards.unmount()
 })

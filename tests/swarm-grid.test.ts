@@ -156,6 +156,8 @@ describe("renderSwarmGrid", () => {
       const agents = makeSyntheticAgents(count);
       const expectedWorking = agents.filter((a) => a.state === "working").length;
       const expectedDone = agents.filter((a) => a.state === "done").length;
+      const expectedBlocked = agents.filter((a) => a.state === "blocked" || a.state === "waiting").length;
+      const expectedFailed = agents.filter((a) => a.state === "failed").length;
       const expectedPct = Math.round((expectedDone / count) * 100);
 
       for (const width of widths) {
@@ -167,13 +169,18 @@ describe("renderSwarmGrid", () => {
           expect(Bun.stringWidth(line)).toBeLessThanOrEqual(width);
         }
 
-        // Header + rule + ceil(count / cols) rows + footer
+        // Header + rule + ceil(count / cols) rows + blank line + footer
         const expectedCols = swarmGridColumns(width);
-        expect(lines.length).toBe(3 + Math.ceil(count / expectedCols));
+        expect(lines.length).toBe(4 + Math.ceil(count / expectedCols));
         expect(lines[0]).toContain("◈ Agent Swarm");
         expect(lines[0]).toContain(`${expectedWorking} working`);
         expect(lines[0]).toContain(`${expectedDone}/${count} done`);
+        if (width >= 80) {
+          expect(lines[0]).toContain(`${expectedBlocked} waiting`);
+          expect(lines[0]).toContain(`${expectedFailed} failed`);
+        }
         expect(lines[1]).toMatch(/^─+$/);
+        expect(lines.at(-2)).toBe("");
 
         // Exact 3-digit indices 001..012 / 001..020
         for (let i = 1; i <= count; i++) {
@@ -252,6 +259,26 @@ describe("renderSwarmGrid", () => {
     expect(red).toContain("38;5;203");
   });
 
+  it("sizes columns by innerWidth when indented and preserves ANSI colors when clipping narrow lines", () => {
+    const agents = makeSyntheticAgents(8);
+    // width=66 with 2-space indent gives innerWidth=64 -> 1 col instead of cramming 2 cols
+    const indented = renderSwarmGridDetailed(agents, { width: 66, indent: "  ", noColor: true });
+    expect(indented.columns).toBe(1);
+    for (const line of indented.lines) {
+      expect(Bun.stringWidth(line)).toBeLessThanOrEqual(66);
+    }
+
+    // Narrow 36-col colored render clips header cleanly while preserving ANSI color codes & reset
+    const narrowColored = renderSwarmGrid(agents, { width: 36, noColor: false });
+    const firstLine = narrowColored.split("\n")[0]!;
+    expect(firstLine).toContain("38;5;80");
+    expect(firstLine).toContain("38;5;78");
+    expect(firstLine.endsWith("\x1b[0m")).toBe(true);
+    for (const line of narrowColored.split("\n")) {
+      expect(Bun.stringWidth(stripAnsi(line))).toBeLessThanOrEqual(36);
+    }
+  });
+
   it("respects maxLines budget while keeping selected agent visible", () => {
     const agents = makeSyntheticAgents(20);
     agents[18]!.selected = true;
@@ -259,18 +286,27 @@ describe("renderSwarmGrid", () => {
     expect(res.lines.length).toBeLessThanOrEqual(6);
     expect(res.visibleIds.has("worker-19")).toBe(true);
     expect(res.lines[0]).toContain("◈ Agent Swarm");
+    expect(res.lines.at(-2)).toBe("");
     expect(res.lines.at(-1)).toContain("● Working");
   });
 });
 
 describe("Radar & HUD auto-switch at > 6 agents", () => {
-  it("keeps Radar detailed list at <= 6 agents and switches to Swarm Grid at > 6 agents", async () => {
+  it("keeps Radar detailed list at <= 6 agents, renders English footer & full-width selection, and switches to Swarm Grid at > 6 agents", async () => {
     const sixAgents = await makeRadarAgents(SWARM_GRID_THRESHOLD);
     const view6 = { global: false, expanded: true, selected: "p-1", notice: "" };
     const screen6 = renderRadar(sixAgents, view6, 120, 24, false, {});
     expect(screen6).toContain("Agents");
     expect(screen6).not.toContain("◈ Agent Swarm");
     expect(screen6).toContain("acme-01");
+    expect(screen6).toContain("Enter open · r resume · t timeline · Esc / q");
+    expect(screen6).not.toContain("Enter abrir");
+    const selectedLine = screen6.split("\r\n").find((l) => l.includes("❯"))!;
+    expect(Bun.stringWidth(selectedLine)).toBe(119);
+    // Breathing blank line before Agents and divider rule before footer at height >= 16
+    const lines6 = screen6.split("\r\n");
+    expect(lines6[lines6.findIndex((l) => l.includes("Agents")) - 1]).toBe("");
+    expect(lines6.at(-3)?.trim()).toMatch(/^─+$/);
 
     const twelveAgents = await makeRadarAgents(12);
     const view12 = { global: false, expanded: false, selected: "p-2", notice: "" };
@@ -292,13 +328,30 @@ describe("Radar & HUD auto-switch at > 6 agents", () => {
     }
   });
 
-  it("keeps HUD Recent runs list at <= 6 agents and switches to Swarm Grid at > 6 agents", () => {
+  it("keeps HUD Recent runs list at <= 6 agents, colors inactive tab badges & full-width rules, and switches to Swarm Grid at > 6 agents", () => {
     const state6 = makeHudState(SWARM_GRID_THRESHOLD);
-    const frame6 = renderHudFrame(state6, { tab: "agents", width: 100, height: 24, ansi: false });
+    state6.evidence = [{
+      runId: "run-01",
+      harness: "codex",
+      kind: "test",
+      status: "pass",
+      exitCode: 0,
+      command: "bun test",
+      summary: "14 pass",
+      cwd: "/tmp/acme-workspace/svc-1",
+      timestamp: 1_700_000_000_000,
+    }];
+    const frame6 = renderHudFrame(state6, { tab: "agents", width: 120, height: 24, ansi: false });
     expect(frame6).toContain("Harnesses");
     expect(frame6).toContain("Recent runs and sessions");
     expect(frame6).not.toContain("◈ Agent Swarm");
     expect(frame6).toContain("run-01");
+    expect(frame6.split("\n")[1]).toBe("─".repeat(120));
+    expect(frame6.split("\n").at(-2)).toBe("─".repeat(120));
+
+    const frame6Ansi = renderHudFrame(state6, { tab: "agents", width: 120, height: 24, ansi: true });
+    // Inactive Evidence tab keeps semantic green color for ✓1 badge
+    expect(frame6Ansi.split("\n")[0]).toContain("\x1b[38;5;114m ✓1\x1b[0m");
 
     const state12 = makeHudState(12);
     const frame12 = renderHudFrame(state12, { tab: "agents", width: 140, height: 24, ansi: false });

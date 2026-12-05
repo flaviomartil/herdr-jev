@@ -104,26 +104,31 @@ function renderHeader(state: HudState, tab: HudTab, width: number, ansi: boolean
   const failCount = state.evidence.length - passCount;
   const alerts = state.health.activeLockouts + state.health.openBreakers;
 
-  const agentsSuffix = activeRuns > 0 ? ` · ${activeRuns}` : "";
-  const evSuffix = state.evidence.length > 0
-    ? ` ${failCount > 0 ? `✗${failCount}` : `✓${passCount}`}`
-    : "";
-  const healthSuffix = alerts > 0 ? ` !${alerts}` : "";
-
-  const tabs: Array<{ id: HudTab; label: string }> = [
-    { id: "agents", label: `1 Agents${agentsSuffix}` },
-    { id: "evidence", label: `2 Evidence${evSuffix}` },
-    { id: "health", label: `3 Health${healthSuffix}` },
+  const tabs: Array<{ id: HudTab; base: string; badge?: { text: string; tone: string } }> = [
+    { id: "agents", base: "1 Agents", ...(activeRuns > 0 ? { badge: { text: ` · ${activeRuns}`, tone: TONE.running } } : {}) },
+    {
+      id: "evidence",
+      base: "2 Evidence",
+      ...(state.evidence.length > 0
+        ? { badge: { text: ` ${failCount > 0 ? `✗${failCount}` : `✓${passCount}`}`, tone: failCount > 0 ? TONE.error : TONE.verified } }
+        : {}),
+    },
+    { id: "health", base: "3 Health", ...(alerts > 0 ? { badge: { text: ` !${alerts}`, tone: TONE.attention } } : {}) },
   ];
 
-  const tabBar = tabs.map((t) => (
-    t.id === tab
-      ? colorize(` ▸ ${t.label} `, TONE.selected, ansi)
-      : colorize(` ${t.label} `, TONE.muted, ansi)
-  )).join(" ");
+  const tabBar = tabs.map((t) => {
+    const plainLabel = `${t.base}${t.badge?.text ?? ""}`;
+    if (t.id === tab) {
+      return colorize(` ▸ ${plainLabel} `, TONE.selected, ansi);
+    }
+    if (!ansi || !t.badge) {
+      return colorize(` ${plainLabel} `, TONE.muted, ansi);
+    }
+    return `${colorize(` ${t.base}`, TONE.muted, true)}${colorize(t.badge.text, t.badge.tone, true)} `;
+  }).join(" ");
 
   const top = `${title}  ${tabBar}`;
-  const divider = colorize("─".repeat(Math.min(width, 100)), TONE.rule, ansi);
+  const divider = colorize("─".repeat(width), TONE.rule, ansi);
   return [truncateLine(top, width), divider];
 }
 
@@ -350,7 +355,7 @@ export function renderHudFrame(state: HudState, options: RenderHudOptions = {}):
 
   const header = renderHeader(state, tab, width, ansi);
   const footer = [
-    colorize("─".repeat(Math.min(width, 100)), TONE.rule, ansi),
+    colorize("─".repeat(width), TONE.rule, ansi),
     truncateLine(
       colorize(`1 Agents · 2 Evidence · 3 Health · q quit  (${state.generatedAt})`, TONE.muted, ansi),
       width,

@@ -97,7 +97,7 @@ test("timeline keeps selection, renders safe status and evidence at narrow width
   expect(screen).toContain("Evidência: secret=[REDACTED]");
   expect(screen).toContain("Snapshot: bbbbbbbbbbbb");
   expect(screen).toContain("SHA: aaaaaaaaaaaa");
-  expect(screen).toContain("t timeline · [ ] eventos");
+  expect(screen).toContain("t timeline · [ ] events");
   expect(screen.split("\r\n").every(line => Bun.stringWidth(line) <= 32)).toBe(true);
   radarKey(agents, view, { name: "]" }, {});
   expect(view.selected).toBe("work:event1");

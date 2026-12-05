@@ -172,7 +172,7 @@ export function renderRadar(agents: Agent[], view: View, columns: number, rows: 
       if (Array.isArray(entry.details) && entry.details.length) top.push(`  ${entry.details.map(clean).join(" · ")}`);
     } else top.push(`  ${clean(view.activityStatus || "Sem eventos")}`);
   }
-  if (height >= 18) top.push(paint(tone.rule, `  ${"─".repeat(Math.max(0, Math.min(width - 4, 80)))}`));
+  if (height >= 18) top.push(paint(tone.rule, `  ${"─".repeat(Math.max(0, width - 4))}`));
   if (latest) {
     const verified = stages.filter((stage) => stage.state === "done").length;
     const filled = stages.length ? Math.round(12 * verified / stages.length) : 0;
@@ -205,9 +205,15 @@ export function renderRadar(agents: Agent[], view: View, columns: number, rows: 
   const swarmPool = scoped.filter(agent => !attentionItems.some(item => item.pane === agent.pane));
   const useSwarmGrid = swarmPool.length > SWARM_GRID_THRESHOLD;
   if (view.notice && height >= 9) top.push(`  ${clean(view.notice)}`);
-  else if (height >= 11 && !useSwarmGrid) top.push(`  ${paint(tone.accent, "Agents")}  ${paint(tone.muted, `${list.length} visible`)}`);
-  const header = top.slice(0, Math.max(0, height - (view.timeline ? 2 : 3)));
-  const available = Math.max(0, height - header.length - 2);
+  else if (height >= 11 && !useSwarmGrid) {
+    if (height >= 16) top.push("");
+    top.push(`  ${paint(tone.accent, "Agents")}  ${paint(tone.muted, `${list.length} visible`)}`);
+  } else if (useSwarmGrid && height >= 16) {
+    top.push("");
+  }
+  const footerLinesCount = height >= 16 ? 3 : 2;
+  const header = top.slice(0, Math.max(0, height - (view.timeline ? footerLinesCount : footerLinesCount + 1)));
+  const available = Math.max(0, height - header.length - footerLinesCount);
   let body: string[];
   let selectedBody: boolean;
   if (useSwarmGrid) {
@@ -251,19 +257,28 @@ export function renderRadar(agents: Agent[], view: View, columns: number, rows: 
       const identity = width >= 54 ? `${client} · ${shorten(handle, 23)}` : `${shorten(pane, 13)} ${client}`;
       const project = view.global || !current ? ` · ${clean(agent.project)}` : "";
       const activity = width >= 74 && agent.report ? `  ·  ${clean(agent.report.activity)}` : "";
-      const label = ` ${isSelected ? "❯" : " "} ${marker}  ${identity}  ·  ${status}${project}${activity} `;
+      let label = ` ${isSelected ? "❯" : " "} ${marker}  ${identity}  ·  ${status}${project}${activity} `;
+      if (isSelected) {
+        const padTarget = Math.max(0, width - 1);
+        const curWidth = Bun.stringWidth(label);
+        if (curWidth < padTarget) label += " ".repeat(padTarget - curWidth);
+      }
       return paint(isSelected ? tone.selected : agent.attention === "now" ? tone.attention : agent.attention === "soon" ? tone.phase : agent.state === "working" ? tone.running : tone.muted, label);
     });
     if (!list.length && available) body.push("  No agents in this view.");
     selectedBody = shownList.slice(start, start + available).some(agent => agent.pane === view.selected);
   }
   view.visibleSelection = (selectedTop >= 0 && selectedTop < header.length || selectedBody) ? view.selected : null;
-  const footer = width >= 54 ? [
-    paint(tone.muted, `  ${view.expanded ? "▾" : "▸"} ${done} completed  ·  d toggle  ·  g ${view.global ? "workspace" : "global"}`),
-    paint(tone.muted, "  ↑↓ / j k · Enter abrir · r retomar · t timeline · Esc / q"),
-  ] : [
-    paint(tone.muted, width >= 24 ? "  t timeline · [ ] eventos" : "t [ ] r"),
-    paint(tone.muted, width >= 24 ? "  jk · ↵ abrir · r · Esc/q" : "jk ↵ r Esc/q"),
+  const footerRule = height >= 16 ? [paint(tone.rule, `  ${"─".repeat(Math.max(0, width - 4))}`)] : [];
+  const footer = [
+    ...footerRule,
+    ...(width >= 54 ? [
+      paint(tone.muted, `  ${view.expanded ? "▾" : "▸"} ${done} completed  ·  d toggle  ·  g ${view.global ? "workspace" : "global"}`),
+      paint(tone.muted, "  ↑↓ / j k · Enter open · r resume · t timeline · Esc / q"),
+    ] : [
+      paint(tone.muted, width >= 24 ? "  t timeline · [ ] events" : "t [ ] r"),
+      paint(tone.muted, width >= 24 ? "  jk · ↵ open · r · Esc/q" : "jk ↵ r Esc/q"),
+    ]),
   ];
   return [...header, ...body, ...footer].slice(-height).map(clip).join("\r\n");
 }
