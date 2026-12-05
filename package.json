@@ -2,6 +2,7 @@
   "name": "herdr-jev",
   "version": "0.1.0",
   "description": "Jev-driven multi-model triage and triad orchestration plugin for Herdr and AI-Harness",
+  "license": "MIT",
   "type": "module",
   "main": "src/index.ts",
   "bin": {

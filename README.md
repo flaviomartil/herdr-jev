@@ -137,3 +137,9 @@ Small runs (`<= 6` workers) render as calm 2-line clickable cards with progress 
 - **[Companion Features (`docs/companions.md`)](docs/companions.md)** — Studio layout, session picker, origin-linked pending work, live Codex effort, and remote replies.
 - **[Environment Template (`.env.example`)](.env.example)** — Copy to `.env` to configure `TYPESAFE_API_KEY`, `HERDR_JEV_BYPASS`, `HERDR_JEV_CROSS_HARNESS`, and split layouts.
 - **Harness Guides:** [Claude Code Mod (`claude-plugin/README.md`)](claude-plugin/README.md) · [OpenCode v2 Adapter (`adapters/opencode/README.md`)](adapters/opencode/README.md) · [Codex CLI Hook Emitter (`adapters/codex/README.md`)](adapters/codex/README.md)
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).
