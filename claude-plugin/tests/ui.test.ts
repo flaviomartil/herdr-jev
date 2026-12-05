@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
-import { BAND_PROPS, CWD, finish, makePlan, PANE_PROPS, pendingReport, planState, runTask, wire } from './support'
+import { BAND_PROPS, BESIDE_PROPS, CWD, finish, makePlan, PANE_PROPS, pendingReport, planState, runTask, STATUS_PROPS, wire } from './support'
 
 const SURFACES = ['terminal', 'desktop'] as const
 
@@ -14,231 +14,194 @@ const THREE = {
   ],
 }
 
-test('the band falls through to the engine while there is no plan', { options: { autoRun: false } }, async ($, on) => {
-  wire(on)
-  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ plugin: 'harness', surface, component: 'AbovePrompt', props: BAND_PROPS })
-    expect(await ui.find({ type: 'engine' })).toBeDefined()
-    await ui.unmount()
-  }
-})
-
 const bandUi = ($: Engine, surface: 'terminal' | 'desktop', props: typeof BAND_PROPS = BAND_PROPS) =>
   $.ui.mount({ plugin: 'harness', surface, component: 'AbovePrompt', props })
 
-const paneUi = ($: Engine, surface: 'terminal' | 'desktop' = 'terminal', props: typeof PANE_PROPS = PANE_PROPS) =>
-  $.ui.mount({ plugin: 'harness', surface, component: 'Pane', requestId: 'harness', props })
+const besideUi = ($: Engine, surface: 'terminal' | 'desktop', props: typeof BESIDE_PROPS = BESIDE_PROPS) =>
+  $.ui.mount({ plugin: 'harness', surface, component: 'BesidePrompt', props })
+
+const statusUi = ($: Engine, props: typeof STATUS_PROPS = STATUS_PROPS) =>
+  $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'StatusLine', props })
+
+const paneUi = async ($: Engine, surface: 'terminal' | 'desktop' = 'terminal', props: typeof PANE_PROPS = PANE_PROPS) => {
+  const ui = await $.ui.mount({ plugin: 'harness', surface, component: 'Pane', requestId: 'jev', props })
+  await ui.press({ key: 'tab-tasks' })
+  return ui
+}
 
 const FILL = /^━+$/
 const FREE = /^─+$/
 
-test('the band is one borderless row with toggle, glyph, title, filling bar, counts and buttons on both surfaces, and yields to a survey', { options: { autoRun: false } }, async ($, on) => {
+test('AbovePrompt, BesidePrompt and StatusLine fall through while there is no plan', { options: { autoRun: false } }, async ($, on) => {
+  wire(on)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  for (const surface of SURFACES) {
+    const ui = await bandUi($, surface)
+    expect(await ui.find({ type: 'engine' })).toBeDefined()
+    await ui.unmount()
+
+    const beside = await besideUi($, surface)
+    expect(await beside.find({ type: 'engine' })).toBeDefined()
+    await beside.unmount()
+  }
+  const status = await statusUi($)
+  expect(await status.find({ type: 'engine' })).toBeDefined()
+  await status.unmount()
+})
+
+test('normal plan keeps AbovePrompt clear while StatusLine and BesidePrompt show live ambient status', { options: { autoRun: false } }, async ($, on) => {
   const seen = wire(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await makePlan($, THREE)
 
   for (const surface of SURFACES) {
-    const ui = await bandUi($, surface)
-    const boxes = await ui.findAll({ type: 'Box' })
-    expect(boxes.some(box => box.props.borderStyle !== undefined)).toBe(false)
-    expect((await ui.find({ type: 'Text', text: '○' }))?.props.color).toBe('inactive')
-    expect((await ui.find({ type: 'Text', text: 'Add parser' }))?.props.wrap).toBe('truncate-end')
-    expect((await ui.find({ type: 'Text', text: FREE }))?.props.dimColor).toBe(true)
-    expect(await ui.find({ type: 'Text', text: FILL })).toBeUndefined()
-    const bar = await ui.find({ type: 'Box', key: 'bar' })
-    expect(bar?.props.flexGrow).toBe(1)
-    expect(bar?.props.overflow).toBe('hidden')
-    expect(await ui.find({ type: 'Text', text: '0/3' })).toBeDefined()
-    const percent = await ui.find({ type: 'Text', text: '0%' })
-    expect(percent?.props.bold).toBe(true)
-    expect(percent?.props.color).toBeUndefined()
-    expect(await ui.find({ type: 'Text', text: /harness · demo/ })).toBeUndefined()
-    expect(await ui.find({ type: 'Text', text: /expected Fable/ })).toBeUndefined()
-    expect((await ui.find({ type: 'Button', key: 'toggle' }))?.props.label).toBe('▸')
-    expect((await ui.find({ type: 'Button', key: 'plan' }))?.props.label).toBe('Plan')
-    expect((await ui.find({ type: 'Button', key: 'hide' }))?.props.label).toBe('×')
-    expect((await ui.find({ type: 'Button', key: 'plan' }))?.props.plain).toBe(true)
-    expect(await ui.find({ type: 'Button', key: 'cover' }) !== undefined).toBe(surface === 'desktop')
-    await ui.unmount()
+    const above = await bandUi($, surface)
+    expect(await above.find({ type: 'engine' })).toBeDefined()
+    expect(await above.find({ type: 'Text', text: 'Add parser' })).toBeUndefined()
+    await above.unmount()
 
-    const survey = await bandUi($, surface, { ...BAND_PROPS, hasSurvey: true })
-    expect(await survey.find({ type: 'engine' })).toBeDefined()
-    await survey.unmount()
+    const beside = await besideUi($, surface)
+    expect(await beside.find({ type: 'Text', text: '○ 0/3 0%' })).toBeDefined()
+    expect(await beside.findAll({ type: 'Button' })).toHaveLength(0)
+    await beside.unmount()
   }
 
+  const queuedStatus = await statusUi($)
+  expect((await queuedStatus.findAll({ type: 'Box' })).some(box => box.props.borderStyle !== undefined)).toBe(false)
+  expect((await queuedStatus.find({ type: 'Text', text: '○' }))?.props.color).toBe('inactive')
+  expect(await queuedStatus.find({ type: 'Text', text: 'Add parser' })).toBeDefined()
+  expect((await queuedStatus.find({ type: 'Text', text: FREE }))?.props.dimColor).toBe(true)
+  expect(await queuedStatus.find({ type: 'Text', text: FILL })).toBeUndefined()
+  expect(await queuedStatus.find({ type: 'Text', text: '0/3' })).toBeDefined()
+  const percent = await queuedStatus.find({ type: 'Text', text: '0%' })
+  expect(percent?.props.weight === 'semibold' || percent?.props.bold === true).toBe(true)
+  expect(percent?.props.color).toBeUndefined()
+  expect(await queuedStatus.findAll({ type: 'Button' })).toHaveLength(0)
+  await queuedStatus.unmount()
+
   await runTask($)
+  const runningStatus = await statusUi($)
+  expect((await runningStatus.find({ type: 'Text', text: '●' }))?.props.color).toBe('claude')
+  expect(await runningStatus.find({ type: 'Text', text: 'Add parser' })).toBeDefined()
+  expect(await runningStatus.find({ type: 'Text', text: '0s' })).toBeDefined()
+  await runningStatus.unmount()
+
   for (const surface of SURFACES) {
-    const ui = await bandUi($, surface)
-    expect((await ui.find({ type: 'Text', text: '●' }))?.props.color).toBe('claude')
-    expect(await ui.find({ type: 'Text', text: 'Add parser' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: '0s' })).toBeDefined()
-    await ui.unmount()
+    const beside = await besideUi($, surface)
+    expect(await beside.find({ type: 'Text', text: '● 0/3 0%' })).toBeDefined()
+    await beside.unmount()
   }
   expect(planState(seen)?.tasks[0]?.state).toBe('running')
 })
 
-test('the band bar fills a share of its width in the state colour', async ($, on) => {
+test('StatusLine bar fills proportionally and preserves existing status text', async ($, on) => {
   wire(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await makePlan($, { objective: 'Reading', tasks: [{ title: 'Read the logs' }, { title: 'Read the config', deps: ['Read the logs'] }] })
   await finish($, 'agent-1', 'Found it.')
 
-  for (const surface of SURFACES) {
-    const ui = await bandUi($, surface)
-    const fill = await ui.find({ type: 'Box', key: 'bar-fill' })
-    expect(fill?.props.width).toBe('50%')
-    expect(fill?.props.overflow).toBe('hidden')
-    expect((await ui.find({ type: 'Text', text: FILL }))?.props.color).toBe('claude')
-    expect((await ui.find({ type: 'Box', key: 'bar-free' }))?.props.flexGrow).toBe(1)
-    expect((await ui.find({ type: 'Text', text: FREE }))?.props.dimColor).toBe(true)
-    expect(await ui.find({ type: 'Text', text: '1/2' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: '50%' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'Read the config' })).toBeDefined()
-    await ui.unmount()
-  }
+  const ui = await statusUi($)
+  expect((await ui.find({ type: 'Text', text: FILL }))?.props.color).toBe('claude')
+  expect((await ui.find({ type: 'Text', text: FREE }))?.props.dimColor).toBe(true)
+  expect(await ui.find({ type: 'Text', text: '1/2' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '50%' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Read the config' })).toBeDefined()
+  await ui.unmount()
+
+  // Stacks below user status line when maxRows >= 2
+  const stacked = await statusUi($, { ...STATUS_PROPS, text: 'branch main', maxRows: 2 })
+  expect(await stacked.find({ type: 'engine' })).toBeDefined()
+  expect(await stacked.find({ type: 'Box', key: 'jev-status-line' })).toBeDefined()
+  await stacked.unmount()
 })
 
-test('the band glyph, note and percent follow review, failure and questions', { options: { autoRun: false } }, async ($, on) => {
+test('urgent failed and needs-you states surface in AbovePrompt, open Tasks, hide cleanly and yield to survey', { options: { autoRun: false } }, async ($, on) => {
   const seen = wire(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await makePlan($, THREE)
   await runTask($)
   await finish($, 'agent-1', 'done')
 
-  for (const surface of SURFACES) {
-    const ui = await bandUi($, surface)
-    expect((await ui.find({ type: 'Text', text: '●' }))?.props.color).toBe('claude')
-    expect(await ui.find({ type: 'Text', text: 'review' })).toBeDefined()
-    await ui.unmount()
-  }
+  // In review: AbovePrompt stays clear while StatusLine shows review
+  const reviewingAbove = await bandUi($, 'terminal')
+  expect(await reviewingAbove.find({ type: 'engine' })).toBeDefined()
+  expect(await reviewingAbove.find({ type: 'Box', key: 'urgent-plan' })).toBeUndefined()
+  await reviewingAbove.unmount()
 
+  const reviewingStatus = await statusUi($)
+  expect((await reviewingStatus.find({ type: 'Text', text: '●' }))?.props.color).toBe('claude')
+  expect(await reviewingStatus.find({ type: 'Text', text: 'review' })).toBeDefined()
+  await reviewingStatus.unmount()
+
+  // Failure surfaces in AbovePrompt, BesidePrompt and StatusLine
   await finish($, 'agent-2', 'Bad.\nREVIEW_GATE_VERDICT: CHANGES_REQUIRED')
   for (const surface of SURFACES) {
     const ui = await bandUi($, surface)
     expect((await ui.find({ type: 'Text', text: '!' }))?.props.color).toBe('error')
-    const note = await ui.find({ type: 'Text', text: 'failed' })
-    expect(note?.props.color).toBe('error')
-    expect(note?.props.bold).toBe(true)
-    expect((await ui.find({ type: 'Text', text: '0%' }))?.props.color).toBe('error')
+    expect((await ui.find({ type: 'Text', text: /Failed: Add parser/ }))?.props.color).toBe('error')
+    expect((await ui.find({ type: 'Button', key: 'open-tasks' }))?.props.label).toBe('Open Tasks')
+    expect((await ui.find({ type: 'Button', key: 'hide' }))?.props.label).toBe('×')
+    await ui.press({ key: 'open-tasks' })
+    expect(seen.opened).toContain('jev')
+    expect(seen.state.get('harness.jevTab')).toBe('tasks')
     await ui.unmount()
+
+    const beside = await besideUi($, surface)
+    expect(await beside.find({ type: 'Text', text: '! failed' })).toBeDefined()
+    await beside.unmount()
+
+    const survey = await bandUi($, surface, { ...BAND_PROPS, hasSurvey: true })
+    expect(await survey.find({ type: 'engine' })).toBeDefined()
+    expect(await survey.find({ type: 'Box', key: 'urgent-plan' })).toBeUndefined()
+    await survey.unmount()
   }
 
+  const failStatus = await statusUi($)
+  expect((await failStatus.find({ type: 'Text', text: '!' }))?.props.color).toBe('error')
+  expect((await failStatus.find({ type: 'Text', text: 'failed' }))?.props.color).toBe('error')
+  expect((await failStatus.find({ type: 'Text', text: '0%' }))?.props.color).toBe('error')
+  await failStatus.unmount()
+
+  // Needs you surfaces in AbovePrompt, BesidePrompt and StatusLine, and Hide dismisses it
   await runTask($, planState(seen)?.tasks[0]?.id)
   await finish($, 'agent-3', 'Blocked.\nNEEDS_YOU: which library?')
   for (const surface of SURFACES) {
     const ui = await bandUi($, surface)
     expect((await ui.find({ type: 'Text', text: '?' }))?.props.color).toBe('warning')
-    const note = await ui.find({ type: 'Text', text: 'needs you' })
-    expect(note?.props.color).toBe('warning')
-    expect(note?.props.bold).toBe(true)
-    expect((await ui.find({ type: 'Text', text: '0%' }))?.props.color).toBe('warning')
-    expect((await ui.find({ type: 'Text', text: '1' }))?.props.color).toBe('warning')
+    expect((await ui.find({ type: 'Text', text: /Needs you \(1\): which library\?/ }))?.props.color).toBe('warning')
     await ui.unmount()
+
+    const beside = await besideUi($, surface)
+    expect(await beside.find({ type: 'Text', text: '? 1 needs you' })).toBeDefined()
+    await beside.unmount()
   }
+
+  const needsStatus = await statusUi($)
+  expect((await needsStatus.find({ type: 'Text', text: '?' }))?.props.color).toBe('warning')
+  expect((await needsStatus.find({ type: 'Text', text: 'needs you' }))?.props.color).toBe('warning')
+  expect((await needsStatus.find({ type: 'Text', text: '0%' }))?.props.color).toBe('warning')
+  await needsStatus.unmount()
+
+  const dismiss = await bandUi($, 'terminal')
+  await dismiss.press({ key: 'hide' })
+  expect(await dismiss.find({ type: 'engine' })).toBeDefined()
+  await dismiss.unmount()
 })
 
-test('the band names the failed task while another one runs', async ($, on) => {
+test('StatusLine names the failed task while another one runs', async ($, on) => {
   wire(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await makePlan($, { objective: 'Two', tasks: [{ title: 'Add a' }, { title: 'Add b' }] })
   await finish($, 'agent-1', 'x', 'error')
 
-  const ui = await bandUi($, 'terminal')
+  const ui = await statusUi($)
   expect((await ui.find({ type: 'Text', text: '!' }))?.props.color).toBe('error')
   expect(await ui.find({ type: 'Text', text: 'Add b' })).toBeDefined()
   expect((await ui.find({ type: 'Text', text: 'failed: Add a' }))?.props.color).toBe('error')
   await ui.unmount()
 })
 
-test('the band truncates the title to a share of the width', { options: { autoRun: false } }, async ($, on) => {
-  wire(on)
-  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  const long = 'Add a parser that handles every single exotic input format we ever met'
-  await makePlan($, { objective: 'Long', tasks: [{ title: long }] })
-  await runTask($)
-  const ui = await bandUi($, 'terminal', { ...BAND_PROPS, bodyColumns: 80 })
-  const boxes = await ui.findAll({ type: 'Box' })
-  const widths = boxes.map(box => box.props.width).filter((width): width is number => typeof width === 'number')
-  expect(widths.some(width => width >= 8 && width < long.length)).toBe(true)
-  await ui.unmount()
-})
-
-test('the toggle opens a card with one row per open task, capped at four with a count line', { options: { autoRun: false } }, async ($, on) => {
-  wire(on)
-  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  await makePlan($, { objective: 'Many', tasks: [1, 2, 3, 4, 5, 6].map(n => ({ title: `Add item ${n}` })) })
-
-  for (const surface of SURFACES) {
-    const ui = await bandUi($, surface)
-    expect(await ui.find({ type: 'Text', text: 'Add item 2' })).toBeUndefined()
-    await ui.press({ key: 'toggle' })
-    expect((await ui.find({ type: 'Button', key: 'toggle' }))?.props.label).toBe('▾')
-    const card = (await ui.findAll({ type: 'Box' })).find(box => box.props.borderStyle === 'round')
-    expect(card?.props.borderDimColor).toBe(true)
-    expect(card?.props.paddingX).toBe(2)
-    expect(card?.props.paddingY).toBe(1)
-    expect(card?.props.rowGap).toBe(1)
-    expect(await ui.find({ type: 'Text', text: 'Add item 4' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'Add item 5' })).toBeUndefined()
-    expect((await ui.find({ type: 'Text', text: '+2 more' }))?.props.dimColor).toBe(true)
-    expect(await ui.find({ type: 'Text', text: '(implementer · sonnet-5 · high)' })).toBeDefined()
-    await ui.press({ key: 'toggle' })
-    expect(await ui.find({ type: 'Text', text: 'Add item 2' })).toBeUndefined()
-    await ui.unmount()
-  }
-})
-
-test('the whole line toggles the card on desktop through the overlay button', { options: { autoRun: false } }, async ($, on) => {
-  wire(on)
-  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  await makePlan($, THREE)
-  const ui = await bandUi($, 'desktop')
-  const cover = await ui.find({ type: 'Button', key: 'cover' })
-  expect(cover?.props.plain).toBe(true)
-  expect(cover?.props.label).toBe(' '.repeat(600))
-  await ui.press({ key: 'cover' })
-  expect((await ui.find({ type: 'Button', key: 'toggle' }))?.props.label).toBe('▾')
-  expect(await ui.find({ type: 'Text', text: 'Design the data model' })).toBeDefined()
-  await ui.unmount()
-})
-
-test('the expanded band colours each dot by state and shows the live tool and elapsed', { options: { autoRun: false } }, async ($, on) => {
-  const seen = wire(on)
-  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  await makePlan($, THREE)
-  await runTask($)
-  await $.tool.call({ tool: 'Read', file_path: '/work/demo/src/parser.ts', agentId: 'agent-1' } as never)
-  await seen.clock.advance(12000)
-  const ui = await bandUi($, 'terminal')
-  await ui.press({ key: 'toggle' })
-  const dots = await ui.findAll({ type: 'Text', text: '●' })
-  expect(dots.some(one => one.props.color === 'claude')).toBe(true)
-  expect(dots.some(one => one.props.dimColor === true)).toBe(true)
-  expect((await ui.find({ type: 'Text', text: 'Read parser.ts' }))?.props.dimColor).toBe(true)
-  expect((await ui.findAll({ type: 'Text', text: '12s' })).length).toBeGreaterThanOrEqual(1)
-  await ui.unmount()
-})
-
-test('Hide hides the band and Plan opens the pane', { options: { autoRun: false } }, async ($, on) => {
-  const seen = wire(on)
-  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  await makePlan($, THREE)
-
-  for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ plugin: 'harness', surface, component: 'AbovePrompt', props: BAND_PROPS })
-    await ui.press({ key: 'plan' })
-    expect(seen.opened).toContain('harness')
-    await ui.unmount()
-  }
-
-  const ui = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
-  await ui.press({ key: 'hide' })
-  expect(await ui.find({ type: 'engine' })).toBeDefined()
-  await ui.unmount()
-})
-
-test('the band shows approved with harness review pending, then all verified after a ready review', { options: { autoRun: false } }, async ($, on) => {
+test('StatusLine shows approved with harness review pending, then Done and auto-hides after 20s', { options: { autoRun: false } }, async ($, on) => {
   const seen = wire(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await makePlan($, { objective: 'One thing', tasks: [{ title: 'Add parser' }] })
@@ -246,34 +209,30 @@ test('the band shows approved with harness review pending, then all verified aft
   await finish($, 'agent-1', 'done')
   await finish($, 'agent-2', 'Clean.\nREVIEW_GATE_VERDICT: APPROVE')
 
-  const ui = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
+  const ui = await statusUi($)
   expect((await ui.find({ type: 'Text', text: '◆' }))?.props.color).toBe('warning')
-  const waiting = await ui.find({ type: 'Text', text: 'review pending' })
-  expect(waiting?.props.color).toBe('warning')
-  expect(waiting?.props.bold).toBe(true)
+  expect((await ui.find({ type: 'Text', text: 'review pending' }))?.props.color).toBe('warning')
   expect((await ui.find({ type: 'Text', text: 'approved 1' }))?.props.dimColor).toBe(true)
-  expect(await ui.find({ type: 'Text', text: /all verified/ })).toBeUndefined()
   await ui.unmount()
 
-  const pane = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'harness', props: PANE_PROPS })
+  const pane = await paneUi($)
   await pane.press({ key: 'refresh-review' })
   await pane.unmount()
   expect(planState(seen)?.tasks[0]?.state).toBe('verified')
 
-  const band = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
-  expect((await band.find({ type: 'Text', text: '✓' }))?.props.color).toBe('success')
-  expect(await band.find({ type: 'Text', text: 'Done' })).toBeDefined()
-  expect(await band.find({ type: 'Text', text: '1/1' })).toBeDefined()
-  const percent = await band.find({ type: 'Text', text: '100%' })
+  const doneStatus = await statusUi($)
+  expect((await doneStatus.find({ type: 'Text', text: '✓' }))?.props.color).toBe('success')
+  expect(await doneStatus.find({ type: 'Text', text: 'Done' })).toBeDefined()
+  expect(await doneStatus.find({ type: 'Text', text: '1/1' })).toBeDefined()
+  const percent = await doneStatus.find({ type: 'Text', text: '100%' })
   expect(percent?.props.color).toBe('success')
-  expect(percent?.props.bold).toBe(true)
-  expect((await band.find({ type: 'Box', key: 'bar-fill' }))?.props.width).toBe('100%')
-  expect((await band.find({ type: 'Text', text: FILL }))?.props.color).toBe('success')
+  expect(percent?.props.weight === 'semibold' || percent?.props.bold === true).toBe(true)
+  expect((await doneStatus.find({ type: 'Text', text: FILL }))?.props.color).toBe('success')
   await seen.clock.advance(19000)
-  expect(await band.find({ type: 'Text', text: 'Done' })).toBeDefined()
+  expect(await doneStatus.find({ type: 'Text', text: 'Done' })).toBeDefined()
   await seen.clock.advance(2000)
-  expect(await band.find({ type: 'engine' })).toBeDefined()
-  await band.unmount()
+  expect(await doneStatus.find({ type: 'engine' })).toBeDefined()
+  await doneStatus.unmount()
 })
 
 test('a pending review keeps tasks approved and a failed refresh is reported', { options: { autoRun: false } }, async ($, on) => {
@@ -286,16 +245,16 @@ test('a pending review keeps tasks approved and a failed refresh is reported', {
 
   seen.reviewExit = 1
   seen.reviewBody = pendingReport()
-  const pane = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'harness', props: PANE_PROPS })
+  const pane = await paneUi($)
   await pane.press({ key: 'refresh-review' })
   expect(planState(seen)?.tasks[0]?.state).toBe('approved')
   expect(await pane.find({ type: 'Text', text: /Review: pending_judge · verify ready, auto pending_judge/ })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: /1 approved, harness review: pending_judge/ })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: /harness review pending/ })).toBeUndefined()
 
-  const band = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
-  expect(await band.find({ type: 'Text', text: 'review: pending_judge' })).toBeDefined()
-  await band.unmount()
+  const status = await statusUi($)
+  expect(await status.find({ type: 'Text', text: 'review: pending_judge' })).toBeDefined()
+  await status.unmount()
 
   seen.failCli = true
   seen.reviewBody = {}
@@ -304,7 +263,7 @@ test('a pending review keeps tasks approved and a failed refresh is reported', {
   await pane.unmount()
 })
 
-test('review running shows in the band and the pane, and a second refresh never runs a second review', { options: { autoRun: false } }, async ($, on) => {
+test('review running shows in StatusLine and the pane, and a second refresh never runs a second review', { options: { autoRun: false } }, async ($, on) => {
   const seen = wire(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await makePlan($, { objective: 'One thing', tasks: [{ title: 'Add parser' }] })
@@ -317,14 +276,14 @@ test('review running shows in the band and the pane, and a second refresh never 
     release = resolve
   })
 
-  const pane = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'harness', props: PANE_PROPS })
+  const pane = await paneUi($)
   const first = pane.press({ key: 'refresh-review' })
   await seen.clock.advance(1)
   expect(seen.state.get('harness.isReviewRunning')).toBe(true)
 
-  const band = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
-  expect(await band.find({ type: 'Text', text: 'review running' })).toBeDefined()
-  await band.unmount()
+  const status = await statusUi($)
+  expect(await status.find({ type: 'Text', text: 'review running' })).toBeDefined()
+  await status.unmount()
 
   await pane.press({ key: 'refresh-review' })
   expect(seen.runs.filter(argv => argv[1] === 'review')).toHaveLength(1)
@@ -337,7 +296,7 @@ test('review running shows in the band and the pane, and a second refresh never 
   await pane.unmount()
 })
 
-test('the pane header, bar, sections, footer and buttons on every surface', { options: { autoRun: false } }, async ($, on) => {
+test('the Tasks tab header, bar, sections, footer and buttons on every surface', { options: { autoRun: false } }, async ($, on) => {
   const seen = wire(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await makePlan($, THREE)
@@ -345,20 +304,18 @@ test('the pane header, bar, sections, footer and buttons on every surface', { op
 
   for (const surface of SURFACES) {
     const ui = await paneUi($, surface)
-    expect((await ui.find({ type: 'Text', text: 'Ship the parser' }))?.props.bold).toBe(true)
+    const obj = await ui.find({ type: 'Text', text: 'Ship the parser' })
+    expect(obj?.props.weight === 'semibold' || obj?.props.bold === true).toBe(true)
     expect((await ui.find({ type: 'Text', text: 'planned now' }))?.props.dimColor).toBe(true)
     expect(await ui.find({ type: 'Text', text: '0%' })).toBeDefined()
     expect((await ui.find({ type: 'Box', key: 'bar' }))?.props.flexGrow).toBe(1)
     expect((await ui.find({ type: 'Text', text: FREE }))?.props.dimColor).toBe(true)
     expect((await ui.find({ type: 'Button', key: 'run-ready' }))?.props.label).toBe('Run ready')
-    expect((await ui.find({ type: 'Button', key: 'refresh-review' }))?.props.label).toBe('↻ review')
-    expect((await ui.find({ type: 'Button', key: 'close' }))?.props.label).toBe('✕')
-    expect(await ui.find({ type: 'Text', text: 'Tasks' })).toBeUndefined()
+    expect((await ui.find({ type: 'Button', key: 'refresh-review' }))?.props.label).toBe('Refresh review')
+    expect((await ui.find({ type: 'Button', key: 'close' }))?.props.label).toBe('×')
     expect(await ui.find({ type: 'Text', text: 'Needs you' })).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: '☐' })).toBeUndefined()
 
-    const heading = surface === 'desktop' ? { type: 'Text', text: 'Queued' } : { type: 'Button', key: 'section-queued' }
-    expect(await ui.find(heading)).toBeDefined()
     expect(await ui.find({ type: 'Button', key: 'section-queued' })).toBeDefined()
     for (const task of plan?.tasks ?? []) {
       expect(await ui.find({ type: 'Text', text: task.id.slice(0, 7) })).toBeDefined()
@@ -384,11 +341,7 @@ test('the Done section starts folded and its heading unfolds it, on both surface
     const ui = await paneUi($, surface)
     expect(await ui.find({ type: 'Button', key: 'section-working' })).toBeDefined()
     expect(await ui.find({ type: 'Button', key: `fold-${logs}` })).toBeUndefined()
-    if (surface === 'terminal') {
-      expect((await ui.find({ type: 'Button', key: 'section-done' }))?.props.label).toBe('Done …')
-    } else {
-      expect((await ui.find({ type: 'Text', text: 'Done' }))?.props.dimColor).toBe(true)
-    }
+    expect((await ui.find({ type: 'Button', key: 'section-done' }))?.props.label).toBe('Done …')
     await ui.press({ key: 'section-done' })
     expect(await ui.find({ type: 'Button', key: `fold-${logs}` })).toBeDefined()
     await ui.press({ key: 'section-done' })
@@ -397,17 +350,17 @@ test('the Done section starts folded and its heading unfolds it, on both surface
   }
 })
 
-test('the close button closes the pane', { options: { autoRun: false } }, async ($, on) => {
+test('the close button closes the unified Jev pane', { options: { autoRun: false } }, async ($, on) => {
   const seen = wire(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await makePlan($, THREE)
   const ui = await paneUi($)
   await ui.press({ key: 'close' })
-  expect(seen.closed).toContain('harness')
+  expect(seen.closed).toContain('jev')
   await ui.unmount()
 })
 
-test('the pane footer reports the auto settings', async ($, on) => {
+test('the Tasks footer reports the auto settings', async ($, on) => {
   wire(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await makePlan($, { objective: 'One', tasks: [{ title: 'Read the logs' }] })
@@ -416,7 +369,7 @@ test('the pane footer reports the auto settings', async ($, on) => {
   await ui.unmount()
 })
 
-test('the pane unfolds the running task with its key and value block and colours rows by state', { options: { autoRun: false } }, async ($, on) => {
+test('the Tasks tab unfolds the running task with its key and value block and colours rows by state', { options: { autoRun: false } }, async ($, on) => {
   const seen = wire(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await makePlan($, THREE)
@@ -472,7 +425,7 @@ test('the fold button reveals deps, reason and review, clicking the row title fo
   }
 })
 
-test('the pane keeps the stale note and the advisor mismatch on one warning line', { options: { autoRun: false } }, async ($, on) => {
+test('the Tasks tab keeps the stale note and the advisor mismatch on one warning line', { options: { autoRun: false } }, async ($, on) => {
   const seen = wire(on, { model: 'claude-sonnet-5-5' })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   seen.failModels = true
@@ -486,7 +439,7 @@ test('the pane keeps the stale note and the advisor mismatch on one warning line
   }
 })
 
-test('open questions render as a round box of checkbox rows, and failed or needs-you rows offer Rerun', { options: { autoRun: false } }, async ($, on) => {
+test('open questions render as a round warning box, and failed or needs-you rows offer Rerun', { options: { autoRun: false } }, async ($, on) => {
   const seen = wire(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await makePlan($, { objective: 'Ship', tasks: [{ title: 'Add parser', checks: ['pnpm test'] }] })
@@ -496,13 +449,13 @@ test('open questions render as a round box of checkbox rows, and failed or needs
 
   for (const surface of SURFACES) {
     const ui = await paneUi($, surface)
-    const box = (await ui.findAll({ type: 'Box' })).find(one => one.props.borderStyle === 'round')
-    expect(box?.props.borderColor).toBe('warning')
-    expect((await ui.find({ type: 'Text', text: /── Needs you/ }))?.props.dimColor).toBe(true)
-    const heading = await ui.find({ type: 'Text', text: '☐ 1 task for you' })
-    expect(heading?.props.bold).toBe(true)
+    const box = (await ui.findAll({ type: 'Box' })).find(one => one.props.borderStyle === 'round' && one.props.borderColor === 'warning')
+    expect(box).toBeDefined()
+    const heading = await ui.find({ type: 'Text', text: 'Needs you · 1 task' })
+    expect(heading?.props.weight === 'semibold' || heading?.props.bold === true).toBe(true)
+    expect(heading?.props.color).toBe('warning')
     const ask = await ui.find({ type: 'Text', text: '☐ #1 Add parser' })
-    expect(ask?.props.bold).toBe(true)
+    expect(ask?.props.weight === 'semibold' || ask?.props.bold === true).toBe(true)
     expect(ask?.props.color).toBe('warning')
     expect(await ui.find({ type: 'Text', text: 'which library?' })).toBeDefined()
     expect((await ui.find({ type: 'Text', text: 'Done when: pnpm test' }))?.props.dimColor).toBe(true)
@@ -523,32 +476,25 @@ test('open questions render as a round box of checkbox rows, and failed or needs
   await ui.unmount()
 })
 
-test('the pane without a plan shows one dim line and the buttons', async ($, on) => {
+test('the Tasks tab without a plan shows one dim line and the buttons', async ($, on) => {
   wire(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ plugin: 'harness', surface, component: 'Pane', requestId: 'harness', props: PANE_PROPS })
+    const ui = await paneUi($, surface)
     const line = await ui.find({ type: 'Text', text: 'No plan yet. Ask the advisor for one.' })
     expect(line?.props.dimColor).toBe(true)
     expect(await ui.find({ type: 'Button', key: 'run-ready' })).toBeDefined()
     expect(await ui.find({ type: 'Button', key: 'refresh-review' })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'Tasks' })).toBeUndefined()
     await ui.unmount()
   }
 })
 
-test('Run ready in the pane starts the ready task, Refresh review runs herdr-jev review', { options: { autoRun: false } }, async ($, on) => {
+test('Run ready in the Tasks tab starts the ready task, Refresh review runs herdr-jev review', { options: { autoRun: false } }, async ($, on) => {
   const seen = wire(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await makePlan($, THREE)
 
-  const ui = await $.ui.mount({
-    plugin: 'harness',
-    surface: 'terminal',
-    component: 'Pane',
-    requestId: 'harness',
-    props: PANE_PROPS,
-  })
+  const ui = await paneUi($)
   await ui.press({ key: 'run-ready' })
   expect(seen.spawns).toHaveLength(1)
   expect(seen.spawns[0]?.subagentType).toBe('harness:implementer')
@@ -563,10 +509,11 @@ test('Run ready in the pane starts the ready task, Refresh review runs herdr-jev
   await ui.unmount()
 })
 
-test('/harness opens the pane and un-hides the band', { options: { autoRun: false } }, async ($, on) => {
+test('/harness opens the unified Jev pane on the Tasks tab', { options: { autoRun: false } }, async ($, on) => {
   const seen = wire(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   const ran = await $.command.run({ command: 'harness', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
-  expect(ran.text).toContain('Harness pane opened')
-  expect(seen.opened).toContain('harness')
+  expect(ran.text).toContain('Jev pane opened (tasks)')
+  expect(seen.opened).toContain('jev')
+  expect(seen.state.get('harness.jevTab')).toBe('tasks')
 })

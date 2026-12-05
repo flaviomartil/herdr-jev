@@ -13,6 +13,20 @@ export interface RenderHudOptions {
 
 const ANSI_RE = /\x1b\[[0-9;]*m/g;
 
+const TONE = {
+  accent: "1;38;5;80",
+  attention: "1;38;5;221",
+  error: "1;38;5;203",
+  running: "38;5;117",
+  verified: "38;5;114",
+  phase: "1;38;5;147",
+  primary: "1;38;5;255",
+  text: "38;5;252",
+  muted: "38;5;248",
+  rule: "38;5;243",
+  selected: "1;38;5;231;48;5;24",
+} as const;
+
 function stripAnsi(text: string): string {
   return text.replace(ANSI_RE, "");
 }
@@ -23,6 +37,15 @@ function visibleLength(text: string): number {
 
 function colorize(text: string, code: string, enabled: boolean): string {
   return enabled ? `\x1b[${code}m${text}\x1b[0m` : text;
+}
+
+function renderProgressBar(ratio: number, barWidth: number, fillTone: string, ansi: boolean): string {
+  const clamped = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0;
+  const filled = Math.round(clamped * barWidth);
+  const empty = Math.max(0, barWidth - filled);
+  const left = filled > 0 ? colorize("━".repeat(filled), fillTone, ansi) : "";
+  const right = empty > 0 ? colorize("─".repeat(empty), TONE.rule, ansi) : "";
+  return `${left}${right}`;
 }
 
 function truncateLine(text: string, maxWidth: number): string {
@@ -74,68 +97,105 @@ function formatDurationMs(ms: number): string {
 }
 
 function renderHeader(state: HudState, tab: HudTab, width: number, ansi: boolean): string[] {
-  const title = colorize("HERDR-JEV HUD", "1;36", ansi);
-  const tabs: Array<{ id: HudTab; key: string; label: string }> = [
-    { id: "agents", key: "1", label: "Agents" },
-    { id: "evidence", key: "2", label: "Evidence" },
-    { id: "health", key: "3", label: "Health" },
-  ];
-  const tabBar = tabs.map((t) => {
-    const label = `${t.key}:${t.label}`;
-    return t.id === tab ? colorize(`[${label}]`, "1;33", ansi) : colorize(` ${label} `, "90", ansi);
-  }).join(" ");
-
+  const title = colorize("◈ Herdr-Jev HUD", TONE.accent, ansi);
   const activeRuns = state.agents.runs.filter((r) => r.state === "running").length;
-  const stats = `runs:${activeRuns}/${state.agents.runs.length} ev:${state.evidence.length} lock:${state.health.activeLockouts}`;
-  const top = `${title}  ${tabBar}  ${colorize(stats, "37", ansi)}`;
-  const divider = colorize("-".repeat(Math.min(width, 100)), "90", ansi);
+  const passCount = state.evidence.filter((e) => e.status === "pass").length;
+  const failCount = state.evidence.length - passCount;
+  const alerts = state.health.activeLockouts + state.health.openBreakers;
+
+  const agentsSuffix = activeRuns > 0 ? ` · ${activeRuns}` : "";
+  const evSuffix = state.evidence.length > 0
+    ? ` ${failCount > 0 ? `✗${failCount}` : `✓${passCount}`}`
+    : "";
+  const healthSuffix = alerts > 0 ? ` !${alerts}` : "";
+
+  const tabs: Array<{ id: HudTab; label: string }> = [
+    { id: "agents", label: `1 Agents${agentsSuffix}` },
+    { id: "evidence", label: `2 Evidence${evSuffix}` },
+    { id: "health", label: `3 Health${healthSuffix}` },
+  ];
+
+  const tabBar = tabs.map((t) => (
+    t.id === tab
+      ? colorize(` ▸ ${t.label} `, TONE.selected, ansi)
+      : colorize(` ${t.label} `, TONE.muted, ansi)
+  )).join(" ");
+
+  const top = `${title}  ${tabBar}`;
+  const divider = colorize("─".repeat(Math.min(width, 100)), TONE.rule, ansi);
   return [truncateLine(top, width), divider];
 }
 
 function renderAgentsTab(state: HudState, width: number, maxRows: number, ansi: boolean, now: number): string[] {
   const lines: string[] = [];
-  lines.push(colorize("HARNESS    ACTIVE  RUN  RECOV  RECON  DONE", "1;37", ansi));
+  lines.push(colorize("Harnesses", TONE.accent, ansi));
+  lines.push(colorize("Harness    Active  Run  Recov  Recon  Done  Progress", TONE.muted, ansi));
   for (const h of state.agents.harnesses) {
-    const name = h.harness.padEnd(10);
-    const row = `${name} ${String(h.active).padStart(6)}  ${String(h.running).padStart(3)}  ${String(h.recoverable).padStart(5)}  ${String(h.reconcileRequired).padStart(5)}  ${String(h.completed).padStart(4)}`;
-    lines.push(truncateLine(h.running > 0 ? colorize(row, "32", ansi) : row, width));
+    const nameRaw = h.harness.padEnd(10);
+    const nameTone = h.reconcileRequired > 0 ? TONE.attention : h.running > 0 ? TONE.running : TONE.text;
+    const name = colorize(nameRaw, nameTone, ansi);
+    const counts = `${String(h.active).padStart(6)}  ${String(h.running).padStart(3)}  ${String(h.recoverable).padStart(5)}  ${String(h.reconcileRequired).padStart(5)}  ${String(h.completed).padStart(4)}`;
+    const ratio = h.total > 0
+      ? (h.completed > 0 ? h.completed / h.total : h.running > 0 ? 0.25 : 0)
+      : 0;
+    const barTone = h.reconcileRequired > 0 ? TONE.attention : h.running > 0 ? TONE.running : TONE.verified;
+    const bar = renderProgressBar(ratio, 8, barTone, ansi);
+    const row = `${name} ${colorize(counts, h.running > 0 ? TONE.text : TONE.muted, ansi)}  ${bar}`;
+    lines.push(truncateLine(row, width));
   }
 
   const remaining = Math.max(2, maxRows - lines.length);
   lines.push("");
-  lines.push(colorize("RECENT RUNS & SESSIONS", "1;37", ansi));
+  lines.push(colorize("Recent runs and sessions", TONE.accent, ansi));
 
   if (state.agents.runs.length === 0 && state.agents.sessions.length === 0) {
-    lines.push(colorize("No active runs or sessions recorded.", "90", ansi));
+    lines.push(colorize("No active runs or sessions recorded.", TONE.muted, ansi));
     return lines;
   }
 
+  const dot = colorize(" · ", TONE.rule, ansi);
   let used = 0;
   for (const run of state.agents.runs) {
     if (used >= remaining - 1) break;
-    const badge = run.state === "running"
-      ? colorize("RUN ", "32", ansi)
-      : run.state === "failed"
-        ? colorize("FAIL", "31", ansi)
-        : colorize(run.state.toUpperCase().slice(0, 4).padEnd(4), "90", ansi);
+    const glyph = run.state === "running"
+      ? colorize("●", TONE.running, ansi)
+      : run.state === "done"
+        ? colorize("✓", TONE.verified, ansi)
+        : run.state === "failed" || run.state === "timeout"
+          ? colorize("✗", TONE.error, ansi)
+          : colorize("○", TONE.muted, ansi);
     const dir = run.cwd ? basename(run.cwd) : "-";
     const model = run.model ?? "-";
     const age = formatAge(run.lastEventAt, now);
-    const activity = run.lastActivity ? ` | ${run.lastActivity}` : "";
-    lines.push(truncateLine(`${badge} ${run.harness.padEnd(8)} ${run.runId} (${model}) ${dir} ${age}${activity}`, width));
+    const parts = [
+      `${glyph} ${colorize(run.harness.padEnd(8), run.state === "running" ? TONE.primary : TONE.text, ansi)} ${run.runId}`,
+      colorize(model, TONE.muted, ansi),
+      colorize(dir, TONE.muted, ansi),
+      colorize(age, TONE.muted, ansi),
+      ...(run.lastActivity ? [colorize(run.lastActivity, TONE.text, ansi)] : []),
+    ];
+    lines.push(truncateLine(parts.join(dot), width));
     used += 1;
   }
 
   for (const session of state.agents.sessions) {
     if (used >= remaining - 1) break;
-    const badge = session.state === "active"
-      ? colorize("ACT ", "36", ansi)
+    const glyph = session.state === "active"
+      ? colorize("●", TONE.running, ansi)
       : session.state === "reconcile_required"
-        ? colorize("RECN", "33", ansi)
-        : colorize(session.state.toUpperCase().slice(0, 4).padEnd(4), "90", ansi);
+        ? colorize("!", TONE.attention, ansi)
+        : session.state === "recoverable"
+          ? colorize("◐", TONE.phase, ansi)
+          : colorize("○", TONE.muted, ansi);
     const parsedTs = Date.parse(session.updatedAt);
     const age = Number.isFinite(parsedTs) ? formatAge(parsedTs, now) : "-";
-    lines.push(truncateLine(`${badge} ${session.harness.padEnd(8)} ${session.sessionKey} [${session.state}] ${age}`, width));
+    const stateLabel = session.state.replaceAll("_", " ");
+    const parts = [
+      `${glyph} ${colorize(session.harness.padEnd(8), session.state === "active" ? TONE.primary : TONE.text, ansi)} ${session.sessionKey}`,
+      colorize(stateLabel, session.state === "reconcile_required" ? TONE.attention : TONE.muted, ansi),
+      colorize(age, TONE.muted, ansi),
+    ];
+    lines.push(truncateLine(parts.join(dot), width));
     used += 1;
   }
 
@@ -144,48 +204,84 @@ function renderAgentsTab(state: HudState, width: number, maxRows: number, ansi: 
 
 function renderEvidenceTab(state: HudState, width: number, maxRows: number, ansi: boolean, now: number): string[] {
   const lines: string[] = [];
-  lines.push(colorize("VERIFICATION RECEIPTS & RUN EVIDENCE", "1;37", ansi));
-
   if (state.evidence.length === 0) {
-    lines.push(colorize("No verification receipts recorded yet.", "90", ansi));
+    lines.push(colorize("Verification receipts", TONE.accent, ansi));
+    lines.push(colorize("No verification receipts recorded yet.", TONE.muted, ansi));
     return lines;
   }
 
+  const passed = state.evidence.filter((e) => e.status === "pass").length;
+  const failed = state.evidence.length - passed;
+  const ratio = passed / state.evidence.length;
+  const pct = Math.round(ratio * 100);
+  const bar = renderProgressBar(ratio, 10, failed > 0 ? TONE.attention : TONE.verified, ansi);
+  const summaryParts = [
+    colorize("Verification receipts", TONE.accent, ansi),
+    `${bar} ${colorize(`${pct}%`, failed > 0 ? TONE.attention : TONE.verified, ansi)}`,
+    colorize(`✓ ${passed}`, TONE.verified, ansi),
+    ...(failed > 0 ? [colorize(`✗ ${failed}`, TONE.error, ansi)] : []),
+  ];
+  lines.push(truncateLine(summaryParts.join("  "), width));
+
+  const dot = colorize(" · ", TONE.rule, ansi);
   const limit = Math.max(1, maxRows - 1);
   for (const ev of state.evidence.slice(0, limit)) {
-    const badge = ev.status === "pass"
-      ? colorize("PASS", "32", ansi)
-      : colorize("FAIL", "31", ansi);
-    const kind = ev.kind.toUpperCase().padEnd(5);
-    const age = formatAge(ev.timestamp, now);
-    const code = ev.exitCode !== null ? `rc=${ev.exitCode}` : "";
-    const detail = ev.command ? `${ev.command} -> ${ev.summary}` : ev.summary;
-    lines.push(truncateLine(`${badge} ${kind} ${ev.harness.padEnd(8)} ${age.padStart(3)} ${code} ${detail}`, width));
+    const glyph = ev.status === "pass"
+      ? colorize("✓", TONE.verified, ansi)
+      : colorize("✗", TONE.error, ansi);
+    const kind = colorize(ev.kind.padEnd(5), TONE.muted, ansi);
+    const age = colorize(formatAge(ev.timestamp, now).padStart(3), TONE.muted, ansi);
+    const code = ev.exitCode !== null ? colorize(`exit ${ev.exitCode}`, ev.status === "fail" ? TONE.error : TONE.muted, ansi) : "";
+    const detail = ev.command ? `${ev.command} → ${ev.summary}` : ev.summary;
+    const parts = [
+      `${glyph} ${kind} ${ev.harness.padEnd(8)}`,
+      age,
+      ...(code ? [code] : []),
+      colorize(detail, ev.status === "fail" ? TONE.text : TONE.muted, ansi),
+    ];
+    lines.push(truncateLine(parts.join(dot), width));
   }
   return lines;
 }
 
 function renderHealthTab(state: HudState, width: number, maxRows: number, ansi: boolean): string[] {
   const lines: string[] = [];
-  lines.push(colorize("FAILOVER LOCKOUTS", "1;37", ansi));
+  const dot = colorize(" · ", TONE.rule, ansi);
+  lines.push(colorize("Failover lockouts", TONE.accent, ansi));
   if (state.health.lockouts.length === 0) {
-    lines.push(colorize("No active lockouts.", "32", ansi));
+    lines.push(colorize("✓ No active lockouts.", TONE.verified, ansi));
   } else {
     for (const lock of state.health.lockouts.slice(0, Math.max(1, Math.floor(maxRows / 2)))) {
       const ttl = formatDurationMs(lock.remainingMs);
-      lines.push(truncateLine(`${colorize("LOCK", "31", ansi)} ${lock.key} reason=${lock.reason} ttl=${ttl}`, width));
+      lines.push(truncateLine(
+        [
+          `${colorize("!", TONE.error, ansi)} ${colorize(lock.key, TONE.primary, ansi)}`,
+          colorize(lock.reason, TONE.attention, ansi),
+          colorize(ttl, TONE.muted, ansi),
+        ].join(dot),
+        width,
+      ));
     }
   }
 
   lines.push("");
-  lines.push(colorize("CIRCUIT BREAKERS", "1;37", ansi));
+  lines.push(colorize("Circuit breakers", TONE.accent, ansi));
   if (state.health.breakers.length === 0) {
-    lines.push(colorize("No circuit breakers tripped.", "32", ansi));
+    lines.push(colorize("✓ No circuit breakers tripped.", TONE.verified, ansi));
   } else {
     for (const br of state.health.breakers.slice(0, Math.max(1, maxRows - lines.length))) {
-      const badge = br.state === "open" ? colorize("OPEN  ", "31", ansi) : colorize("CLOSED", "32", ansi);
-      const ttl = br.state === "open" ? ` ttl=${formatDurationMs(br.remainingMs)}` : "";
-      lines.push(truncateLine(`${badge} ${br.cli.padEnd(10)} fails=${br.fails}${ttl}`, width));
+      const badge = br.state === "open"
+        ? colorize("! open  ", TONE.error, ansi)
+        : colorize("✓ closed", TONE.verified, ansi);
+      const ttl = br.state === "open" ? formatDurationMs(br.remainingMs) : "";
+      lines.push(truncateLine(
+        [
+          `${badge} ${br.cli.padEnd(10)}`,
+          colorize(`${br.fails} fails`, br.fails > 0 ? TONE.attention : TONE.muted, ansi),
+          ...(ttl ? [colorize(ttl, TONE.muted, ansi)] : []),
+        ].join(dot),
+        width,
+      ));
     }
   }
   return lines;
@@ -200,9 +296,9 @@ export function renderHudFrame(state: HudState, options: RenderHudOptions = {}):
 
   const header = renderHeader(state, tab, width, ansi);
   const footer = [
-    colorize("-".repeat(Math.min(width, 100)), "90", ansi),
+    colorize("─".repeat(Math.min(width, 100)), TONE.rule, ansi),
     truncateLine(
-      colorize(`1:Agents  2:Evidence  3:Health  q/Ctrl-C:Quit  (${state.generatedAt})`, "90", ansi),
+      colorize(`1 Agents · 2 Evidence · 3 Health · q quit  (${state.generatedAt})`, TONE.muted, ansi),
       width,
     ),
   ];

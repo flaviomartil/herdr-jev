@@ -259,6 +259,41 @@ describe("formatSidebarBadge and buildDisplayAgentArgs", () => {
     ]);
     expect(buildDisplayAgentArgs("this label is over twenty chars", true)).toEqual([]);
     expect(buildDisplayAgentArgs("   \n\t ", true)).toEqual([]);
+    expect(buildDisplayAgentArgs("done ✓", true)).toEqual(["--display-agent", "done ✓"]);
+    expect(buildDisplayAgentArgs("review ✗", true)).toEqual(["--display-agent", "review ✗"]);
+  });
+
+  test("appends verification glyph (✓ / ✗) when present while preserving 20-char cap and sticky state", () => {
+    expect(formatSidebarBadge({ state: "done", verification: "pass" })).toBe("done ✓");
+    expect(formatSidebarBadge({ state: "done", verification: "verified" })).toBe("done ✓");
+    expect(formatSidebarBadge({ state: "done", verified: true })).toBe("done ✓");
+    expect(formatSidebarBadge({ state: "done", verification: "fail" })).toBe("done ✗");
+    expect(formatSidebarBadge({ state: "done", verification: "failed" })).toBe("done ✗");
+    expect(formatSidebarBadge({ state: "done", verified: false })).toBe("done ✗");
+    expect(formatSidebarBadge({ state: "done", verification: "none" })).toBe("done");
+    expect(formatSidebarBadge({ state: "idle", reason: "review", verification: "pass" })).toBe("review ✓");
+    expect(formatSidebarBadge({ state: "working", verification: "fail" })).toBe("working ✗");
+    expect(formatSidebarBadge({ state: "blocked", verification: "fail" })).toBe("blocked ✗");
+    expect(formatSidebarBadge({ state: "idle", reason: "approval", verification: "fail" })).toBe("!! approval ✗");
+
+    const capped = formatSidebarBadge({ state: "working", stalledMinutes: 123456789012345, verification: "fail" });
+    expect(capped.length).toBeLessThanOrEqual(MAX_SIDEBAR_BADGE_CHARS);
+    expect(capped.endsWith(" ✗")).toBe(true);
+
+    const stickyDone = computeStickyBadgeState({
+      agent: { agent_status: "done", screen_detection_skipped: false },
+      verification: "pass",
+      now: 1000,
+      doneHoldTtlMs: 5000,
+    });
+    expect(stickyDone.verification).toBe("pass");
+    const held = computeStickyBadgeState({
+      agent: { agent_status: "idle", screen_detection_skipped: true },
+      previous: stickyDone,
+      now: 10_000,
+      doneHoldTtlMs: 5000,
+    });
+    expect(formatSidebarBadge({ state: "idle", stickyState: held })).toBe("done ✓");
   });
 });
 

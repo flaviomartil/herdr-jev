@@ -10,7 +10,7 @@ import { update } from 'claude-code'
 const jevHintAtom = atom({ plugin: 'harness', key: 'jevHint' } as const, '')
 
 export const JEV_PANE_ID = 'jev'
-export const HINT_TEXT = '/jev para acompanhar'
+export const HINT_TEXT = 'Run /jev to inspect'
 let userClosed = false
 
 export function resetAutoOpen(): void {

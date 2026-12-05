@@ -10,11 +10,24 @@ import { parseEvents, summarize } from "../panes/events.js";
 export interface StatusLineModelInput {
   id?: string;
   display_name?: string;
+  effort?: string;
 }
 
 export interface StatusLineWorkspaceInput {
   current_dir?: string;
   project_dir?: string;
+}
+
+export interface StatusLineVcsInput {
+  type?: string;
+  branch?: string;
+  dirty?: boolean | number;
+}
+
+export interface StatusLineSubagentInput {
+  name?: string;
+  role?: string;
+  status?: string;
 }
 
 export interface StatusLineContextUsage {
@@ -43,6 +56,7 @@ export interface StatusLineCostInput {
 
 export interface StatusLineInput {
   session_id?: string;
+  conversation_id?: string;
   cwd?: string;
   model?: StatusLineModelInput | string | null;
   workspace?: StatusLineWorkspaceInput | null;
@@ -50,6 +64,10 @@ export interface StatusLineInput {
   cost?: StatusLineCostInput | null;
   effort?: string | { level?: string } | null;
   agent?: string | { name?: string } | null;
+  agent_state?: string | null;
+  tool_confirmation_pending?: boolean;
+  vcs?: StatusLineVcsInput | null;
+  subagents?: StatusLineSubagentInput[] | null;
 }
 
 export interface StatusLineLockout {
@@ -112,20 +130,40 @@ function truncateAnsi(text: string, maxWidth: number): string {
   return out;
 }
 
+const TONE = {
+  primary: "1;38;5;255",
+  text: "38;5;252",
+  muted: "38;5;248",
+  rule: "38;5;243",
+  barNormal: "38;5;250",
+  active: "38;5;117",
+  warn: "1;38;5;221",
+  error: "1;38;5;203",
+} as const;
+
 function colorize(text: string, code: string, enabled: boolean): string {
   return enabled ? `\x1b[${code}m${text}\x1b[0m` : text;
 }
 
-function modelLabel(model: StatusLineInput["model"]): string {
-  if (typeof model === "string") return model.trim() || "claude";
-  const name = model?.display_name?.trim() || model?.id?.trim();
-  return name || "claude";
+function modelLabel(input: StatusLineInput): string {
+  const model = input.model;
+  if (typeof model === "string" && model.trim()) return model.trim();
+  if (model && typeof model === "object") {
+    const name = model.display_name?.trim() || model.id?.trim();
+    if (name) return name;
+  }
+  if (input.conversation_id || input.agent_state) return "agy";
+  return "claude";
 }
 
-function effortLabel(effort: StatusLineInput["effort"]): string | null {
-  if (typeof effort === "string") return effort.trim() || null;
-  if (effort && typeof effort === "object" && typeof effort.level === "string") {
-    return effort.level.trim() || null;
+function effortLabel(input: StatusLineInput): string | null {
+  const effort = input.effort;
+  if (typeof effort === "string" && effort.trim()) return effort.trim();
+  if (effort && typeof effort === "object" && typeof effort.level === "string" && effort.level.trim()) {
+    return effort.level.trim();
+  }
+  if (input.model && typeof input.model === "object" && typeof input.model.effort === "string" && input.model.effort.trim()) {
+    return input.model.effort.trim();
   }
   return null;
 }
@@ -136,6 +174,11 @@ function agentLabel(agent: StatusLineInput["agent"]): string | null {
     return agent.name.trim() || null;
   }
   return null;
+}
+
+function countRunningSubagents(subagents: StatusLineInput["subagents"]): number {
+  if (!Array.isArray(subagents)) return 0;
+  return subagents.filter((s) => s && typeof s.status === "string" && s.status.toLowerCase() === "running").length;
 }
 
 function contextPercentage(ctx: StatusLineInput["context_window"]): number {
@@ -161,26 +204,27 @@ function contextPercentage(ctx: StatusLineInput["context_window"]): number {
 function renderContextBar(percent: number, barWidth: number, color: boolean): string {
   const filledCount = Math.round((percent / 100) * barWidth);
   const emptyCount = Math.max(0, barWidth - filledCount);
-  const barColor = percent >= 85 ? "31" : percent >= 65 ? "33" : "32";
-  const filled = filledCount > 0 ? colorize("━".repeat(filledCount), barColor, color) : "";
-  const empty = emptyCount > 0 ? colorize("─".repeat(emptyCount), "90", color) : "";
-  return `${filled}${empty} ${percent}%`;
+  const barTone = percent >= 85 ? TONE.error : percent >= 65 ? TONE.warn : TONE.barNormal;
+  const pctTone = percent >= 85 ? TONE.error : percent >= 65 ? TONE.warn : TONE.muted;
+  const filled = filledCount > 0 ? colorize("━".repeat(filledCount), barTone, color) : "";
+  const empty = emptyCount > 0 ? colorize("─".repeat(emptyCount), TONE.rule, color) : "";
+  return `${filled}${empty} ${colorize(`${percent}%`, pctTone, color)}`;
 }
 
 function formatDuration(ms?: number): string {
-  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return "0s";
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return "";
   const sec = Math.floor(ms / 1000);
   if (sec < 60) return `${sec}s`;
   const min = Math.floor(sec / 60);
   const remSec = sec % 60;
-  if (min < 60) return remSec > 0 ? `${min}m${remSec}s` : `${min}m`;
+  if (min < 60) return `${min}m${String(remSec).padStart(2, "0")}s`;
   const hr = Math.floor(min / 60);
   const remMin = min % 60;
   return `${hr}h${String(remMin).padStart(2, "0")}m`;
 }
 
 function formatCost(usd?: number): string {
-  if (typeof usd !== "number" || !Number.isFinite(usd) || usd <= 0) return "$0.00";
+  if (typeof usd !== "number" || !Number.isFinite(usd) || usd <= 0) return "";
   if (usd < 0.01) return `$${usd.toFixed(3)}`;
   return `$${usd.toFixed(2)}`;
 }
@@ -208,25 +252,52 @@ function repoBasename(input: StatusLineInput): string {
   const dir = input.workspace?.current_dir?.trim()
     || input.workspace?.project_dir?.trim()
     || input.cwd?.trim();
-  if (!dir) return "-";
+  if (!dir) return "";
   const resolved = dir === "." || dir.startsWith("./") || dir.startsWith("../") ? resolve(dir) : dir;
   return basename(resolved) || resolved;
 }
 
-function formatGitSegment(git: StatusLineGitInfo | null | undefined, color: boolean): string {
-  if (!git || !git.branch) return "";
-  const dirtyText = git.dirty > 0
-    ? colorize(`*${git.dirty}`, "33", color)
-    : colorize("clean", "32", color);
-  return `${colorize(git.branch, "36", color)} ${dirtyText}`;
+function resolveGitInfo(
+  git: StatusLineGitInfo | null | undefined,
+  vcs: StatusLineInput["vcs"],
+): { branch: string; dirtyCount: number | null; dirtyFlag: boolean } | null {
+  if (git && git.branch) {
+    return { branch: git.branch, dirtyCount: git.dirty > 0 ? git.dirty : 0, dirtyFlag: git.dirty > 0 };
+  }
+  if (vcs && typeof vcs.branch === "string" && vcs.branch.trim()) {
+    const dirtyCount = typeof vcs.dirty === "number" && Number.isFinite(vcs.dirty) ? vcs.dirty : null;
+    const dirtyFlag = dirtyCount !== null ? dirtyCount > 0 : Boolean(vcs.dirty);
+    return { branch: vcs.branch.trim(), dirtyCount, dirtyFlag };
+  }
+  return null;
+}
+
+function formatWorkspaceSegment(
+  repo: string,
+  git: { branch: string; dirtyCount: number | null; dirtyFlag: boolean } | null,
+  color: boolean,
+): string {
+  const branchSeg = git
+    ? git.dirtyFlag
+      ? `${colorize(git.branch, TONE.muted, color)} ${colorize(git.dirtyCount !== null ? `*${git.dirtyCount}` : "*", TONE.warn, color)}`
+      : colorize(git.branch, TONE.muted, color)
+    : "";
+  if (repo && branchSeg) {
+    return `${colorize(repo, TONE.text, color)} ${colorize("(", TONE.rule, color)}${branchSeg}${colorize(")", TONE.rule, color)}`;
+  }
+  if (repo) return colorize(repo, TONE.text, color);
+  return branchSeg;
 }
 
 function formatLockouts(lockouts: readonly StatusLineLockout[], compact: boolean, color: boolean): string {
-  if (lockouts.length === 0) return colorize("health:ok", "32", color);
-  if (compact) return colorize(`lock:${lockouts.length}`, "31", color);
-  const shown = lockouts.slice(0, 2).map((l) => `${l.key}(${l.reason})`).join(",");
-  const extra = lockouts.length > 2 ? `+${lockouts.length - 2}` : "";
-  return colorize(`lock:${shown}${extra}`, "31", color);
+  if (lockouts.length === 0) return "";
+  if (compact) {
+    const noun = lockouts.length === 1 ? "lockout" : "lockouts";
+    return colorize(`! ${lockouts.length} ${noun}`, TONE.error, color);
+  }
+  const shown = lockouts.slice(0, 2).map((l) => `${l.key} (${l.reason})`).join(", ");
+  const extra = lockouts.length > 2 ? ` +${lockouts.length - 2}` : "";
+  return colorize(`! ${shown}${extra}`, TONE.error, color);
 }
 
 export function renderStatusLine(
@@ -237,69 +308,68 @@ export function renderStatusLine(
   const safeWidth = Number.isFinite(width) && width > 0 ? Math.floor(width) : 100;
   const compact = safeWidth < 72;
   const color = state.noColor !== undefined ? !state.noColor : !process.env.NO_COLOR;
+  const dot = colorize("·", TONE.rule, color);
+  const innerSep = ` ${dot} `;
+  const groupSep = compact ? ` ${dot} ` : `  ${dot}  `;
 
-  const model = colorize(modelLabel(input.model), "1;37", color);
-  const effort = effortLabel(input.effort);
+  const model = colorize(modelLabel(input), TONE.primary, color);
+  const effort = effortLabel(input);
   const agent = agentLabel(input.agent);
-  const workers = state.activeRuns > 0
-    ? colorize(`jev:${state.activeRuns} active`, "35", color)
-    : colorize("jev:0", "90", color);
+  const identityParts = [
+    model,
+    ...(effort ? [colorize(effort, TONE.muted, color)] : []),
+    ...(agent ? [colorize(`@${agent}`, TONE.muted, color)] : []),
+  ];
+
+  const activeCount = state.activeRuns > 0 ? state.activeRuns : countRunningSubagents(input.subagents);
+  const activeSeg = activeCount > 0 ? colorize(`● ${activeCount} active`, TONE.active, color) : "";
+  const alertSeg = input.tool_confirmation_pending
+    ? colorize("! confirm", TONE.warn, color)
+    : input.agent_state === "error"
+      ? colorize("! error", TONE.error, color)
+      : "";
+
+  const repo = repoBasename(input);
+  const git = resolveGitInfo(state.git, input.vcs);
+  const workspaceSeg = formatWorkspaceSegment(repo, git, color);
+
+  const row1Groups = [
+    identityParts.join(innerSep),
+    ...(activeSeg ? [activeSeg] : []),
+    ...(alertSeg ? [alertSeg] : []),
+    ...(workspaceSeg ? [workspaceSeg] : []),
+  ];
+  const line1 = row1Groups.join(groupSep);
 
   const pct = contextPercentage(input.context_window);
-  const barWidth = compact ? 8 : 12;
+  const barWidth = compact ? 8 : 10;
   const ctxBar = renderContextBar(pct, barWidth, color);
-  const repo = colorize(repoBasename(input), "34", color);
-  const gitSeg = formatGitSegment(state.git, color);
 
+  const tokens = totalTokens(input.context_window);
   const dur = formatDuration(input.cost?.total_duration_ms);
   const cost = formatCost(input.cost?.total_cost_usd);
-  const tok = `${formatTokenCount(totalTokens(input.context_window))} tok`;
+  const metricsParts = [
+    ...(tokens > 0 ? [colorize(`${formatTokenCount(tokens)} tok`, TONE.muted, color)] : []),
+    ...(dur ? [colorize(dur, TONE.muted, color)] : []),
+    ...(cost ? [colorize(cost, TONE.muted, color)] : []),
+  ];
   const lockSeg = formatLockouts(state.lockouts ?? [], compact, color);
 
-  if (compact) {
-    const row1Parts = [
-      model,
-      ...(effort ? [colorize(effort, "36", color)] : []),
-      ...(agent ? [colorize(`@${agent}`, "33", color)] : []),
-      workers,
-      repo,
-      ...(gitSeg ? [gitSeg] : []),
-    ];
-    const row2Parts = [
-      ctxBar,
-      dur,
-      cost,
-      tok,
-      lockSeg,
-    ];
-    return [
-      truncateAnsi(row1Parts.join(" | "), safeWidth),
-      truncateAnsi(row2Parts.join(" | "), safeWidth),
-    ].join("\n");
+  const row2Groups = [
+    ctxBar,
+    ...(metricsParts.length > 0 ? [metricsParts.join(innerSep)] : []),
+    ...(lockSeg ? [lockSeg] : []),
+  ];
+  const line2 = row2Groups.join(groupSep);
+
+  const singleLine = `${line1}${groupSep}${line2}`;
+  if (visibleLength(singleLine) <= safeWidth) {
+    return singleLine;
   }
 
-  const row1Parts = [
-    model,
-    ...(effort ? [colorize(`effort:${effort}`, "36", color)] : []),
-    ...(agent ? [colorize(`agent:${agent}`, "33", color)] : []),
-    workers,
-  ];
-  const row2Parts = [
-    `ctx ${ctxBar}`,
-    ...(gitSeg ? [gitSeg] : []),
-    `repo:${repo}`,
-  ];
-  const row3Parts = [
-    `dur:${dur}`,
-    `cost:${cost}`,
-    `tok:${tok}`,
-    lockSeg,
-  ];
-
   return [
-    truncateAnsi(row1Parts.join(" | "), safeWidth),
-    truncateAnsi(row2Parts.join(" | "), safeWidth),
-    truncateAnsi(row3Parts.join(" | "), safeWidth),
+    truncateAnsi(line1, safeWidth),
+    truncateAnsi(line2, safeWidth),
   ].join("\n");
 }
 

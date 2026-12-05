@@ -19,40 +19,40 @@ test('the band is hidden when every agent is done and none failed', () => {
 })
 
 test('one active agent shows its count and age', () => {
-  expect(bandText(model([row('api', 'running', 40)]), NOW)).toBe('● 1 ativo · api 40s')
+  expect(bandText(model([row('api', 'running', 40)]), NOW)).toBe('● 1 active · api 40s')
 })
 
 test('three active agents show the count and the two longest running', () => {
   const rows = [row('db', 'running', 5), row('api', 'running', 40), row('ui', 'slow', 120)]
-  expect(bandText(model(rows), NOW)).toBe('● 3 ativos · ui 2m · api 40s')
+  expect(bandText(model(rows), NOW)).toBe('● 3 active · ui 2m · api 40s')
 })
 
 test('failures come first and active agents are only counted', () => {
   const rows = [row('api', 'running', 40), row('ui', 'running', 10), row('db', 'failed')]
-  expect(bandText(model(rows), NOW)).toBe('✗ 1 falhou · ● 2 ativos')
+  expect(bandText(model(rows), NOW)).toBe('✗ 1 failed · ● 2 active')
 })
 
 test('more than five done agents collapse into a count', () => {
   const done = ['a', 'b', 'c', 'd', 'e', 'f'].map(name => row(name, 'done'))
-  expect(bandText(model([row('api', 'running', 40), ...done]), NOW)).toBe('● 1 ativo · api 40s · 6 concluídos')
+  expect(bandText(model([row('api', 'running', 40), ...done]), NOW)).toBe('● 1 active · api 40s · 6 done')
 })
 
 test('up to five done agents are listed by name', () => {
   const done = ['a', 'b'].map(name => row(name, 'done'))
-  expect(bandText(model([row('api', 'running', 40), ...done]), NOW)).toBe('● 1 ativo · api 40s · ✓ a · ✓ b')
+  expect(bandText(model([row('api', 'running', 40), ...done]), NOW)).toBe('● 1 active · api 40s · ✓ a · ✓ b')
 })
 
 test('queued prompts show their count beside the active agents', () => {
-  expect(bandText(model([row('api', 'running', 40)]), NOW, 2)).toBe('● 1 ativo · api 40s · ⏳ 2 na fila')
+  expect(bandText(model([row('api', 'running', 40)]), NOW, 2)).toBe('● 1 active · api 40s · 2 queued')
 })
 
 test('queued prompts keep the band visible with no live agents', () => {
-  expect(bandText(model([]), NOW, 2)).toBe('⏳ 2 na fila')
+  expect(bandText(model([]), NOW, 2)).toBe('2 queued')
 })
 
 test('reaped-only failures do not keep the band visible when no agent is active', () => {
-  const reaped = { ...row('ada', 'failed'), line: 'sumiu (reaped)' }
-  const manuallyStopped = { ...row('bo', 'failed'), line: 'encerrar (painel)' }
+  const reaped = { ...row('ada', 'failed'), line: 'missing (reaped)' }
+  const manuallyStopped = { ...row('bo', 'failed'), line: 'stopped (pane)' }
   expect(bandText(model([reaped, manuallyStopped]), NOW)).toBeNull()
-  expect(bandText(model([row('api', 'running', 40), reaped]), NOW)).toBe('● 1 ativo · api 40s')
+  expect(bandText(model([row('api', 'running', 40), reaped]), NOW)).toBe('● 1 active · api 40s')
 })

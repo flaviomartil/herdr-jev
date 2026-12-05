@@ -1,12 +1,7 @@
-import { atom, read } from 'claude-code'
 import type { EngineInterface, On, PluginOptions } from 'claude-code'
 import { liveEnabled } from './activity'
-import { JEV_PANE_ID, maybeAutoOpen } from './activity-hooks'
-import { crewModelNow } from './mod-pane'
-import { ensureCrewTimers, recordParent, setProgress, setWaiting, crewNow } from './pane-crew'
-import { attentionLines, bandText } from './pane-rows'
-
-const automaticAtom = atom({ plugin: 'harness', key: 'automatic' } as const, null)
+import { maybeAutoOpen } from './activity-hooks'
+import { crewNow, ensureCrewTimers, recordParent, setProgress, setWaiting } from './pane-crew'
 
 export const PROGRESS_TOOL = /^mcp__harness__harness_progress$/
 
@@ -66,31 +61,5 @@ export function registerPaneVisual(on: On, options: PluginOptions): void {
     const agentId = (e as { agentId?: string }).agentId
     if (agentId !== undefined && liveEnabled(options) && (verdict as { decision?: string }).decision === 'ask') await setWaiting($, agentId, true)
     return verdict
-  }).catch(($, e, next) => next(e))
-
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const rendered = await next(e)
-    if (!liveEnabled(options) || e.props.hasSurvey) return rendered
-    const placed = (await $.ui.panes().catch(() => [])).some(p => p.id === JEV_PANE_ID && p.isPlaced)
-    if (placed) return rendered
-    const { model } = await crewModelNow($)
-    const queued = (await read($, automaticAtom))?.pending?.length ?? 0
-    const summary = bandText(model, await $.clock.now(), queued)
-    if (summary === null) return rendered
-    const lines = attentionLines(model)
-    const { Box, Button, Text } = $.ui.resolve(e)
-    return (
-      <Box key="crew-band" flexDirection="column">
-        {rendered}
-        <Box key="crew-head" paddingX={1} flexDirection="row" columnGap={1}>
-          <Button key="crew-open" plain label={summary} onPress={() => $.ui.open({ id: JEV_PANE_ID, title: 'Jev', focus: true, closeOnEscape: true })} />
-        </Box>
-        {lines.map((line, i) => (
-          <Box key={`crew-l${i}`} paddingX={1}>
-            <Text dimColor wrap="truncate-end">{line}</Text>
-          </Box>
-        ))}
-      </Box>
-    )
   }).catch(($, e, next) => next(e))
 }

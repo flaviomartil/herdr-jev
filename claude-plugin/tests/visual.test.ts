@@ -21,15 +21,21 @@ import {
   usageParts,
 } from '../hooks/visual'
 import type { AgentState } from '../hooks/external'
-import { BAND_PROPS, CWD, finish, makePlan, PANE_PROPS, planState, runTask, STATUS_TOOL, wire } from './support'
+import { BAND_PROPS, CWD, finish, makePlan, PANE_PROPS, planState, runTask, STATUS_PROPS, STATUS_TOOL, wire } from './support'
 
 const start = ($: Engine) => $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
 
-const paneUi = ($: Engine, columns = PANE_PROPS.bodyColumns) =>
-  $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'harness', props: { ...PANE_PROPS, bodyColumns: columns } })
+const paneUi = async ($: Engine, columns = PANE_PROPS.bodyColumns) => {
+  const ui = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, bodyColumns: columns } })
+  await ui.press({ key: 'tab-tasks' })
+  return ui
+}
 
 const bandUi = ($: Engine) =>
   $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
+
+const statusUi = ($: Engine) =>
+  $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'StatusLine', props: STATUS_PROPS })
 
 const OPTIONS = { options: { autoRun: false } }
 
@@ -417,11 +423,16 @@ test('a reviewer the mod spawned delivers its result through harness_status with
   expect(repeat.context).toBeUndefined()
 })
 
-test('the band keeps its current look when no external worker runs', OPTIONS, async ($, on) => {
+test('the status line keeps its clean look when no external worker runs and AbovePrompt stays clear', OPTIONS, async ($, on) => {
   wire(on)
   await start($)
   await makePlan($, THREE)
-  const ui = await bandUi($)
+  const above = await bandUi($)
+  expect(await above.find({ type: 'engine' })).toBeDefined()
+  expect(await above.find({ type: 'Text', text: 'Add parser' })).toBeUndefined()
+  await above.unmount()
+
+  const ui = await statusUi($)
   expect(await ui.find({ type: 'Text', text: 'Add parser' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /\d+ native · \d+ external/ })).toBeUndefined()
   await ui.unmount()

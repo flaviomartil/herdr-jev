@@ -261,7 +261,8 @@ test('the pane has a folded Scope section that lists kept items with reasons on 
   await listing($)
 
   for (const surface of ['terminal', 'desktop'] as const) {
-    const ui = await $.ui.mount({ plugin: 'harness', surface, component: 'Pane', requestId: 'harness', props: PANE_PROPS })
+    const ui = await $.ui.mount({ plugin: 'harness', surface, component: 'Pane', requestId: 'jev', props: PANE_PROPS })
+    await ui.press({ key: 'tab-tasks' })
     const heading = await ui.find({ type: 'Text', text: /^Scope · enforce · \d+ of \d+ skills · \d+ of \d+ agents$/ })
     expect(heading).toBeDefined()
     expect(await ui.find({ type: 'Button', key: 'section-scope' })).toBeDefined()

@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { Elements, EngineInterface, PluginOptions, Register, Timer, TurnStepChunk, TurnStepResult } from 'claude-code'
+import type { EngineInterface, PluginOptions, Register, Timer, TurnStepChunk, TurnStepResult } from 'claude-code'
 
 import type {
   EvidenceEntry,
@@ -14,7 +14,7 @@ import type {
   HarnessTask,
   HarnessWorkerRow,
 } from '../types'
-import { classifyCommand, registerClaims } from './claims'
+import { classifyCommand, registerClaims, SHOWN_WARNINGS, warningLine } from './claims'
 import { autoReview, autoRun, availableModels, cliConfig, maxWorkers, runConsultPlan, runModels, runReview, runTriage } from './cli'
 import type { CliConfig, RunPort } from './cli'
 import {
@@ -36,18 +36,14 @@ import {
   approvedKey,
   baseName,
   bandState,
-  barParts,
-  claudeEffort,
   buildPlan,
   countTasks,
   describeTool,
   duration,
-  effortLabel,
   findTask,
   fit,
   isAllVerified,
   isRecord,
-  isSettled,
   isUnblocking,
   kindOf,
   missingRoles,
@@ -55,7 +51,6 @@ import {
   percent,
   readyTasks,
   reviewPhrase,
-  ROW_MARK,
   shortModel,
   summarize,
 } from './plan'
@@ -75,10 +70,21 @@ import {
   sanitizeModel,
   spawnWithTier,
 } from './delegation'
-import { registerModPane } from './mod-pane'
+import { MOD_PANE_ID, crewModelNow, readModData, readPaneHeaderData, registerModPane } from './mod-pane'
+import { PaneShell, TasksTab, tasksFallbackText } from './pane-tabs'
+import { attentionLines, bandText, isReapedLine } from './pane-rows'
 import { paneSpawned, paneToolCall, registerPaneVisual, registerProgressTool } from './pane-hooks'
 import { bindTerminateContext, buildExternalPorts } from './terminate'
-import { hideTurnCard, noteTurnCall, noteTurnSpawn, noteTurnTokens, registerTurnCard, resetTurnCard, showTurnCard } from './turn-card'
+import {
+  hideTurnCard,
+  noteTurnCall,
+  noteTurnSpawn,
+  noteTurnTokens,
+  readTurnCardView,
+  renderTurnCardRow,
+  resetTurnCard,
+  showTurnCard,
+} from './turn-card'
 import { nameFor } from './identity-core'
 import {
   formatAgentFinishReceipt,
@@ -87,7 +93,7 @@ import {
   recordEvidence,
   redactSecrets,
 } from './receipts'
-import { liveStep, liveToolCall, liveTurnComplete, registerActivity, registerStepTool } from './activity-hooks'
+import { liveStep, liveToolCall, liveTurnComplete, markUserClosed, paneWanted, registerActivity, registerStepTool } from './activity-hooks'
 import { STEP_BRIEF, liveEnabled, noteSpawnMeta, parseSpawnMeta, publishActivity } from './activity'
 import { improveStart, recordShadow } from './improve'
 import { oddAfterPlan, oddCommand, oddStart, oddToolCall, registerOdd } from './odd'
@@ -99,9 +105,7 @@ import type { ReviewIds } from './review-run'
 import type { ConsultTarget, Hue, PlanTaskInput, ReviewPhase, SavedState, TriageResult } from './plan'
 import {
   addCost,
-  costText,
   deriveExternal,
-  externalModel,
   isReviewerResult,
   lastLineOf,
   orderedExternal,
@@ -111,9 +115,7 @@ import {
   runningExternal,
   stopExternal,
   usageOf,
-  usageParts,
 } from './visual'
-import type { UsagePart } from './visual'
 import {
   agentReason,
   DEFAULT_AGENTS,
@@ -128,7 +130,6 @@ import {
   runbookOption,
   runRoute,
   runSkillSelect,
-  scopeHeading,
   scopeMode,
   skillReason,
   withNames,
@@ -165,7 +166,6 @@ const isHiddenAtom = atom({ plugin: 'harness', key: 'isHidden' } as const, false
 const advisorModelAtom = atom({ plugin: 'harness', key: 'advisorModel' } as const, '')
 const reviewAtom = atom({ plugin: 'harness', key: 'review' } as const, null)
 const isReviewRunningAtom = atom({ plugin: 'harness', key: 'isReviewRunning' } as const, false)
-const isExpandedAtom = atom({ plugin: 'harness', key: 'isExpanded' } as const, false)
 const foldsAtom = atom({ plugin: 'harness', key: 'folds' } as const, {})
 const reviewIdsAtom = atom({ plugin: 'harness', key: 'reviewIds' } as const, {})
 const scopeAtom = atom({ plugin: 'harness', key: 'scope' } as const, EMPTY_SCOPE as ScopeState)
@@ -180,6 +180,7 @@ const evidenceAtom = atom({ plugin: 'harness', key: 'evidence' } as const, [] as
 const selectedEvidenceIdAtom = atom({ plugin: 'harness', key: 'selectedEvidenceId' } as const, null as string | null)
 const rosterIdsAtom = atom({ plugin: 'harness', key: 'rosterIds' } as const, {}, { shape: 'roster-1' })
 const activityAtom = atom({ plugin: 'harness', key: 'activity' } as const, {}, { shape: 'activity-1' })
+const jevTabAtom = atom({ plugin: 'harness', key: 'jevTab' } as const, 'agents')
 
 type SpawnReceiptMeta = { name: string; cli: string; model: string | null; startedAt: number }
 const spawnReceipts = new Map<string, SpawnReceiptMeta>()
@@ -207,8 +208,6 @@ async function* watchMainTokens(
     yield step.value
   }
 }
-
-const PANE_ID = 'harness'
 
 const TOOL_PLAN = 'mcp__harness__harness_plan'
 const TOOL_RUN = 'mcp__harness__harness_run'
@@ -1358,73 +1357,10 @@ async function refreshReview($: EngineInterface, options: PluginOptions, cwd: st
   }
 }
 
-const BAR_MIN = 10
-const MIN_TITLE = 8
-const NBSP = ' '
-const BAND_ROWS = 4
-const SECTION_ROWS = 8
-const MARK_WIDTH = 2
-const KEY_WIDTH = 9
-
-type Kit = Pick<Elements['terminal'], 'Box' | 'Text' | 'Button'>
-
-type Lead = ReturnType<Kit['Box']> | null
-
 function hueProps(hue: Hue): { color?: string; dimColor?: boolean } {
   if (hue === 'dim') return { dimColor: true }
   if (hue === 'plain') return {}
   return { color: hue }
-}
-
-function fillBar(kit: Pick<Kit, 'Box' | 'Text'>, key: string, share: number, hue: Hue) {
-  const { Box, Text } = kit
-  const sized = Math.max(0, Math.min(100, Math.round(share)))
-  return (
-    <Box key={key} flexDirection="row" flexGrow={1} flexShrink={1} minWidth={BAR_MIN} overflow="hidden">
-      {sized > 0 && (
-        <Box key={`${key}-fill`} width={`${sized}%`} flexShrink={0} overflow="hidden">
-          <Box width={900} flexShrink={0}>
-            <Text {...hueProps(hue)}>{'━'.repeat(300)}</Text>
-          </Box>
-        </Box>
-      )}
-      <Box key={`${key}-free`} flexGrow={1} flexShrink={1} overflow="hidden">
-        <Box width={900} flexShrink={0}>
-          <Text dimColor>{'─'.repeat(300)}</Text>
-        </Box>
-      </Box>
-    </Box>
-  )
-}
-
-function cover(kit: Pick<Kit, 'Box' | 'Button'>, key: string, onPress: () => void) {
-  const { Box, Button } = kit
-  return (
-    <Box position="absolute" top={0} left={0} right={0} bottom={0} overflow="hidden">
-      <Box width={1200} flexShrink={0}>
-        <Button key={key} plain label={NBSP.repeat(600)} hover={{ backgroundColor: '#00000000' }} onPress={onPress} />
-      </Box>
-    </Box>
-  )
-}
-
-function modelOf(task: HarnessTask): string {
-  return shortModel(task.state === 'review' ? task.reviewModel : task.model)
-}
-
-function agentMeta(task: HarnessTask): string {
-  const role = task.state === 'review' ? 'reviewer' : task.role
-  const effort = task.state === 'review' ? null : task.effort
-  return `(${role}${task.writes && task.state !== 'review' ? '*' : ''} · ${modelOf(task)}${effort === null ? '' : ` · ${effortLabel(effort)}`})`
-}
-
-function sessionMeta(task: HarnessTask): string {
-  const role = task.state === 'review' ? 'reviewer' : task.role
-  const effort = task.state === 'review' ? null : task.effort
-  const level = effort === null ? null : (claudeEffort(effort) ?? effort)
-  return [`${role}${task.writes && task.state !== 'review' ? '*' : ''}`, modelOf(task), level]
-    .filter((one): one is string => one !== null)
-    .join(' · ')
 }
 
 function startOf(task: HarnessTask, workers: readonly HarnessWorkerRow[]): number | undefined {
@@ -1440,39 +1376,6 @@ function elapsedOf(task: HarnessTask, workers: readonly HarnessWorkerRow[], now:
   return ''
 }
 
-function reviewShort(isRunning: boolean, review: HarnessReview | null): string {
-  if (isRunning) return 'review running'
-  if (review === null) return 'review not run'
-  if (!review.ok) return review.isTimedOut === true ? 'review timed out' : 'review failed'
-  return `review ${review.status ?? 'unknown'}`
-}
-
-function ageText(ms: number): string {
-  return ms < 5000 ? 'now' : duration(ms)
-}
-
-function agentRow(kit: Kit, task: HarnessTask, workers: readonly HarnessWorkerRow[], now: number, lead: Lead) {
-  const { Box, Text } = kit
-  const hue = ROW_MARK[task.state].hue
-  const spent = elapsedOf(task, workers, now)
-  const live = task.state === 'running' || task.state === 'review'
-  const tool = live ? (task.lastTool ?? null) : null
-  return (
-    <Box key={`line-${task.id}`} flexDirection="row" columnGap={1}>
-      <Box flexDirection="row" columnGap={1} flexShrink={1}>
-        {lead}
-        <Text {...hueProps(hue)}>●</Text>
-        <Text wrap="truncate-end">{task.title}</Text>
-        <Text dimColor wrap="truncate-end">{agentMeta(task)}</Text>
-      </Box>
-      <Box flexGrow={1} />
-      {tool === null ? null : <Text dimColor wrap="truncate-end">{tool}</Text>}
-      {tool === null ? null : <Box flexGrow={1} />}
-      <Box flexShrink={0}>{spent.length > 0 && <Text dimColor>{spent}</Text>}</Box>
-    </Box>
-  )
-}
-
 function bandNote(word: string, failedTitle: string | null, isReviewing: boolean, review: ReviewPhase): string {
   if (word === 'failed') return failedTitle === null ? 'failed' : `failed: ${failedTitle}`
   if (word === 'needs you') return 'needs you'
@@ -1481,76 +1384,8 @@ function bandNote(word: string, failedTitle: string | null, isReviewing: boolean
   return ''
 }
 
-const EXTERNAL_ROWS = 6
-
 function workersText(native: number, external: number): string {
   return `${native} native · ${external} external`
-}
-
-function usageRow(kit: Pick<Kit, 'Box' | 'Text'>, parts: readonly UsagePart[]) {
-  const { Box, Text } = kit
-  if (parts.length === 0) return null
-  return (
-    <Box key="usage" flexDirection="row" columnGap={2}>
-      {parts.map(part => (
-        <Text key={part.key} {...hueProps(part.hue)} wrap="truncate-end">
-          {part.text}
-        </Text>
-      ))}
-    </Box>
-  )
-}
-
-function externalDetail(row: HarnessExternalRow): string[] {
-  if (row.status === 'running') return [row.lastLine === '' ? 'starting' : row.lastLine]
-  if (row.status === 'failed') return [row.note ?? (row.lastLine === '' ? 'failed' : row.lastLine)]
-  return [
-    ...(row.patch === undefined ? [] : [`patch ${row.patch}`]),
-    ...(row.stat === undefined ? [] : [row.stat]),
-    ...(row.note === undefined ? [] : [row.note]),
-  ]
-}
-
-function externalSection(
-  kit: Pick<Kit, 'Box' | 'Text'>,
-  rows: readonly HarnessExternalRow[],
-  costs: Record<string, HarnessCost>,
-  now: number,
-  columns: number,
-) {
-  const { Box, Text } = kit
-  if (rows.length === 0) return null
-  const room = Math.max(10, columns - MARK_WIDTH - 4)
-  return (
-    <Box key="section-external" flexDirection="column" marginTop={1}>
-      <Box key="heading-external" flexDirection="row" columnGap={1}>
-        <Text bold>External</Text>
-        <Text dimColor>{String(rows.length)}</Text>
-      </Box>
-      {rows.slice(0, EXTERNAL_ROWS).map(row => {
-        const mark = ROW_MARK[row.status === 'running' ? 'running' : row.status === 'done' ? 'done' : 'failed']
-        const spent = duration((row.endedAt ?? now) - row.startedAt)
-        const cost = costText(costs[row.agentId])
-        return (
-          <Box key={`ext-${row.agentId}`} flexDirection="column">
-            <Box flexDirection="row" columnGap={1}>
-              <Text {...hueProps(mark.hue)}>{mark.glyph}</Text>
-              <Text wrap="truncate-end">{`${row.client} · ${externalModel(row)}`}</Text>
-              <Text dimColor>{spent}</Text>
-              <Box flexGrow={1} />
-              {cost.length > 0 && <Text dimColor wrap="truncate-end">{cost}</Text>}
-            </Box>
-            {externalDetail(row).map((line, index) => (
-              <Box key={`ext-${row.agentId}-${index}`} paddingLeft={MARK_WIDTH + 1}>
-                <Text dimColor wrap="truncate-end">{fit(line, room)}</Text>
-              </Box>
-            ))}
-          </Box>
-        )
-      })}
-      {rows.length > EXTERNAL_ROWS && <Text dimColor>{`+${rows.length - EXTERNAL_ROWS} more`}</Text>}
-    </Box>
-  )
 }
 
 function pctHue(word: string): Hue {
@@ -1558,6 +1393,12 @@ function pctHue(word: string): Hue {
   if (word === 'needs you') return 'warning'
   if (word === 'failed') return 'error'
   return 'plain'
+}
+
+function compactBar(percentVal: number, width = 8): { filled: string; empty: string } {
+  const clamped = Math.max(0, Math.min(100, Math.round(percentVal)))
+  const count = Math.round((clamped / 100) * width)
+  return { filled: '━'.repeat(count), empty: '─'.repeat(Math.max(0, width - count)) }
 }
 
 const automaticSaveGate = createGate()
@@ -1843,7 +1684,104 @@ export const register: Register = (on, options) => {
   registerPaneVisual(on, options)
   registerActivity(on, options)
   registerOdd(on, options)
-  registerTurnCard(on)
+
+  on('ui.render', { component: 'Pane', requestId: 'jev' }, async ($, e, next) => {
+    const activeTab = await read($, jevTabAtom)
+    if (e.props.placement === 'widget' || activeTab !== 'tasks') return next(e)
+
+    const resolved = $.ui.resolve(e) as unknown as { Box?: any; Button?: any; Text?: any }
+    const [data, headerData, advisor, review, isReviewing, stale, staleNote, folds, scope, automatic, now, cwd, usage] =
+      await Promise.all([
+        readModData($),
+        readPaneHeaderData($),
+        read($, advisorModelAtom),
+        read($, reviewAtom),
+        read($, isReviewRunningAtom),
+        read($, staleAtom),
+        read($, staleNoteAtom),
+        read($, foldsAtom),
+        read($, scopeAtom),
+        read($, automaticAtom),
+        $.clock.now(),
+        $.session.cwd().catch(() => ''),
+        liveUsage($),
+      ])
+
+    const { Box, Button, Text } = resolved
+    if (Box === undefined || Button === undefined || Text === undefined) {
+      return tasksFallbackText(data.plan, data.delegations)
+    }
+
+    const columns = Math.max(24, e.props.bodyColumns ?? 72)
+    const innerW = Math.max(20, columns - 2)
+    const scopeOpen = folds['section:scope'] ?? false
+
+    const onRun = async () => {
+      await attempt('run ready', $, async () => {
+        const text = await runTasks($, { cwd, maxWorkers: maxWorkers(options), gate })
+        await save($, cwd)
+        $.ui.toast(fit(text.split('\n')[0] ?? text, 100))
+      })
+    }
+
+    const onRefresh = async () => {
+      await attempt('refresh review', $, async () => {
+        const text = await refreshReview($, options, cwd)
+        $.ui.toast(fit(text, 100))
+      })
+    }
+
+    const onRerun = (id: string) => async () => {
+      await attempt('rerun', $, async () => {
+        const text = await runTasks($, { cwd, maxWorkers: maxWorkers(options), gate, taskId: id })
+        await save($, cwd)
+        $.ui.toast(fit(text.split('\n')[0] ?? text, 100))
+      })
+    }
+
+    return PaneShell({ Box, Button, Text }, {
+      activeTab: 'tasks',
+      columns,
+      innerW,
+      badges: headerData.badges,
+      headerLine: headerData.headerLine,
+      isFocused: e.props.isFocused === true,
+      onSelectTab: tab => update($, jevTabAtom, () => tab),
+      onClose: () => {
+        markUserClosed()
+        return $.ui.close({ id: MOD_PANE_ID })
+      },
+      body: TasksTab({ Box, Button, Text }, {
+        plan: data.plan,
+        delegations: data.delegations,
+        workers: Object.values(data.workers),
+        asks: data.asks,
+        review,
+        isReviewing,
+        stale,
+        staleNote,
+        advisor,
+        cwd,
+        now,
+        folds,
+        costs: data.costs ?? {},
+        external: orderedExternal(data.external),
+        usage,
+        automatic,
+        scope,
+        scopeMode: scopeMode(options),
+        scopeReceipt: runtime.receipt,
+        scopeRows: scopeOpen ? keptRows(runtime.receipt) : [],
+        autoRun: autoRun(options),
+        autoReview: autoReview(options),
+        columns,
+        onRunReady: onRun,
+        onRefreshReview: onRefresh,
+        onRerun: (taskId: string) => onRerun(taskId)(),
+        onToggleFold: (key, nextOpen) => update($, foldsAtom, cur => ({ ...cur, [key]: nextOpen })),
+      }),
+    })
+  }).catch(($, e, next) => next(e))
 
   on('session.start', async ($, e, next) => {
     automaticRuntime = { dispatchTimer: null, dispatching: false, collectTimer: null, collecting: false, pendingVerify: false }
@@ -2101,13 +2039,15 @@ export const register: Register = (on, options) => {
       return { text: await refreshReview($, options, await $.session.cwd()) }
     }
     await update($, isHiddenAtom, () => false)
-    await $.ui.open({ id: PANE_ID, title: 'Harness', closeOnEscape: true })
+    await update($, jevTabAtom, () => 'tasks')
+    paneWanted()
+    await $.ui.open({ id: MOD_PANE_ID, title: 'Jev', closeOnEscape: true })
     const plan = await read($, planAtom)
     return {
       text:
         plan === null
-          ? 'Harness pane opened. No plan yet: the advisor starts one with harness_plan.'
-          : 'Harness pane opened.',
+          ? 'Jev pane opened (tasks). No plan yet: the advisor starts one with harness_plan.'
+          : 'Jev pane opened (tasks).',
     }
   })
 
@@ -2404,408 +2344,345 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const plan = await read($, planAtom)
-    const waiting = await read($, waitAtom)
-    const isHidden = await read($, isHiddenAtom)
-    const running = runningExternal(await read($, externalAtom))
-    if (e.props.hasSurvey || isHidden) return next(e)
-    if (plan === null) {
-      const current = await read($, automaticAtom)
-      const automatic = current !== null && !['direct', 'verified', 'failed'].includes(current.state) ? current : null
-      if (running === 0 && automatic === null && waiting === null) return next(e)
-      const rendered = await next(e)
-      const { Box, Text } = $.ui.resolve(e)
-      const native = Object.keys(await read($, workersAtom)).length
-      return (
-        <Box key="external" flexDirection="column">
-          {rendered}
-          <Box paddingX={1}>
-            <Text key="workers" dimColor>{automatic === null ? (waiting?.text ?? workersText(native, running)) : `Herdr-Jev · ${automatic.state} · ${automatic.stages.map(stage => `${stage.client}/${shortModel(stage.model)}`).join(' · ') || automatic.reason}`}</Text>
-          </Box>
-        </Box>
-      )
+    if (e.props.hasSurvey) return next(e)
+
+    const [plan, asks, waiting, isHidden, claimWarnings, turnCardView] = await Promise.all([
+      read($, planAtom),
+      read($, needsYouAtom),
+      read($, waitAtom),
+      read($, isHiddenAtom),
+      read($, claimWarningsAtom),
+      readTurnCardView($, options),
+    ])
+
+    const showClaims = (e.surface === 'terminal' || e.surface === 'desktop') && claimWarnings.length > 0
+    const planState = plan !== null && !isHidden ? bandState(plan, asks.length) : null
+    const urgentPlan = planState !== null && (asks.length > 0 || planState.word === 'needs you' || planState.word === 'failed')
+
+    let crewSummary: string | null = null
+    let crewAlerts: string[] = []
+    if (liveEnabled(options)) {
+      const placed = (await $.ui.panes().catch(() => [])).some(p => p.id === MOD_PANE_ID && p.isPlaced)
+      if (!placed) {
+        const { model } = await crewModelNow($)
+        crewAlerts = attentionLines(model)
+        if (crewAlerts.length > 0) {
+          const queued = (await read($, automaticAtom))?.pending?.length ?? 0
+          crewSummary = bandText(model, await $.clock.now(), queued)
+        }
+      }
     }
 
-    const asks = await read($, needsYouAtom)
-    const isReviewing = await read($, isReviewRunningAtom)
-    const lastReview = await read($, reviewAtom)
-    const isExpanded = await read($, isExpandedAtom)
-    const workers = Object.values(await read($, workersAtom))
-    const now = await $.clock.now()
+    const showWait = waiting !== null && !isHidden && !urgentPlan
+    if (!urgentPlan && crewAlerts.length === 0 && !showWait && !showClaims && turnCardView === null) {
+      return next(e)
+    }
+
+    const rendered = await next(e)
     const { Box, Button, Text } = $.ui.resolve(e)
+    const rows: unknown[] = []
 
-    const counts = countTasks(plan)
-    const state = bandState(plan, asks.length)
-    const stats = `${counts.settled}/${counts.total}`
-    const share = percent(counts.settled, counts.total)
-    const pct = `${share}%`.padStart(4)
-    const shown = state.task
-    const columns = e.props.bodyColumns
-    const isDesktop = e.surface === 'desktop'
-    const needsCount = Math.max(asks.length, counts.needsYou)
-
-    const failedTitle = state.failed === undefined || state.failed.id === shown?.id ? null : state.failed.title
-    const jevHint = await read($, jevHintAtom)
-    const note = [bandNote(state.word, failedTitle, isReviewing, phase(lastReview)), proxyNote(), waiting?.text ?? '', jevHint].filter(one => one !== '').join(' · ')
-    const elapsed = shown === undefined || state.word === 'all verified' ? '' : elapsedOf(shown, workers, now)
-    const title = state.word === 'all verified' ? 'Done' : (shown?.title ?? '')
-    const titleWidth = title.length === 0 ? 0 : Math.min(title.length, Math.max(MIN_TITLE, Math.floor(columns * 0.3)))
-
-    const open = plan.tasks.filter(task => !isSettled(task))
-    const lines = open.slice(0, BAND_ROWS)
-    const hidden = [
-      open.length > lines.length ? `+${open.length - lines.length} more` : null,
-      counts.settled > 0 ? `${counts.settled} done` : null,
-    ].filter((one): one is string => one !== null)
-    const toggle = () => update($, isExpandedAtom, current => !current)
-
-    return (
-      <Box flexDirection="column" paddingX={1}>
-        {isExpanded && (
-          <Box flexDirection="column" rowGap={1} paddingX={2} paddingY={1} marginBottom={1} borderStyle="round" borderDimColor>
-            <Box flexDirection="column">{lines.map(task => agentRow({ Box, Text, Button }, task, workers, now, null))}</Box>
-            {hidden.length > 0 && <Text dimColor>{hidden.join(' · ')}</Text>}
-          </Box>
-        )}
-        <Box flexDirection="row" alignItems="center" columnGap={2}>
-          <Box key="line" flexDirection="row" alignItems="center" columnGap={1} flexGrow={1} position="relative">
-            <Button key="toggle" plain label={isExpanded ? '▾' : '▸'} onPress={toggle} />
-            <Text {...hueProps(state.hue)}>{state.glyph}</Text>
-            {titleWidth > 0 && (
-              <Box width={titleWidth} flexShrink={0}>
-                <Text wrap="truncate-end">{title}</Text>
-              </Box>
-            )}
-            {fillBar({ Box, Text }, 'bar', share, state.hue)}
-            <Text>{stats}</Text>
-            <Text bold {...hueProps(pctHue(state.word))}>{pct}</Text>
-            {note.length > 0 && <Text bold {...hueProps(state.hue)}>{note}</Text>}
-            {elapsed.length > 0 && <Text dimColor>{elapsed}</Text>}
-            {counts.approved > 0 && <Text dimColor>{`approved ${counts.approved}`}</Text>}
-            {running > 0 && <Text key="workers" dimColor>{workersText(workers.length, running)}</Text>}
-            {isDesktop && cover({ Box, Button }, 'cover', toggle)}
-          </Box>
-          <Box flexDirection="row" columnGap={1} flexShrink={0}>
-            <Button
-              key="plan"
-              plain
-              dimColor
-              label="Plan"
-              onPress={async () => {
-                await $.ui.open({ id: PANE_ID, title: 'Harness', closeOnEscape: true })
-              }}
-            />
-            {needsCount > 0 && <Text bold color="warning">{String(needsCount)}</Text>}
-            <Button key="hide" plain dimColor label="×" onPress={() => update($, isHiddenAtom, () => true)} />
-          </Box>
-        </Box>
-      </Box>
-    )
-  })
-
-  on('ui.render', { component: 'Pane', requestId: PANE_ID }, async ($, e) => {
-    const { Box, Button, Text } = $.ui.resolve(e)
-    const columns = Math.max(40, e.props.bodyColumns)
-    const plan = await read($, planAtom)
-    const advisor = await read($, advisorModelAtom)
-    const workers = Object.values(await read($, workersAtom))
-    const asks = await read($, needsYouAtom)
-    const review = await read($, reviewAtom)
-    const isReviewing = await read($, isReviewRunningAtom)
-    const stale = await read($, staleAtom)
-    const staleNote = await read($, staleNoteAtom)
-    const folds = await read($, foldsAtom)
-    const now = await $.clock.now()
-    const cwd = await $.session.cwd()
-    const isDesktop = e.surface === 'desktop'
-    const isNarrow = columns < 60
-    const costs = await read($, costsAtom)
-    const externalRows = orderedExternal(await read($, externalAtom))
-    const externalBlock = externalSection({ Box, Text }, externalRows, costs, now, columns)
-    const usageBlock = usageRow({ Box, Text }, usageParts(await liveUsage($)))
-
-    const onRun = async () => {
-      await attempt('run ready', $, async () => {
-        const text = await runTasks($, { cwd, maxWorkers: maxWorkers(options), gate })
-        await save($, cwd)
-        $.ui.toast(fit(text.split('\n')[0] ?? text, 100))
-      })
-    }
-
-    const onRefresh = async () => {
-      await attempt('refresh review', $, async () => {
-        const text = await refreshReview($, options, cwd)
-        $.ui.toast(fit(text, 100))
-      })
-    }
-
-    const onRerun = (id: string) => async () => {
-      await attempt('rerun', $, async () => {
-        const text = await runTasks($, { cwd, maxWorkers: maxWorkers(options), gate, taskId: id })
-        await save($, cwd)
-        $.ui.toast(fit(text.split('\n')[0] ?? text, 100))
-      })
-    }
-
-    const runButton = <Button key="run-ready" label="Run ready" variant="primary" onPress={onRun} />
-    const refreshButton = <Button key="refresh-review" label="↻ review" onPress={onRefresh} />
-    const automatic = await read($, automaticAtom)
-    const automaticBlock = automatic === null ? null : <Box flexDirection="column" marginTop={1}>
-      <Text bold>{`Automatic delegation · ${automatic.state}`}</Text>
-      {automatic.stages.map(stage => <Text key={stage.role} dimColor>{`${stage.role} · ${stage.client}/${shortModel(stage.model)} · ${stage.state}`}</Text>)}
-      <Text dimColor>{automatic.reason}</Text>
-    </Box>
-
-    if (plan === null) {
-      return (
-        <Box flexDirection="column" paddingX={1}>
-          <Text dimColor wrap="truncate">No plan yet. Ask the advisor for one.</Text>
-          <Box flexDirection="row" columnGap={1}>
-            {runButton}
-            {refreshButton}
-          </Box>
-          {externalBlock}
-          {automaticBlock}
-          {usageBlock !== null && <Box marginTop={1}>{usageBlock}</Box>}
-        </Box>
-      )
-    }
-
-    const counts = countTasks(plan)
-    const state = bandState(plan, asks.length)
-    const mismatch = advisor.length > 0 && !/fable/i.test(advisor)
-    const titleOf = (id: string): string => plan.tasks.find(task => task.id === id)?.title ?? id
-    const share = percent(counts.settled, counts.total)
-    const pct = `${share}%`.padStart(4)
-    const tagWidth = isNarrow ? 0 : 9
-    const titleRoom = Math.max(12, columns - MARK_WIDTH - tagWidth - 14)
-
-    const warnings = [
-      mismatch ? `advisor model is ${shortModel(advisor)}, expected Fable` : null,
-      stale ? `Herdr-Jev data is stale${staleNote === null ? '' : `: ${staleNote}`}` : null,
-    ].filter((one): one is string => one !== null)
-
-    const footer = [
-      baseName(cwd),
-      `advisor ${advisor.length > 0 ? shortModel(advisor) : 'unknown'}`,
-      reviewShort(isReviewing, review),
-      `auto-run ${autoRun(options) ? 'on' : 'off'}`,
-      `auto-review ${autoReview(options) ? 'on' : 'off'}`,
-    ].join(' · ')
-
-    let reviewLine: string | null = null
-    if (isReviewing) reviewLine = 'Review: running'
-    else if (review !== null) {
-      reviewLine = review.ok
-        ? `Review: ${review.status ?? 'unknown'}${review.detail === null ? '' : ` · ${review.detail}`}`
-        : review.isTimedOut === true
-          ? `Review timed out: ${review.reason ?? 'unknown'}`
-          : `Review refresh failed: ${review.reason ?? 'unknown'}`
-    }
-
-    const kv = (task: HarnessTask, label: string, value: string, hue: Hue = 'plain') => (
-      <Box key={`${task.id}-${label}`} flexDirection="row">
-        <Box width={KEY_WIDTH} flexShrink={0}>
-          <Text dimColor>{label}</Text>
-        </Box>
-        <Text {...hueProps(hue)} wrap="truncate-end">{value}</Text>
-      </Box>
-    )
-
-    const spentOf = (agentId: string): string => {
-      const text = costText(costs[agentId])
-      return text === '' ? '' : ` · ${text}`
-    }
-
-    const sessionRow = (task: HarnessTask) => {
-      const isOpen = folds[task.id] ?? task.state === 'running'
-      const toggle = () => update($, foldsAtom, current => ({ ...current, [task.id]: !isOpen }))
-      const hue = ROW_MARK[task.state].hue
-      const mark = task.state === 'running' || task.state === 'review' ? '◐' : '●'
-      const spent = elapsedOf(task, workers, now)
-      const live = task.state === 'running' || task.state === 'review'
-      const own = workers.filter(row => row.taskId === task.id)
-      const detailRows = [
-        ...own.map(row =>
-          kv(
-            task,
-            'worker',
-            `${row.agentId.slice(0, 8)} · ${row.lastTool ?? 'starting'} · ${Math.max(0, Math.round((now - row.startedAt) / 1000))}s${spentOf(row.agentId)}`,
-          ),
-        ),
-        ...([[task.agentId, 'tokens'], [task.reviewAgentId, 'review tokens']] as const).flatMap(([id, label]) => {
-          const text = id === undefined || own.some(row => row.agentId === id) ? '' : costText(costs[id])
-          return text === '' ? [] : [kv(task, label, text)]
-        }),
-        ...(live && task.lastTool !== undefined ? [kv(task, 'tool', task.lastTool)] : []),
-        ...(task.deps.length > 0 ? [kv(task, 'deps', `after ${task.deps.join(', ')}`)] : []),
-        ...(task.reason.length > 0 ? [kv(task, 'reason', task.reason)] : []),
-        ...(task.review || task.verdict !== undefined
-          ? [kv(task, 'review', task.verdict ?? `by ${shortModel(task.reviewModel)}`, task.verdict === 'CHANGES_REQUIRED' ? 'error' : 'plain')]
-          : []),
-        ...(task.note === undefined
-          ? []
-          : [kv(task, 'note', task.note, task.state === 'failed' ? 'error' : task.state === 'needs_you' ? 'warning' : 'plain')]),
-      ]
-      const canRerun = task.state === 'failed' || task.state === 'needs_you'
-
-      return (
-        <Box key={`row-${task.id}`} flexDirection="column" marginBottom={isOpen ? 1 : 0}>
-          <Box key={`head-${task.id}`} flexDirection="row" columnGap={1} position="relative">
-            <Button key={`fold-${task.id}`} plain dimColor label={isOpen ? '▾' : '▸'} onPress={toggle} />
-            <Text {...hueProps(hue)}>{mark}</Text>
-            {tagWidth > 0 && (
-              <Box width={tagWidth} flexShrink={0}>
-                <Text dimColor>{task.id.slice(0, 7)}</Text>
-              </Box>
-            )}
-            {isDesktop ? (
-              <Text bold={isOpen} wrap="truncate-end">{task.title}</Text>
-            ) : (
-              <Button key={`title-${task.id}`} plain label={fit(task.title, titleRoom)} onPress={toggle} />
-            )}
-            <Box flexGrow={1} />
-            {spent.length > 0 && <Text dimColor>{spent}</Text>}
-            {isDesktop && cover({ Box, Button }, `title-${task.id}`, toggle)}
-          </Box>
-          <Box flexDirection="row" columnGap={2} paddingLeft={MARK_WIDTH + 2}>
-            <Text dimColor wrap="truncate-end">{sessionMeta(task)}</Text>
-            <Box flexGrow={1} />
-            {live && task.lastTool !== undefined && !isOpen && <Text dimColor wrap="truncate-end">{task.lastTool}</Text>}
-          </Box>
-          {isOpen && (
-            <Box flexDirection="column" rowGap={1} paddingLeft={MARK_WIDTH + 2} marginTop={1}>
-              <Box flexDirection="column">{detailRows}</Box>
-              {canRerun && (
-                <Box flexDirection="row" columnGap={2}>
-                  <Button key={`rerun-${task.id}`} plain label="Rerun" onPress={onRerun(task.id)} />
-                </Box>
-              )}
-            </Box>
-          )}
-        </Box>
-      )
-    }
-
-    const section = (id: string, label: string, tasks: readonly HarnessTask[]) => {
-      if (tasks.length === 0) return null
-      const isOpen = folds[`section:${id}`] ?? id !== 'done'
-      const toggle = () => update($, foldsAtom, current => ({ ...current, [`section:${id}`]: !isOpen }))
-      const shownRows = tasks.slice(0, SECTION_ROWS)
-      return (
-        <Box key={`section-${id}`} flexDirection="column" marginTop={1}>
-          <Box key={`heading-${id}`} flexDirection="row" columnGap={1} position="relative">
-            {isDesktop ? (
-              <Text bold={isOpen} dimColor={!isOpen}>{label}</Text>
-            ) : (
-              <Button key={`section-${id}`} plain label={isOpen ? label : `${label} …`} onPress={toggle} />
-            )}
-            <Text dimColor>{String(tasks.length)}</Text>
-            {isDesktop && cover({ Box, Button }, `section-${id}`, toggle)}
-          </Box>
-          {isOpen && shownRows.map(sessionRow)}
-          {isOpen && tasks.length > shownRows.length && <Text dimColor>{`+${tasks.length - shownRows.length} more`}</Text>}
-        </Box>
-      )
-    }
-
-    const needsRows = plan.tasks.filter(task => task.state === 'needs_you' || task.state === 'failed')
-    const workingRows = plan.tasks.filter(task => task.state === 'running' || task.state === 'review')
-    const approvedRows = plan.tasks.filter(task => task.state === 'approved')
-    const queuedRows = plan.tasks.filter(task => task.state === 'proposed' || task.state === 'advisor')
-    const doneRows = plan.tasks.filter(isSettled)
-    const ruleWidth = Math.max(0, columns - 4 - 13)
-    const scope = await read($, scopeAtom)
-    const scopeOpen = folds['section:scope'] ?? false
-    const scopeRows = scopeOpen ? keptRows(runtime.receipt) : []
-
-    return (
-      <Box flexDirection="column" paddingX={1}>
-        {automaticBlock}
-        <Box flexDirection="row" columnGap={2} alignItems="center">
-          <Text {...hueProps(state.hue)}>{state.isWorking ? '●' : state.word === 'all verified' ? '✓' : '○'}</Text>
-          <Text bold wrap="truncate-end">{plan.objective}</Text>
-          {plan.at !== undefined && <Text dimColor>{`planned ${ageText(now - plan.at)}`}</Text>}
+    if (urgentPlan && plan !== null && planState !== null) {
+      const counts = countTasks(plan)
+      const needsCount = Math.max(asks.length, counts.needsYou)
+      const isFailure = planState.word === 'failed'
+      const failedTitle = planState.failed?.title ?? planState.task?.title ?? ''
+      const labelText = isFailure
+        ? failedTitle !== ''
+          ? `Failed: ${fit(failedTitle, 48)}`
+          : 'Task failed'
+        : `Needs you (${needsCount}): ${fit(asks[0]?.question ?? planState.task?.title ?? 'action required', 48)}`
+      rows.push(
+        <Box key="urgent-plan" flexDirection="row" alignItems="center" columnGap={1} paddingX={1}>
+          <Text color={isFailure ? 'error' : 'warning'}>{isFailure ? '!' : '?'}</Text>
+          <Text weight="semibold" color={isFailure ? 'error' : 'warning'} wrap="truncate-end">
+            {labelText}
+          </Text>
           <Box flexGrow={1} />
-          {runButton}
-          {refreshButton}
-          <Button key="close" plain dimColor label="✕" onPress={() => $.ui.close({ id: PANE_ID })} />
-        </Box>
-        <Box flexDirection="row" columnGap={1} alignItems="center">
-          {fillBar({ Box, Text }, 'bar', share, state.hue)}
-          <Text bold {...hueProps(pctHue(state.word))}>{pct}</Text>
-        </Box>
+          <Button
+            key="open-tasks"
+            plain
+            dimColor
+            label="Open Tasks"
+            onPress={async () => {
+              await update($, jevTabAtom, () => 'tasks')
+              paneWanted()
+              await $.ui.open({ id: MOD_PANE_ID, title: 'Jev', focus: true, closeOnEscape: true })
+            }}
+          />
+          <Button key="hide" plain dimColor label="×" onPress={() => update($, isHiddenAtom, () => true)} />
+        </Box>,
+      )
+    }
 
-        {asks.length > 0 && (
-          <Box flexDirection="column" marginTop={1} borderStyle="round" borderColor="warning" paddingX={1}>
-            <Text dimColor wrap="truncate">{`── Needs you ${'─'.repeat(ruleWidth)}`}</Text>
-            <Text bold color="warning">{`☐ ${asks.length} task${asks.length === 1 ? '' : 's'} for you`}</Text>
-            {asks.map((ask, index) => {
-              const criterion = plan.tasks.find(task => task.id === ask.taskId)?.checks.join('; ') ?? ''
-              return (
-                <Box key={`ask-${ask.id}`} flexDirection="column" marginTop={1}>
-                  <Box flexDirection="row" columnGap={1}>
-                    <Text bold color="warning" wrap="truncate">{`☐ #${index + 1} ${titleOf(ask.taskId)}`}</Text>
-                    <Text dimColor>{ageText(now - ask.at)}</Text>
-                  </Box>
-                  <Box paddingLeft={2} flexDirection="column">
-                    <Text>{ask.question}</Text>
-                    {criterion.length > 0 && <Text dimColor wrap="truncate">{`Done when: ${criterion}`}</Text>}
-                  </Box>
-                </Box>
-              )
-            })}
-          </Box>
-        )}
-
-        {section('needs', 'Needs you', needsRows)}
-        {section('working', 'Working', workingRows)}
-        {section('approved', 'Approved', approvedRows)}
-        {section('queued', 'Queued', queuedRows)}
-        {section('done', 'Done', doneRows)}
-        {externalBlock}
-
-        {scopeMode(options) !== 'off' && (
-          <Box flexDirection="column" marginTop={1}>
-            <Box key="heading-scope" flexDirection="row" columnGap={1} position="relative">
+    if (crewAlerts.length > 0) {
+      rows.push(
+        <Box key="crew-urgent" flexDirection="column" paddingX={1}>
+          {crewSummary !== null && (
+            <Box key="crew-head" flexDirection="row" columnGap={1}>
               <Button
-                key="section-scope"
+                key="crew-open"
                 plain
-                dimColor
-                label={scopeOpen ? '▾' : '▸'}
-                onPress={() => update($, foldsAtom, current => ({ ...current, 'section:scope': !scopeOpen }))}
+                label={crewSummary}
+                onPress={async () => {
+                  paneWanted()
+                  await $.ui.open({ id: MOD_PANE_ID, title: 'Jev', focus: true, closeOnEscape: true })
+                }}
               />
-              <Text dimColor={!scopeOpen} bold={scopeOpen} wrap="truncate">{scopeHeading(scopeMode(options), runtime.receipt)}</Text>
             </Box>
-            {scopeOpen && (
-              <Box flexDirection="column" paddingLeft={2}>
-                {scopeRows.map(row => (
-                  <Box key={`scope-${row.kind}-${row.name}`} flexDirection="row">
-                    <Box width={KEY_WIDTH + 8} flexShrink={0}>
-                      <Text dimColor wrap="truncate-end">{row.reason}</Text>
-                    </Box>
-                    <Text wrap="truncate-end">{`${row.kind === 'agent' ? '◆ ' : ''}${row.name}`}</Text>
-                  </Box>
-                ))}
-                {scopeRows.length === 0 && <Text dimColor>nothing listed yet</Text>}
-                {scope.note !== null && <Text dimColor wrap="truncate">{scope.note}</Text>}
-              </Box>
-            )}
-          </Box>
-        )}
-
-        <Box flexDirection="column" marginTop={1}>
-          {warnings.length > 0 && <Text color="warning" wrap="truncate">{fit(warnings.join(' · '), columns)}</Text>}
-          {counts.approved > 0 && (
-            <Text color="warning" wrap="truncate">
-              {fit(`${counts.approved} approved, ${reviewPhrase(isReviewing, phase(review))}`, columns)}
-            </Text>
           )}
-          {reviewLine !== null && <Text dimColor wrap="truncate">{fit(reviewLine, columns)}</Text>}
-          <Text dimColor wrap="truncate">{fit(footer, columns)}</Text>
-          {usageBlock}
-        </Box>
+          {crewAlerts.map((line, i) => (
+            <Text key={`crew-l${i}`} dimColor wrap="truncate-end">
+              {line}
+            </Text>
+          ))}
+        </Box>,
+      )
+    }
+
+    if (showWait && waiting !== null) {
+      rows.push(
+        <Box key="wait-alert" flexDirection="row" columnGap={1} paddingX={1}>
+          <Text color="warning">!</Text>
+          <Text color="warning" wrap="truncate-end">{waiting.text}</Text>
+        </Box>,
+      )
+    }
+
+    if (showClaims) {
+      const hidden = claimWarnings.length - SHOWN_WARNINGS
+      rows.push(
+        <Box key="claims-list" flexDirection="column" paddingX={1}>
+          {claimWarnings.slice(0, SHOWN_WARNINGS).map((warning, i) => (
+            <Text key={`cw-${i}`} color="warning" wrap="truncate-end">
+              {warningLine(warning)}
+            </Text>
+          ))}
+          {hidden > 0 && <Text dimColor>{`+${hidden} more unverified`}</Text>}
+        </Box>,
+      )
+    }
+
+    if (turnCardView !== null) {
+      rows.push(renderTurnCardRow({ Box, Button, Text }, $, turnCardView))
+    }
+
+    return (
+      <Box key={showClaims ? 'claims' : 'jev-above-band'} flexDirection="column">
+        {rendered}
+        {rows}
       </Box>
     )
-  })
+  }).catch(($, e, next) => next(e))
+
+  on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
+    const maxCols = e.props.maxColumns
+    if (maxCols < 6) return next(e)
+
+    const [plan, asks, waiting, isHidden, externalMap, automatic, workersMap] = await Promise.all([
+      read($, planAtom),
+      read($, needsYouAtom),
+      read($, waitAtom),
+      read($, isHiddenAtom),
+      read($, externalAtom),
+      read($, automaticAtom),
+      read($, workersAtom),
+    ])
+
+    const { Box, Text } = $.ui.resolve(e)
+    const pill = (key: string, glyph: string, label: string, color?: string, dim?: boolean) => {
+      const text = fit(`${glyph} ${label}`, maxCols)
+      return (
+        <Box key={key} flexDirection="row">
+          <Text color={color} dimColor={dim} tabular wrap="truncate-end">
+            {text}
+          </Text>
+        </Box>
+      )
+    }
+
+    if (plan !== null && !isHidden) {
+      const counts = countTasks(plan)
+      const state = bandState(plan, asks.length)
+      const share = percent(counts.settled, counts.total)
+      const needsCount = Math.max(asks.length, counts.needsYou)
+      if (needsCount > 0) return pill('beside-needs', '?', `${needsCount} needs you`, 'warning')
+      if (state.word === 'failed') return pill('beside-fail', '!', 'failed', 'error')
+      if (state.word === 'all verified') return pill('beside-done', '✓', `${counts.settled}/${counts.total}`, 'success')
+      const compactLabel = maxCols >= 14 ? `${counts.settled}/${counts.total} ${share}%` : `${counts.settled}/${counts.total}`
+      return pill('beside-plan', state.glyph, compactLabel, state.hue === 'dim' ? undefined : state.hue, state.hue === 'dim')
+    }
+
+    if (liveEnabled(options)) {
+      const { model } = await crewModelNow($)
+      const liveRows = model.rows.filter(r => r.signal === 'running' || r.signal === 'waiting' || r.signal === 'slow' || r.signal === 'quiet')
+      const failedRows = model.rows.filter(r => r.signal === 'failed' && !isReapedLine(r.line))
+      const queued = automatic?.pending?.length ?? 0
+      if (failedRows.length > 0) return pill('beside-crew-fail', '✗', `${failedRows.length} failed`, 'error')
+      if (liveRows.length > 0) {
+        const suffix = queued > 0 && maxCols >= 16 ? ` · ${queued}q` : ''
+        return pill('beside-crew', '●', `${liveRows.length} active${suffix}`, 'success')
+      }
+      if (queued > 0) return pill('beside-queue', '○', `${queued} queued`, undefined, true)
+    }
+
+    const running = runningExternal(externalMap)
+    if (running > 0) {
+      const native = Object.keys(workersMap).length
+      return pill('beside-ext', '●', `${native}n · ${running}e`, 'claude')
+    }
+
+    const activeAuto = automatic !== null && !['direct', 'verified', 'failed'].includes(automatic.state) ? automatic : null
+    if (activeAuto !== null) return pill('beside-auto', '●', `Jev ${activeAuto.state}`, 'claude')
+
+    if (waiting !== null && !isHidden) return pill('beside-wait', '!', 'waiting', 'warning')
+
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
+    if (e.props.maxRows <= 0) return next(e)
+
+    const [plan, asks, waiting, isHidden, externalMap, automatic, workersMap, isReviewing, lastReview, jevHint] = await Promise.all([
+      read($, planAtom),
+      read($, needsYouAtom),
+      read($, waitAtom),
+      read($, isHiddenAtom),
+      read($, externalAtom),
+      read($, automaticAtom),
+      read($, workersAtom),
+      read($, isReviewRunningAtom),
+      read($, reviewAtom),
+      read($, jevHintAtom),
+    ])
+
+    const running = runningExternal(externalMap)
+    const native = Object.keys(workersMap).length
+    const activeAuto = automatic !== null && !['direct', 'verified', 'failed'].includes(automatic.state) ? automatic : null
+    const now = await $.clock.now()
+    const { Box, Text } = $.ui.resolve(e)
+
+    let statusNode: unknown = null
+    let plainSummary = ''
+
+    if (plan !== null && !isHidden) {
+      const workers = Object.values(workersMap)
+      const counts = countTasks(plan)
+      const state = bandState(plan, asks.length)
+      const share = percent(counts.settled, counts.total)
+      const stats = `${counts.settled}/${counts.total}`
+      const pct = `${share}%`
+      const shown = state.task
+      const failedTitle = state.failed === undefined || state.failed.id === shown?.id ? null : state.failed.title
+      const note = [bandNote(state.word, failedTitle, isReviewing, phase(lastReview)), proxyNote(), waiting?.text ?? '', jevHint]
+        .filter(one => one !== '')
+        .join(' · ')
+      const elapsed = shown === undefined || state.word === 'all verified' ? '' : elapsedOf(shown, workers, now)
+      const title = state.word === 'all verified' ? 'Done' : (shown?.title ?? '')
+      const bar = compactBar(share, e.props.columns >= 80 ? 8 : 5)
+      const extraWorkers = running > 0 ? workersText(workers.length, running) : ''
+
+      plainSummary = [
+        `Jev ${state.glyph}`,
+        title !== '' ? fit(title, 28) : '',
+        `${stats} ${pct}`,
+        note,
+        elapsed,
+        counts.approved > 0 ? `approved ${counts.approved}` : '',
+        extraWorkers,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+
+      statusNode = (
+        <Box key="jev-status-line" flexDirection="row" columnGap={1}>
+          <Text dimColor>Jev</Text>
+          <Text {...hueProps(state.hue)}>{state.glyph}</Text>
+          {title !== '' && <Text wrap="truncate-end">{fit(title, Math.max(10, Math.floor(e.props.columns * 0.28)))}</Text>}
+          <Box key="status-bar" flexDirection="row" flexShrink={0}>
+            {bar.filled.length > 0 && <Text {...hueProps(state.hue)}>{bar.filled}</Text>}
+            {bar.empty.length > 0 && <Text dimColor>{bar.empty}</Text>}
+          </Box>
+          <Text tabular>{stats}</Text>
+          <Text weight="semibold" tabular {...hueProps(pctHue(state.word))}>{pct}</Text>
+          {note !== '' && <Text weight="semibold" {...hueProps(state.hue)} wrap="truncate-end">{note}</Text>}
+          {elapsed !== '' && <Text dimColor tabular>{elapsed}</Text>}
+          {counts.approved > 0 && <Text dimColor tabular>{`approved ${counts.approved}`}</Text>}
+          {extraWorkers !== '' && <Text key="workers" dimColor>{extraWorkers}</Text>}
+        </Box>
+      )
+    } else {
+      let crewText: string | null = null
+      if (liveEnabled(options)) {
+        const placed = (await $.ui.panes().catch(() => [])).some(p => p.id === MOD_PANE_ID && p.isPlaced)
+        if (!placed) {
+          const { model } = await crewModelNow($)
+          const queued = automatic?.pending?.length ?? 0
+          crewText = bandText(model, now, queued)
+        }
+      }
+
+      if (crewText !== null) {
+        plainSummary = `Jev · ${crewText}`
+        statusNode = (
+          <Box key="jev-status-line" flexDirection="row" columnGap={1}>
+            <Text dimColor>Jev</Text>
+            <Text dimColor tabular wrap="truncate-end">{crewText}</Text>
+          </Box>
+        )
+      } else if (activeAuto !== null) {
+        const detail = activeAuto.stages.map(stage => `${stage.client}/${shortModel(stage.model)}`).join(' · ') || activeAuto.reason
+        plainSummary = `Jev · ${activeAuto.state} · ${detail}`
+        statusNode = (
+          <Box key="jev-status-line" flexDirection="row" columnGap={1}>
+            <Text color="claude">●</Text>
+            <Text dimColor wrap="truncate-end">{plainSummary}</Text>
+          </Box>
+        )
+      } else if (running > 0) {
+        plainSummary = `Jev · ${workersText(native, running)}`
+        statusNode = (
+          <Box key="jev-status-line" flexDirection="row" columnGap={1}>
+            <Text color="claude">●</Text>
+            <Text key="workers" dimColor tabular wrap="truncate-end">{workersText(native, running)}</Text>
+          </Box>
+        )
+      } else if (waiting !== null && !isHidden) {
+        plainSummary = `Jev · ${waiting.text}`
+        statusNode = (
+          <Box key="jev-status-line" flexDirection="row" columnGap={1}>
+            <Text color="warning">!</Text>
+            <Text color="warning" wrap="truncate-end">{waiting.text}</Text>
+          </Box>
+        )
+      } else if (jevHint !== '') {
+        plainSummary = jevHint
+        statusNode = (
+          <Box key="jev-status-line" flexDirection="row" columnGap={1}>
+            <Text dimColor wrap="truncate-end">{jevHint}</Text>
+          </Box>
+        )
+      }
+    }
+
+    if (statusNode === null) return next(e)
+
+    if (e.props.text !== null) {
+      if (e.props.maxRows >= 2) {
+        const rendered = await next(e)
+        return (
+          <Box key="jev-status-wrap" flexDirection="column">
+            {rendered}
+            {statusNode}
+          </Box>
+        )
+      }
+      if (!e.props.isManaged) {
+        return next({ ...e, props: { ...e.props, text: `${e.props.text} · ${plainSummary}` } })
+      }
+      return next(e)
+    }
+
+    return statusNode
+  }).catch(($, e, next) => next(e))
 }

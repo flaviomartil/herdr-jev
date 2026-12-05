@@ -12,7 +12,7 @@ import {
   warningLine,
 } from '../hooks/claims'
 import type { ClaimCheck, ClaimEntry } from '../types'
-import { BAND_PROPS, CWD, makePlan, wire } from './support'
+import { BAND_PROPS, CWD, makePlan, STATUS_PROPS, wire } from './support'
 
 const SURFACES = ['terminal', 'desktop'] as const
 
@@ -1236,15 +1236,18 @@ test('a subagent answer is never checked', OPTIONS, async ($, on) => {
   expect(await warnings($)).toEqual([])
 })
 
-test('the warning shows beside the plan band and yields to a survey', OPTIONS, async ($, on) => {
+test('the warning shows in AbovePrompt while normal plan stays in StatusLine, and yields to a survey', OPTIONS, async ($, on) => {
   world(on)
   await start($)
   await makePlan($, { objective: 'Ship it', tasks: [{ title: 'Add parser' }] })
   await edit($)
   await answer($, 'All tests pass.')
+  const status = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'StatusLine', props: STATUS_PROPS })
+  expect(await status.find({ type: 'Text', text: 'Add parser' })).toBeDefined()
+  await status.unmount()
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ plugin: 'harness', surface, component: 'AbovePrompt', props: BAND_PROPS })
-    expect(await ui.find({ type: 'Text', text: 'Add parser' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Add parser' })).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: /unverified: "All tests pass"/ })).toBeDefined()
     await ui.unmount()
     const survey = await $.ui.mount({ plugin: 'harness', surface, component: 'AbovePrompt', props: { ...BAND_PROPS, hasSurvey: true } })

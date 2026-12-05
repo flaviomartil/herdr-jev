@@ -276,10 +276,16 @@ test('bash verification receipts record redacted evidence, log to transcript and
     plugin: 'harness',
     surface: 'terminal',
     component: 'AbovePrompt',
-    props: { ...BAND_PROPS, isCollapsed: false } as never,
+    props: BAND_PROPS,
   })
-  expect(await band.find({ type: 'Text', text: 'turno · testes ✓1 ✗0 · 1 delegado' })).toBeDefined()
-  expect(await band.find({ type: 'Text', text: /1\.5k tok · test ✓ · lint ✗/ })).toBeDefined()
+  const btn = await band.find({ type: 'Button', key: 'turn-card-open' })
+  expect(btn).toBeDefined()
+  expect(btn?.props.label).toBe('Turn · tests ✓1 · 1 delegated · 1.5k tok · test ✓ · lint ✗')
+  expect((await band.find({ type: 'Text', text: '✓1' }))?.props.color).toBe('success')
+  expect(await band.find({ type: 'Text', text: /✗0/ })).toBeUndefined()
+  expect((await band.find({ type: 'Text', text: 'test ✓' }))?.props.color).toBe('success')
+  expect((await band.find({ type: 'Text', text: 'lint ✗' }))?.props.color).toBe('error')
+  await band.unmount()
 })
 
 test('default bashReceipts=false and agentReceipts=false suppress chat logs while keeping evidence and turn card', { timeoutMs: 20_000 }, async ($, on) => {

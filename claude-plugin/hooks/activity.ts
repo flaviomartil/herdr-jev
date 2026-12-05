@@ -128,7 +128,7 @@ export function noteSpawnMeta(
 export function noteStep(id: string, now: number): void {
   const act = touch(id, now)
   act.steps += 1
-  if (act.end === null) act.line = 'pensando…'
+  if (act.end === null) act.line = 'thinking…'
 }
 
 export function noteTool(id: string, now: number, tool: string, summary: string): void {
@@ -171,7 +171,7 @@ export function noteSelfReport(id: string, now: number, input: { done?: unknown;
 
 export function noteEnd(id: string, now: number, ok: boolean, text: string): void {
   const end = ok ? 'done' : 'failed'
-  const line = ok ? 'pronto' : 'falhou'
+  const line = ok ? 'done' : 'failed'
   const snippet = clip(text, SNIPPET)
   const existing = acts.get(id)
   if (existing !== undefined && existing.end === end && existing.line === line && (snippet === '' || existing.snippet === snippet)) {
@@ -204,27 +204,27 @@ export function applyTail(id: string, now: number, events: TailEvent[]): void {
   if (events.length === 0) return
   const act = touch(id, now)
   for (const ev of events) {
-    if (ev.type === 'queued') act.phase = 'na fila'
+    if (ev.type === 'queued') act.phase = 'queued'
     else if (ev.type === 'start') {
-      act.phase = 'rodando'
+      act.phase = 'running'
       act.attempt = typeof ev.attempt === 'number' ? ev.attempt : (act.attempt ?? 0) + 1
     } else if (ev.type === 'out' && typeof ev.line === 'string') {
       push(act, ev.line)
       act.snippet = clip(ev.line, SNIPPET)
-      act.phase = 'rodando'
+      act.phase = 'running'
     } else if (ev.type === 'progress') {
       noteSelfReport(id, now, ev)
-    } else if (ev.type === 'detached') act.phase = 'destacado'
+    } else if (ev.type === 'detached') act.phase = 'detached'
     else if (ev.type === 'timeout') act.phase = 'timeout'
     else if (ev.type === 'interrupted') {
-      act.phase = 'interrompido'
+      act.phase = 'interrupted'
       act.end = 'failed'
       act.endedAt = now
     } else if (ev.type === 'exit') {
       const ok = ev.outcome === 'done' || (ev.outcome === undefined && ev.code === 0)
       act.end = ok ? 'done' : 'failed'
       act.endedAt = now
-      act.phase = ok ? 'pronto' : typeof ev.outcome === 'string' ? ev.outcome : 'falhou'
+      act.phase = ok ? 'done' : typeof ev.outcome === 'string' ? ev.outcome : 'failed'
       if (typeof ev.tail === 'string' && ev.tail.trim() !== '') act.snippet = clip(ev.tail.split('\n').filter(l => l.trim() !== '').slice(-1)[0] ?? '', SNIPPET)
     }
   }
@@ -306,7 +306,7 @@ export async function toastFailureOnce($: EngineInterface, id: string, label: st
   } catch {
     return
   }
-  $.ui.toast(`agente falhou: ${clip(label, 60)}`)
+  $.ui.toast(`Agent failed: ${clip(label, 60)}`)
 }
 
 export function percentOf(act: Activity | undefined): number | null {

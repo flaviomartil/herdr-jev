@@ -31,7 +31,7 @@ import {
 } from '../hooks/external'
 import type { AgentState, CodexEvent, External, Ports, RunInit, StateEnv } from '../hooks/external'
 import { EDIT, FAILED, READ } from './fixtures/codex'
-import { BAND_PROPS, CWD, finish, makePlan, PANE_PROPS, runTask, wire } from './support'
+import { BAND_PROPS, BESIDE_PROPS, CWD, finish, makePlan, PANE_PROPS, runTask, STATUS_PROPS, wire } from './support'
 import type { Seen } from './support'
 
 const PROGRESS = 'mcp__harness__codex_progress'
@@ -1216,11 +1216,20 @@ test('the launcher and kill scripts avoid constructs the system sh rejects', () 
   expect(SCRIPTS.start).not.toContain('eval')
 })
 
-const paneOf = ($: Engine, columns = PANE_PROPS.bodyColumns) =>
-  $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'harness', props: { ...PANE_PROPS, bodyColumns: columns } })
+const paneOf = async ($: Engine, columns = PANE_PROPS.bodyColumns) => {
+  const ui = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, bodyColumns: columns } })
+  await ui.press({ key: 'tab-tasks' })
+  return ui
+}
 
 const bandOf = ($: Engine) =>
   $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
+
+const statusOf = ($: Engine) =>
+  $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'StatusLine', props: STATUS_PROPS })
+
+const besideOf = ($: Engine) =>
+  $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'BesidePrompt', props: BESIDE_PROPS })
 
 const linesFor = (events: object[]): string[] => events.map(event => JSON.stringify(event))
 
@@ -1382,7 +1391,7 @@ test('codex usage is counted per agent and shown on its row', optioned, async ($
   await ui.unmount()
 })
 
-test('the band counts running external workers beside the native ones, only when there are any, and claims still wraps it', { options: { codex: true, autoRun: false } }, async ($, on) => {
+test('StatusLine counts running external workers beside the native ones, only when there are any, while AbovePrompt keeps only claims warnings', { options: { codex: true, autoRun: false } }, async ($, on) => {
   on('tool.call', { tool: 'Edit' }, () => ({ result: {} }))
   const seen = wire(on)
   const fake = installEngine(on, seen)
@@ -1390,7 +1399,7 @@ test('the band counts running external workers beside the native ones, only when
   await startEngine($)
   await makePlan($, { objective: 'Ship it', tasks: [{ title: 'Add parser' }] })
 
-  const none = await bandOf($)
+  const none = await statusOf($)
   expect(await none.find({ type: 'Text', text: 'Add parser' })).toBeDefined()
   expect(await none.find({ type: 'Text', text: /\d+ native · \d+ external/ })).toBeUndefined()
   await none.unmount()
@@ -1401,9 +1410,12 @@ test('the band counts running external workers beside the native ones, only when
   await $.tool.call({ tool: 'Edit', file_path: `${CWD}/src/a.ts`, old_string: 'a', new_string: 'b' })
   await $.turn.complete({ answer: 'All tests pass.', durationMs: 10, isAborted: false, turnId: 'turn-claims', reason: 'answer' })
 
+  const status = await statusOf($)
+  expect((await status.find({ type: 'Text', text: /\d+ native · \d+ external/ }))?.text).toBe('1 native · 1 external')
+  expect(await status.find({ type: 'Text', text: 'Add parser' })).toBeDefined()
+  await status.unmount()
+
   const ui = await bandOf($)
-  expect((await ui.find({ type: 'Text', text: /\d+ native · \d+ external/ }))?.text).toBe('1 native · 1 external')
-  expect(await ui.find({ type: 'Text', text: 'Add parser' })).toBeDefined()
   const claims = await ui.find({ type: 'Box', key: 'claims' })
   expect(claims).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /unverified: "All tests pass"/ })).toBeDefined()
@@ -1411,28 +1423,36 @@ test('the band counts running external workers beside the native ones, only when
 
   await finish($, agentId, 'done', 'aborted')
   await seen.clock.settle()
-  const after = await bandOf($)
+  const after = await statusOf($)
   expect(await after.find({ type: 'Text', text: /\d+ native · \d+ external/ })).toBeUndefined()
   await after.unmount()
 })
 
-test('without a plan the band only adds the count line while an external worker runs', optioned, async ($, on) => {
+test('without a plan StatusLine and BesidePrompt show external workers while AbovePrompt stays clear', optioned, async ($, on) => {
   const seen = wire(on)
   const fake = installEngine(on, seen)
   fake.batches = [[...READ.slice(0, 5)], ...IDLE()]
   await startEngine($)
 
-  const idle = await bandOf($)
+  const idle = await statusOf($)
   expect(await idle.find({ type: 'engine' })).toBeDefined()
   expect(await idle.find({ type: 'Text', text: /\d+ native · \d+ external/ })).toBeUndefined()
   await idle.unmount()
 
   const { agentId = '' } = await spawnCodex($, 'Read note.txt')
   await engineStep($, seen, agentId)
-  const busy = await bandOf($)
-  expect(await busy.find({ type: 'engine' })).toBeDefined()
+  const busy = await statusOf($)
   expect((await busy.find({ type: 'Text', text: /\d+ native · \d+ external/ }))?.text).toBe('0 native · 1 external')
   await busy.unmount()
+
+  const beside = await besideOf($)
+  expect(await beside.find({ type: 'Text', text: '● 0n · 1e' })).toBeDefined()
+  await beside.unmount()
+
+  const above = await bandOf($)
+  expect(await above.find({ type: 'engine' })).toBeDefined()
+  expect(await above.find({ type: 'Text', text: /\d+ native · \d+ external/ })).toBeUndefined()
+  await above.unmount()
 
   const survey = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'AbovePrompt', props: { ...BAND_PROPS, hasSurvey: true } })
   expect(await survey.find({ type: 'Text', text: /\d+ native · \d+ external/ })).toBeUndefined()

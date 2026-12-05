@@ -4,7 +4,8 @@ import type { EngineInterface, On } from 'claude-code'
 import type { ClaimCheck, ClaimEntry, ClaimKind, ClaimWarning } from '../types'
 
 const logAtom = atom({ plugin: 'harness', key: 'claimLog' } as const, [])
-const warningsAtom = atom({ plugin: 'harness', key: 'claimWarnings' } as const, [])
+export const claimWarningsAtom = atom({ plugin: 'harness', key: 'claimWarnings' } as const, [])
+const warningsAtom = claimWarningsAtom
 
 export const LOG_LIMIT = 200
 export const SHOWN_WARNINGS = 3
@@ -895,22 +896,5 @@ export function registerClaims(on: On): void {
       debug($, 'check', error)
     }
     return completed
-  }).catch(($, e, next) => next(e))
-
-  on('ui.render', { component: 'AbovePrompt', surface: ['terminal', 'desktop'] }, async ($, e, next) => {
-    const rendered = await next(e)
-    const warnings = await read($, warningsAtom)
-    if (e.props.hasSurvey || warnings.length === 0) return rendered
-    const { Box, Text } = $.ui.resolve(e)
-    const hidden = warnings.length - SHOWN_WARNINGS
-    const lines = warnings
-      .slice(0, SHOWN_WARNINGS)
-      .map(warning => Text({ color: 'warning', wrap: 'truncate-end', children: warningLine(warning) }))
-    if (hidden > 0) lines.push(Text({ dimColor: true, children: `+${hidden} more unverified` }))
-    return Box({
-      key: 'claims',
-      flexDirection: 'column',
-      children: [rendered, Box({ flexDirection: 'column', paddingX: 1, children: lines })],
-    })
   }).catch(($, e, next) => next(e))
 }

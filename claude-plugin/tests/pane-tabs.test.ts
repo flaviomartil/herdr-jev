@@ -20,7 +20,7 @@ function setup(on: Parameters<typeof wire>[0]) {
   return seen
 }
 
-test('jev pane renders 4 tabs, defaults to agents, and switches between Evidence and Tasks tabs', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+test('jev pane renders 4 Arc tabs with live badges, filters evidence with Select, renders Code output, copies, and switches to Tasks', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
   on('tool.call', { tool: 'Bash' }, (_$, e) => {
     const cmd = String((e as { command?: unknown }).command ?? '')
     if (cmd.includes('FAIL')) return { result: { exitCode: 1, stderr: 'type error on line 4', interrupted: false }, isError: true }
@@ -40,31 +40,54 @@ test('jev pane renders 4 tabs, defaults to agents, and switches between Evidence
   })
 
   const ui = await jevUi($)
-  for (const label of ['Agents', 'Evidence', 'Tasks', 'Doctor']) {
-    expect(await ui.find({ type: 'Button', label })).toBeDefined()
+  for (const [id, label] of [['agents', 'Agents'], ['evidence', 'Evidence'], ['tasks', 'Tasks'], ['doctor', 'Doctor']] as const) {
+    expect((await ui.find({ type: 'Button', key: `tab-${id}` }))?.props.label).toBe(label)
   }
-  expect(await ui.find({ type: 'Text', text: /Trabalhando/ })).toBeDefined()
+  // TabBar live badges + divider (no redundant ── Section eyebrows)
+  expect(await ui.find({ type: 'Text', text: ' ✗' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: ' 0/2' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^─+$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Working' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^── / })).toBeUndefined()
 
   await ui.press({ key: 'tab-evidence' })
-  expect(await ui.find({ type: 'Text', text: 'test: ✓' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'lint: ✗' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'build: -' })).toBeDefined()
-  expect(await ui.find({ type: 'Button', label: /\[test\] bun test/ })).toBeDefined()
-  expect(await ui.find({ type: 'Button', label: /\[lint\] bun run typecheck FAIL/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'test ✓' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'lint ✗' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'build -' })).toBeDefined()
+  const evButtonsBefore = (await ui.findAll({ type: 'Button' })).map(b => String(b.props.label ?? ''))
+  expect(evButtonsBefore.some(l => /\[test\] bun test/.test(l))).toBe(true)
+  expect(evButtonsBefore.some(l => /\[lint\] bun run typecheck FAIL/.test(l))).toBe(true)
+
+  // Filter evidence via SDK Select
+  expect(await ui.find({ type: 'Select', key: 'ev-filter' })).toBeDefined()
+  await $.ui.select({ plugin: 'harness', key: 'ev-filter', value: 'fail' })
+  const evButtonsFail = (await ui.findAll({ type: 'Button' })).map(b => String(b.props.label ?? ''))
+  expect(evButtonsFail.some(l => /\[test\] bun test/.test(l))).toBe(false)
+  expect(evButtonsFail.some(l => /\[lint\] bun run typecheck FAIL/.test(l))).toBe(true)
+  await $.ui.select({ plugin: 'harness', key: 'ev-filter', value: 'all' })
 
   const evidence = seen.state.get('harness.evidence') as { id: string }[]
   await ui.press({ key: `ev-btn-${evidence[1]?.id}` })
-  expect(await ui.find({ type: 'Text', text: /comando: bun run typecheck FAIL/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /type error on line 4/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /command: bun run typecheck FAIL/ })).toBeDefined()
+  const outCode = await ui.find({ type: 'Code' })
+  expect(outCode).toBeDefined()
+  expect(String(outCode?.props.source)).toContain('type error on line 4')
+
+  await ui.press({ key: 'ev-copy' })
+  expect(seen.copied).toHaveLength(1)
+  expect(seen.copied[0]?.text).toContain('bun run typecheck FAIL')
+  expect(seen.copied[0]?.text).toContain('type error on line 4')
+
   await ui.press({ key: 'ev-close' })
-  expect(await ui.find({ type: 'Text', text: /comando: bun run typecheck FAIL/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /command: bun run typecheck FAIL/ })).toBeUndefined()
 
   await ui.press({ key: 'tab-tasks' })
   expect(await ui.find({ type: 'Text', text: 'Build tabbed pane' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Add receipts module' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Wire tabs UI' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /deps: hp-/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /checks: bun run typecheck/ })).toBeDefined()
+  await ui.press({ key: `fold-${(seen.state.get('harness.plan') as { tasks: { id: string }[] }).tasks[1]?.id}` })
+  expect(await ui.find({ type: 'Text', text: /after hp-/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /bun run typecheck/ })).toBeDefined()
   await ui.unmount()
 })
 

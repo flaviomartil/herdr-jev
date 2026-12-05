@@ -24,33 +24,42 @@ const failing = (on: Parameters<typeof wire>[0]) =>
     String((e as { command?: unknown }).command ?? '').includes('FAIL') ? { result: { interrupted: false }, isError: true } : { result: { interrupted: false } },
   )
 
-test('the card text counts files, tests, commits and delegated runs on one line', () => {
+test('the card text counts files, tests, commits and delegated runs in English and omits zero failures', () => {
   expect(cardText({ files: ['a', 'b'], passed: 1, failed: 1, commits: 1, delegated: 2 })).toBe(
-    'turno · 2 arquivos · testes ✓1 ✗1 · 1 commit · 2 delegados',
+    'Turn · 2 files · tests ✓1 ✗1 · 1 commit · 2 delegated',
   )
-  expect(cardText({ ...emptyTally(), files: ['a'] })).toBe('turno · 1 arquivo')
+  expect(cardText({ files: ['a'], passed: 3, failed: 0, commits: 0, delegated: 0 })).toBe('Turn · 1 file · tests ✓3')
+  expect(cardText({ ...emptyTally(), files: ['a'] })).toBe('Turn · 1 file')
   expect(cardText(emptyTally())).toBeNull()
 })
 
-test('the card shows once at turn complete and hides on the next prompt', async ($, on) => {
+test('the card shows once at turn complete with semantic colors, opens Evidence on press, and hides on the next prompt', async ($, on) => {
   failing(on)
-  wire(on)
+  const seen = wire(on)
   await start($)
   await turnStart($)
   await work($)
 
   const during = await band($)
-  expect(await during.find({ type: 'Text', text: /^turno/ })).toBeUndefined()
+  expect(await during.find({ type: 'Button', key: 'turn-card-open' })).toBeUndefined()
   await during.unmount()
 
   await turnEnd($)
   const shown = await band($)
-  expect(await shown.find({ type: 'Text', text: 'turno · 2 arquivos · testes ✓1 ✗1 · 1 commit · 1 delegado' })).toBeDefined()
+  const btn = await shown.find({ type: 'Button', key: 'turn-card-open' })
+  expect(btn).toBeDefined()
+  expect(btn?.props.label).toContain('Turn · 2 files · tests ✓1 ✗1 · 1 commit · 1 delegated')
+  expect((await shown.find({ type: 'Text', text: '✓1' }))?.props.color).toBe('success')
+  expect((await shown.find({ type: 'Text', text: '✗1' }))?.props.color).toBe('error')
+
+  await shown.press({ key: 'turn-card-open' })
+  expect(seen.state.get('harness.jevTab')).toBe('evidence')
+  expect(seen.opened).toContain('jev')
   await shown.unmount()
 
   await $.prompt.submit({ text: 'next' } as never)
   const hidden = await band($)
-  expect(await hidden.find({ type: 'Text', text: /^turno/ })).toBeUndefined()
+  expect(await hidden.find({ type: 'Button', key: 'turn-card-open' })).toBeUndefined()
   await hidden.unmount()
 })
 
@@ -65,7 +74,7 @@ test('a turn with nothing to report shows no card and each turn counts from zero
   await turnStart($)
   await turnEnd($)
   const ui = await band($)
-  expect(await ui.find({ type: 'Text', text: /^turno/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'turn-card-open' })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -77,7 +86,7 @@ test('the turnCard option off never shows the card', { options: { turnCard: fals
   await work($)
   await turnEnd($)
   const ui = await band($)
-  expect(await ui.find({ type: 'Text', text: /^turno/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'turn-card-open' })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -91,13 +100,13 @@ test('a slash command or attachment prompt resets the counts even without a turn
   await $.prompt.submit({ text: '/harness wait' } as never)
   await turnEnd($)
   const command = await band($)
-  expect(await command.find({ type: 'Text', text: /^turno/ })).toBeUndefined()
+  expect(await command.find({ type: 'Button', key: 'turn-card-open' })).toBeUndefined()
   await command.unmount()
 
   await work($)
   await $.prompt.submit({ text: 'see this', attachments: [{ kind: 'image' }] } as never)
   await turnEnd($)
   const attached = await band($)
-  expect(await attached.find({ type: 'Text', text: /^turno/ })).toBeUndefined()
+  expect(await attached.find({ type: 'Button', key: 'turn-card-open' })).toBeUndefined()
   await attached.unmount()
 })

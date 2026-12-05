@@ -3,7 +3,12 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { installStatusLine } from "../src/statusline/install.js";
+import {
+  defaultAgySettingsPath,
+  defaultClaudeSettingsPath,
+  installStatusLine,
+  installStatusLineForTargets,
+} from "../src/statusline/install.js";
 import { loadStatusLineState, parseStatusLineInput, renderStatusLine } from "../src/statusline/render.js";
 
 const REPO_DIR = resolve(import.meta.dir, "..");
@@ -11,7 +16,7 @@ const ANSI_RE = /\x1b\[[0-9;]*m/g;
 const stripAnsi = (s: string) => s.replace(ANSI_RE, "");
 
 describe("statusline renderer", () => {
-  test("renders 3 adaptive rows at width >= 72 with model, effort, agent, workers, context bar, git, cost, tokens, and lockouts", () => {
+  test("renders calm 2-line Arc layout for rich payloads without pipe or ALL-CAPS clutter", () => {
     const out = renderStatusLine(
       {
         model: { id: "claude-opus-4-6", display_name: "Opus 4.6" },
@@ -35,21 +40,50 @@ describe("statusline renderer", () => {
     );
 
     const lines = out.split("\n");
-    expect(lines).toHaveLength(3);
+    expect(lines).toHaveLength(2);
+    expect(out).not.toContain(" | ");
     expect(lines[0]).toContain("Opus 4.6");
-    expect(lines[0]).toContain("effort:high");
-    expect(lines[0]).toContain("agent:implementer");
-    expect(lines[0]).toContain("jev:2 active");
-    expect(lines[1]).toContain("━━━━━━────── 50%");
-    expect(lines[1]).toContain("feat/demo *3");
-    expect(lines[1]).toContain("repo:my-repo");
-    expect(lines[2]).toContain("dur:2m5s");
-    expect(lines[2]).toContain("cost:$1.25");
-    expect(lines[2]).toContain("tok:15.0k tok");
-    expect(lines[2]).toContain("lock:codex/gpt-5(quota)");
+    expect(lines[0]).toContain("high");
+    expect(lines[0]).toContain("@implementer");
+    expect(lines[0]).toContain("2 active");
+    expect(lines[0]).toContain("my-repo (feat/demo *3)");
+    expect(lines[1]).toContain("━━━━━───── 50%");
+    expect(lines[1]).toContain("15.0k tok");
+    expect(lines[1]).toContain("2m05s");
+    expect(lines[1]).toContain("$1.25");
+    expect(lines[1]).toContain("! codex/gpt-5 (quota)");
   });
 
-  test("renders 2 compact rows when width < 72 and respects max width", () => {
+  test("collapses clean minimal payload into 1 calm line and supports agy stdin fields", () => {
+    const out = renderStatusLine(
+      {
+        conversation_id: "conv-1",
+        model: { id: "gemini-3-8-pro", display_name: "Gemini 3.8 Pro", effort: "high" },
+        cwd: "/tmp/demo-app",
+        context_window: { used_percentage: 25 },
+        vcs: { type: "git", branch: "main", dirty: false },
+      },
+      {
+        activeRuns: 0,
+        lockouts: [],
+        git: null,
+        noColor: true,
+      },
+      100,
+    );
+
+    const lines = out.split("\n");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("Gemini 3.8 Pro");
+    expect(lines[0]).toContain("high");
+    expect(lines[0]).toContain("demo-app (main)");
+    expect(lines[0]).toContain("25%");
+    expect(lines[0]).not.toContain("health:ok");
+    expect(lines[0]).not.toContain("$0.00");
+    expect(lines[0]).not.toContain("0 active");
+  });
+
+  test("renders at most 2 compact rows at narrow width and reserves color for active/warn/error", () => {
     const out = renderStatusLine(
       {
         model: { display_name: "Sonnet 4.6" },
@@ -75,6 +109,8 @@ describe("statusline renderer", () => {
     }
     expect(stripAnsi(lines[1]!)).toContain("75%");
     expect(stripAnsi(lines[1]!)).toContain("━");
+    expect(stripAnsi(lines[1]!)).toContain("! 1 lockout");
+    expect(out).toContain("38;5;");
   });
 
   test("parseStatusLineInput fails open on empty and invalid JSON", () => {
@@ -184,6 +220,42 @@ describe("statusline installer", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("installs and uninstalls statusLine for Antigravity CLI (agy) and both targets in temp HOME", () => {
+    const tempHome = mkdtempSync(join(tmpdir(), "statusline-agy-home-"));
+    try {
+      const env = { HOME: tempHome };
+      const claudePath = defaultClaudeSettingsPath(env);
+      const agyPath = defaultAgySettingsPath(env);
+      expect(agyPath).toBe(join(tempHome, ".gemini", "antigravity-cli", "settings.json"));
+
+      const agyDry = installStatusLine({ target: "agy", env, dryRun: true });
+      expect(agyDry.target).toBe("agy");
+      expect(agyDry.applied).toBe(false);
+      expect(agyDry.changed).toBe(true);
+      expect(agyDry.settingsPath).toBe(agyPath);
+      expect(existsSync(agyPath)).toBe(false);
+
+      const allApplied = installStatusLineForTargets({ target: "all", env });
+      expect(allApplied.map((r) => r.target)).toEqual(["claude", "agy"]);
+      expect(allApplied.every((r) => r.applied)).toBe(true);
+      expect(JSON.parse(readFileSync(claudePath, "utf8")).statusLine).toEqual({
+        type: "command",
+        command: "herdr-jev statusline",
+      });
+      expect(JSON.parse(readFileSync(agyPath, "utf8")).statusLine).toEqual({
+        type: "command",
+        command: "herdr-jev statusline",
+      });
+
+      const agyUninstalled = installStatusLine({ target: "antigravity", env, uninstall: true });
+      expect(agyUninstalled.target).toBe("agy");
+      expect(agyUninstalled.applied).toBe(true);
+      expect(JSON.parse(readFileSync(agyPath, "utf8")).statusLine).toBeUndefined();
+    } finally {
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("statusline CLI", () => {
@@ -221,7 +293,18 @@ describe("statusline CLI", () => {
         encoding: "utf8",
       });
       expect(binRes.status).toBe(0);
-      expect(binRes.stdout.trim().split("\n")).toHaveLength(2);
+      const binLines = binRes.stdout.trim().split("\n");
+      expect(binLines.length).toBeGreaterThanOrEqual(1);
+      expect(binLines.length).toBeLessThanOrEqual(2);
+
+      const agyInstallDry = spawnSync("bun", ["run", "src/cli.ts", "statusline", "install", "--target", "agy", "--dry-run"], {
+        cwd: REPO_DIR,
+        env,
+        encoding: "utf8",
+      });
+      expect(agyInstallDry.status).toBe(0);
+      expect(agyInstallDry.stdout).toContain("Dry run (agy)");
+      expect(agyInstallDry.stdout).toContain(".gemini/antigravity-cli/settings.json");
     } finally {
       rmSync(tempHome, { recursive: true, force: true });
       rmSync(tempState, { recursive: true, force: true });

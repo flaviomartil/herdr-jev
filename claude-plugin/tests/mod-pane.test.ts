@@ -37,12 +37,12 @@ test('mod pane: 3 agents of distinct CLIs get stable names, distinct avatars and
   expect(await ui.find({ type: 'Text', text: /\d+%/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: 'codex' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'agy' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'claude' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /Trabalhando/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /Precisa de voce/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^claude$/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Working/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Needs you' })).toBeDefined()
   expect(await ui.find({ type: 'Raster' })).toBeUndefined()
-  expect(await ui.find({ type: 'Button', key: 'close' })).toBeUndefined()
-  for (const section of ['Nada pendente', 'Modelos e proxies', 'Propostas', 'Sem propostas', 'Lockouts']) {
+  expect((await ui.find({ type: 'Button', key: 'close' }))?.props.label).toBe('×')
+  for (const section of ['Proposals', 'Lockouts', 'Working · ATIVOS']) {
     expect(await ui.find({ type: 'Text', text: new RegExp(section) })).toBeUndefined()
   }
   const first = (await ui.findAll({ type: 'Text', text: /^(Ada|Bo|Cass)$/ })).map(t => t.text)
@@ -61,9 +61,8 @@ test('mod pane: empty state and no herdr needed', async ($, on) => {
   wire(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   const ui = await jevUi($)
-  expect(await ui.find({ type: 'Text', text: /Nenhum agente ativo/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /Nada pendente/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /Precisa de voce/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /No active agents/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Needs you/ })).toBeUndefined()
 })
 
 const delegate = ($: Engine, tasks: unknown[]) =>
@@ -80,10 +79,10 @@ test('mod pane: a delegation started after the pane is mounted redraws it', dele
   seen.runHook = async () => ({ exitCode: 0, stdout: '/bin/x', stderr: '' })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   const ui = await jevUi($)
-  expect(await ui.find({ type: 'Text', text: /Nenhum agente ativo/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /No active agents/ })).toBeDefined()
   await delegate($, [{ task: 'Find the config' }])
   expect(await ui.find({ type: 'Text', text: 'Ada' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /Nenhum agente ativo/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /No active agents/ })).toBeUndefined()
 })
 
 test('mod pane: names survive a reload through the stored roster', delegating, async ($, on) => {
@@ -147,7 +146,7 @@ test("mod pane: run ids are unique across sessions so stored names never collide
   for (const id of ids) expect(id).toMatch(/^[0-9a-z]{6,}-run-\d+$/)
 })
 
-test('mod pane: sleek default cards show continuous progress bars, summary card, quota bars and unbroken finished rows', delegating, async ($, on) => {
+test('mod pane: Arc sleek cards use borderless KPI strip, sleek progress bars, sticky scroll, widget glance, and bordered detail drawers only on expand', delegating, async ($, on) => {
   resetDelegation()
   resetModPane()
   const seen = wire(on)
@@ -156,27 +155,56 @@ test('mod pane: sleek default cards show continuous progress bars, summary card,
   seen.runHook = async () => ({ exitCode: 0, stdout: '/bin/x', stderr: '' })
   seen.usage.rateLimits = [{ kind: 'seven_day', percentUsed: 53 }]
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  await $.session.measure({ context: {}, rateLimits: [{ kind: 'seven_day', percentUsed: 53 }], changed: ['rateLimits'] })
+  await $.session.measure({ context: { window: 200_000 }, rateLimits: [{ kind: 'seven_day', percentUsed: 53 }], changed: ['rateLimits'] })
   await delegate($, [{ task: 'Working task' }, { task: 'Finished task with a very long description that should truncate nicely' }])
   await $.tool.call({ tool: 'Read', tool_use_id: 'r1', file_path: '/src/a.ts', agentId: 'sub-done' } as never)
-  await $.turn.complete({ turnId: 't-done', reason: 'answer', answer: 'O login funcionou perfeitamente na primeira tela apos validar todos os campos', agentId: 'sub-done' } as never)
+  await $.turn.complete({ turnId: 't-done', reason: 'answer', answer: 'Login passed validation on the first screen', agentId: 'sub-done' } as never)
   await seen.clock.advance(300)
-  const ui = await jevUi($)
+  const ui = await $.ui.mount({
+    plugin: 'harness',
+    surface: 'terminal',
+    component: 'Pane',
+    requestId: 'jev',
+    props: { ...PANE_PROPS, title: 'Jev', isFocused: true },
+  })
   expect(await ui.find({ type: 'Raster' })).toBeUndefined()
-  expect(await ui.find({ type: 'Button', key: 'close' })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /Resumo ·/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Progresso' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Cota 7d' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: '53%' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /█/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /░/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /Precisa de voce/ })).toBeUndefined()
+  expect((await ui.find({ type: 'Button', key: 'close' }))?.props.label).toBe('×')
+  expect(await ui.find({ type: 'Box', key: 'pane-header' })).toBeDefined()
+  const scroll = await ui.find({ type: 'Box', key: 'pane-scroll' })
+  expect(scroll?.props.overflowY).toBe('scroll')
+  expect(await ui.find({ type: 'Box', key: 'pane-footer' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /1-4 tabs · Enter expand · Esc close/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /2 active · 1 done/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Progress' })).toBeDefined()
+  const quota = await ui.find({ type: 'Text', text: '7d 53%' })
+  expect(quota?.props.dimColor).toBe(true)
+  expect(await ui.find({ type: 'Text', text: /━/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /─/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Needs you/ })).toBeUndefined()
+  // No borders on healthy summary or unexpanded active rows
   const boxes = await ui.findAll({ type: 'Box' })
-  const rowBoxes = boxes.filter(b => b.props.flexDirection === 'row')
-  expect(rowBoxes.some(b => b.props.flexShrink === 0)).toBe(true)
+  expect(boxes.some(b => b.props.borderStyle !== undefined)).toBe(false)
+  // Expanding an agent opens a subtle neutral bordered drawer
+  await ui.press({ key: 'tg-sub-done' })
+  const expandedBoxes = await ui.findAll({ type: 'Box' })
+  expect(expandedBoxes.some(b => b.props.borderStyle === 'round' && b.props.borderDimColor === true)).toBe(true)
+  await ui.unmount()
+
+  // Widget placement renders compact 2-3 line glance layout
+  const widget = await $.ui.mount({
+    plugin: 'harness',
+    surface: 'desktop',
+    component: 'Pane',
+    requestId: 'jev',
+    props: { ...PANE_PROPS, title: 'Jev', placement: 'widget' as const, bodyColumns: 32 },
+  })
+  expect(await widget.find({ type: 'Box', key: 'jev-widget' })).toBeDefined()
+  expect(await widget.find({ type: 'Text', text: /● 2 active/ })).toBeDefined()
+  expect(await widget.find({ type: 'Box', key: 'pane-scroll' })).toBeUndefined()
+  await widget.unmount()
 })
 
-test('mod pane: kill-gone and per-card encerrar buttons terminate gone agents, call TaskStop, and drop active count', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
+test('mod pane: kill-gone and per-card Stop buttons terminate missing agents, call TaskStop, and drop active count', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
   resetDelegation()
   resetModPane()
   const stopped: string[] = []
@@ -195,27 +223,27 @@ test('mod pane: kill-gone and per-card encerrar buttons terminate gone agents, c
   await seen.clock.advance(2000)
 
   let ui = await jevUi($)
-  expect(await ui.find({ type: 'Button', key: 'kill-gone', label: 'encerrar sumidos (2)' })).toBeDefined()
-  expect(await ui.find({ type: 'Button', key: 'kill-sub-a', label: '× encerrar' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /Resumo · 0 ativos/ })).toBeDefined()
+  expect((await ui.find({ type: 'Button', key: 'kill-gone' }))?.props.label).toBe('Stop missing (2)')
+  expect((await ui.find({ type: 'Button', key: 'kill-sub-a' }))?.props.label).toBe('× Stop')
+  expect(await ui.find({ type: 'Text', text: /0 active · 0 done/ })).toBeDefined()
 
   await ui.press({ key: 'kill-sub-a' })
   expect(stopped).toContain('sub-a')
   await ui.unmount()
 
   ui = await jevUi($)
-  expect(await ui.find({ type: 'Button', key: 'kill-gone', label: 'encerrar sumidos (1)' })).toBeDefined()
+  expect((await ui.find({ type: 'Button', key: 'kill-gone' }))?.props.label).toBe('Stop missing (1)')
   await ui.press({ key: 'kill-gone' })
   expect(stopped).toContain('sub-b')
   await ui.unmount()
 
   ui = await jevUi($)
   expect(await ui.find({ type: 'Button', key: 'kill-gone' })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /sumiu/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /missing/ })).toBeUndefined()
   await ui.unmount()
 })
 
-test('mod pane: /jev clean and /jev kill terminate gone or named agents', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
+test('mod pane: /jev clean and /jev kill terminate missing or named agents', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
   resetDelegation()
   resetModPane()
   const stopped: string[] = []
@@ -235,14 +263,14 @@ test('mod pane: /jev clean and /jev kill terminate gone or named agents', { ...d
   await seen.clock.advance(2000)
 
   const run = (args: string) => $.command.run({ command: 'jev', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as never)
-  expect(await run('clean')).toEqual({ text: 'Encerrados 1 agente(s) sumido(s).' })
+  expect(await run('clean')).toEqual({ text: 'Stopped 1 missing agent.' })
   expect(stopped).toContain('sub-2')
-  expect(await run('clean')).toEqual({ text: 'Nenhum agente sumido para encerrar.' })
+  expect(await run('clean')).toEqual({ text: 'No missing agents to stop.' })
 
-  expect(await run('kill Ada')).toMatchObject({ text: 'Agente Ada (sub-1) encerrado.' })
+  expect(await run('kill Ada')).toMatchObject({ text: 'Stopped agent Ada (sub-1).' })
   expect(stopped).toContain('sub-1')
-  expect(await run('kill nope')).toEqual({ text: 'Agente nao encontrado: nope' })
-  expect(await run('kill')).toEqual({ text: 'Uso: /jev kill <nome|id>' })
+  expect(await run('kill nope')).toEqual({ text: 'Agent not found: nope' })
+  expect(await run('kill')).toEqual({ text: 'Usage: /jev kill <name|id>' })
 })
 
 test('cleanSnippet strips markdown formatting from agent summaries', () => {
@@ -282,20 +310,20 @@ test('mod pane separates recent history and reaped agents cleanly and hides band
   await seen.clock.advance(300)
 
   const band = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
-  expect(await band.find({ type: 'Button', label: /falharam|ativo|pronto/ })).toBeUndefined()
+  expect((await band.findAll({ type: 'Button' })).some(b => /failed|active|done/.test(String(b.props.label ?? '')))).toBe(false)
   await band.unmount()
 
   const ui = await jevUi($)
-  expect(await ui.find({ type: 'Text', text: /Trabalhando/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /Recentes \(7\)/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Working/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Recent \(7\)/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /7\/7/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /erro/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /failed/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /5 reaped/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /APROVADO\. Skill usada: acme-f3a0/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /\*\*APROVADO\.\*\*/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: 'Concluido item 0' })).toBeUndefined()
-  expect(await ui.find({ type: 'Button', key: 'hist-toggle', label: '▸ ver todos (7)' })).toBeDefined()
-  expect(await ui.find({ type: 'Button', key: 'reaped-toggle', label: '▸ 5 encerrados (reaped)' })).toBeDefined()
+  expect((await ui.find({ type: 'Button', key: 'hist-toggle' }))?.props.label).toBe('▸ Show all (7)')
+  expect((await ui.find({ type: 'Button', key: 'reaped-toggle' }))?.props.label).toBe('▸ 5 stopped (reaped)')
   expect(await ui.find({ type: 'Text', text: /sumiu \(reaped\)/ })).toBeUndefined()
 
   await ui.press({ key: 'hist-toggle' })
@@ -321,8 +349,7 @@ test('mod pane shows [model·effort] chip and task title across active, recent a
 
   let ui = await jevUi($)
   expect(await ui.find({ type: 'Text', text: '[haiku·xhigh]' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Fix auth parser' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Read auth.ts' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Fix auth parser · Read auth\.ts/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '[opus-5.5]' })).toBeDefined()
   expect(await ui.findAll({ type: 'Text', text: 'Audit routes' })).toHaveLength(1)
   await ui.unmount()

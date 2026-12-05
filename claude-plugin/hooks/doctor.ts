@@ -36,7 +36,7 @@ async function checkBinary(
   try {
     const found = await ports.run(['sh', '-c', 'command -v "$1"', 'doctor', bin], { timeoutMs: 3000 })
     if (found.exitCode !== 0) {
-      return { id, label, ok: false, detail: `${bin} nao encontrado no PATH`, fix }
+      return { id, label, ok: false, detail: `${bin} not found in PATH`, fix }
     }
     const path = firstLine(found.stdout) || bin
     if (versionArg === null) return { id, label, ok: true, detail: path }
@@ -56,8 +56,8 @@ export function checkPluginOptions(options: PluginOptions): DoctorCheck {
       id: 'plugin-options',
       label: 'Plugin options',
       ok: false,
-      detail: `scopeMode invalido: ${scope}`,
-      fix: 'Use scopeMode off, report ou enforce',
+      detail: `Invalid scopeMode: ${scope}`,
+      fix: 'Use scopeMode off, report, or enforce',
     }
   }
   if (options.maxWorkers !== undefined && (typeof options.maxWorkers !== 'number' || !Number.isFinite(options.maxWorkers) || options.maxWorkers < 1)) {
@@ -65,8 +65,8 @@ export function checkPluginOptions(options: PluginOptions): DoctorCheck {
       id: 'plugin-options',
       label: 'Plugin options',
       ok: false,
-      detail: `maxWorkers invalido: ${String(options.maxWorkers)}`,
-      fix: 'Defina maxWorkers >= 1',
+      detail: `Invalid maxWorkers: ${String(options.maxWorkers)}`,
+      fix: 'Set maxWorkers >= 1',
     }
   }
   if (options.panes === true && options.delegation !== true) {
@@ -74,8 +74,8 @@ export function checkPluginOptions(options: PluginOptions): DoctorCheck {
       id: 'plugin-options',
       label: 'Plugin options',
       ok: false,
-      detail: 'panes ativo com delegation desligada',
-      fix: 'Ative delegation para usar panes de workers externos',
+      detail: 'panes enabled while delegation is off',
+      fix: 'Enable delegation to use external worker panes',
     }
   }
   const summary = [
@@ -95,15 +95,15 @@ export function checkTmuxConfigText(text: string | undefined, inTmux: boolean): 
         id: 'tmux-passthrough',
         label: '~/.tmux.conf passthrough',
         ok: false,
-        detail: 'sessao tmux ativa sem ~/.tmux.conf',
-        fix: 'Adicione "set -g allow-passthrough on" em ~/.tmux.conf',
+        detail: 'Active tmux session without ~/.tmux.conf',
+        fix: 'Add "set -g allow-passthrough on" to ~/.tmux.conf',
       }
     }
     return {
       id: 'tmux-passthrough',
       label: '~/.tmux.conf passthrough',
       ok: true,
-      detail: '~/.tmux.conf ausente (fora do tmux)',
+      detail: '~/.tmux.conf absent (outside tmux)',
     }
   }
   if (PASSTHROUGH_RE.test(text)) {
@@ -111,15 +111,15 @@ export function checkTmuxConfigText(text: string | undefined, inTmux: boolean): 
       id: 'tmux-passthrough',
       label: '~/.tmux.conf passthrough',
       ok: true,
-      detail: 'allow-passthrough ativo em ~/.tmux.conf',
+      detail: 'allow-passthrough enabled in ~/.tmux.conf',
     }
   }
   return {
     id: 'tmux-passthrough',
     label: '~/.tmux.conf passthrough',
     ok: false,
-    detail: 'allow-passthrough ausente em ~/.tmux.conf',
-    fix: 'Adicione "set -g allow-passthrough on" em ~/.tmux.conf',
+    detail: 'allow-passthrough missing in ~/.tmux.conf',
+    fix: 'Add "set -g allow-passthrough on" to ~/.tmux.conf',
   }
 }
 
@@ -132,12 +132,12 @@ export async function runDoctorChecks(ports: DoctorPorts): Promise<DoctorCheck[]
   const tmuxEnv = await ports.env('TMUX').catch(() => undefined)
 
   const [claude, bun, herdrJev, aiHarness, rsvgConvert, wlCopy, tmuxText] = await Promise.all([
-    checkBinary(ports, 'claude', 'claude', 'claude', '--version', 'Instale o Claude Code CLI e adicione ao PATH'),
-    checkBinary(ports, 'bun', 'bun', 'bun', '--version', 'Instale o Bun (https://bun.sh)'),
-    checkBinary(ports, 'herdr-jev', 'herdr-jev', jevBin, null, 'Instale herdr-jev no PATH ou configure herdrJevBin'),
-    checkBinary(ports, 'ai-harness', 'ai-harness', 'ai-harness', null, 'Instale ai-harness no PATH'),
-    checkBinary(ports, 'rsvg-convert', 'rsvg-convert', 'rsvg-convert', null, 'Instale librsvg para rasterizar SVG (ex: pacman -S librsvg)'),
-    checkBinary(ports, 'wl-copy', 'wl-copy', 'wl-copy', null, 'Instale wl-clipboard para clipboard Wayland (ex: pacman -S wl-clipboard)'),
+    checkBinary(ports, 'claude', 'claude', 'claude', '--version', 'Install the Claude Code CLI and add it to PATH'),
+    checkBinary(ports, 'bun', 'bun', 'bun', '--version', 'Install Bun (https://bun.sh)'),
+    checkBinary(ports, 'herdr-jev', 'herdr-jev', jevBin, null, 'Install herdr-jev in PATH or set herdrJevBin'),
+    checkBinary(ports, 'ai-harness', 'ai-harness', 'ai-harness', null, 'Install ai-harness in PATH'),
+    checkBinary(ports, 'rsvg-convert', 'rsvg-convert', 'rsvg-convert', null, 'Install librsvg to rasterize SVG (e.g. pacman -S librsvg)'),
+    checkBinary(ports, 'wl-copy', 'wl-copy', 'wl-copy', null, 'Install wl-clipboard for Wayland clipboard (e.g. pacman -S wl-clipboard)'),
     home === undefined ? Promise.resolve(undefined) : ports.readFile(`${home}/.tmux.conf`).catch(() => undefined),
   ])
 
@@ -169,15 +169,15 @@ export function formatDoctorCheck(check: DoctorCheck): string {
 }
 
 export function formatDoctorSummary(checks: readonly DoctorCheck[]): string {
-  if (checks.length === 0) return 'doctor: nenhum check executado'
+  if (checks.length === 0) return 'doctor: no checks run yet'
   const passing = checks.filter(c => c.ok).length
   const failing = checks.length - passing
   return failing === 0
-    ? `doctor: ${passing}/${checks.length} ok`
-    : `doctor: ${failing} falha(s), ${passing}/${checks.length} ok`
+    ? `doctor: ${passing}/${checks.length} passed`
+    : `doctor: ${failing} failed, ${passing}/${checks.length} passed`
 }
 
 export function formatDoctorText(checks: readonly DoctorCheck[]): string {
-  if (checks.length === 0) return 'doctor: nenhum check executado'
+  if (checks.length === 0) return 'doctor: no checks run yet'
   return [formatDoctorSummary(checks), ...checks.map(formatDoctorCheck)].join('\n')
 }

@@ -23,6 +23,7 @@ export interface DetectSidebarCapabilitiesOptions {
 }
 
 export type StickyBadgeKind = "none" | "done_hold" | "blocked_hold";
+export type SidebarVerificationState = "pass" | "verified" | "fail" | "failed" | "none" | null;
 
 export interface StickyBadgeState {
   kind: StickyBadgeKind;
@@ -30,6 +31,7 @@ export interface StickyBadgeState {
   sinceMs: number;
   expiresAtMs: number | null;
   heldStatus: "done" | "blocked" | null;
+  verification?: "pass" | "fail";
 }
 
 export interface ComputeStickyBadgeInput {
@@ -39,6 +41,8 @@ export interface ComputeStickyBadgeInput {
   };
   previous?: StickyBadgeState | null;
   reason?: string | null;
+  verification?: SidebarVerificationState;
+  verified?: boolean | null;
   now?: number;
   doneHoldTtlMs?: number;
   blockedHoldTtlMs?: number;
@@ -53,6 +57,8 @@ export interface SidebarBadgeInput {
   quietMinutes?: number | null;
   stalledMinutes?: number | null;
   stickyState?: StickyBadgeState | null;
+  verification?: SidebarVerificationState;
+  verified?: boolean | null;
   screenDetectionSkipped?: boolean;
   screen_detection_skipped?: boolean;
 }
@@ -212,46 +218,68 @@ export function buildDisplayAgentArgs(
   return ["--display-agent", sanitized];
 }
 
-function capBadge(token: string): string {
+function capBadge(token: string, maxChars = MAX_SIDEBAR_BADGE_CHARS): string {
   const clean = sanitizeDisplayAgentLabel(token);
-  if (clean.length <= MAX_SIDEBAR_BADGE_CHARS) return clean;
-  return clean.slice(0, MAX_SIDEBAR_BADGE_CHARS).trimEnd();
+  if (clean.length <= maxChars) return clean;
+  return clean.slice(0, maxChars).trimEnd();
+}
+
+function normalizeVerificationStatus(
+  verification?: SidebarVerificationState,
+  verified?: boolean | null,
+): "pass" | "fail" | null {
+  if (typeof verification === "string") {
+    const lower = verification.trim().toLowerCase();
+    if (lower === "pass" || lower === "verified") return "pass";
+    if (lower === "fail" || lower === "failed") return "fail";
+    if (lower === "none") return null;
+  }
+  if (verified === true) return "pass";
+  if (verified === false) return "fail";
+  return null;
+}
+
+function appendVerificationGlyph(base: string, verification: "pass" | "fail" | null): string {
+  if (!verification) return capBadge(base);
+  const suffix = verification === "pass" ? " ✓" : " ✗";
+  const prefix = capBadge(base, MAX_SIDEBAR_BADGE_CHARS - suffix.length);
+  return `${prefix}${suffix}`;
 }
 
 /**
  * Format a telegraphic sidebar badge capped strictly at 20 characters.
  * Canonical tokens: `"!! approval"`, `"!! question"`, `"blocked"`,
  * `"quiet <N>m"`, `"stalled <N>m"`, `"review"`, `"working"`, `"done"`, `"idle"`.
+ * When verification state is supplied, appends `" ✓"` (verified/pass) or `" ✗"` (fail)
+ * while keeping the full badge strictly within 20 characters.
  */
 export function formatSidebarBadge(input: SidebarBadgeInput): string {
   const sticky = input.stickyState;
   const rawState = (input.state ?? input.agent_status ?? "unknown")?.toLowerCase() ?? "unknown";
   const reason = (input.reason ?? input.attentionReason ?? sticky?.reason ?? null)?.toLowerCase() ?? null;
+  const verification = normalizeVerificationStatus(input.verification, input.verified)
+    ?? normalizeVerificationStatus(sticky?.verification, undefined);
 
-  if (reason === "approval") return "!! approval";
-  if (reason === "question") return "!! question";
-  if (rawState === "blocked" || reason === "error" || sticky?.kind === "blocked_hold") {
-    return "blocked";
+  let base: string;
+  if (reason === "approval") base = "!! approval";
+  else if (reason === "question") base = "!! question";
+  else if (rawState === "blocked" || reason === "error" || sticky?.kind === "blocked_hold") {
+    base = "blocked";
+  } else if (typeof input.stalledMinutes === "number" && Number.isFinite(input.stalledMinutes) && input.stalledMinutes > 0) {
+    base = `stalled ${Math.floor(input.stalledMinutes)}m`;
+  } else if (typeof input.quietMinutes === "number" && Number.isFinite(input.quietMinutes) && input.quietMinutes > 0) {
+    base = `quiet ${Math.floor(input.quietMinutes)}m`;
+  } else if (reason === "review" || (input.percent === 100 && rawState !== "working")) {
+    base = "review";
+  } else if (rawState === "done" || sticky?.kind === "done_hold") {
+    base = "done";
+  } else if (rawState === "working") {
+    base = "working";
+  } else {
+    base = "idle";
   }
 
-  if (typeof input.stalledMinutes === "number" && Number.isFinite(input.stalledMinutes) && input.stalledMinutes > 0) {
-    return capBadge(`stalled ${Math.floor(input.stalledMinutes)}m`);
-  }
-  if (typeof input.quietMinutes === "number" && Number.isFinite(input.quietMinutes) && input.quietMinutes > 0) {
-    return capBadge(`quiet ${Math.floor(input.quietMinutes)}m`);
-  }
-
-  if (reason === "review" || (input.percent === 100 && rawState !== "working")) {
-    return "review";
-  }
-
-  if (rawState === "done" || sticky?.kind === "done_hold") {
-    return "done";
-  }
-  if (rawState === "working") {
-    return "working";
-  }
-  return "idle";
+  return appendVerificationGlyph(base, verification);
 }
 
 /**
@@ -266,27 +294,32 @@ export function computeStickyBadgeState(input: ComputeStickyBadgeInput): StickyB
   const skipped = input.agent?.screen_detection_skipped === true;
   const previous = input.previous ?? null;
   const reason = nonEmptyString(input.reason)?.toLowerCase() ?? null;
+  const verification = normalizeVerificationStatus(input.verification, input.verified);
 
   const isBlockingReason = reason === "approval" || reason === "question" || reason === "error";
   if (status === "blocked" || isBlockingReason) {
     const heldReason = reason ?? (previous?.kind === "blocked_hold" ? previous.reason : null) ?? "blocked";
+    const heldVerification = verification ?? (previous?.kind === "blocked_hold" ? previous.verification : undefined);
     return {
       kind: "blocked_hold",
       reason: heldReason,
       sinceMs: previous?.kind === "blocked_hold" ? previous.sinceMs : now,
       expiresAtMs: now + blockedHoldTtlMs,
       heldStatus: "blocked",
+      ...(heldVerification ? { verification: heldVerification } : {}),
     };
   }
 
   if (status === "done" || (reason === "review" && status !== "working" && (!previous || previous.kind === "none"))) {
     const heldReason = reason ?? (previous?.kind === "done_hold" ? previous.reason : null);
+    const heldVerification = verification ?? (previous?.kind === "done_hold" ? previous.verification : undefined);
     return {
       kind: "done_hold",
       reason: heldReason,
       sinceMs: previous?.kind === "done_hold" ? previous.sinceMs : now,
       expiresAtMs: now + doneHoldTtlMs,
       heldStatus: "done",
+      ...(heldVerification ? { verification: heldVerification } : {}),
     };
   }
 

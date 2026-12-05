@@ -164,16 +164,16 @@ export function attentionLines(model: CrewModel, max = ATTENTION_MAX): string[] 
   const wanted = model.rows.filter(needsAttention)
   const lines = wanted.slice(0, max).map(rowLine)
   const extra = wanted.length - lines.length
-  if (extra > 0) lines.push(`+${extra} precisam de atencao`)
-  if (model.unknown.length > 0) lines.push(`? ${model.unknown.length} agentes desconhecidos`)
+  if (extra > 0) lines.push(`+${extra} need attention`)
+  if (model.unknown.length > 0) lines.push(`? ${model.unknown.length} unknown ${model.unknown.length === 1 ? 'agent' : 'agents'}`)
   return lines
 }
 
 export function reportLines(model: CrewModel): string[] {
-  if (model.rows.length === 0 && model.unknown.length === 0) return ['Nenhum agente ativo.']
-  const lines = model.hub === null ? [] : [`◆ lead · ${model.hub.running}/${model.hub.total} trabalhando`]
+  if (model.rows.length === 0 && model.unknown.length === 0) return ['No active agents.']
+  const lines = model.hub === null ? [] : [`◆ lead · ${model.hub.running}/${model.hub.total} working`]
   for (const row of model.rows) lines.push(rowLine(row))
-  if (model.unknown.length > 0) lines.push(`? ${model.unknown.length} agentes desconhecidos`)
+  if (model.unknown.length > 0) lines.push(`? ${model.unknown.length} unknown ${model.unknown.length === 1 ? 'agent' : 'agents'}`)
   return lines
 }
 
@@ -193,7 +193,7 @@ const BAND_DONE_MAX = 5
 const elapsed = (ms: number): string => (ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.round(ms / 60_000)}m`)
 
 export const isReapedLine = (text: string | null | undefined): boolean =>
-  /^(?:sumiu \(reaped\)|encerrar\b)/.test((text ?? '').trim())
+  /^(?:missing \(reaped\)|stopped\b|sumiu \(reaped\)|encerrar\b)/i.test((text ?? '').trim())
 
 export function bandText(model: CrewModel, now: number, queued = 0): string | null {
   const live = model.rows.filter(row => LIVE_SIGNALS.includes(row.signal))
@@ -201,14 +201,14 @@ export function bandText(model: CrewModel, now: number, queued = 0): string | nu
   const done = model.rows.filter(row => row.signal === 'done')
   if (live.length === 0 && failed.length === 0 && queued === 0) return null
   const parts: string[] = []
-  if (failed.length > 0) parts.push(`✗ ${failed.length} ${failed.length === 1 ? 'falhou' : 'falharam'}`)
-  if (live.length > 0) parts.push(`● ${live.length} ${live.length === 1 ? 'ativo' : 'ativos'}`)
+  if (failed.length > 0) parts.push(`✗ ${failed.length} failed`)
+  if (live.length > 0) parts.push(`● ${live.length} active`)
   if (failed.length === 0) {
     const age = (row: CrewRow): number => (row.act === null ? 0 : Math.max(0, now - row.act.startedAt))
     for (const row of [...live].sort((a, b) => age(b) - age(a)).slice(0, BAND_NAMES)) parts.push(`${row.name} ${elapsed(age(row))}`)
   }
-  if (done.length > BAND_DONE_MAX) parts.push(`${done.length} concluídos`)
+  if (done.length > BAND_DONE_MAX) parts.push(`${done.length} done`)
   else for (const row of done) parts.push(`✓ ${row.name}`)
-  if (queued > 0) parts.push(`⏳ ${queued} na fila`)
+  if (queued > 0) parts.push(`${queued} queued`)
   return parts.join(' · ')
 }

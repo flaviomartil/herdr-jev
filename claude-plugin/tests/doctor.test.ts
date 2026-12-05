@@ -42,7 +42,7 @@ test('doctor pure helpers validate plugin options, tmux passthrough and folding'
   })
   expect(visibleDoctorChecks(checks, true).shown).toHaveLength(2)
   expect(formatDoctorCheck(checks[1]!)).toBe('✗ wl-copy: missing -> install wl-clipboard')
-  expect(formatDoctorSummary(checks)).toBe('doctor: 1 falha(s), 1/2 ok')
+  expect(formatDoctorSummary(checks)).toBe('doctor: 1 failed, 1/2 passed')
   expect(formatDoctorText(checks)).toContain('✗ wl-copy: missing -> install wl-clipboard')
 })
 
@@ -98,24 +98,25 @@ test('doctor tab never runs on agents render, runs on Check/Refresh and /jev doc
 
   await ui.press({ key: 'tab-doctor' })
   expect(probed).toHaveLength(0)
-  expect(await ui.find({ type: 'Text', text: /Nenhum check executado/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /No checks run yet/ })).toBeDefined()
 
   await ui.press({ key: 'doc-run' })
   expect(probed.length).toBeGreaterThan(0)
   expect(await ui.find({ type: 'Text', text: 'rsvg-convert' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '~/.tmux.conf passthrough' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'claude' })).toBeUndefined()
-  expect(await ui.find({ type: 'Button', label: 'o: Mostrar OK (6)' })).toBeDefined()
+  expect((await ui.find({ type: 'Button', key: 'doc-toggle-ok' }))?.props.label).toBe('Show passing (6)')
+  expect(await ui.find({ type: 'Text', text: ' !2' })).toBeDefined()
 
   await ui.press({ key: 'doc-toggle-ok' })
   expect(await ui.find({ type: 'Text', text: 'claude' })).toBeDefined()
-  expect(await ui.find({ type: 'Button', label: 'o: Ocultar OK (6)' })).toBeDefined()
+  expect((await ui.find({ type: 'Button', key: 'doc-toggle-ok' }))?.props.label).toBe('Hide passing (6)')
   await ui.unmount()
 
   const cmdRes = await runJev($, 'doctor')
-  expect(cmdRes.text).toBe('doctor: 2 falha(s), 6/8 ok')
+  expect(cmdRes.text).toBe('doctor: 2 failed, 6/8 passed')
   seen.unplaced = true
   const headless = await runJev($, 'doctor')
-  expect(headless.text).toContain('doctor: 2 falha(s), 6/8 ok')
+  expect(headless.text).toContain('doctor: 2 failed, 6/8 passed')
   expect(headless.text).toContain('✗ rsvg-convert:')
 })

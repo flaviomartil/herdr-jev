@@ -4,7 +4,7 @@ import { createProcessCommandAdapter, type RunCommand } from "./client.js";
 import { ANSI_PATTERN, redactSecrets } from "./pane-text.js";
 import { reserveHerdrHandle } from "./reservation.js";
 import { historyCommand } from "./sessions.js";
-import { formatSidebarBadge } from "./sidebar-status.js";
+import { formatSidebarBadge, type SidebarVerificationState } from "./sidebar-status.js";
 
 export const PROGRESS_TTL_MS = 300_000;
 const REASONS = ["none", "question", "approval", "error", "review"] as const;
@@ -62,7 +62,7 @@ export function progressAttention(state: string, report: ProgressReport | null) 
 }
 
 export async function reportProgress(
-  input: { pane: string; activity: string; percent?: number; reason?: string; event?: string },
+  input: { pane: string; activity: string; percent?: number; reason?: string; event?: string; verification?: SidebarVerificationState; verified?: boolean },
   run: RunCommand = createProcessCommandAdapter(),
   history: (args: string[]) => Promise<any> = historyCommand,
   reserve = reserveHerdrHandle,
@@ -150,6 +150,8 @@ export async function reportProgress(
       state: agent.agent_status,
       reason: report.reason,
       percent: report.percent,
+      verification: input.verification,
+      verified: input.verified,
     });
     const tokenArgs = [
       ...(badge ? ["--token", `jev_badge=${badge}`] : []),

@@ -101,7 +101,7 @@
     "autoOpenPane": {
       "type": "boolean",
       "title": "Open the Jev pane when a delegation starts",
-      "description": "With delegation or panes on, opens the /jev pane (live activity and progress per agent) when a delegation or Agent spawn starts and the pane is closed. If the terminal is too narrow it shows a /jev hint in the band instead.",
+      "description": "With delegation or panes on, opens the /jev side pane (live activity and progress per agent) when a delegation or Agent spawn starts and the pane is closed. If the terminal is too narrow it shows a /jev hint instead.",
       "default": true
     },
     "proxies": {
@@ -173,7 +173,7 @@
     "turnCard": {
       "type": "boolean",
       "title": "Turn summary card",
-      "description": "After each main turn shows one line above the prompt with files changed, tests passed and failed, commits and delegated runs. Hidden on the next prompt.",
+      "description": "After each main turn shows a clickable one-line summary with files changed, tests passed and failed, commits, delegated runs, and verification badges. Clicking opens /jev on the Evidence tab. Hidden on the next prompt.",
       "default": true
     },
     "agentReceipts": {

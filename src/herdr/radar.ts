@@ -132,11 +132,11 @@ export function renderRadar(agents: Agent[], view: View, columns: number, rows: 
   const working = scoped.filter((agent) => agent.attention === "none" && agent.state === "working").length;
   const done = scoped.filter((agent) => agent.attention === "none" && agent.state === "done").length;
   const scopeRoot = (agents as Awaited<ReturnType<typeof readOverview>>).radarContext?.roots.find(root => root.workspaceId === current)?.path;
-  const scope = view.global ? "ALL WORKSPACES" : current ? clean(scoped[0]?.project || (scopeRoot && basename(scopeRoot)) || current) : "ALL · workspace unavailable";
+  const scope = view.global ? "All workspaces" : current ? clean(scoped[0]?.project || (scopeRoot && basename(scopeRoot)) || current) : "All · workspace unavailable";
   const top: string[] = [];
   let selectedTop = -1;
-  top.push(`${paint(tone.accent, "◈ JEV RADAR")}  ${paint(tone.rule, "/")}  ${paint("1", scope)}`);
-  if (!view.timeline) top.push(`  ${paint(attention ? tone.attention : tone.muted, `! ${attention} attention`)}    ${paint(tone.running, `● ${working} working`)}    ${paint(tone.muted, `✓ ${done} completed`)}`);
+  top.push(`${paint(tone.accent, "◈ Jev Radar")}  ${paint(tone.rule, "/")}  ${paint("1", scope)}`);
+  if (!view.timeline) top.push(`  ${paint(attention ? tone.attention : tone.muted, `! ${attention} attention`)}    ${paint(working ? tone.running : tone.muted, `● ${working} working`)}    ${paint(tone.muted, `✓ ${done} completed`)}`);
   if (view.attention) {
     top.push(paint(tone.accent, "  PRECISA DE VOCÊ"));
     if (!attentionItems.length) top.push("  Nenhuma pendência neste workspace");
@@ -176,15 +176,15 @@ export function renderRadar(agents: Agent[], view: View, columns: number, rows: 
     const verified = stages.filter((stage) => stage.state === "done").length;
     const filled = stages.length ? Math.round(12 * verified / stages.length) : 0;
     const bar = width >= 58 && stages.length ? `  ${paint(tone.verified, "━".repeat(filled))}${paint(tone.rule, "─".repeat(12 - filled))}` : "";
-    top.push(`  ${paint(tone.phase, "PHASE")}  ${clean(phase?.id || "no stages")}  ${paint("1", `${verified}/${stages.length} verified`)}${bar}${view.global ? `  ·  ${clean(latest.project)}` : ""}`);
+    top.push(`  ${paint(tone.phase, "Phase")}  ${clean(phase?.id || "no stages")}  ${paint("1", `${verified}/${stages.length} verified`)}${bar}${view.global ? `  ·  ${clean(latest.project)}` : ""}`);
     if (height >= 11 && stages.length) {
       const offset = (view.stageOffset || 0) % stages.length;
       const stage = stages[offset]!;
-      top.push(`  ${paint(tone.muted, `STAGE ${offset + 1}/${stages.length}`)}  ${stageState(stage.state)}  ${clean(stage.id)}${stages.length > 1 ? "  ·  s next" : ""}`);
+      top.push(`  ${paint(tone.muted, `Stage ${offset + 1}/${stages.length}`)}  ${stageState(stage.state)}  ${clean(stage.id)}${stages.length > 1 ? "  ·  s next" : ""}`);
     }
-  } else top.push(`  ${paint(tone.phase, "PHASE")}  no associated run`);
+  } else top.push(`  ${paint(tone.phase, "Phase")}  no associated run`);
   if (selected && height >= 9) {
-    top.push(`  ${paint("1", "SELECTED")}  ${clean(selected.handle || selected.pane)}  ${paint(tone.muted, [selected.agent, selected.model, selected.branch, selected.weekly].filter(Boolean).map(clean).join(" · "))}`);
+    top.push(`  ${paint("1", "Selected")}  ${clean(selected.handle || selected.pane)}  ${paint(tone.muted, [selected.agent, selected.model, selected.branch, selected.weekly].filter(Boolean).map(clean).join(" · "))}`);
     if (selected.report) {
       const percent = selected.report.percent;
       const filled = Math.round((percent ?? 0) / 10);
@@ -202,7 +202,7 @@ export function renderRadar(agents: Agent[], view: View, columns: number, rows: 
   }
   if (selectedItem && !selectedItem.pane && height >= 9) top.push(`  SESSÃO FECHADA · ${clean(selectedItem.session?.client)} · r retomar`);
   if (view.notice && height >= 9) top.push(`  ${clean(view.notice)}`);
-  else if (height >= 11) top.push(`  ${paint(tone.accent, "AGENTS")}  ${paint(tone.muted, `${list.length} visible`)}`);
+  else if (height >= 11) top.push(`  ${paint(tone.accent, "Agents")}  ${paint(tone.muted, `${list.length} visible`)}`);
   const header = top.slice(0, Math.max(0, height - (view.timeline ? 2 : 3)));
   const available = Math.max(0, height - header.length - 2);
   const shownList = list.filter(agent => !attentionItems.some(item => item.pane === agent.pane));

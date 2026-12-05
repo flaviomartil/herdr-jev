@@ -4,6 +4,8 @@ import { join } from "node:path";
 
 const MAX_REDACT_CHARS = 4096;
 const MAX_TRACKED_KEYS = 2000;
+const DEFAULT_TOAST_DEBOUNCE_MS = 4000;
+const MAX_TOAST_CHARS = 140;
 
 function resolveStateRoot() {
   const explicit = process.env.HERDR_JEV_STATE_DIR?.trim();
@@ -209,13 +211,80 @@ function trimMap(map) {
   if (oldest !== undefined) map.delete(oldest);
 }
 
-export const HerdrJevPlugin = async ({ directory } = {}) => {
+function formatToastMessage(raw) {
+  const clean = redactSecrets(String(raw ?? ""))
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return "";
+  if (clean.length <= MAX_TOAST_CHARS) return clean;
+  return `${clean.slice(0, MAX_TOAST_CHARS - 1).trimEnd()}…`;
+}
+
+export const HerdrJevPlugin = async ({
+  directory,
+  client,
+  toastDebounceMs = DEFAULT_TOAST_DEBOUNCE_MS,
+  now = Date.now,
+} = {}) => {
   const cwd = directory || process.cwd();
   const startedSessions = new Set();
   const childToParent = new Map();
   const pendingCalls = new Map();
   const completedCalls = new Set();
   const writeChains = new Map();
+  const lastToastAt = new Map();
+  const sessionStats = new Map();
+
+  function getSessionStats(rootId) {
+    let stats = sessionStats.get(rootId);
+    if (!stats) {
+      stats = { hadWork: false, passCount: 0, failCount: 0, completionToasted: false };
+      sessionStats.set(rootId, stats);
+      trimMap(sessionStats);
+    }
+    return stats;
+  }
+
+  async function emitToast(sessionId, { variant, message, duration }) {
+    if (typeof client?.tui?.showToast !== "function") return false;
+    const text = formatToastMessage(message);
+    if (!text) return false;
+    const rootId = sessionId ? rootSessionId(sessionId) : "global";
+    const ts = typeof now === "function" ? now() : Date.now();
+    const debounce = typeof toastDebounceMs === "number" && Number.isFinite(toastDebounceMs)
+      ? Math.max(0, toastDebounceMs)
+      : DEFAULT_TOAST_DEBOUNCE_MS;
+    const prevTs = lastToastAt.get(rootId);
+    if (debounce > 0 && typeof prevTs === "number" && ts - prevTs < debounce) {
+      return false;
+    }
+    lastToastAt.set(rootId, ts);
+    trimMap(lastToastAt);
+    try {
+      await Promise.resolve(
+        client.tui.showToast({
+          body: {
+            message: text,
+            variant,
+            duration,
+          },
+        }),
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function emitCompletionToast(rootId, stats) {
+    const passCount = stats?.passCount ?? 0;
+    const suffix = passCount > 0 ? ` (${passCount} ${passCount === 1 ? "check" : "checks"} passed)` : "";
+    await emitToast(rootId, {
+      variant: "success",
+      message: `Jev: run complete${suffix}`,
+      duration: 3000,
+    });
+  }
 
   function rootSessionId(sessionId) {
     let current = sessionId;
@@ -273,6 +342,9 @@ export const HerdrJevPlugin = async ({ directory } = {}) => {
     if (key) pendingCalls.delete(key);
 
     await ensureStarted(rootId);
+    const stats = getSessionStats(rootId);
+    stats.hadWork = true;
+    stats.completionToasted = false;
     const resolvedTool = toolName || prior?.tool || "unknown";
     const resolvedArgs = args ?? prior?.args;
     const command = extractCommand(resolvedTool, resolvedArgs);
@@ -310,6 +382,17 @@ export const HerdrJevPlugin = async ({ directory } = {}) => {
         summary: summary || `${receiptKind} ${failed ? "failed" : "passed"}`,
         cwd,
       });
+      if (failed) {
+        stats.failCount += 1;
+        const detail = summary && summary.toLowerCase() !== `${receiptKind} failed` ? `: ${summary}` : "";
+        await emitToast(rootId, {
+          variant: "error",
+          message: `Jev: ${receiptKind} failed${detail}`,
+          duration: 5000,
+        });
+      } else {
+        stats.passCount += 1;
+      }
     }
   }
 
@@ -318,11 +401,17 @@ export const HerdrJevPlugin = async ({ directory } = {}) => {
       try {
         const sid = input?.sessionID ?? input?.session_id;
         if (!sid) return;
-        await ensureStarted(sid);
-        await enqueueWrite(sid, {
+        const rootId = rootSessionId(sid);
+        await ensureStarted(rootId);
+        const stats = getSessionStats(rootId);
+        stats.hadWork = false;
+        stats.passCount = 0;
+        stats.failCount = 0;
+        stats.completionToasted = false;
+        await enqueueWrite(rootId, {
           type: "status",
           cli: "opencode",
-          sessionId: rootSessionId(sid),
+          sessionId: rootId,
           state: "working",
         });
       } catch {}
@@ -334,6 +423,9 @@ export const HerdrJevPlugin = async ({ directory } = {}) => {
         if (!sid) return;
         const rootId = rootSessionId(sid);
         await ensureStarted(rootId);
+        const stats = getSessionStats(rootId);
+        stats.hadWork = true;
+        stats.completionToasted = false;
         const args = output?.args ?? input?.args;
         if (input?.callID) {
           pendingCalls.set(`${rootId}:${input.callID}`, { tool: input.tool, args });
@@ -388,15 +480,64 @@ export const HerdrJevPlugin = async ({ directory } = {}) => {
         if (event.type === "session.status") {
           const kind = typeof props.status === "string" ? props.status : props.status?.type;
           if (typeof kind === "string" && kind.trim()) {
-            const normalized = kind.toLowerCase() === "idle" ? "idle" : "working";
+            const lowerKind = kind.trim().toLowerCase();
+            const normalized = lowerKind === "idle" ? "idle" : "working";
+            const isRetryOrFailover = lowerKind === "retry" || lowerKind === "retrying" || lowerKind === "failover";
+            const reasonRaw = props.status?.message ?? props.message ?? props.reason ?? "";
+            const reason = reasonRaw ? redactSecrets(reasonRaw).slice(0, 300) : "";
             await ensureStarted(rootId);
             await enqueueWrite(rootId, {
               type: "status",
               cli: "opencode",
               sessionId: rootId,
               state: normalized,
+              ...(isRetryOrFailover ? { retry: true } : {}),
+              ...(reason ? { tail: reason } : {}),
             });
+            if (isRetryOrFailover) {
+              const attemptNum = typeof props.status?.attempt === "number"
+                ? props.status.attempt
+                : typeof props.attempt === "number"
+                  ? props.attempt
+                  : null;
+              const attempt = attemptNum !== null ? ` #${attemptNum}` : "";
+              const label = lowerKind === "failover" ? "failover" : "retry";
+              await emitToast(rootId, {
+                variant: "warning",
+                message: reason ? `Jev: ${label}${attempt}: ${reason}` : `Jev: ${label}${attempt}`,
+                duration: 4000,
+              });
+            } else if (normalized === "idle") {
+              const stats = getSessionStats(rootId);
+              if (stats.hadWork && !stats.completionToasted && stats.failCount === 0) {
+                stats.completionToasted = true;
+                await emitCompletionToast(rootId, stats);
+              }
+            }
           }
+          return;
+        }
+
+        if (event.type === "session.retry" || event.type === "session.failover" || event.type === "model.failover") {
+          await ensureStarted(rootId);
+          const reasonRaw = props.message ?? props.reason ?? props.error?.message ?? "";
+          const reason = reasonRaw ? redactSecrets(reasonRaw).slice(0, 300) : "";
+          const label = event.type.includes("failover") ? "failover" : "retry";
+          const attemptNum = typeof props.attempt === "number" ? props.attempt : null;
+          const attempt = attemptNum !== null ? ` #${attemptNum}` : "";
+          await enqueueWrite(rootId, {
+            type: "status",
+            cli: "opencode",
+            sessionId: rootId,
+            state: "working",
+            retry: true,
+            ...(reason ? { tail: reason } : {}),
+          });
+          await emitToast(rootId, {
+            variant: "warning",
+            message: reason ? `Jev: ${label}${attempt}: ${reason}` : `Jev: ${label}${attempt}`,
+            duration: 4000,
+          });
           return;
         }
 
@@ -428,11 +569,18 @@ export const HerdrJevPlugin = async ({ directory } = {}) => {
             sessionId: rootId,
             state: "idle",
           });
+          const stats = getSessionStats(rootId);
+          if (stats.hadWork && !stats.completionToasted && stats.failCount === 0) {
+            stats.completionToasted = true;
+            await emitCompletionToast(rootId, stats);
+          }
           return;
         }
 
         if (event.type === "session.error") {
           await ensureStarted(rootId);
+          const stats = getSessionStats(rootId);
+          stats.failCount += 1;
           const message = redactSecrets(props.error?.message ?? props.message ?? "session error").slice(0, 300);
           await enqueueWrite(rootId, {
             type: "status",
@@ -441,11 +589,18 @@ export const HerdrJevPlugin = async ({ directory } = {}) => {
             state: "error",
             tail: message,
           });
+          await emitToast(rootId, {
+            variant: "error",
+            message: `Jev: ${message}`,
+            duration: 5000,
+          });
           return;
         }
 
         if (event.type === "session.deleted") {
           const runId = sanitizeRunId(rootId);
+          const hadStarted = startedSessions.has(rootId);
+          const stats = sessionStats.get(rootId);
           const flush = enqueueWrite(rootId, {
             type: "exit",
             cli: "opencode",
@@ -454,8 +609,13 @@ export const HerdrJevPlugin = async ({ directory } = {}) => {
             code: 0,
           });
           await flush;
+          if ((hadStarted || stats?.hadWork) && !stats?.completionToasted && (stats?.failCount ?? 0) === 0) {
+            await emitCompletionToast(rootId, stats);
+          }
           if (writeChains.get(runId) === flush) writeChains.delete(runId);
           startedSessions.delete(rootId);
+          sessionStats.delete(rootId);
+          lastToastAt.delete(rootId);
           for (const key of pendingCalls.keys()) {
             if (key.startsWith(`${rootId}:`)) pendingCalls.delete(key);
           }

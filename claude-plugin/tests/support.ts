@@ -30,6 +30,7 @@ export type Seen = {
   submitted: string[]
   promptContext: string[][]
   logs: string[]
+  copied: { text: string; surface?: string }[]
   opened: string[]
   closed: string[]
   skillSelect: Record<string, unknown>
@@ -146,7 +147,7 @@ export function pendingReport(): Record<string, unknown> {
 
 export function wire(on: On, extra: { model?: string; session?: string; store?: Record<string, unknown> } = {}): Seen {
   const clock = mock.clock(on, { now: 1_000_000 })
-  const seen: Seen = { spawns: [], runs: [], toasts: [], unplaced: false, submitted: [], promptContext: [], logs: [], opened: [], closed: [], skillSelect: { selected: [{ name: 'tdd' }], cliSelected: [{ name: 'sample-cli' }], totalEligible: 74 }, failSelect: false, routeSkill: null, skills: [], failUsage: false, surfaces: ['terminal'], alive: [], registered: [], specs: [], failCli: false, sessionId: extra.session ?? 'sess-1', failModels: false, failList: false, denySpawn: [], throwSpawn: null, models: modelsFixture(), reviewExit: 0, reviewBody: readyReport(), reviewGate: null, runHook: null, statusBody: { status: 'ready' }, statusRaw: null, statusExit: 0, failStatus: false, inits: [], toplevel: null, remotes: '', failRegister: false, descriptions: new Map(), gitDiff: '', gitStat: '', failGit: false, state: new Map(), sets: {}, saved: new Map(Object.entries(extra.store ?? {})), clock, turnIds: [], usage: { context: {}, rateLimits: [] }, usageCalls: [] }
+  const seen: Seen = { spawns: [], runs: [], toasts: [], unplaced: false, submitted: [], promptContext: [], logs: [], copied: [], opened: [], closed: [], skillSelect: { selected: [{ name: 'tdd' }], cliSelected: [{ name: 'sample-cli' }], totalEligible: 74 }, failSelect: false, routeSkill: null, skills: [], failUsage: false, surfaces: ['terminal'], alive: [], registered: [], specs: [], failCli: false, sessionId: extra.session ?? 'sess-1', failModels: false, failList: false, denySpawn: [], throwSpawn: null, models: modelsFixture(), reviewExit: 0, reviewBody: readyReport(), reviewGate: null, runHook: null, statusBody: { status: 'ready' }, statusRaw: null, statusExit: 0, failStatus: false, inits: [], toplevel: null, remotes: '', failRegister: false, descriptions: new Map(), gitDiff: '', gitStat: '', failGit: false, state: new Map(), sets: {}, saved: new Map(Object.entries(extra.store ?? {})), clock, turnIds: [], usage: { context: {}, rateLimits: [] }, usageCalls: [] }
 
   on('store.get', (_$, e) => ({ value: seen.saved.get(e.key) }))
   on('store.set', (_$, e) => {
@@ -312,6 +313,10 @@ export function wire(on: On, extra: { model?: string; session?: string; store?: 
     seen.logs.push(e.text)
     return { value: undefined }
   })
+  on('ui.copy', (_$, e) => {
+    seen.copied.push({ text: e.text, surface: e.surface })
+    return { value: { isCopied: true } }
+  })
   on('ui.invalidate', () => ({ value: undefined }))
   return seen
 }
@@ -362,6 +367,7 @@ export async function finish(
 
 export const BAND_PROPS = {
   hasSurvey: false,
+  isCollapsed: false,
   isWorking: false,
   maxRows: 6,
   bodyColumns: 120,
@@ -369,8 +375,24 @@ export const BAND_PROPS = {
   view: {},
 }
 
+export const BESIDE_PROPS = {
+  maxColumns: 24,
+  floatRows: 6,
+  floatColumns: 40,
+  isWorking: false,
+  view: {},
+}
+
+export const STATUS_PROPS = {
+  text: null as string | null,
+  isManaged: false,
+  isWorking: false,
+  maxRows: 2,
+  columns: 120,
+}
+
 export const PANE_PROPS = {
-  title: 'Harness',
+  title: 'Jev',
   isFocused: false,
   bodyColumns: 100,
   placement: 'inline' as const,

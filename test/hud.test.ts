@@ -159,21 +159,53 @@ describe("hud state aggregator", () => {
 });
 
 describe("hud renderer and runner", () => {
-  test("renders Agents, Evidence, and Health tabs cleanly", () => {
+  test("renders Agents, Evidence, and Health tabs with Arc-calm palette, sentence case, and progress bars", () => {
     const dir = mkdtempSync(join(tmpdir(), "hud-render-"));
     try {
-      const state = loadHudState({ stateDir: dir, sessionsDbPath: join(dir, "none.sqlite3") });
-      const agentsFrame = renderHudFrame(state, { tab: "agents", ansi: false });
-      const evidenceFrame = renderHudFrame(state, { tab: "evidence", ansi: false });
-      const healthFrame = renderHudFrame(state, { tab: "health", ansi: false });
+      const runDir = join(dir, "runs", "codex-render-1");
+      mkdirSync(runDir, { recursive: true });
+      const now = 1_700_000_000_000;
+      writeFileSync(
+        join(runDir, "events.jsonl"),
+        [
+          JSON.stringify({ t: now - 5000, type: "start", cli: "codex", model: "gpt-5", cwd: "/tmp/demo" }),
+          JSON.stringify({
+            t: now - 1000,
+            type: "receipt",
+            cli: "codex",
+            kind: "test",
+            status: "pass",
+            exitCode: 0,
+            command: "bun test",
+            summary: "8 pass",
+          }),
+        ].join("\n") + "\n",
+      );
 
-      expect(agentsFrame).toContain("[1:Agents]");
+      const state = loadHudState({ stateDir: dir, sessionsDbPath: join(dir, "none.sqlite3"), now });
+      const agentsFrame = renderHudFrame(state, { tab: "agents", ansi: false, now });
+      const agentsAnsi = renderHudFrame(state, { tab: "agents", ansi: true, now });
+      const evidenceFrame = renderHudFrame(state, { tab: "evidence", ansi: false, now });
+      const healthFrame = renderHudFrame(state, { tab: "health", ansi: false, now });
+
+      expect(agentsFrame).toContain("◈ Herdr-Jev HUD");
+      expect(agentsFrame).toContain("▸ 1 Agents");
+      expect(agentsFrame).toContain("Harnesses");
       expect(agentsFrame).toContain("claude");
       expect(agentsFrame).toContain("opencode");
-      expect(evidenceFrame).toContain("[2:Evidence]");
-      expect(evidenceFrame).toContain("VERIFICATION RECEIPTS");
-      expect(healthFrame).toContain("[3:Health]");
-      expect(healthFrame).toContain("FAILOVER LOCKOUTS");
+      expect(agentsFrame).toContain("━");
+      expect(agentsFrame).toContain("─");
+      expect(agentsFrame).not.toContain("RECENT RUNS & SESSIONS");
+      expect(agentsAnsi).toContain("38;5;");
+
+      expect(evidenceFrame).toContain("▸ 2 Evidence");
+      expect(evidenceFrame).toContain("Verification receipts");
+      expect(evidenceFrame).toContain("━━━━━━━━━━ 100%");
+      expect(evidenceFrame).toContain("✓");
+
+      expect(healthFrame).toContain("▸ 3 Health");
+      expect(healthFrame).toContain("Failover lockouts");
+      expect(healthFrame).toContain("Circuit breakers");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -217,13 +249,13 @@ describe("hud renderer and runner", () => {
 
       const code = await done;
       expect(code).toBe(0);
-      expect(output).toContain("[2:Evidence]");
-      expect(output).toContain("[3:Health]");
-      expect(output).toContain("[1:Agents]");
+      expect(output).toContain("▸ 2 Evidence");
+      expect(output).toContain("▸ 3 Health");
+      expect(output).toContain("▸ 1 Agents");
       expect(output).toContain("\x1b[?1049l");
 
-      const afterTab2 = output.split("[2:Evidence]")[1]!.split("[3:Health]")[0]!;
-      expect(afterTab2).not.toContain("[1:Agents]");
+      const afterTab2 = output.split("▸ 2 Evidence")[1]!.split("▸ 3 Health")[0]!;
+      expect(afterTab2).not.toContain("▸ 1 Agents");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -262,7 +294,7 @@ describe("hud renderer and runner", () => {
       expect(rawMode).toBe(true);
       fakeStdin.emit("data", "\x1b[3~");
       fakeStdin.emit("data", "\x1b[1~");
-      expect(output).not.toContain("[3:Health]");
+      expect(output).not.toContain("▸ 3 Health");
       fakeStdin.emit("end");
       expect(await closeRun).toBe(0);
       expect(rawMode).toBe(false);
@@ -318,7 +350,7 @@ describe("hud CLI", () => {
         encoding: "utf8",
       });
       expect(onceRes.status).toBe(0);
-      expect(onceRes.stdout).toContain("HERDR-JEV HUD");
+      expect(onceRes.stdout).toContain("Herdr-Jev HUD");
       expect(onceRes.stdout).toContain("Health");
     } finally {
       rmSync(tempHome, { recursive: true, force: true });

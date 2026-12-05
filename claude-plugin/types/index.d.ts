@@ -235,6 +235,7 @@ export type CrewState = {
 }
 export type FlowProgressState = { title: string; phase: string; planned: number; accepted: number }
 export type EvidenceKind = 'test' | 'lint' | 'build' | 'ci'
+export type EvidenceFilter = 'all' | 'fail' | EvidenceKind
 export type EvidenceEntry = {
   id: string
   kind: EvidenceKind
@@ -296,6 +297,7 @@ declare module 'claude-code' {
       evidence: EvidenceEntry[]
       jevTab: JevTab
       selectedEvidenceId: string | null
+      evidenceFilter: EvidenceFilter
       doctorChecks: DoctorCheck[]
       doctorShowPassing: boolean
       showAllHistory: boolean

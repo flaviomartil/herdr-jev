@@ -1547,7 +1547,7 @@ program.command("diff-gate")
 
 const statuslineCommand = program
   .command("statusline")
-  .description("Render adaptive Claude Code status line from stdin JSON and local Jev state")
+  .description("Render compact status line for Claude Code and Antigravity CLI (agy) from stdin JSON and local Jev state")
   .option("--width <columns>", "Override terminal width in columns")
   .action(async (options: { width?: string }) => {
     const { runStatusLineCli } = await import("./statusline/render.js");
@@ -1560,22 +1560,27 @@ const statuslineCommand = program
 
 statuslineCommand
   .command("install")
-  .description("Install or uninstall herdr-jev statusline in Claude Code settings.json")
+  .description("Install or uninstall herdr-jev statusline in Claude Code and/or Antigravity CLI (agy) settings.json")
+  .option("--target <harness>", "Target harness: claude, agy, or all", "claude")
   .option("--dry-run", "Show diff without modifying settings.json")
   .option("--uninstall", "Restore previous statusLine from backup or remove it")
-  .action(async (options: { dryRun?: boolean; uninstall?: boolean }) => {
-    const { installStatusLine } = await import("./statusline/install.js");
-    const result = installStatusLine({
+  .action(async (options: { target?: string; dryRun?: boolean; uninstall?: boolean }) => {
+    const { installStatusLineForTargets } = await import("./statusline/install.js");
+    const results = installStatusLineForTargets({
+      target: options.target as "claude" | "agy" | "all" | undefined,
       dryRun: Boolean(options.dryRun),
       uninstall: Boolean(options.uninstall),
     });
-    console.log(result.diff);
-    if (options.dryRun) {
-      console.log(`Dry run: ${result.settingsPath} was not modified.`);
-    } else if (!result.changed) {
-      console.log(`No changes needed in ${result.settingsPath}.`);
-    } else {
-      console.log(`${result.action === "uninstall" ? "Restored" : "Updated"} ${result.settingsPath} (backup: ${result.backupPath}).`);
+    for (const result of results) {
+      if (results.length > 1) console.log(`[${result.target}]`);
+      console.log(result.diff);
+      if (options.dryRun) {
+        console.log(`Dry run (${result.target}): ${result.settingsPath} was not modified.`);
+      } else if (!result.changed) {
+        console.log(`No changes needed in ${result.settingsPath}.`);
+      } else {
+        console.log(`${result.action === "uninstall" ? "Restored" : "Updated"} ${result.settingsPath} (backup: ${result.backupPath}).`);
+      }
     }
   });
 

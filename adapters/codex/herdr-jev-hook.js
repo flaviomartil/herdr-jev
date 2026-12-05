@@ -1,0 +1,597 @@
+#!/usr/bin/env node
+import { randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const MAX_STDIN_BYTES = 256 * 1024;
+const STDIN_TIMEOUT_MS = 2000;
+const MAX_REDACT_CHARS = 4096;
+const MAX_LOG_BYTES = 2 * 1024 * 1024;
+const KEEP_LOG_BYTES = 1024 * 1024;
+
+export const ANSI_PATTERN = new RegExp(
+  [
+    "\\x1b\\][^\\x07\\x1b\\n]*(?:\\x07|\\x1b\\\\)?",
+    "\\x1b[PX^_][^\\x1b\\n]*(?:\\x1b\\\\)?",
+    "\\x1b\\[[0-?]*[ -/]*[@-~]",
+    "\\x1b[ -/]*[0-~]",
+    "\\x1b",
+    "[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f]",
+  ].join("|"),
+  "g",
+);
+
+const KEY_CHAR = "[a-zA-Z0-9_.-]";
+const SECRET_WORD = "(?:pass(?:word|wd|wrd|phrase)|secret|token|api[_-]?key|bearer|credential)";
+const SEPARATOR = "(?:===|==(?!=)|=>|:=|!==|!=(?!=)|=(?![=>])|:(?!=))";
+const KEY_PART = `(?:(?=${KEY_CHAR}*?${SECRET_WORD})${KEY_CHAR}+|${KEY_CHAR}*?api[ ]key)`;
+const KEY_PREFIX = `(?<!${KEY_CHAR})${KEY_PART}["']?\\]?\\s*${SEPARATOR}`;
+const QUOTED_OR_OPEN = "(?<q>[\"'])(?:(?:\\\\.|(?!\\k<q>)[^\\\\])*(?<c>\\k<q>)|[^\\r\\n]*)";
+const VALUE_CHAR = `[^\\s"';&,}]`;
+const PLAIN_VALUE = `(?:(?:bearer|basic)\\s+)?${VALUE_CHAR}(?:${VALUE_CHAR}|[}"']+(?=${VALUE_CHAR}))*(?:[;&,](?=(?<seg>[^\\s"';&,}=:]+))\\k<seg>(?![=:]))*`;
+
+const QUOTED_KEY_VALUE = new RegExp(`(?<p>${KEY_PREFIX}\\s*)${QUOTED_OR_OPEN}`, "gi");
+const SPACED_KEY_VALUE = new RegExp(`(?<p>${KEY_PREFIX}[ \\t]+)(?=[^\\s"'])[^\\r\\n]+`, "gi");
+const PLAIN_KEY_VALUE = new RegExp(`(?<p>${KEY_PREFIX}\\s*)${PLAIN_VALUE}`, "gi");
+const QUOTED_FLAG_VALUE = new RegExp(
+  `(?<![a-z0-9_-])(?<p>--[a-z0-9_-]*${SECRET_WORD}\\b["']?\\s+)${QUOTED_OR_OPEN}`,
+  "gi",
+);
+const PLAIN_FLAG_VALUE = new RegExp(
+  `(?<![a-z0-9_-])(?<p>--[a-z0-9_-]*${SECRET_WORD}\\b["']?\\s+)${PLAIN_VALUE}`,
+  "gi",
+);
+const PEM_PRIVATE_KEY =
+  /-----BEGIN\s+(?:[A-Z0-9-]+\s+)*PRIVATE KEY(?:\s+BLOCK)?-----(?:[\s\S]*?-----END\s+(?:[A-Z0-9-]+\s+)*PRIVATE KEY(?:\s+BLOCK)?-----|(?:[\r\n \t]+[A-Za-z0-9+/=]{8,})+)?/g;
+const ORPHAN_PEM_TAIL =
+  /(?:^|[\r\n])(?:[A-Za-z0-9+/=]{16,}[\r\n \t]+)*-----END\s+(?:[A-Z0-9-]+\s+)*PRIVATE KEY(?:\s+BLOCK)?-----/g;
+
+// Bounded quantifiers + negated '@' prevent catastrophic backtracking (ReDoS).
+const URL_USERINFO_RE =
+  /(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]{1,20}:\/\/)([^\s:@/]{0,256}):([^\s@]{1,1024})@/g;
+const BARE_USERINFO_RE =
+  /(?<![a-zA-Z0-9_.~%-])([a-zA-Z0-9_.~%-]{1,128}):([^\s/@]{1,512})@/g;
+
+function looksLikeBasicCredential(token) {
+  return /[0-9+=]/.test(token) || /[A-Z]/.test(token.slice(1));
+}
+
+function looksLikeHostAndPort(user, rest) {
+  return /^\d{1,5}\//.test(rest) && (user === "localhost" || user.includes("."));
+}
+
+export function resolveStateRoot(env = process.env) {
+  const explicit = env.HERDR_JEV_STATE_DIR?.trim();
+  if (explicit) return explicit;
+  const xdg = env.XDG_STATE_HOME?.trim();
+  if (xdg) return join(xdg, "herdr-jev");
+  const home = env.HOME?.trim() || homedir();
+  return join(home, ".local", "state", "herdr-jev");
+}
+
+export function sanitizeRunId(sessionId) {
+  const clean = String(sessionId || "session")
+    .replace(/[^A-Za-z0-9_.-]+/g, "_")
+    .replace(/^[._-]+/, "");
+  const suffix = clean || "session";
+  return `codex-${suffix}`.slice(0, 64);
+}
+
+export function redactSecrets(input) {
+  if (!input) return "";
+  let text = String(input).replace(ANSI_PATTERN, "");
+  if (text.length > MAX_REDACT_CHARS) {
+    text = text.slice(0, MAX_REDACT_CHARS - 12) + " [TRUNCATED]";
+  }
+  text = text.replace(QUOTED_KEY_VALUE, "$<p>$<q>[REDACTED]$<c>");
+  text = text.replace(SPACED_KEY_VALUE, "$<p>[REDACTED]");
+  text = text.replace(PLAIN_KEY_VALUE, "$<p>[REDACTED]");
+  text = text.replace(QUOTED_FLAG_VALUE, "$<p>$<q>[REDACTED]$<c>");
+  text = text.replace(PLAIN_FLAG_VALUE, "$<p>[REDACTED]");
+  if (text.includes("-----BEGIN")) {
+    text = text.replace(PEM_PRIVATE_KEY, "[REDACTED]");
+  }
+  if (text.includes("-----END")) {
+    text = text.replace(ORPHAN_PEM_TAIL, "\n[REDACTED]");
+  }
+  text = text.replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/g, "Bearer [REDACTED]");
+  text = text.replace(/\b(bearer)\s+[A-Za-z0-9._~+/-]{8,}=*/gi, "$1 [REDACTED]");
+  text = text.replace(/(\bAuthorization["']?\s*[:=]\s*["']?Basic\s+)[A-Za-z0-9+/_-]+={0,2}/gi, "$1[REDACTED]");
+  text = text.replace(/\bBasic\s+([A-Za-z0-9+/]{8,}={0,2})(?![A-Za-z0-9+/=])/g, (match, token) =>
+    looksLikeBasicCredential(token) ? "Basic [REDACTED]" : match,
+  );
+  text = text.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{6,})?\b/g, "[REDACTED]");
+  text = text.replace(
+    /\b(?:sk-[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9_-]+|glpat-[A-Za-z0-9_-]+|AIza[0-9A-Za-z_-]{20,}|hf_[A-Za-z0-9]{16,}|npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,})\b/g,
+    "[REDACTED]",
+  );
+  text = text.replace(/\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g, "[REDACTED]");
+  if (text.includes("://")) {
+    text = text.replace(URL_USERINFO_RE, (match, scheme, user, rest) =>
+      looksLikeHostAndPort(user, rest) ? match : `${scheme}${user}:[REDACTED]@`,
+    );
+  }
+  if (text.includes("@")) {
+    text = text.replace(BARE_USERINFO_RE, "$1:[REDACTED]@");
+  }
+  text = text.replace(/\b(?=[0-9a-fA-F]{0,128}[0-9])[0-9a-fA-F]{32,}\b/g, "[REDACTED]");
+  text = text.replace(
+    /\b(?=[A-Za-z0-9_+=~-]{0,128}[0-9])(?=[A-Za-z0-9_+=~-]{0,128}[a-zA-Z])[A-Za-z0-9_+=~-]{32,}={0,2}(?![A-Za-z0-9_+=~-])/g,
+    "[REDACTED]",
+  );
+  text = text.replace(
+    /(?<![/A-Za-z0-9_.+-])(?=[A-Za-z0-9+/]{0,128}[0-9])(?=[A-Za-z0-9+/]{0,128}[a-zA-Z])[A-Za-z0-9+/]{32,}={0,2}(?![/A-Za-z0-9_.=-])/g,
+    "[REDACTED]",
+  );
+  return text;
+}
+
+export function classifyVerificationCommand(command) {
+  if (!command || typeof command !== "string") return null;
+  const normalized = command.trim();
+  if (!normalized) return null;
+
+  if (
+    /\b(?:bun|npm|pnpm|yarn|deno|cargo|go|mix|dotnet|gradle|mvn)\s+(?:run\s+)?test\b/i.test(normalized)
+    || /\b(?:vitest|jest|pytest|playwright|mocha|rspec|phpunit|ctest|ava|tap)\b/i.test(normalized)
+    || /\bnode\s+--test\b/i.test(normalized)
+  ) {
+    return "test";
+  }
+
+  if (
+    /\b(?:bun|npm|pnpm|yarn)\s+(?:run\s+)?(?:lint|typecheck|check|format:check)\b/i.test(normalized)
+    || /\b(?:eslint|biome|oxlint|ruff|flake8|pylint|clippy|stylelint|prettier|mypy|pyright|golangci-lint)\b/i.test(normalized)
+    || /\btsc\b[^\n]*--noEmit\b/i.test(normalized)
+  ) {
+    return "lint";
+  }
+
+  if (
+    /\b(?:bun|npm|pnpm|yarn|cargo|go|docker|gradle|mvn|dotnet)\s+(?:run\s+)?build\b/i.test(normalized)
+    || /\b(?:tsc|webpack|vite\s+build|next\s+build|esbuild|rollup|tsup|cmake|make)\b/i.test(normalized)
+  ) {
+    return "build";
+  }
+
+  return null;
+}
+
+function nonEmptyString(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.replace(ANSI_PATTERN, "").trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function extractShellCommand(toolName, toolInput) {
+  const lower = String(toolName || "").toLowerCase();
+  if (!["bash", "shell", "exec", "exec_command", "local_shell", "terminal", "run_command"].includes(lower)) {
+    return null;
+  }
+  if (!toolInput || typeof toolInput !== "object") return null;
+  const raw = toolInput.command ?? toolInput.cmd ?? toolInput.CommandLine;
+  if (Array.isArray(raw)) {
+    const joined = raw.map((part) => String(part ?? "")).join(" ").trim();
+    return joined || null;
+  }
+  return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+}
+
+function extractExitCode(payload, toolResponse) {
+  const sources = [toolResponse, toolResponse?.metadata, payload];
+  for (const src of sources) {
+    if (!src || typeof src !== "object") continue;
+    for (const key of ["exit_code", "exitCode", "exit", "code"]) {
+      if (typeof src[key] === "number" && Number.isFinite(src[key])) {
+        return src[key];
+      }
+    }
+  }
+  return null;
+}
+
+function extractOutputText(payload, toolResponse) {
+  if (typeof toolResponse === "string") return toolResponse;
+  const candidates = [
+    toolResponse?.output,
+    toolResponse?.stdout,
+    toolResponse?.stderr,
+    toolResponse?.error,
+    toolResponse?.text,
+    payload?.error,
+    payload?.message,
+  ];
+  for (const item of candidates) {
+    if (typeof item === "string" && item.trim()) return item;
+    if (item && typeof item === "object" && typeof item.message === "string" && item.message.trim()) {
+      return item.message;
+    }
+  }
+  return "";
+}
+
+function redactSummary(raw, maxChars = 240) {
+  if (!raw) return "";
+  const clean = String(raw).replace(ANSI_PATTERN, "");
+  let window = clean;
+  if (window.length > MAX_REDACT_CHARS) {
+    window = window.slice(-MAX_REDACT_CHARS);
+    const nl = window.indexOf("\n");
+    if (nl !== -1 && nl < window.length - maxChars) {
+      window = window.slice(nl + 1);
+    }
+  }
+  const redacted = redactSecrets(window).replace(/\s+/g, " ").trim();
+  return redacted.length > maxChars ? redacted.slice(-maxChars) : redacted;
+}
+
+export function normalizeCodexHookEvent(payload, now = Date.now()) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return null;
+  }
+
+  const hookEvent = nonEmptyString(payload.hook_event_name)
+    ?? nonEmptyString(payload.event)
+    ?? nonEmptyString(payload.type);
+  const toolName = nonEmptyString(payload.tool_name) ?? nonEmptyString(payload.tool);
+  if (!hookEvent && !toolName) return null;
+
+  const sessionId = nonEmptyString(payload.session_id)
+    ?? nonEmptyString(payload.sessionId)
+    ?? nonEmptyString(payload.thread_id)
+    ?? nonEmptyString(payload.turn_id)
+    ?? "default";
+  const runId = sanitizeRunId(sessionId);
+  const cwd = nonEmptyString(payload.cwd) ?? nonEmptyString(payload.workspace_dir);
+  const model = nonEmptyString(payload.model);
+  const turnId = nonEmptyString(payload.turn_id) ?? nonEmptyString(payload.turnId);
+  const toolInput = payload.tool_input ?? payload.input ?? null;
+  const toolResponse = payload.tool_response ?? payload.tool_output ?? payload.output ?? null;
+  const safeCwd = cwd ? redactSecrets(cwd).slice(0, 300) : null;
+  const safeModel = model ? redactSecrets(model).slice(0, 120) : null;
+  const safeTool = toolName ? redactSecrets(toolName).slice(0, 120) : null;
+
+  const rawCommand = extractShellCommand(safeTool, toolInput);
+  const redactedCommand = rawCommand ? redactSecrets(rawCommand).slice(0, 300) : null;
+  const events = [];
+
+  const kind = (hookEvent || "").trim();
+  switch (kind) {
+    case "SessionStart": {
+      events.push({
+        t: now,
+        type: "start",
+        cli: "codex",
+        sessionId,
+        ...(safeModel ? { model: safeModel } : {}),
+        ...(safeCwd ? { cwd: safeCwd } : {}),
+      });
+      break;
+    }
+
+    case "UserPromptSubmit": {
+      events.push({
+        t: now,
+        type: "status",
+        cli: "codex",
+        sessionId,
+        state: "working",
+        ...(turnId ? { turnId } : {}),
+      });
+      break;
+    }
+
+    case "PreToolUse": {
+      events.push({
+        t: now,
+        type: "tool",
+        cli: "codex",
+        sessionId,
+        ...(turnId ? { turnId } : {}),
+        tool: safeTool || "unknown",
+        status: "start",
+        ...(redactedCommand ? { command: redactedCommand } : {}),
+      });
+      break;
+    }
+
+    case "PermissionRequest": {
+      events.push({
+        t: now,
+        type: "status",
+        cli: "codex",
+        sessionId,
+        state: "blocked",
+        reason: "approval",
+        ...(safeTool ? { tool: safeTool } : {}),
+        ...(redactedCommand ? { tail: redactedCommand } : {}),
+      });
+      break;
+    }
+
+    case "PostToolUse":
+    case "PostToolUseFailure": {
+      const exitCode = extractExitCode(payload, toolResponse);
+      const failed = kind === "PostToolUseFailure"
+        || Boolean(
+          payload.is_error
+          || payload.isError
+          || payload.error
+          || toolResponse?.is_error
+          || toolResponse?.isError
+          || toolResponse?.error
+          || (typeof exitCode === "number" && exitCode !== 0),
+        );
+      events.push({
+        t: now,
+        type: "tool",
+        cli: "codex",
+        sessionId,
+        ...(turnId ? { turnId } : {}),
+        tool: safeTool || "unknown",
+        status: failed ? "error" : "done",
+        exitCode,
+        ...(redactedCommand ? { command: redactedCommand } : {}),
+      });
+
+      const receiptKind = rawCommand ? classifyVerificationCommand(rawCommand) : null;
+      if (receiptKind) {
+        const summary = redactSummary(extractOutputText(payload, toolResponse), 240);
+        events.push({
+          t: now,
+          type: "receipt",
+          cli: "codex",
+          sessionId,
+          kind: receiptKind,
+          status: failed ? "fail" : "pass",
+          exitCode: exitCode ?? (failed ? 1 : 0),
+          command: redactedCommand,
+          summary: summary || `${receiptKind} ${failed ? "failed" : "passed"}`,
+          ...(safeCwd ? { cwd: safeCwd } : {}),
+        });
+      }
+      break;
+    }
+
+    case "Stop":
+    case "TurnComplete":
+    case "SubagentStop": {
+      const failed = Boolean(
+        payload.error
+        || payload.is_error
+        || payload.status === "failed"
+        || payload.stop_reason === "error",
+      );
+      const tail = redactSummary(extractOutputText(payload, toolResponse), 240);
+      events.push({
+        t: now,
+        type: "status",
+        cli: "codex",
+        sessionId,
+        state: failed ? "error" : "idle",
+        ...(turnId ? { turnId } : {}),
+        ...(tail ? { tail } : {}),
+      });
+      break;
+    }
+
+    case "SessionEnd": {
+      const exitCode = extractExitCode(payload, toolResponse);
+      const failed = Boolean(
+        payload.error
+        || payload.is_error
+        || payload.status === "failed"
+        || (typeof exitCode === "number" && exitCode !== 0),
+      );
+      const tail = redactSummary(extractOutputText(payload, toolResponse), 240);
+      events.push({
+        t: now,
+        type: "exit",
+        cli: "codex",
+        sessionId,
+        outcome: failed ? "failed" : "done",
+        code: exitCode ?? (failed ? 1 : 0),
+        ...(tail ? { tail } : {}),
+      });
+      break;
+    }
+
+    default: {
+      events.push({
+        t: now,
+        type: "status",
+        cli: "codex",
+        sessionId,
+        state: "working",
+        ...(kind ? { hookEvent: redactSecrets(kind).slice(0, 64) } : {}),
+        ...(safeTool ? { tool: safeTool } : {}),
+      });
+      break;
+    }
+  }
+
+  return {
+    runId,
+    sessionId,
+    cwd: safeCwd,
+    model: safeModel,
+    events,
+  };
+}
+
+function isSafeRegularOrMissing(targetPath) {
+  let stat;
+  try {
+    stat = lstatSync(targetPath);
+  } catch (err) {
+    if (err && err.code === "ENOENT") return true;
+    return false;
+  }
+  return !stat.isSymbolicLink() && stat.isFile();
+}
+
+function isSafeDirectoryOrMissing(targetPath) {
+  let stat;
+  try {
+    stat = lstatSync(targetPath);
+  } catch (err) {
+    if (err && err.code === "ENOENT") return true;
+    return false;
+  }
+  return !stat.isSymbolicLink() && stat.isDirectory();
+}
+
+export function appendNormalizedEvents(normalized, options = {}) {
+  if (!normalized || !Array.isArray(normalized.events) || normalized.events.length === 0) {
+    return null;
+  }
+  const env = options.env ?? process.env;
+  const stateRoot = resolveStateRoot(env);
+  const runsRoot = join(stateRoot, "runs");
+  const runDir = join(runsRoot, normalized.runId);
+  const filePath = join(runDir, "events.jsonl");
+
+  if (!isSafeDirectoryOrMissing(runsRoot) || !isSafeDirectoryOrMissing(runDir)) {
+    return null;
+  }
+  if (!isSafeRegularOrMissing(filePath)) {
+    return null;
+  }
+
+  mkdirSync(runsRoot, { recursive: true, mode: 0o700 });
+  mkdirSync(runDir, { recursive: true, mode: 0o700 });
+  chmodSync(runDir, 0o700);
+
+  let existing = "";
+  if (existsSync(filePath)) {
+    const raw = readFileSync(filePath, "utf8");
+    if (Buffer.byteLength(raw, "utf8") > MAX_LOG_BYTES) {
+      const sliced = raw.slice(-KEEP_LOG_BYTES);
+      const nl = sliced.indexOf("\n");
+      existing = nl >= 0 ? sliced.slice(nl + 1) : sliced;
+    } else {
+      existing = raw;
+    }
+    if (existing && !existing.endsWith("\n")) existing += "\n";
+  }
+
+  const outgoing = [...normalized.events];
+  const hasStart = existing.includes('"type":"start"') || outgoing.some((ev) => ev.type === "start");
+  if (!hasStart) {
+    const firstTs = typeof outgoing[0]?.t === "number" ? outgoing[0].t : Date.now();
+    outgoing.unshift({
+      t: firstTs,
+      type: "start",
+      cli: "codex",
+      sessionId: normalized.sessionId,
+      ...(normalized.model ? { model: normalized.model } : {}),
+      ...(normalized.cwd ? { cwd: normalized.cwd } : {}),
+    });
+  }
+
+  const addition = `${outgoing.map((ev) => JSON.stringify(ev)).join("\n")}\n`;
+  const tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    writeFileSync(tmpPath, existing + addition, { mode: 0o600 });
+    chmodSync(tmpPath, 0o600);
+    renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      if (existsSync(tmpPath)) unlinkSync(tmpPath);
+    } catch {}
+    throw err;
+  }
+
+  return filePath;
+}
+
+export function processCodexHookInput(rawStdin, options = {}) {
+  if (typeof rawStdin !== "string" || !rawStdin.trim()) return null;
+  let payload;
+  try {
+    payload = JSON.parse(rawStdin);
+  } catch {
+    return null;
+  }
+  const normalized = normalizeCodexHookEvent(payload, options.now ?? Date.now());
+  if (!normalized) return null;
+  return appendNormalizedEvents(normalized, options);
+}
+
+export async function readBoundedStdin(
+  stdin = process.stdin,
+  maxBytes = MAX_STDIN_BYTES,
+  timeoutMs = STDIN_TIMEOUT_MS,
+) {
+  if (!stdin || stdin.isTTY) return "";
+  return new Promise((resolvePromise) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    let timer = null;
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      stdin.removeListener("data", onData);
+      stdin.removeListener("end", finish);
+      stdin.removeListener("error", finish);
+      resolvePromise(Buffer.concat(chunks).toString("utf8"));
+    };
+
+    const onData = (chunk) => {
+      const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+      const remaining = maxBytes - total;
+      if (remaining > 0) {
+        chunks.push(buf.length > remaining ? buf.subarray(0, remaining) : buf);
+        total += Math.min(buf.length, remaining);
+      }
+      if (total >= maxBytes) finish();
+    };
+
+    timer = setTimeout(finish, timeoutMs);
+    if (typeof timer.unref === "function") timer.unref();
+    stdin.on("data", onData);
+    stdin.once("end", finish);
+    stdin.once("error", finish);
+    if (typeof stdin.resume === "function") stdin.resume();
+  });
+}
+
+export async function main(options = {}) {
+  try {
+    const raw = await readBoundedStdin(options.stdin ?? process.stdin);
+    processCodexHookInput(raw, options);
+  } catch {
+    // Fail open: never disrupt Codex execution.
+  }
+  return 0;
+}
+
+const isMain = (() => {
+  try {
+    if (typeof import.meta.main === "boolean") return import.meta.main;
+    if (!process.argv[1]) return false;
+    return resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
+
+if (isMain) {
+  main().then((code) => {
+    process.exitCode = code;
+  });
+}

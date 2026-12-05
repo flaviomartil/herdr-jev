@@ -212,7 +212,8 @@ test('manual UI run and rerun respect automatic ownership', { options: { autoRun
   seen.saved.set('harness:auto:sess-1:current', { ...initial, id: ID, state: 'working' })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
   const before = seen.spawns.length
-  const pane = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'harness', props: PANE_PROPS })
+  const pane = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'jev', props: PANE_PROPS })
+  await pane.press({ key: 'tab-tasks' })
   await pane.press({ key: 'run-ready' })
   await pane.press({ key: `fold-${id}` })
   await pane.press({ key: `rerun-${id}` })

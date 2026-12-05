@@ -19,13 +19,13 @@ export type SignalView = {
 }
 
 export const SIGNAL_VIEW: Record<Signal, SignalView> = {
-  running: { glyph: '●', color: 'success', word: 'trabalhando', needsAttention: false, toast: null },
-  waiting: { glyph: '!', color: 'warning', word: 'aguarda aprovacao', needsAttention: true, toast: label => `${label} aguarda aprovacao` },
-  slow: { glyph: '…', color: 'warning', word: 'lento', needsAttention: true, toast: label => `${label} esta lento` },
-  quiet: { glyph: 'z', color: 'inactive', word: 'quieto', needsAttention: true, toast: label => `${label} quieto ha mais de 2 min` },
-  done: { glyph: '✓', color: 'success', word: 'pronto', needsAttention: false, toast: null },
-  failed: { glyph: '✗', color: 'error', word: 'falhou', needsAttention: true, toast: label => `${label} falhou` },
-  gone: { glyph: '○', color: 'inactive', word: 'sumiu', needsAttention: true, toast: label => `${label} sumiu da lista de agentes` },
+  running: { glyph: '●', color: 'success', word: 'working', needsAttention: false, toast: null },
+  waiting: { glyph: '!', color: 'warning', word: 'waiting approval', needsAttention: true, toast: label => `${label} is waiting for approval` },
+  slow: { glyph: '…', color: 'warning', word: 'slow', needsAttention: true, toast: label => `${label} is slow` },
+  quiet: { glyph: 'z', color: 'inactive', word: 'quiet', needsAttention: true, toast: label => `${label} has been quiet for over 2m` },
+  done: { glyph: '✓', color: 'success', word: 'done', needsAttention: false, toast: null },
+  failed: { glyph: '✗', color: 'error', word: 'failed', needsAttention: true, toast: label => `${label} failed` },
+  gone: { glyph: '○', color: 'inactive', word: 'missing', needsAttention: true, toast: label => `${label} disappeared from agent list` },
 }
 
 export function classifySignal(input: SignalInput): Signal {

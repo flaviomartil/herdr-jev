@@ -1,6 +1,10 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+
+export type StatusLineTarget = "claude" | "agy";
+export type StatusLineTargetInput = StatusLineTarget | "antigravity" | "claude-code";
+export type StatusLineTargetSelector = StatusLineTargetInput | "all";
 
 export interface StatusLineSetting {
   type: "command";
@@ -8,6 +12,17 @@ export interface StatusLineSetting {
 }
 
 export interface InstallStatusLineOptions {
+  target?: StatusLineTargetInput;
+  settingsPath?: string;
+  backupPath?: string;
+  dryRun?: boolean;
+  uninstall?: boolean;
+  command?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface InstallStatusLineTargetsOptions {
+  target?: StatusLineTargetSelector;
   settingsPath?: string;
   backupPath?: string;
   dryRun?: boolean;
@@ -17,6 +32,7 @@ export interface InstallStatusLineOptions {
 }
 
 export interface InstallStatusLineResult {
+  target: StatusLineTarget;
   applied: boolean;
   changed: boolean;
   action: "install" | "uninstall";
@@ -29,13 +45,50 @@ export interface InstallStatusLineResult {
 
 const DEFAULT_COMMAND = "herdr-jev statusline";
 
+export function normalizeStatusLineTarget(raw?: string): StatusLineTarget | "all" {
+  const normalized = (raw ?? "claude").trim().toLowerCase();
+  if (!normalized || normalized === "claude" || normalized === "claude-code") return "claude";
+  if (normalized === "agy" || normalized === "antigravity") return "agy";
+  if (normalized === "all") return "all";
+  throw new Error(`Unsupported statusline target "${raw}". Supported targets: claude, agy, all.`);
+}
+
 export function defaultClaudeSettingsPath(env: NodeJS.ProcessEnv = process.env): string {
   const home = env.HOME?.trim() || homedir();
   return join(home, ".claude", "settings.json");
 }
 
+export function defaultAgySettingsPath(env: NodeJS.ProcessEnv = process.env): string {
+  const home = env.HOME?.trim() || homedir();
+  return join(home, ".gemini", "antigravity-cli", "settings.json");
+}
+
+export function defaultStatusLineSettingsPath(
+  target: StatusLineTarget,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  return target === "agy" ? defaultAgySettingsPath(env) : defaultClaudeSettingsPath(env);
+}
+
+function assertNotSymlinkOrDir(filePath: string, label: string): void {
+  let stat;
+  try {
+    stat = lstatSync(filePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw err;
+  }
+  if (stat.isSymbolicLink()) {
+    throw new Error(`Refusing ${label} symlink: ${filePath}`);
+  }
+  if (stat.isDirectory() || !stat.isFile()) {
+    throw new Error(`Refusing non-file ${label}: ${filePath}`);
+  }
+}
+
 function readJsonObject(path: string): Record<string, unknown> {
   if (!existsSync(path)) return {};
+  assertNotSymlinkOrDir(path, "settings");
   const raw = readFileSync(path, "utf8");
   if (!raw.trim()) return {};
   const parsed = JSON.parse(raw);
@@ -76,7 +129,12 @@ function writeJsonAtomic(path: string, value: Record<string, unknown>): void {
 
 export function installStatusLine(options: InstallStatusLineOptions = {}): InstallStatusLineResult {
   const env = options.env ?? process.env;
-  const settingsPath = options.settingsPath ?? defaultClaudeSettingsPath(env);
+  const resolvedTarget = normalizeStatusLineTarget(options.target);
+  if (resolvedTarget === "all") {
+    throw new Error('Use installStatusLineForTargets({ target: "all" }) to install for multiple targets.');
+  }
+  const target: StatusLineTarget = resolvedTarget;
+  const settingsPath = options.settingsPath ?? defaultStatusLineSettingsPath(target, env);
   const backupPath = options.backupPath ?? `${settingsPath}.jev-bak`;
   const command = options.command ?? DEFAULT_COMMAND;
   const dryRun = Boolean(options.dryRun);
@@ -106,9 +164,11 @@ export function installStatusLine(options: InstallStatusLineOptions = {}): Insta
   const diff = formatStatusLineDiff(previousStatusLine, nextStatusLine);
 
   if (!dryRun && changed) {
+    assertNotSymlinkOrDir(settingsPath, "settings");
     if (!uninstall && existsSync(settingsPath)) {
       const prevCmd = (previousStatusLine as { command?: unknown } | undefined)?.command;
       if (!existsSync(backupPath) || prevCmd !== command) {
+        assertNotSymlinkOrDir(backupPath, "backup");
         mkdirSync(dirname(backupPath), { recursive: true, mode: 0o700 });
         copyFileSync(settingsPath, backupPath);
       }
@@ -117,6 +177,7 @@ export function installStatusLine(options: InstallStatusLineOptions = {}): Insta
   }
 
   return {
+    target,
     applied: !dryRun && changed,
     changed,
     action: uninstall ? "uninstall" : "install",
@@ -126,4 +187,35 @@ export function installStatusLine(options: InstallStatusLineOptions = {}): Insta
     previousStatusLine,
     nextStatusLine,
   };
+}
+
+export function installStatusLineForTargets(
+  options: InstallStatusLineTargetsOptions = {},
+): InstallStatusLineResult[] {
+  const selector = normalizeStatusLineTarget(options.target);
+  if (selector === "all") {
+    if (options.settingsPath || options.backupPath) {
+      throw new Error('Cannot pass explicit settingsPath or backupPath with target "all".');
+    }
+    return (["claude", "agy"] as const).map((target) =>
+      installStatusLine({
+        target,
+        dryRun: options.dryRun,
+        uninstall: options.uninstall,
+        command: options.command,
+        env: options.env,
+      }),
+    );
+  }
+  return [
+    installStatusLine({
+      target: selector,
+      settingsPath: options.settingsPath,
+      backupPath: options.backupPath,
+      dryRun: options.dryRun,
+      uninstall: options.uninstall,
+      command: options.command,
+      env: options.env,
+    }),
+  ];
 }

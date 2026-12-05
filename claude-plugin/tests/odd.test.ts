@@ -238,11 +238,11 @@ test('odd: phase badge follows tool calls, not prose', ON, async ($, on) => {
   await cmd($, 'feature login build login')
   const ui = await pane($)
   await tool($, 'Read', { file_path: '/work/demo/a.ts' })
-  expect(await ui.find({ type: 'Text', text: 'explorando' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'exploring' })).toBeDefined()
   await tool($, 'Edit', { file_path: '/work/demo/a.ts', old_string: 'a', new_string: 'b' })
-  expect(await ui.find({ type: 'Text', text: 'implementando' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'implementing' })).toBeDefined()
   await tool($, 'Bash', { command: 'bun test' })
-  expect(await ui.find({ type: 'Text', text: 'verificando' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'verifying' })).toBeDefined()
 })
 
 test('odd: writer without Spec warns and never blocks', ON, async ($, on) => {

@@ -7,7 +7,7 @@ import { PAGE_SIZE, attentionLines, buildCrew, headerText, orderTree, reportLine
 import type { CrewInput } from '../hooks/pane-rows'
 import { QUIET_MS, SIGNAL_VIEW, SLOW_MS, classifySignal } from '../hooks/pane-signal'
 import type { Signal } from '../hooks/pane-signal'
-import { BAND_PROPS, CWD, PANE_PROPS, wire } from './support'
+import { BAND_PROPS, BESIDE_PROPS, CWD, PANE_PROPS, STATUS_PROPS, wire } from './support'
 
 const live = { options: { delegation: true } }
 const start = ($: Engine) => $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
@@ -53,7 +53,7 @@ test('signal classifier table', () => {
   ]
   for (const [given, want] of rows) expect(classifySignal(given)).toBe(want)
   expect(SIGNAL_VIEW.waiting).toMatchObject({ glyph: '!', color: 'warning' })
-  expect(SIGNAL_VIEW.failed.toast?.('Ada')).toBe('Ada falhou')
+  expect(SIGNAL_VIEW.failed.toast?.('Ada')).toBe('Ada failed')
   expect(SIGNAL_VIEW.running.toast).toBeNull()
   expect(SIGNAL_VIEW.done.toast).toBeNull()
   for (const signal of Object.keys(SIGNAL_VIEW) as Signal[]) expect(SIGNAL_VIEW[signal].glyph.length).toBe(1)
@@ -94,14 +94,14 @@ test('reconcile through the engine: gone after 2 lists, toast once, unknown ids 
   seen.alive.push({ id: 'ghost-1', status: 'running' }, { id: 'ghost-2', status: 'running' })
   await $.tool.call({ tool: 'Read', tool_use_id: 'r', file_path: '/a', agentId: 'sub-1' } as never)
   await seen.clock.advance(2000)
-  expect(seen.toasts.filter(t => /sumiu/.test(t))).toHaveLength(0)
+  expect(seen.toasts.filter(t => /disappeared/.test(t))).toHaveLength(0)
   await seen.clock.advance(2000)
-  expect(seen.toasts.filter(t => /sumiu/.test(t))).toHaveLength(1)
+  expect(seen.toasts.filter(t => /disappeared/.test(t))).toHaveLength(1)
   await seen.clock.advance(4000)
-  expect(seen.toasts.filter(t => /sumiu/.test(t))).toHaveLength(1)
+  expect(seen.toasts.filter(t => /disappeared/.test(t))).toHaveLength(1)
   const ui = await jevUi($)
-  expect(await ui.find({ type: 'Text', text: /\? 2 agentes desconhecidos/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /sumiu/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /\? 2 unknown agents/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /missing/ })).toBeDefined()
 })
 
 test('tree order: hub, workers, then the reviewer indented under them', () => {
@@ -130,17 +130,17 @@ test('text fallback: at most 5 rows needing attention, then the full report', ()
   const model = buildCrew([...failed, input('ok')], ctx({ listed: ['stranger'] }))
   const lines = attentionLines(model)
   expect(lines).toHaveLength(7)
-  expect(lines[0]).toContain('✗ F0 claude falhou: boom')
-  expect(lines[5]).toBe('+2 precisam de atencao')
-  expect(lines[6]).toBe('? 1 agentes desconhecidos')
+  expect(lines[0]).toContain('✗ F0 claude failed: boom')
+  expect(lines[5]).toBe('+2 need attention')
+  expect(lines[6]).toBe('? 1 unknown agent')
   expect(attentionLines(buildCrew([input('ok')], ctx()))).toEqual([])
   const report = reportLines(model)
-  expect(report[0]).toBe('◆ lead · 1/8 trabalhando')
+  expect(report[0]).toBe('◆ lead · 1/8 working')
   expect(report).toHaveLength(1 + 8 + 1)
-  expect(reportLines(buildCrew([], ctx()))).toEqual(['Nenhum agente ativo.'])
+  expect(reportLines(buildCrew([], ctx()))).toEqual(['No active agents.'])
   const waiting = buildCrew([input('w')], ctx({ waiting: { w: true } }))
   expect(waiting.rows[0]?.artState).toBe('waiting')
-  expect(attentionLines(waiting)[0]).toContain('! W claude aguarda aprovacao')
+  expect(attentionLines(waiting)[0]).toContain('! W claude waiting approval')
 })
 
 test('pagination: 3 agents per page, pages clamp', () => {
@@ -187,23 +187,17 @@ const seed = async ($: Engine, count: number) => {
 }
 const NAMES = /^(Ada|Bo|Cass|Dev|Ede|Fen)$/
 
-test('pane: shows all agents when they fit, else pages by available height', live, async ($, on) => {
+test('pane: renders all active agents inside sticky overflowY=scroll body without manual pagination', live, async ($, on) => {
   const seen = setup(on)
   await start($)
   await seed($, 5)
   await seen.clock.advance(300)
-  const tall = await jevUi($)
-  expect(await tall.findAll({ type: 'Text', text: NAMES })).toHaveLength(5)
-  expect(await tall.find({ type: 'Button', key: 'pg-next' })).toBeUndefined()
-  await tall.unmount()
   const ui = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, title: 'Jev', scroll: { offset: 0, bodyRows: 28 } } })
-  expect(await ui.findAll({ type: 'Text', text: NAMES })).toHaveLength(3)
-  expect(await ui.find({ type: 'Text', text: '1/2' })).toBeDefined()
-  await ui.press({ key: 'pg-next' })
-  expect(await ui.findAll({ type: 'Text', text: NAMES })).toHaveLength(2)
-  expect(await ui.find({ type: 'Text', text: '2/2' })).toBeDefined()
-  await ui.press({ key: 'pg-prev' })
-  expect(await ui.findAll({ type: 'Text', text: NAMES })).toHaveLength(3)
+  const scroll = await ui.find({ type: 'Box', key: 'pane-scroll' })
+  expect(scroll?.props.overflowY).toBe('scroll')
+  expect(await ui.findAll({ type: 'Text', text: NAMES })).toHaveLength(5)
+  expect(await ui.find({ type: 'Button', key: 'pg-next' })).toBeUndefined()
+  await ui.unmount()
 })
 
 const pixel = { options: { delegation: true, pixelCrew: true } }
@@ -313,24 +307,43 @@ test('a waiting approval shows the bang and a toast, and clears on the next tool
   await start($)
   await $.tool.call({ tool: 'Read', tool_use_id: 'r', file_path: '/a', agentId: 'sub-1' } as never)
   await $.tool.check({ tool: 'Write', tool_use_id: 'w', file_path: '/a', agentId: 'sub-1' } as never)
-  expect(seen.toasts.some(t => /aguarda aprovacao/.test(t))).toBe(true)
+  expect(seen.toasts.some(t => /waiting for approval/.test(t))).toBe(true)
   let ui = await jevUi($)
-  expect(await ui.find({ type: 'Text', text: /aguarda aprovacao/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /waiting approval/ })).toBeDefined()
   await ui.unmount()
   await $.tool.call({ tool: 'Read', tool_use_id: 'r2', file_path: '/b', agentId: 'sub-1' } as never)
   ui = await jevUi($)
-  expect(await ui.find({ type: 'Text', text: /aguarda aprovacao/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /waiting approval/ })).toBeUndefined()
 })
 
-test('band: crew button opens the pane focused and the compact text lists agents needing attention', live, async ($, on) => {
+test('AbovePrompt stays clear during normal work while BesidePrompt and StatusLine carry ambient status; urgent failures appear in AbovePrompt', live, async ($, on) => {
   const seen = setup(on)
   await start($)
   await $.tool.call({ tool: 'Read', tool_use_id: 'r', file_path: '/a', agentId: 'sub-1' } as never)
+  await seen.clock.advance(300)
+
+  // Normal active agent -> AbovePrompt stays completely clear
+  const cleanBand = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
+  expect(await cleanBand.find({ type: 'engine' })).toBeDefined()
+  expect(await cleanBand.find({ type: 'Button', key: 'crew-open' })).toBeUndefined()
+  await cleanBand.unmount()
+
+  // Ambient live status lives in BesidePrompt and StatusLine
+  const beside = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'BesidePrompt', props: BESIDE_PROPS })
+  expect(await beside.find({ type: 'Text', text: /● 1 active/ })).toBeDefined()
+  await beside.unmount()
+
+  const status = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'StatusLine', props: STATUS_PROPS })
+  expect(await status.find({ type: 'Text', text: /● 1 active/ })).toBeDefined()
+  await status.unmount()
+
+  // Failure triggers urgent AbovePrompt row with clickable crew-open button
   await $.turn.complete({ agentId: 'sub-1', reason: 'error', answer: 'boom', text: 'boom' } as never)
   await seen.clock.advance(300)
   const band = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
-  expect(await band.find({ type: 'Text', text: /✗ .* falhou/ })).toBeDefined()
-  expect(await band.find({ type: 'Button', label: '◉ 1' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /✗ .* failed/ })).toBeDefined()
+  expect(await band.find({ type: 'Button', key: 'crew-open' })).toBeDefined()
+  await band.unmount()
 })
 
 test('/jev open focuses without toggling and /jev returns text when no surface places it', live, async ($, on) => {
@@ -342,7 +355,7 @@ test('/jev open focuses without toggling and /jev returns text when no surface p
   expect(seen.opened.filter(id => id === 'jev')).toHaveLength(2)
   expect(seen.closed).toHaveLength(0)
   seen.unplaced = true
-  expect(await run('')).toMatchObject({ text: 'Nenhum agente ativo.' })
+  expect(await run('')).toMatchObject({ text: 'No active agents.' })
 })
 
 test('autoOpenMode delegated ignores a plain subagent tool call', live, async ($, on) => {
@@ -366,18 +379,18 @@ test('terminal status in agent.list closes Activity immediately without waiting 
   await $.tool.call({ tool: 'Read', tool_use_id: 'r', file_path: '/a', agentId: 'sub-1' } as never)
   await seen.clock.advance(2000)
   let ui = await jevUi($)
-  expect(await ui.find({ type: 'Text', text: /Resumo · 1 ativo/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /1 active · 0 done/ })).toBeDefined()
   await ui.unmount()
 
   seen.alive[0]!.status = 'completed'
   await seen.clock.advance(2000)
   ui = await jevUi($)
-  expect(await ui.find({ type: 'Text', text: /Resumo · 0 ativos · 1 pronto/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /sumiu/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /0 active · 1 done/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /missing/ })).toBeUndefined()
   await ui.unmount()
 })
 
-test('gone agent stays tracked past sumiu and auto-reaps after 30s calling TaskStop and dropping ATIVOS to 0', { ...live, timeoutMs: 20_000 }, async ($, on) => {
+test('gone agent stays tracked past missing and auto-reaps after 30s calling TaskStop and dropping active count to 0', { ...live, timeoutMs: 20_000 }, async ($, on) => {
   const stopped: string[] = []
   on('tool.call', { tool: 'TaskStop' }, (_$, e) => {
     stopped.push(String((e as unknown as Record<string, unknown>).task_id ?? ''))
@@ -389,18 +402,18 @@ test('gone agent stays tracked past sumiu and auto-reaps after 30s calling TaskS
   await seen.clock.advance(2000)
   await seen.clock.advance(2000)
   let ui = await jevUi($)
-  expect(await ui.find({ type: 'Text', text: /sumiu/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /missing/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /ATIVOS/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /Resumo · 0 ativos · 0 prontos/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /0 active · 0 done/ })).toBeDefined()
   expect(stopped).toEqual([])
   await ui.unmount()
 
   for (let i = 0; i < 16; i += 1) await seen.clock.advance(2000)
   expect(stopped).toContain('sub-gone')
   ui = await jevUi($)
-  expect(await ui.find({ type: 'Text', text: /○ sumiu/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /✗ falhou/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /Resumo · 0 ativos/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /○ missing/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /failed/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /0 active · 0 done/ })).toBeDefined()
   await ui.unmount()
 })
 

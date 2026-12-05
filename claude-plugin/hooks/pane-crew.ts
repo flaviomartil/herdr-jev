@@ -199,7 +199,7 @@ export async function reconcileNow($: EngineInterface): Promise<void> {
   for (const id of toReap) {
     reaped.add(id)
     await clearCrewMember($, id)
-    await terminateAgent($, crewOptions, id, 'sumiu (reaped)').catch(() => undefined)
+    await terminateAgent($, crewOptions, id, 'missing (reaped)').catch(() => undefined)
   }
 }
 

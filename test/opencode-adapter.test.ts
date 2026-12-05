@@ -143,6 +143,154 @@ describe("opencode v2 adapter plugin", () => {
     expect(redacted).toContain('--token "[REDACTED]"');
     expect(redacted).toContain("--api-key '[REDACTED]'");
   });
+
+  test("emits secret-redacted high-signal TUI toasts with per-session debounce", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "opencode-toast-state-"));
+    const prevStateDir = process.env.HERDR_JEV_STATE_DIR;
+    process.env.HERDR_JEV_STATE_DIR = stateDir;
+
+    try {
+      let currentMs = 10_000;
+      const toasts: Array<{ message: string; variant: string; duration?: number }> = [];
+      const client = {
+        tui: {
+          showToast: async ({ body }: { body: { message: string; variant: string; duration?: number } }) => {
+            toasts.push(body);
+          },
+        },
+      };
+
+      const hooks = await HerdrJevPlugin({
+        directory: "/tmp/demo-app",
+        client,
+        toastDebounceMs: 4000,
+        now: () => currentMs,
+      });
+
+      const fakeSk = ["s", "k-toastsecret1234567890"].join("");
+      const fakeTok = ["API_TO", "KEN=", "verysecret999"].join("");
+
+      // Non-verification tool calls and passing checks must not emit immediate toasts.
+      await hooks["tool.execute.after"](
+        { sessionID: "ses_ok", callID: "c-ls", tool: "bash", args: { command: "ls -la" } },
+        { output: "README.md", metadata: { exit: 0 } },
+      );
+      await hooks["tool.execute.after"](
+        { sessionID: "ses_ok", callID: "c-test", tool: "bash", args: { command: "bun test" } },
+        { output: "10 pass", metadata: { exit: 0 } },
+      );
+      expect(toasts).toHaveLength(0);
+
+      // Clean run completion emits one success toast, and session.deleted does not duplicate it.
+      await hooks.event({ event: { type: "session.idle", properties: { sessionID: "ses_ok" } } });
+      await hooks.event({ event: { type: "session.deleted", properties: { sessionID: "ses_ok" } } });
+      expect(toasts).toHaveLength(1);
+      expect(toasts[0]!.variant).toBe("success");
+      expect(toasts[0]!.message).toContain("1 check passed");
+
+      // Verification failure emits an error toast with secrets redacted.
+      await hooks["tool.execute.after"](
+        { sessionID: "ses_fail", callID: "c-fail-1", tool: "bash", args: { command: "bun run lint" } },
+        { output: `lint failed with ${fakeTok} and ${fakeSk}`, metadata: { exit: 1 }, isError: true },
+      );
+      expect(toasts).toHaveLength(2);
+      expect(toasts[1]!.variant).toBe("error");
+      expect(toasts[1]!.message).toContain("lint failed");
+      expect(toasts[1]!.message).not.toContain("verysecret999");
+      expect(toasts[1]!.message).not.toContain("toastsecret1234567890");
+      expect(toasts[1]!.message).toContain("[REDACTED]");
+
+      // Rapid follow-up on the same session is debounced.
+      currentMs += 500;
+      await hooks["tool.execute.after"](
+        { sessionID: "ses_fail", callID: "c-fail-2", tool: "bash", args: { command: "bun test" } },
+        { output: "second failure", metadata: { exit: 1 }, isError: true },
+      );
+      expect(toasts).toHaveLength(2);
+
+      // Separate session is NOT blocked by ses_fail's debounce window; retry emits warning with redaction.
+      await hooks.event({
+        event: {
+          type: "session.status",
+          properties: {
+            sessionID: "ses_retry",
+            status: {
+              type: "retry",
+              attempt: 2,
+              message: `rate limited using ${["Bea", "rer "].join("")}${fakeSk}`,
+            },
+          },
+        },
+      });
+      expect(toasts).toHaveLength(3);
+      expect(toasts[2]!.variant).toBe("warning");
+      expect(toasts[2]!.message).toContain("retry #2");
+      expect(toasts[2]!.message).not.toContain("toastsecret1234567890");
+      expect(toasts[2]!.message).toContain("[REDACTED]");
+
+      // After debounce window elapses, ses_fail can emit again.
+      currentMs += 5000;
+      await hooks.event({
+        event: {
+          type: "session.failover",
+          properties: { sessionID: "ses_fail", reason: "switched fallback model" },
+        },
+      });
+      expect(toasts).toHaveLength(4);
+      expect(toasts[3]!.variant).toBe("warning");
+      expect(toasts[3]!.message).toContain("failover");
+    } finally {
+      if (prevStateDir === undefined) delete process.env.HERDR_JEV_STATE_DIR;
+      else process.env.HERDR_JEV_STATE_DIR = prevStateDir;
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test("handles absent or throwing client.tui.showToast without disrupting event recording", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "opencode-toast-noop-"));
+    const prevStateDir = process.env.HERDR_JEV_STATE_DIR;
+    process.env.HERDR_JEV_STATE_DIR = stateDir;
+
+    try {
+      // Missing client.tui.showToast
+      const hooksNoTui = await HerdrJevPlugin({ directory: "/tmp/demo-app", client: {} });
+      await hooksNoTui["tool.execute.after"](
+        { sessionID: "ses_notui", callID: "c1", tool: "bash", args: { command: "bun test" } },
+        { output: "failed test", metadata: { exit: 1 }, isError: true },
+      );
+
+      // Throwing synchronous and rejecting async showToast
+      let calls = 0;
+      const hooksThrowing = await HerdrJevPlugin({
+        directory: "/tmp/demo-app",
+        toastDebounceMs: 0,
+        client: {
+          tui: {
+            showToast: () => {
+              calls += 1;
+              if (calls === 1) throw new Error("tui unavailable");
+              return Promise.reject(new Error("async tui error"));
+            },
+          },
+        },
+      });
+      await hooksThrowing["tool.execute.after"](
+        { sessionID: "ses_throw", callID: "c1", tool: "bash", args: { command: "bun test" } },
+        { output: "failed test", metadata: { exit: 1 }, isError: true },
+      );
+      await hooksThrowing.event({
+        event: { type: "session.status", properties: { sessionID: "ses_throw", status: { type: "retry", attempt: 1 } } },
+      });
+
+      expect(calls).toBe(2);
+      expect(existsSync(join(stateDir, "runs", "opencode-ses_notui", "events.jsonl"))).toBe(true);
+      expect(existsSync(join(stateDir, "runs", "opencode-ses_throw", "events.jsonl"))).toBe(true);
+    } finally {
+      if (prevStateDir === undefined) delete process.env.HERDR_JEV_STATE_DIR;
+      else process.env.HERDR_JEV_STATE_DIR = prevStateDir;
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("opencode adapter installer", () => {

@@ -1,0 +1,253 @@
+import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import {
+  classifyVerificationCommand,
+  processCodexHookInput,
+  redactSecrets,
+  resolveStateRoot,
+  sanitizeRunId,
+} from "../adapters/codex/herdr-jev-hook.js";
+import { loadHudState } from "../src/hud/state.js";
+import { loadStatusLineState } from "../src/statusline/render.js";
+
+const REPO_DIR = resolve(import.meta.dir, "..");
+const HOOK_SCRIPT = join(REPO_DIR, "adapters", "codex", "herdr-jev-hook.js");
+
+function runHook(payload: string, env: NodeJS.ProcessEnv) {
+  return spawnSync("bun", [HOOK_SCRIPT], {
+    cwd: REPO_DIR,
+    env,
+    input: payload,
+    encoding: "utf8",
+  });
+}
+
+describe("codex headless hook emitter", () => {
+  test("parses Codex hook lifecycle stdin, writes normalized events with 0600/0700 perms, and feeds HUD/StatusLine", () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "codex-hook-state-"));
+    try {
+      const env = { ...process.env, HERDR_JEV_STATE_DIR: stateDir };
+      const base = { session_id: "sess/codex:42", cwd: "/tmp/demo-repo", model: "gpt-5.6-luna" };
+
+      const startRes = runHook(JSON.stringify({ ...base, hook_event_name: "SessionStart" }), env);
+      expect(startRes.status).toBe(0);
+      expect(startRes.stdout).toBe("");
+      expect(startRes.stderr).toBe("");
+
+      const promptRes = runHook(
+        JSON.stringify({ ...base, hook_event_name: "UserPromptSubmit", turn_id: "t1", prompt: "secret prompt text" }),
+        env,
+      );
+      expect(promptRes.status).toBe(0);
+
+      const preRes = runHook(
+        JSON.stringify({
+          ...base,
+          hook_event_name: "PreToolUse",
+          turn_id: "t1",
+          tool_name: "Bash",
+          tool_input: { command: "bun test" },
+        }),
+        env,
+      );
+      expect(preRes.status).toBe(0);
+
+      // Active run should be visible to StatusLine before Stop/SessionEnd.
+      const midStatus = loadStatusLineState(undefined, { HERDR_JEV_STATE_DIR: stateDir });
+      expect(midStatus.activeRuns).toBe(1);
+
+      const postPass = runHook(
+        JSON.stringify({
+          ...base,
+          hook_event_name: "PostToolUse",
+          turn_id: "t1",
+          tool_name: "Bash",
+          tool_input: { command: "bun test" },
+          tool_response: { stdout: "\x1b[32m14 pass\x1b[0m", exit_code: 0 },
+        }),
+        env,
+      );
+      expect(postPass.status).toBe(0);
+
+      const postFail = runHook(
+        JSON.stringify({
+          ...base,
+          hook_event_name: "PostToolUse",
+          turn_id: "t1",
+          tool_name: "Bash",
+          tool_input: { command: ["bun", "run", "lint"] },
+          tool_response: { stderr: "lint error in app.ts", exit_code: 1 },
+        }),
+        env,
+      );
+      expect(postFail.status).toBe(0);
+
+      const permReq = runHook(
+        JSON.stringify({
+          ...base,
+          hook_event_name: "PermissionRequest",
+          tool_name: "Bash",
+          tool_input: { command: "git push origin main" },
+        }),
+        env,
+      );
+      expect(permReq.status).toBe(0);
+
+      const stopRes = runHook(JSON.stringify({ ...base, hook_event_name: "Stop", turn_id: "t1" }), env);
+      expect(stopRes.status).toBe(0);
+
+      const endRes = runHook(JSON.stringify({ ...base, hook_event_name: "SessionEnd", exit_code: 0 }), env);
+      expect(endRes.status).toBe(0);
+
+      const runId = sanitizeRunId(base.session_id);
+      expect(runId).toBe("codex-sess_codex_42");
+      const runDir = join(stateDir, "runs", runId);
+      const eventsPath = join(runDir, "events.jsonl");
+      expect(existsSync(eventsPath)).toBe(true);
+
+      // Verify strict 0700 directory and 0600 file permissions.
+      expect(statSync(runDir).mode & 0o777).toBe(0o700);
+      expect(statSync(eventsPath).mode & 0o777).toBe(0o600);
+
+      const rawLog = readFileSync(eventsPath, "utf8");
+      expect(rawLog).not.toContain("secret prompt text");
+      expect(rawLog).not.toContain("\x1b[32m");
+
+      const events = rawLog.trim().split("\n").map((line) => JSON.parse(line));
+      expect(events.some((e) => e.type === "start" && e.cli === "codex" && e.model === "gpt-5.6-luna")).toBe(true);
+      expect(events.some((e) => e.type === "status" && e.state === "blocked" && e.reason === "approval")).toBe(true);
+      expect(events.some((e) => e.type === "exit" && e.outcome === "done" && e.code === 0)).toBe(true);
+
+      const receipts = events.filter((e) => e.type === "receipt");
+      expect(receipts).toHaveLength(2);
+      expect(receipts[0]).toMatchObject({ kind: "test", status: "pass", exitCode: 0, summary: "14 pass" });
+      expect(receipts[1]).toMatchObject({ kind: "lint", status: "fail", exitCode: 1 });
+
+      const hud = loadHudState({ stateDir, sessionsDbPath: join(stateDir, "none.sqlite3") });
+      expect(hud.agents.runs.some((r) => r.runId === runId && r.harness === "codex" && r.state === "done")).toBe(true);
+      expect(hud.evidence.some((e) => e.harness === "codex" && e.kind === "test" && e.status === "pass")).toBe(true);
+      expect(hud.evidence.some((e) => e.harness === "codex" && e.kind === "lint" && e.status === "fail")).toBe(true);
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test("strips ANSI and redacts secrets including bounded URL userinfo without ReDoS", () => {
+    const fakeSk = ["s", "k-codexsecret9876543210"].join("");
+    const fakeGhp = ["g", "hp_abcdef1234567890"].join("");
+    const fakeJwtHeader = ["e", "yJhbGciOiJIUzI1NiJ9"].join("");
+    const fakeJwt = `${fakeJwtHeader}.eyJzdWIiOiIxMjM0NSJ9.sig987654`;
+    const fakeUrl = ["https://deploy", ":", "mySuperPass@registry.example.com/pkg"].join("");
+    const fakePem = [
+      "-----BEGIN ",
+      "PRIVATE KEY-----\nMIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEA\n-----END ",
+      "PRIVATE KEY-----",
+    ].join("");
+    const fakeEnv = ["TO", "KEN=", "rawenvsecret42"].join("");
+
+    const sample = `\x1b[31m${fakeEnv} ${fakeSk} ${fakeGhp} ${["Bea", "rer "].join("")}${fakeJwt} ${fakeUrl} --api-${"key"} "flagsecret" ${fakePem}\x1b[0m`;
+    const redacted = redactSecrets(sample);
+
+    expect(redacted).not.toContain("\x1b");
+    expect(redacted).not.toContain("codexsecret9876543210");
+    expect(redacted).not.toContain("abcdef1234567890");
+    expect(redacted).not.toContain(fakeJwtHeader);
+    expect(redacted).not.toContain("mySuperPass");
+    expect(redacted).not.toContain("rawenvsecret42");
+    expect(redacted).not.toContain("flagsecret");
+    expect(redacted).not.toContain("MIIBVQIBADAN");
+    expect(redacted).toContain("https://deploy:[REDACTED]@registry.example.com/pkg");
+
+    // Pathological repeated colons without '@' must not trigger backtracking.
+    const pathological = `https://a:${":".repeat(3000)}end`;
+    const bounded = redactSecrets(pathological);
+    expect(bounded.startsWith("https://a:")).toBe(true);
+
+    // Host:port URLs must not be mangled.
+    expect(redactSecrets("http://localhost:8080/health")).toBe("http://localhost:8080/health");
+
+    // End-to-end redaction through hook storage.
+    const stateDir = mkdtempSync(join(tmpdir(), "codex-hook-redact-"));
+    try {
+      const filePath = processCodexHookInput(
+        JSON.stringify({
+          hook_event_name: "PostToolUse",
+          session_id: "ses_sec",
+          tool_name: "Bash",
+          tool_input: { command: `${fakeEnv} bun test` },
+          tool_response: { stdout: `${fakeUrl} ${fakeSk}`, exit_code: 1 },
+        }),
+        { env: { HERDR_JEV_STATE_DIR: stateDir } },
+      );
+      expect(filePath).not.toBeNull();
+      const stored = readFileSync(filePath!, "utf8");
+      expect(stored).not.toContain("rawenvsecret42");
+      expect(stored).not.toContain("mySuperPass");
+      expect(stored).not.toContain("codexsecret9876543210");
+      expect(stored).toContain("[REDACTED]");
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test("respects XDG_STATE_HOME, refuses symlinks, and fails open on invalid or empty stdin", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-hook-resilience-"));
+    try {
+      const xdg = join(dir, "xdg-state");
+      expect(resolveStateRoot({ XDG_STATE_HOME: xdg })).toBe(join(xdg, "herdr-jev"));
+
+      // Invalid / empty / non-object stdin must exit 0 silently and create no run files.
+      for (const bad of ["", "   \n", "{invalid json", "[]", '"hello"', "{}"]) {
+        const res = runHook(bad, { ...process.env, HERDR_JEV_STATE_DIR: join(dir, "empty-state") });
+        expect(res.status).toBe(0);
+        expect(res.stdout).toBe("");
+        expect(res.stderr).toBe("");
+      }
+      expect(existsSync(join(dir, "empty-state", "runs"))).toBe(false);
+
+      // Unwritable state dir (blocking file) must exit 0 silently.
+      const blocking = join(dir, "not-a-dir");
+      writeFileSync(blocking, "x");
+      const errRes = runHook(
+        JSON.stringify({ hook_event_name: "SessionStart", session_id: "s1" }),
+        { ...process.env, HERDR_JEV_STATE_DIR: blocking },
+      );
+      expect(errRes.status).toBe(0);
+
+      // Symlinked events.jsonl must be refused without modifying symlink target.
+      const symState = join(dir, "sym-state");
+      const runDir = join(symState, "runs", "codex-sym");
+      mkdirSync(runDir, { recursive: true });
+      const outside = join(dir, "outside.txt");
+      writeFileSync(outside, "untouched");
+      symlinkSync(outside, join(runDir, "events.jsonl"));
+
+      const symResult = processCodexHookInput(
+        JSON.stringify({ hook_event_name: "SessionStart", session_id: "sym" }),
+        { env: { HERDR_JEV_STATE_DIR: symState } },
+      );
+      expect(symResult).toBeNull();
+      expect(readFileSync(outside, "utf8")).toBe("untouched");
+
+      // Verification command classification sanity checks.
+      expect(classifyVerificationCommand("bun test tests/codex-adapter.test.ts")).toBe("test");
+      expect(classifyVerificationCommand("tsc --noEmit")).toBe("lint");
+      expect(classifyVerificationCommand("cargo build")).toBe("build");
+      expect(classifyVerificationCommand("git status")).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
