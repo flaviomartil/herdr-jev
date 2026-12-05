@@ -38,6 +38,12 @@
       "description": "Most implementer and reader tasks harness_run starts at once.",
       "default": 3
     },
+    "swarmConcurrency": {
+      "type": "number",
+      "title": "Max parallel swarm workers",
+      "description": "Most parallel workers harness_delegate launches at once in a batch swarm (up to 32).",
+      "default": 20
+    },
     "autoRun": {
       "type": "boolean",
       "title": "Run tasks automatically",

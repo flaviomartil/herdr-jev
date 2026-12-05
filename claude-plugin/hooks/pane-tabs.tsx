@@ -227,7 +227,7 @@ export function focusFooterText(tab: JevTab): string {
   if (tab === 'doctor') return '1-4 tabs · r run checks · o toggle passing · Esc close'
   if (tab === 'evidence') return '1-4 tabs · Enter inspect · Esc close'
   if (tab === 'tasks') return '1-4 tabs · Enter unfold · Esc close'
-  return '1-4 tabs · Enter expand · Esc close'
+  return '1-4 tabs · Enter expand · Esc close · g view'
 }
 
 export function TabBar(

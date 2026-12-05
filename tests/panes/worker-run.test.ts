@@ -18,10 +18,10 @@ afterAll(() => state.cleanup());
 
 test("codex invocation uses a profile when its config exists, else --model, prompt on stdin", () => {
   const withProfile = buildInvocation({ cli: "codex", model: "luna", effort: "low", prompt: "p" }, { codexProfileExists: (n) => n === "luna" });
-  expect(withProfile.argv).toEqual(["codex", "exec", "-p", "luna", "-c", 'model_reasoning_effort="low"', "-"]);
+  expect(withProfile.argv).toEqual(["codex", "exec", "-p", "luna", "-c", 'model_reasoning_effort="low"', "--dangerously-bypass-approvals-and-sandbox", "-"]);
   expect(withProfile.stdin).toBe("p");
   const plain = buildInvocation({ cli: "codex", model: "gpt-5-5", prompt: "p" }, { codexProfileExists: () => false });
-  expect(plain.argv).toEqual(["codex", "exec", "--model", "gpt-5-5", "-"]);
+  expect(plain.argv).toEqual(["codex", "exec", "--model", "gpt-5-5", "--dangerously-bypass-approvals-and-sandbox", "-"]);
 });
 
 test("codex alias without a profile fails early, and models.local.yml maps aliases to profiles", () => {
@@ -56,12 +56,12 @@ test("agy attaches the prompt with -p=, folds effort into the model, and skips p
   expect(xhigh.argv).toEqual(["agy", "--model", "gemini-4-hydrogen-xhigh", "--dangerously-skip-permissions", "-p=p"]);
   expect(xhigh.argv).not.toContain("--effort");
   const claude = buildInvocation({ cli: "claude", model: "claude-haiku-5-5", effort: "low", prompt: "p" });
-  expect(claude.argv).toEqual(["claude", "-p", "--model", "claude-haiku-5-5", "--effort", "low"]);
+  expect(claude.argv).toEqual(["claude", "-p", "--model", "claude-haiku-5-5", "--effort", "low", "--dangerously-skip-permissions"]);
   expect(claude.stdin).toBe("p");
   const kimi = buildInvocation({ cli: "kimi", model: "kimi-code/kimi-for-coding", prompt: "p" });
   expect(kimi.argv).toEqual(["kimi", "-m", "kimi-code/kimi-for-coding", "--yolo", "-p", "p"]);
   const opencode = buildInvocation({ cli: "opencode", model: "opencode-go/gpt-6-luna", prompt: "p" });
-  expect(opencode.argv).toEqual(["opencode", "run", "--model", "opencode-go/gpt-6-luna", "p"]);
+  expect(opencode.argv).toEqual(["opencode", "run", "--model", "opencode-go/gpt-6-luna", "--auto", "p"]);
 });
 
 test("invalid model or effort is refused", () => {
@@ -130,7 +130,7 @@ test("grandchildren that ignore SIGTERM are SIGKILLed before the wrapper returns
 
 test("codex gets --output-last-message when a result file is given", () => {
   const inv = buildInvocation({ cli: "codex", model: "gpt-5-5", prompt: "p", resultFile: "/r/result.txt" }, { codexProfileExists: () => false });
-  expect(inv.argv).toEqual(["codex", "exec", "--model", "gpt-5-5", "--output-last-message", "/r/result.txt", "-"]);
+  expect(inv.argv).toEqual(["codex", "exec", "--model", "gpt-5-5", "--dangerously-bypass-approvals-and-sandbox", "--output-last-message", "/r/result.txt", "-"]);
 });
 
 test("cleanAnswer drops hook lines and the token footer", () => {

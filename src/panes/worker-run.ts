@@ -3,9 +3,10 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { AGY_AUTH_EARLY } from "../failover/outcome/agy.js";
-import { resolveAntigravityModel } from "../herdr/launcher.js";
+import { bypassEnabled, resolveAntigravityModel } from "../herdr/launcher.js";
 import { redactSecrets } from "../herdr/pane-text.js";
 import { parseModelOverrides } from "../judge/index.js";
+import type { RoleKind } from "../types/index.js";
 import { appendEvent, runDir } from "./events.js";
 
 export type WorkerCli = "codex" | "agy" | "claude" | "kimi" | "opencode";
@@ -21,11 +22,14 @@ export interface InvocationInput {
   effort?: string;
   prompt: string;
   resultFile?: string;
+  role?: RoleKind;
+  bypass?: boolean;
 }
 
 export interface InvocationDeps {
   codexProfileExists?: (name: string) => boolean;
   codexMap?: Record<string, string | undefined>;
+  env?: NodeJS.ProcessEnv;
 }
 
 const CODEX_TIER_ALIASES = ["luna", "terra", "sol", "astra"];
@@ -63,31 +67,41 @@ export function buildInvocation(input: InvocationInput, deps: InvocationDeps = {
   if (!MODEL.test(input.model)) throw new Error(`invalid model: ${input.model}`);
   if (input.effort !== undefined && !EFFORT.test(input.effort)) throw new Error(`invalid effort: ${input.effort}`);
   const effort = input.effort;
+  const readOnly = input.role === "reviewer" || input.role === "reader";
+  const yolo = !readOnly && (input.bypass ?? bypassEnabled(deps.env));
   if (input.cli === "codex") {
     const target = codexTarget(input.model, deps);
     return {
       argv: ["codex", "exec", ...(target.profile ? ["-p", target.profile] : ["--model", target.model!]),
         ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []),
+        ...(yolo ? ["--dangerously-bypass-approvals-and-sandbox"] : []),
+        ...(readOnly ? ["--sandbox", "read-only"] : []),
         ...(input.resultFile ? ["--output-last-message", input.resultFile] : []), "-"],
       stdin: input.prompt,
     };
   }
   if (input.cli === "agy") {
     return {
-      argv: ["agy", "--model", resolveAntigravityModel(input.model, effort), "--dangerously-skip-permissions", `-p=${input.prompt}`],
+      argv: ["agy", "--model", resolveAntigravityModel(input.model, effort),
+        ...(yolo ? ["--dangerously-skip-permissions"] : []), `-p=${input.prompt}`],
     };
   }
   if (input.cli === "kimi") {
     return {
-      argv: ["kimi", "-m", input.model, "--yolo", "-p", input.prompt],
+      argv: ["kimi", "-m", input.model, ...(yolo ? ["--yolo"] : []), "-p", input.prompt],
     };
   }
   if (input.cli === "opencode") {
     return {
-      argv: ["opencode", "run", "--model", input.model, input.prompt],
+      argv: ["opencode", "run", "--model", input.model, ...(yolo ? ["--auto"] : []), input.prompt],
     };
   }
-  return { argv: ["claude", "-p", "--model", input.model, ...(effort ? ["--effort", effort] : [])], stdin: input.prompt };
+  return {
+    argv: ["claude", "-p", "--model", input.model, ...(effort ? ["--effort", effort] : []),
+      ...(yolo ? ["--dangerously-skip-permissions"] : []),
+      ...(readOnly ? ["--tools", "Read,Glob,Grep"] : [])],
+    stdin: input.prompt,
+  };
 }
 
 export interface WorkerOptions {
@@ -95,6 +109,7 @@ export interface WorkerOptions {
   cli: WorkerCli;
   model: string;
   effort?: string;
+  role?: RoleKind;
   promptFile: string;
   cwd?: string;
   timeoutMs?: number;
@@ -261,7 +276,7 @@ export async function runWorkerDetailed(opts: WorkerOptions): Promise<WorkerRepo
   try {
     mkdirSync(runDir(opts.runId, env), { recursive: true, mode: 0o700 });
     resetResult(resultFile);
-    invocation = buildInvocation({ cli: opts.cli, model: opts.model, effort: opts.effort, prompt, resultFile }, { codexMap: opts.cli === "codex" ? loadCodexMap(env.HOME || homedir()) : undefined, codexProfileExists: (n) => codexProfileExists(n, env.HOME || homedir()) });
+    invocation = buildInvocation({ cli: opts.cli, model: opts.model, effort: opts.effort, prompt, resultFile, role: opts.role }, { codexMap: opts.cli === "codex" ? loadCodexMap(env.HOME || homedir()) : undefined, codexProfileExists: (n) => codexProfileExists(n, env.HOME || homedir()), env });
   } catch (error) {
     const message = redactSecrets(error instanceof Error ? error.message : String(error));
     echo(message);

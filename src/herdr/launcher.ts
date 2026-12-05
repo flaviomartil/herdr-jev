@@ -943,6 +943,7 @@ const FALLBACK_BYPASS_ARGS: Readonly<Record<string, readonly string[]>> = {
   antigravity: ["--dangerously-skip-permissions"],
   kiro: ["--trust-all-tools"],
   kimi: ["--yolo"],
+  opencode: ["--auto"],
 };
 
 const FALLBACK_READONLY_ARGS: Readonly<Record<string, readonly string[]>> = {
@@ -1100,7 +1101,7 @@ export function buildAgentCommand(client: ClientKind, stage: StageSpec): string[
       return [bin, "--model", stage.model];
     }
     case "opencode": {
-      return [bin, "--model", stage.model];
+      return [bin, "--model", launch.model, ...launch.bypass, ...launch.flags, ...launch.readonly];
     }
     case "kimi": {
       return [bin, "-m", launch.model, ...launch.bypass, ...launch.flags, ...launch.readonly];
@@ -1747,12 +1748,12 @@ export function buildInlineCommand(
       return [bin, "--model", stage.model, prompt];
     }
     case "opencode": {
-      if (nonInteractive) return [bin, "run", "--model", stage.model, prompt];
-      return [bin, "--model", stage.model, prompt];
+      if (nonInteractive) return [bin, "run", "--model", launch.model, ...launch.bypass, ...launch.flags, prompt, ...launch.readonly];
+      return [bin, "--model", launch.model, ...launch.bypass, ...launch.flags, prompt, ...launch.readonly];
     }
     case "kimi": {
       if (nonInteractive) {
-        return [bin, "-m", launch.model, "-p", prompt, ...launch.readonly];
+        return [bin, "-m", launch.model, ...launch.bypass, "-p", prompt, ...launch.readonly];
       }
       return [bin, "-m", launch.model, ...launch.bypass, prompt, ...launch.readonly];
     }

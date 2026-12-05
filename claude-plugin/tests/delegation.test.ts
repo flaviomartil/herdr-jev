@@ -208,7 +208,7 @@ test('delegation: harness_delegate emits delegation-telemetry-record and passes 
   })
 })
 
-test('delegation: fan-out of >= 4 tasks refuses when quota >= 90% or wait lockout is active, while < 4 proceeds', { options: { delegation: true, failover: true }, timeoutMs: 20_000 }, async ($, on) => {
+test('delegation: fan-out of >= 4 tasks refuses only when quota >= 95% or wait lockout is active, while < 4 and 92% proceed', { options: { delegation: true, failover: true }, timeoutMs: 20_000 }, async ($, on) => {
   resetWait()
   resetFailover()
   const seen = setup(on)
@@ -220,12 +220,12 @@ test('delegation: fan-out of >= 4 tasks refuses when quota >= 90% or wait lockou
       ? { exitCode: 0, stdout: JSON.stringify({ locked: true, until: seen.clock.now() + 60_000 }), stderr: '' }
       : undefined
   await start($)
-  await $.session.measure({ context: { tokens: 100, window: 1000 }, rateLimits: [{ kind: 'seven_day', percentUsed: 92 }], changed: ['rateLimits'] })
+  await $.session.measure({ context: { tokens: 100, window: 1000 }, rateLimits: [{ kind: 'seven_day', percentUsed: 96 }], changed: ['rateLimits'] })
 
   const fourTasks = [{ task: 'Find a' }, { task: 'Find b' }, { task: 'Find c' }, { task: 'Find d' }]
   const refusedQuota = await call($, 'harness_delegate', { tasks: fourTasks })
   expect(String(refusedQuota.result)).toContain('quota near limit')
-  expect(String(refusedQuota.result)).toContain('7d 92%')
+  expect(String(refusedQuota.result)).toContain('7d 96%')
   expect(seen.spawns).toHaveLength(0)
 
   const threeTasks = [
@@ -236,6 +236,11 @@ test('delegation: fan-out of >= 4 tasks refuses when quota >= 90% or wait lockou
   const allowedSmall = await call($, 'harness_delegate', { tasks: threeTasks })
   expect(JSON.parse(String(allowedSmall.result)).runs).toHaveLength(3)
   expect(seen.spawns).toHaveLength(3)
+
+  await $.session.measure({ context: { tokens: 100, window: 1000 }, rateLimits: [{ kind: 'seven_day', percentUsed: 92 }], changed: ['rateLimits'] })
+  const allowed92 = await call($, 'harness_delegate', { tasks: fourTasks.map(t => ({ ...t, prefer: 'claude-subagent' })) })
+  expect(JSON.parse(String(allowed92.result)).runs).toHaveLength(4)
+  expect(seen.spawns).toHaveLength(7)
 
   await $.session.measure({ context: { tokens: 100, window: 1000 }, rateLimits: [{ kind: 'seven_day', percentUsed: 40 }], changed: ['rateLimits'] })
   const stepStream = $.turn.step({ turnId: 't-lock', index: 0, model: 'claude-opus-5-5' } as never)
@@ -248,7 +253,7 @@ test('delegation: fan-out of >= 4 tasks refuses when quota >= 90% or wait lockou
 
   const refusedWait = await call($, 'harness_delegate', { tasks: fourTasks })
   expect(String(refusedWait.result)).toContain('model lockout active')
-  expect(seen.spawns).toHaveLength(3)
+  expect(seen.spawns).toHaveLength(7)
   resetWait()
   resetFailover()
 })

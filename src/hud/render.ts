@@ -1,4 +1,5 @@
 import { basename } from "node:path";
+import { renderSwarmGridLines, SWARM_GRID_THRESHOLD, type SwarmAgentState, type SwarmGridAgent } from "../herdr/swarm-grid.js";
 import type { HudState } from "./state.js";
 
 export type HudTab = "agents" | "evidence" | "health";
@@ -142,6 +143,59 @@ function renderAgentsTab(state: HudState, width: number, maxRows: number, ansi: 
     const bar = renderProgressBar(ratio, 8, barTone, ansi);
     const row = `${name} ${colorize(counts, h.running > 0 ? TONE.text : TONE.muted, ansi)}  ${bar}`;
     lines.push(truncateLine(row, width));
+  }
+
+  const totalAgents = state.agents.runs.length + state.agents.sessions.length;
+  if (totalAgents > SWARM_GRID_THRESHOLD) {
+    lines.push("");
+    const swarmItems: SwarmGridAgent[] = [
+      ...state.agents.runs.map((run): SwarmGridAgent => {
+        const dir = run.cwd ? basename(run.cwd) : "";
+        const snippet = [run.harness, run.lastActivity || dir || run.model || run.runId].filter(Boolean).join(" · ");
+        const st: SwarmAgentState = run.state === "running"
+          ? "working"
+          : run.state === "done"
+            ? "done"
+            : run.state === "failed" || run.state === "timeout" || run.state === "interrupted"
+              ? "failed"
+              : run.state === "blocked" || run.state === "waiting"
+                ? "blocked"
+                : "idle";
+        const progress = run.state === "done"
+          ? 100
+          : run.state === "running" && run.toolCount > 0
+            ? Math.min(92, 18 + run.toolCount * 12)
+            : null;
+        return {
+          id: run.runId,
+          label: run.runId,
+          snippet,
+          state: st,
+          progress,
+        };
+      }),
+      ...state.agents.sessions.map((session): SwarmGridAgent => {
+        const st: SwarmAgentState = session.state === "active"
+          ? "working"
+          : session.state === "reconcile_required" || session.state === "recoverable"
+            ? "blocked"
+            : session.state === "done" || session.state === "completed"
+              ? "done"
+              : session.state === "failed" || session.state === "error"
+                ? "failed"
+                : "idle";
+        return {
+          id: session.sessionKey,
+          label: session.sessionKey,
+          snippet: `${session.harness} · ${session.sessionKey}`,
+          state: st,
+          progress: null,
+        };
+      }),
+    ];
+    const gridBudget = Math.max(4, maxRows - lines.length);
+    lines.push(...renderSwarmGridLines(swarmItems, { width, color: ansi, maxLines: gridBudget }));
+    return lines;
   }
 
   const remaining = Math.max(2, maxRows - lines.length);

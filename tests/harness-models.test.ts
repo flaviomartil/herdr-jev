@@ -118,7 +118,7 @@ describe("bypass mode without a harness answer", () => {
 
   it("publishes the built-in fallback values", () => {
     expect(builtinLaunchArgs()).toEqual({
-      bypass_args: { claude: [CLAUDE_BYPASS], codex: [CODEX_BYPASS], antigravity: [CLAUDE_BYPASS], kiro: ["--trust-all-tools"], kimi: ["--yolo"] },
+      bypass_args: { claude: [CLAUDE_BYPASS], codex: [CODEX_BYPASS], antigravity: [CLAUDE_BYPASS], kiro: ["--trust-all-tools"], kimi: ["--yolo"], opencode: ["--auto"] },
       readonly_args: { codex: ["--sandbox", "read-only"], claude: ["--tools", "Read,Glob,Grep"] },
     });
   });

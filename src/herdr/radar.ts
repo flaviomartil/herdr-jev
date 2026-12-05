@@ -5,6 +5,7 @@ import { readOverview } from "./overview.js";
 import { progressAttention } from "./progress.js";
 import { historyCommand, openSession } from "./sessions.js";
 import { radarAttention, safeRadarText, sameRadarWorktree, sharedWorktreeFiles, type RadarAttention } from "./radar-attention.js";
+import { renderSwarmGridDetailed, SWARM_GRID_THRESHOLD, type SwarmAgentState, type SwarmGridAgent } from "./swarm-grid.js";
 
 type Agent = Awaited<ReturnType<typeof readOverview>>[number];
 type Activity = { id: string; observedAt: number; kind: string; label: string; state: string; branch?: string; evidence?: string; snapshot?: string; sha?: string; stale?: boolean; details?: string[] };
@@ -201,28 +202,61 @@ export function renderRadar(agents: Agent[], view: View, columns: number, rows: 
     }
   }
   if (selectedItem && !selectedItem.pane && height >= 9) top.push(`  SESSÃO FECHADA · ${clean(selectedItem.session?.client)} · r retomar`);
+  const swarmPool = scoped.filter(agent => !attentionItems.some(item => item.pane === agent.pane));
+  const useSwarmGrid = swarmPool.length > SWARM_GRID_THRESHOLD;
   if (view.notice && height >= 9) top.push(`  ${clean(view.notice)}`);
-  else if (height >= 11) top.push(`  ${paint(tone.accent, "Agents")}  ${paint(tone.muted, `${list.length} visible`)}`);
+  else if (height >= 11 && !useSwarmGrid) top.push(`  ${paint(tone.accent, "Agents")}  ${paint(tone.muted, `${list.length} visible`)}`);
   const header = top.slice(0, Math.max(0, height - (view.timeline ? 2 : 3)));
   const available = Math.max(0, height - header.length - 2);
-  const shownList = list.filter(agent => !attentionItems.some(item => item.pane === agent.pane));
-  const index = Math.max(0, shownList.findIndex((agent) => agent.pane === selected?.pane));
-  const start = Math.max(0, Math.min(index - Math.floor(available / 2), shownList.length - available));
-  const body = shownList.slice(start, start + available).map((agent) => {
-    const isSelected = agent.pane === selected?.pane;
-    const marker = agent.attention !== "none" ? "!" : agent.state === "working" ? "●" : agent.state === "done" ? "✓" : "○";
-    const status = agent.attention !== "none" ? `attention: ${clean(agent.attentionReason || agent.state)}` : clean(agent.state || "unknown");
-    const client = clean(agent.agent || "agent");
-    const pane = clean(agent.pane);
-    const handle = agent.handle && agent.handle !== agent.agent ? clean(agent.handle) : pane;
-    const identity = width >= 54 ? `${client} · ${shorten(handle, 23)}` : `${shorten(pane, 13)} ${client}`;
-    const project = view.global || !current ? ` · ${clean(agent.project)}` : "";
-    const activity = width >= 74 && agent.report ? `  ·  ${clean(agent.report.activity)}` : "";
-    const label = ` ${isSelected ? "❯" : " "} ${marker}  ${identity}  ·  ${status}${project}${activity} `;
-    return paint(isSelected ? tone.selected : agent.attention === "now" ? tone.attention : agent.attention === "soon" ? tone.phase : agent.state === "working" ? tone.running : tone.muted, label);
-  });
-  if (!list.length && available) body.push("  No agents in this view.");
-  const selectedBody = shownList.slice(start, start + available).some(agent => agent.pane === view.selected);
+  let body: string[];
+  let selectedBody: boolean;
+  if (useSwarmGrid) {
+    const swarmItems: SwarmGridAgent[] = swarmPool.map((agent) => {
+      const label = agent.handle && agent.handle !== agent.agent ? clean(agent.handle) : clean(agent.agent || agent.pane);
+      const activityText = agent.report ? clean(agent.report.activity) : "";
+      const projectSuffix = (view.global || !current) && agent.project ? clean(agent.project) : "";
+      const snippet = [label, activityText || (agent.agent && agent.agent !== label ? clean(agent.agent) : ""), projectSuffix].filter(Boolean).join(" · ");
+      const state: SwarmAgentState = agent.state === "failed" || agent.state === "error"
+        ? "failed"
+        : agent.attention !== "none" || agent.state === "blocked" || agent.state === "waiting"
+          ? "blocked"
+          : agent.state === "done"
+            ? "done"
+            : agent.state === "working" || agent.state === "running"
+              ? "working"
+              : "idle";
+      return {
+        id: agent.pane,
+        label,
+        snippet,
+        state,
+        progress: agent.report?.percent ?? null,
+        selected: agent.pane === selected?.pane,
+      };
+    });
+    const rendered = renderSwarmGridDetailed(swarmItems, { width, color, indent: "  ", maxLines: available });
+    body = rendered.lines;
+    selectedBody = Boolean(view.selected && rendered.visibleIds.has(view.selected));
+  } else {
+    const shownList = list.filter(agent => !attentionItems.some(item => item.pane === agent.pane));
+    const index = Math.max(0, shownList.findIndex((agent) => agent.pane === selected?.pane));
+    const start = Math.max(0, Math.min(index - Math.floor(available / 2), shownList.length - available));
+    body = shownList.slice(start, start + available).map((agent) => {
+      const isSelected = agent.pane === selected?.pane;
+      const marker = agent.attention !== "none" ? "!" : agent.state === "working" ? "●" : agent.state === "done" ? "✓" : "○";
+      const status = agent.attention !== "none" ? `attention: ${clean(agent.attentionReason || agent.state)}` : clean(agent.state || "unknown");
+      const client = clean(agent.agent || "agent");
+      const pane = clean(agent.pane);
+      const handle = agent.handle && agent.handle !== agent.agent ? clean(agent.handle) : pane;
+      const identity = width >= 54 ? `${client} · ${shorten(handle, 23)}` : `${shorten(pane, 13)} ${client}`;
+      const project = view.global || !current ? ` · ${clean(agent.project)}` : "";
+      const activity = width >= 74 && agent.report ? `  ·  ${clean(agent.report.activity)}` : "";
+      const label = ` ${isSelected ? "❯" : " "} ${marker}  ${identity}  ·  ${status}${project}${activity} `;
+      return paint(isSelected ? tone.selected : agent.attention === "now" ? tone.attention : agent.attention === "soon" ? tone.phase : agent.state === "working" ? tone.running : tone.muted, label);
+    });
+    if (!list.length && available) body.push("  No agents in this view.");
+    selectedBody = shownList.slice(start, start + available).some(agent => agent.pane === view.selected);
+  }
   view.visibleSelection = (selectedTop >= 0 && selectedTop < header.length || selectedBody) ? view.selected : null;
   const footer = width >= 54 ? [
     paint(tone.muted, `  ${view.expanded ? "▾" : "▸"} ${done} completed  ·  d toggle  ·  g ${view.global ? "workspace" : "global"}`),

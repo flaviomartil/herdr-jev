@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On, PluginOptions } from 'claude-code'
 import type {
   Activity,
+  AgentViewMode,
   DelegationRow,
   DoctorCheck,
   EvidenceEntry,
@@ -30,6 +31,8 @@ import type { DoctorPorts } from './doctor'
 import { Art } from './pane-art'
 import { buildCrew, headerText, isReapedLine, reportLines } from './pane-rows'
 import type { CrewInput, CrewModel, CrewRow } from './pane-rows'
+import { SWARM_GRID_THRESHOLD, SwarmGridView } from './pane-swarm-grid'
+import type { SwarmGridItem } from './pane-swarm-grid'
 import {
   DoctorTab,
   EvidenceTab,
@@ -99,6 +102,7 @@ const progressAtom = atom({ plugin: 'harness', key: 'flowProgress' } as const, n
 const expandedAtom = atom({ plugin: 'harness', key: 'expandedAgents' } as const, {})
 const showAllHistoryAtom = atom({ plugin: 'harness', key: 'showAllHistory' } as const, false)
 const showReapedAtom = atom({ plugin: 'harness', key: 'showReaped' } as const, false)
+export const agentViewModeAtom = atom({ plugin: 'harness', key: 'agentViewMode' } as const, 'auto' as AgentViewMode)
 export const jevTabAtom = atom({ plugin: 'harness', key: 'jevTab' } as const, 'agents' as JevTab)
 const evidenceAtom = atom({ plugin: 'harness', key: 'evidence' } as const, [] as EvidenceEntry[])
 const selectedEvidenceIdAtom = atom({ plugin: 'harness', key: 'selectedEvidenceId' } as const, null as string | null)
@@ -504,6 +508,14 @@ export function registerModPane(on: On, options: PluginOptions): void {
       return { text: `Stopped agent ${hit.name} (${targetRow.id}).` }
     }
     paneWanted()
+    if (arg === 'grid' || arg === 'cards' || arg === 'auto') {
+      const mode = arg as AgentViewMode
+      await update($, agentViewModeAtom, () => mode)
+      await update($, jevTabAtom, () => 'agents')
+      const opened = await $.ui.open({ id: MOD_PANE_ID, title: 'Jev', closeOnEscape: true })
+      if (opened?.isPlaced !== false) return { text: `Jev agents view: ${mode}.` }
+      return { text: `Jev agents view: ${mode}.\n${reportLines((await crewModelNow($)).model).join('\n')}` }
+    }
     if (arg === 'open' || arg === '') {
       const focus = arg === 'open'
       const opened = await $.ui.open({ id: MOD_PANE_ID, title: 'Jev', closeOnEscape: true, ...(focus ? { focus: true } : {}) })
@@ -526,7 +538,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
       if (tab === 'tasks') return { text: tasksFallbackText(await read($, planAtom), await read($, delegationsAtom)) }
       return { text: reportLines((await crewModelNow($)).model).join('\n') }
     }
-    return { text: 'Usage: /jev [open|close|clean|kill <name|id>|pin <role> <client>/<model> [effort]|pins|unpin <role>|agents|evidence|tasks|doctor]' }
+    return { text: 'Usage: /jev [open|close|clean|kill <name|id>|pin <role> <client>/<model> [effort]|pins|unpin <role>|grid|cards|agents|evidence|tasks|doctor]' }
   })
 
   on('ui.render', { component: 'Pane', requestId: MOD_PANE_ID }, async ($, e, next) => {
@@ -694,11 +706,22 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const expanded = await read($, expandedAtom)
     const showAllHistory = await read($, showAllHistoryAtom)
     const showReaped = await read($, showReapedAtom)
+    const viewMode = await read($, agentViewModeAtom)
     const limits = data.usage?.limits ?? []
     const byRecent = (a: AgentRow, b: AgentRow) => (b.act?.endedAt ?? b.act?.updatedAt ?? 0) - (a.act?.endedAt ?? a.act?.updatedAt ?? 0)
     const realFinishedRows = rows.filter(r => r.state === 'done' || (r.state === 'failed' && !isReapedRow(r))).sort(byRecent)
     const reapedRows = rows.filter(isReapedRow).sort(byRecent)
     const reapedCount = reapedRows.length
+    const swarmRows = rows.filter(r => !isReapedRow(r))
+    const delegatedNonReaped = data.delegations.filter(
+      d => !(d.state === 'failed' && isReapedLine(data.activity?.[d.act ?? '']?.snippet || data.activity?.[d.act ?? '']?.line || d.task)),
+    ).length
+    const autoGrid =
+      activeAndGoneRows.length > SWARM_GRID_THRESHOLD ||
+      (activeAndGoneRows.length > 0 && swarmRows.length > SWARM_GRID_THRESHOLD) ||
+      delegatedNonReaped > SWARM_GRID_THRESHOLD
+    const useSwarmGrid = swarmRows.length > 0 && (viewMode === 'grid' || (viewMode === 'auto' && autoGrid))
+    const toggleView = () => update($, agentViewModeAtom, () => (useSwarmGrid ? 'cards' : 'grid'))
     const overallTotal = share !== null ? share.total : Math.max(0, rows.length - reapedCount)
     const overallDone = share !== null ? share.done : doneCount
     const overallPercent = share !== null ? share.percent : Math.round((doneCount / Math.max(1, overallTotal)) * 100)
@@ -728,7 +751,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const isTerminal = e.surface === 'terminal'
     const artKit = { Box, Text, Raster: isTerminal ? table.Raster : undefined, Svg: isTerminal ? undefined : table.Svg }
     const drawnArt =
-      isTerminal && withFace
+      !useSwarmGrid && isTerminal && withFace
         ? activeModel.pageRows
             .filter(v => v.signal !== 'done' && v.signal !== 'failed')
             .map(v => ({
@@ -744,6 +767,48 @@ export function registerModPane(on: On, options: PluginOptions): void {
             }))
         : []
     syncFrames($, options, MOD_PANE_ID, drawnArt)
+
+    const swarmModel = useSwarmGrid
+      ? buildCrew(
+          swarmRows.map(r => inputById.get(r.id)!),
+          { ...crew, parents: {}, now, page: 0, pageSize: Math.max(1, swarmRows.length) },
+        )
+      : null
+    const swarmViewById = new Map((swarmModel?.rows ?? []).map(v => [v.id, v]))
+    const swarmItems: SwarmGridItem[] = useSwarmGrid
+      ? swarmRows.map(row => {
+          const view = swarmViewById.get(row.id)
+          const act = row.act
+          const name = view?.name ?? nameFor(data.roster, row.id, 0, names.length > 0 ? names : undefined)
+          const signal = view?.signal ?? (row.state === 'done' ? 'done' : row.state === 'failed' ? 'failed' : 'running')
+          const statusWord = row.state === 'queued' ? STATE_WORD.queued : (view?.word ?? STATE_WORD[row.state])
+          const rawSnippet =
+            row.state === 'done'
+              ? cleanSnippet(act?.snippet || row.title || act?.line || row.detail || name)
+              : row.state === 'failed'
+                ? cleanSnippet(act?.snippet || act?.line || row.detail || row.title || 'failed')
+                : row.state === 'queued'
+                  ? cleanSnippet(row.title || row.detail || 'queued')
+                  : signal === 'waiting'
+                    ? cleanSnippet(act?.line || 'waiting approval')
+                    : cleanSnippet(act?.line || row.title || row.detail || name)
+          return {
+            id: row.id,
+            name,
+            cli: row.cli,
+            model: row.model,
+            effort: row.effort,
+            state: row.state,
+            signal,
+            statusWord,
+            percent: realPercent(row.percent),
+            steps: act?.steps ?? 0,
+            snippet: rawSnippet,
+            isGone: isGoneRow(row),
+          }
+        })
+      : []
+    const swarmTick = Math.floor(now / 500) + currentTick()
 
     const sectionTitle = (key: string, label: string) => (
       <Text key={key} size="caption" weight="medium" dimColor wrap="truncate-end">
@@ -832,7 +897,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
             {needs.map((line, i) => <Text key={`n${i}`} color="warning" wrap="truncate-end">{`☐ ${line}`}</Text>)}
           </Box>
         )}
-        {showSummary && (
+        {!useSwarmGrid && showSummary && (
           <Box key="summary" flexDirection="column" width={innerW}>
             <Box flexDirection="row" columnGap={1}>
               <Box flexShrink={0}>
@@ -886,21 +951,70 @@ export function registerModPane(on: On, options: PluginOptions): void {
             {pinnedLine}
           </Text>
         )}
-        {(activeAndGoneRows.length > 0 || rows.length === 0) && (
+        {useSwarmGrid && (
+          <Box key="swarm-wrap" flexDirection="column" width={innerW}>
+            {SwarmGridView(tabKit, {
+              items: swarmItems,
+              width: innerW,
+              tick: swarmTick,
+              reducedMotion: reducedMotion(options),
+              expanded,
+              goneCount: goneRows.length,
+              onToggleExpand: id => update($, expandedAtom, cur => ({ ...cur, [id]: !cur[id] })),
+              onToggleView: toggleView,
+              onStopMissing:
+                goneRows.length > 0
+                  ? async () => {
+                      for (const goneRow of goneRows) await terminateRow($, options, goneRow, 'stopped (missing)')
+                    }
+                  : undefined,
+              renderDrawer: (id, _idxLabel, showStop) => {
+                const target = byId.get(id)
+                return target === undefined ? null : renderDetailDrawer(target, showStop)
+              },
+            })}
+            {(totalTokens > 0 || limits.length > 0) && (
+              <Box key="swarm-meta" flexDirection="row" columnGap={1} width={innerW}>
+                {totalTokens > 0 && <Box flexShrink={0}><Text size="caption" dimColor tabular>{tokensDown(totalTokens)}</Text></Box>}
+                {limits.map(limit => {
+                  const pct = Math.max(0, Math.min(100, Math.round(limit.percentUsed)))
+                  return (
+                    <Box key={`sw-lim-${limit.kind}`} flexShrink={0}>
+                      <Text size="caption" {...limitTone(pct)} tabular>{`${limitLabel(limit.kind)} ${pct}%`}</Text>
+                    </Box>
+                  )
+                })}
+              </Box>
+            )}
+          </Box>
+        )}
+        {!useSwarmGrid && (activeAndGoneRows.length > 0 || rows.length === 0) && (
           <Box key="work" flexDirection="column" width={innerW} rowGap={0}>
             <Box flexDirection="row" justifyContent="space-between" columnGap={2}>
               {sectionTitle('work-h', activeCount > 0 ? `Working (${activeCount})` : 'Working')}
-              {goneRows.length > 0 && (
-                <Button
-                  key="kill-gone"
-                  plain
-                  dimColor
-                  label={`Stop missing (${goneRows.length})`}
-                  onPress={async () => {
-                    for (const goneRow of goneRows) await terminateRow($, options, goneRow, 'stopped (missing)')
-                  }}
-                />
-              )}
+              <Box flexDirection="row" columnGap={1} flexShrink={0}>
+                {goneRows.length > 0 && (
+                  <Button
+                    key="kill-gone"
+                    plain
+                    dimColor
+                    label={`Stop missing (${goneRows.length})`}
+                    onPress={async () => {
+                      for (const goneRow of goneRows) await terminateRow($, options, goneRow, 'stopped (missing)')
+                    }}
+                  />
+                )}
+                {swarmRows.length > 0 && (
+                  <Button
+                    key="view-toggle"
+                    plain
+                    dimColor
+                    hotkey="g"
+                    label="Grid"
+                    onPress={toggleView}
+                  />
+                )}
+              </Box>
             </Box>
             {activeModel.hub !== null && (
               <Text key="hub" weight="medium" dimColor wrap="truncate-end" tabular>
@@ -1045,9 +1159,21 @@ export function registerModPane(on: On, options: PluginOptions): void {
             )}
           </Box>
         )}
-        {finishedModel.rows.length > 0 && (
+        {!useSwarmGrid && finishedModel.rows.length > 0 && (
           <Box key="history" flexDirection="column" width={innerW}>
-            {sectionTitle('hist-h', `Recent (${finishedModel.rows.length})`)}
+            <Box flexDirection="row" justifyContent="space-between" columnGap={2}>
+              {sectionTitle('hist-h', `Recent (${finishedModel.rows.length})`)}
+              {activeAndGoneRows.length === 0 && (
+                <Button
+                  key="view-toggle"
+                  plain
+                  dimColor
+                  hotkey="g"
+                  label="Grid"
+                  onPress={toggleView}
+                />
+              )}
+            </Box>
             {visibleHistory.map(renderFinishedRow)}
             {finishedModel.rows.length > HISTORY_PREVIEW && (
               <Button

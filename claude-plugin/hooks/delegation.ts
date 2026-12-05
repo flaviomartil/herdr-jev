@@ -37,9 +37,10 @@ import {
 import type { RoutingConfig, RoutingPin } from './routing-config'
 
 const TOOL_WAIT = /^mcp__harness__harness_wait$/
-const HARD_CAP = 20
+const HARD_CAP = 32
+const DEFAULT_SWARM_CONCURRENCY = 20
 const FAN_OUT_QUOTA_THRESHOLD = 4
-const QUOTA_LIMIT_PERCENT = 90
+const QUOTA_LIMIT_PERCENT = 95
 const usageAtom = atom({ plugin: 'harness', key: 'usage' } as const, null as HarnessUsage | null)
 const waitAtom = atom({ plugin: 'harness', key: 'wait' } as const, null as WaitView | null)
 const MAX_CHAIN_ATTEMPTS = 6
@@ -115,6 +116,7 @@ let flushing: Promise<void> | null = null
 let modelsLoaded: Promise<Models> | null = null
 let chainsLoaded: Promise<ChainOverrides> | null = null
 let availableLoaded: Promise<Partial<Record<Worker, boolean>>> | null = null
+let activeBatchLimit: number | undefined
 
 export const delegationEnabled = (options: PluginOptions): boolean => options.delegation === true
 export const panesEnabled = (options: PluginOptions): boolean => options.panes === true
@@ -141,12 +143,25 @@ export function resetDelegation(): void {
   modelsLoaded = null
   chainsLoaded = null
   availableLoaded = null
+  activeBatchLimit = undefined
   invalidateRoutingCache()
 }
 
 function maxWorkers(options: PluginOptions): number {
   const raw = options.maxWorkers
   return typeof raw === 'number' && raw > 0 ? Math.min(Math.floor(raw), HARD_CAP) : 3
+}
+
+export function swarmConcurrency(options: PluginOptions, requested?: unknown): number {
+  const raw = options.swarmConcurrency
+  const base =
+    typeof raw === 'number' && Number.isFinite(raw) && raw > 0
+      ? Math.min(Math.floor(raw), HARD_CAP)
+      : DEFAULT_SWARM_CONCURRENCY
+  if (typeof requested === 'number' && Number.isFinite(requested) && requested > 0) {
+    return Math.min(Math.floor(requested), base)
+  }
+  return base
 }
 
 function loadModels($: EngineInterface): Promise<Models> {
@@ -414,11 +429,12 @@ async function startExternal($: EngineInterface, run: Run, options: PluginOption
   const lead = options.failover === true ? chainArg(run.rest) : []
   const chain = lead.length > 0 ? ['--chain', lead.map(step => `${step.worker}/${step.model}`).join(',')] : []
   run.rest = run.rest.slice(lead.length)
+  const extLimit = panesEnabled(options) ? maxWorkers(options) : swarmConcurrency(options, activeBatchLimit)
   const argv = [
     herdrJevBin(options), 'panes', 'start', '--run', id, '--name', name, '--cli', run.decision.worker,
     '--model', run.decision.model, '--effort', run.decision.effort, '--stdin-prompt',
     '--telemetry-owned',
-    '--session', await $.session.id(), '--max', String(maxWorkers(options)),
+    '--session', await $.session.id(), '--max', String(extLimit),
     ...(options.failover === true ? ['--failover'] : []),
     ...chain,
     ...(options.failover === true ? ['--attempts-left', String(Math.max(1, MAX_CHAIN_ATTEMPTS - run.used))] : []),
@@ -493,7 +509,8 @@ async function refreshExternal($: EngineInterface, run: Run, options: PluginOpti
 
 async function pumpPanes($: EngineInterface, options: PluginOptions): Promise<void> {
   try {
-    await $.process.run([herdrJevBin(options), 'panes', 'pump', '--max', String(maxWorkers(options))], { timeoutMs: 20_000 })
+    const extLimit = panesEnabled(options) ? maxWorkers(options) : swarmConcurrency(options, activeBatchLimit)
+    await $.process.run([herdrJevBin(options), 'panes', 'pump', '--max', String(extLimit)], { timeoutMs: 20_000 })
   } catch {
     return
   }
@@ -590,13 +607,15 @@ export async function paneCommand($: EngineInterface, options: PluginOptions, ve
   }
 }
 
-async function pump($: EngineInterface, options: PluginOptions): Promise<void> {
-  const limit = maxWorkers(options)
+async function pump($: EngineInterface, options: PluginOptions, limitOverride?: number): Promise<void> {
+  if (limitOverride !== undefined) activeBatchLimit = limitOverride
+  const limit = swarmConcurrency(options, activeBatchLimit)
   const active = () => [...runs.values()].filter(r => r.state === 'running').length
   while (queue.length > 0 && active() < limit) {
     const run = runs.get(queue.shift() as string)
     if (run !== undefined && run.state === 'queued') await startClaude($, run, options)
   }
+  if (queue.length === 0) activeBatchLimit = undefined
 }
 
 let tailTimer: Timer | null = null
@@ -783,6 +802,11 @@ export async function delegateBatch($: EngineInterface, input: Record<string, un
       return `harness_delegate batch refused: quota near limit (${detail}) for fan-out of ${tasks.length} tasks. Reduce batch below ${FAN_OUT_QUOTA_THRESHOLD} tasks or wait for quota reset.`
     }
   }
+  const requestedLimit =
+    typeof input.maxConcurrency === 'number' && Number.isFinite(input.maxConcurrency) && input.maxConcurrency > 0
+      ? Math.floor(input.maxConcurrency)
+      : undefined
+  if (requestedLimit !== undefined) activeBatchLimit = requestedLimit
   void maybeAutoOpen($, options)
   const [models, available, chains, routing] = await Promise.all([
     loadModels($),
@@ -823,7 +847,7 @@ export async function delegateBatch($: EngineInterface, input: Record<string, un
     else await startExternal($, run, options)
   }
   void publish($)
-  await pump($, options)
+  await pump($, options, requestedLimit)
   return JSON.stringify({ runs: created.map(view) })
 }
 

@@ -250,6 +250,7 @@ export type EvidenceEntry = {
   durationMs?: number
 }
 export type JevTab = 'agents' | 'evidence' | 'tasks' | 'doctor'
+export type AgentViewMode = 'auto' | 'grid' | 'cards'
 export type DoctorCheck = {
   id: string
   label: string
@@ -302,6 +303,7 @@ declare module 'claude-code' {
       doctorShowPassing: boolean
       showAllHistory: boolean
       showReaped: boolean
+      agentViewMode: AgentViewMode
     }
   }
 }
