@@ -254,7 +254,7 @@ function loadAvailable($: EngineInterface): Promise<Partial<Record<Worker, boole
     const found: Partial<Record<Worker, boolean>> = { 'claude-subagent': true }
     for (const bin of ['codex', 'agy', 'kimi', 'opencode'] as const) {
       try {
-        const run = await $.process.run(['sh', '-c', `command -v ${bin}`], { timeoutMs: 2000 })
+        const run = await $.process.run(['sh', '-c', 'command -v -- "$1"', 'sh', bin], { timeoutMs: 2000 })
         found[bin] = run.exitCode === 0
       } catch {
         found[bin] = false

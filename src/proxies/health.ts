@@ -1,5 +1,5 @@
 import { connect } from "node:net";
-import type { Proxy } from "./registry.js";
+import { isValidHealthPath, type Proxy } from "./registry.js";
 
 export const PROBE_TIMEOUT_MS = 1000;
 
@@ -20,9 +20,16 @@ function tcp(port: number, timeoutMs: number): Promise<boolean> {
 
 export const probe: Probe = async (proxy) => {
   if (!(await tcp(proxy.port, PROBE_TIMEOUT_MS))) return false;
-  if (!proxy.health?.startsWith("/")) return true;
+  if (!proxy.health) return true;
+  if (!isValidHealthPath(proxy.health)) return false;
   try {
-    const res = await fetch(`http://127.0.0.1:${proxy.port}${proxy.health}`, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    const base = `http://127.0.0.1:${proxy.port}`;
+    const url = new URL(proxy.health, base);
+    if (url.origin !== base) return false;
+    const res = await fetch(url.toString(), {
+      redirect: "manual",
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    });
     return res.status < 500;
   } catch {
     return false;

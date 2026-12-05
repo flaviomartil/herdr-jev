@@ -23,6 +23,16 @@ function list(v: string): string[] {
   return inner.split(",").map((s) => unquote(s.trim())).filter(Boolean);
 }
 
+export function isValidServiceUnit(unit: string): boolean {
+  return /^[A-Za-z0-9_][\w@.-]*\.service$/.test(unit) && !unit.includes("..");
+}
+
+export function isValidHealthPath(path: string): boolean {
+  if (!path.startsWith("/") || path.startsWith("//")) return false;
+  if (/[\s\x00-\x1f\x7f]/.test(path)) return false;
+  return !path.split("/").some((seg) => seg === "..");
+}
+
 export function parseRegistry(text: string): Proxy[] {
   const out: Proxy[] = [];
   let cur: Record<string, string> | null = null;
@@ -32,7 +42,8 @@ export function parseRegistry(text: string): Proxy[] {
     if (!id) throw new Error("proxy entry without id");
     const port = Number(cur.port);
     if (cur.port === undefined || !(Number.isInteger(port) && port > 0 && port < 65536)) throw new Error(`${id}: port required`);
-    if (cur.unit && !/^[\w@.-]+\.service$/.test(cur.unit)) throw new Error(`${id}: invalid unit name`);
+    if (cur.unit && !isValidServiceUnit(cur.unit)) throw new Error(`${id}: invalid unit name`);
+    if (cur.health && !isValidHealthPath(cur.health)) throw new Error(`${id}: invalid health path`);
     out.push({
       id,
       port,

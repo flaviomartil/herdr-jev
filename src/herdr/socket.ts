@@ -63,6 +63,12 @@ export function isAllowedTestSocketPath(candidatePath: string): boolean {
   return allowedRoots.some((root) => isWithinDir(resolved, root));
 }
 
+const SAFE_HERDR_SESSION_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+
+export function isValidHerdrSession(session: string): boolean {
+  return SAFE_HERDR_SESSION_RE.test(session) && !session.includes("..");
+}
+
 export function resolveHerdrSocketPath(env: NodeJS.ProcessEnv = process.env): string | null {
   const override = env.HERDR_SOCKET_PATH?.trim();
   const testGuard = isTestGuardActive(env);
@@ -75,7 +81,9 @@ export function resolveHerdrSocketPath(env: NodeJS.ProcessEnv = process.env): st
   if (testGuard) return null;
   const base = join(env.HOME?.trim() || homedir(), ".config", "herdr");
   const session = env.HERDR_SESSION?.trim();
-  return session ? join(base, "sessions", session, "herdr.sock") : join(base, "herdr.sock");
+  if (!session) return join(base, "herdr.sock");
+  if (!isValidHerdrSession(session)) return null;
+  return join(base, "sessions", session, "herdr.sock");
 }
 
 export interface HerdrSocketClientOptions {

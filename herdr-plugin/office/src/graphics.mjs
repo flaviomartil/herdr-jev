@@ -59,10 +59,11 @@ const UNSURE = Symbol('drawn, placement unknown');
 // own stdout about this, because stdout is the floor.
 const LOG = process.env.HERDR_OFFICE_GRAPHICS_LOG || '';
 let appendFileSync = null;
+let lstatSync = null;
 if (LOG) {
   // Imported only when asked for, so the ordinary path does not pull in node:fs
   // for a feature nobody switched on.
-  ({ appendFileSync } = await import('node:fs'));
+  ({ appendFileSync, lstatSync } = await import('node:fs'));
 }
 // Exported so office.mjs can put its own side of the decision in the same file,
 // in order. Half a trace is worse than none: knowing sync was skipped does not tell
@@ -74,7 +75,13 @@ export function graphicsLog(...parts) {
 function log(...parts) {
   if (!appendFileSync) return;
   try {
-    appendFileSync(LOG, `${new Date().toISOString().slice(11, 23)} ${parts.join(' ')}\n`);
+    try {
+      const st = lstatSync(LOG);
+      if (st.isSymbolicLink() || st.isDirectory()) return;
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') return;
+    }
+    appendFileSync(LOG, `${new Date().toISOString().slice(11, 23)} ${parts.join(' ')}\n`, { mode: 0o600 });
   } catch {
     // A debug log that breaks the thing it is debugging would be worse than no log.
   }

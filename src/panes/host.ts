@@ -250,7 +250,14 @@ export function tmuxHost(env: NodeJS.ProcessEnv, cmd: Cmd = processCmd): PaneHos
 }
 
 const osa = (script: string) => ["osascript", "-e", script];
-const esc = (s: string) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+const esc = (s: string) =>
+  s
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "")
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\r/g, "\\r")
+    .replace(/\n/g, "\\n")
+    .replace(/\t/g, "\\t");
 
 export function ghosttyHost(cmd: Cmd = processCmd): PaneHost {
   const front = 'focused terminal of selected tab of front window';
@@ -259,7 +266,7 @@ export function ghosttyHost(cmd: Cmd = processCmd): PaneHost {
   return {
     kind: "ghostty",
     async split(command, _cwd, _title, opts) {
-      const dir = opts?.direction ?? "right";
+      const dir = opts?.direction === "down" ? "down" : "right";
       const anchor = opts?.anchor ? `first terminal whose id is "${esc(opts.anchor)}"` : front;
       const r = await cmd(osa(`tell application "Ghostty"\nset t2 to split (${anchor}) direction ${dir}\ninput text "${esc(`sh -c ${shq(command)}`)}\\n" to t2\nreturn id of t2\nend tell`));
       const id = r.stdout.trim();
@@ -346,7 +353,7 @@ export function detectHost(env: NodeJS.ProcessEnv = process.env, deps: DetectDep
   const forced = env.HERDR_JEV_PANE_HOST;
   if (forced === "herdr" || forced === "tmux" || forced === "ghostty" || forced === "background") return forced;
   const platform = deps.platform ?? process.platform;
-  const hasBin = deps.hasBin ?? ((n: string) => spawnSync("sh", ["-c", `command -v ${n}`], { stdio: "ignore" }).status === 0);
+  const hasBin = deps.hasBin ?? ((n: string) => spawnSync("sh", ["-c", 'command -v -- "$1"', "_", n], { stdio: "ignore" }).status === 0);
   if (env.HERDR_PANE_ID) return "herdr";
   if (env.TMUX) return "tmux";
   if (platform === "darwin" && env.TERM_PROGRAM === "ghostty" && hasBin("osascript")) return "ghostty";

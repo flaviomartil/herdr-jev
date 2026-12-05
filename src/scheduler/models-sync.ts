@@ -96,7 +96,7 @@ export function defaultSchedulerDeps(env: NodeJS.ProcessEnv = process.env): Sche
       }
       const tmp = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
       try {
-        writeFileSync(tmp, content, { encoding: "utf8", mode });
+        writeFileSync(tmp, content, { encoding: "utf8", mode, flag: "wx" });
         try {
           chmodSync(tmp, mode);
         } catch {
@@ -139,15 +139,16 @@ function resolveBinaryPath(deps: SchedulerDeps, explicit?: string): string {
   const candidate = (explicit ?? deps.binaryPath ?? deps.env.HERDR_JEV_BIN?.trim() ?? "").trim()
     || deps.which("herdr-jev")
     || join(deps.home, ".local", "bin", "herdr-jev");
-  if (!candidate || /[\r\n\0]/.test(candidate)) {
+  if (!candidate || /[\r\n\0]/.test(candidate) || candidate.startsWith("-")) {
     throw new Error("Invalid herdr-jev binary path for scheduler.");
   }
   return candidate;
 }
 
 function systemdQuote(arg: string): string {
-  if (/^[A-Za-z0-9_./:-]+$/.test(arg)) return arg;
-  return `"${arg.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  const escapedSpecifiers = arg.replace(/%/g, "%%");
+  if (/^[A-Za-z0-9_./][A-Za-z0-9_./:-]*$/.test(escapedSpecifiers)) return escapedSpecifiers;
+  return `"${escapedSpecifiers.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
 function shellQuote(arg: string): string {

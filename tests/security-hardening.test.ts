@@ -1,25 +1,32 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HerdrJevPlugin, redactSecrets as opencodeRedact } from "../adapters/opencode/herdr-jev.js";
+import { installAdapter } from "../src/adapters/install.js";
 import { redact as councilRedact } from "../src/council/text.js";
 import { writeAutoConfigEnv } from "../src/discovery/harness-detector.js";
 import { Health } from "../src/failover/health.js";
 import { updateEscalations } from "../src/herdr/notify.js";
 import { redactSecrets } from "../src/herdr/pane-text.js";
 import { readRadarReceipts, receiptId, writeRadarReceipts } from "../src/herdr/radar-receipts.js";
+import { resolveHerdrSocketPath } from "../src/herdr/socket.js";
 import { nodePorts, routeLogPath } from "../src/improve/cli.js";
 import { parseFailedAttempts } from "../src/improve/index.js";
+import { ghosttyHost } from "../src/panes/host.js";
 import { buildLine } from "../src/panes/manager.js";
 import { runWorkerDetailed } from "../src/panes/worker-run.js";
+import { isValidHealthPath, isValidServiceUnit, parseRegistry } from "../src/proxies/registry.js";
 import { fileLock, fileStore } from "../src/proxies/monitor.js";
 import { shadowEntry } from "../src/router/shadow.js";
+import { renderSystemdService, installModelsSyncSchedule } from "../src/scheduler/models-sync.js";
+import { installStatusLine } from "../src/statusline/install.js";
 import { resolveTypeSafeApiKey } from "../src/triage/client.js";
 import { assertSafeState, DEFAULT_JEV_MODEL } from "../src/triage/jev-client.js";
 import { classifyModelWithJev } from "../src/triage/model-classifier.js";
 import { classifyPaneText } from "../src/triage/pane-classifier.js";
+import { resolveSocketPath as resolveOfficeSocketPath } from "../herdr-plugin/office/src/socket.mjs";
 import { save as saveOfficeState } from "../herdr-plugin/office/src/state.mjs";
 
 const mkTmp = (prefix: string): string => mkdtempSync(join(tmpdir(), prefix));
@@ -456,6 +463,137 @@ describe("M3 + M4 + M5 + M7: model-classifier, radar-receipts, file permissions,
       else process.env.TYPESAFE_API_KEY = savedKey;
       if (savedVault === undefined) delete process.env.TYPESAFE_VAULT_ENTRY;
       else process.env.TYPESAFE_VAULT_ENTRY = savedVault;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("M8: ghosttyHost escapes AppleScript control chars/newlines and clamps direction", async () => {
+    const scripts: string[] = [];
+    const host = ghosttyHost(async (argv) => {
+      scripts.push(argv[2] ?? "");
+      return { ok: true, stdout: "term-1\n", stderr: "" };
+    });
+    await host.split("echo ok", "/tmp", "t", {
+      anchor: 'id"\ndo shell script "evil"',
+      direction: 'right; do shell script "evil"' as "right",
+    });
+    await host.send('id"\r\nquit', "hello\nworld\x00\x07");
+    expect(scripts).toHaveLength(2);
+    expect(scripts[0]).toContain("direction right\n");
+    expect(scripts[0]).not.toContain('"\ndo shell script');
+    expect(scripts[0]).toContain('id\\"\\ndo shell script \\"evil\\"');
+    expect(scripts[1]).toContain('id\\"\\r\\nquit');
+    expect(scripts[1]).toContain('input text "hello\\nworld\\n" to t');
+  });
+
+  test("M9: proxy registry rejects systemctl flag injection and unsafe health paths", () => {
+    expect(isValidServiceUnit("alpha.service")).toBe(true);
+    expect(isValidServiceUnit("-evil.service")).toBe(false);
+    expect(isValidServiceUnit("--root=x.service")).toBe(false);
+    expect(isValidServiceUnit("../evil.service")).toBe(false);
+    expect(isValidHealthPath("/health")).toBe(true);
+    expect(isValidHealthPath("//evil.example/x")).toBe(false);
+    expect(isValidHealthPath("/../admin")).toBe(false);
+    expect(isValidHealthPath("/health\r\nX-Injected: 1")).toBe(false);
+    expect(() =>
+      parseRegistry("proxies:\n  - id: bad\n    port: 9000\n    unit: --root=x.service\n"),
+    ).toThrow("invalid unit name");
+    expect(() =>
+      parseRegistry("proxies:\n  - id: bad\n    port: 9000\n    health: //evil.example/health\n"),
+    ).toThrow("invalid health path");
+  });
+
+  test("M10: socket path resolution blocks HERDR_SESSION path traversal", () => {
+    expect(resolveHerdrSocketPath({ HOME: "/tmp/fake-home", HERDR_SESSION: "dev-1" })).toBe(
+      "/tmp/fake-home/.config/herdr/sessions/dev-1/herdr.sock",
+    );
+    expect(resolveHerdrSocketPath({ HOME: "/tmp/fake-home", HERDR_SESSION: "../../../tmp/evil" })).toBeNull();
+    expect(resolveHerdrSocketPath({ HOME: "/tmp/fake-home", HERDR_SESSION: "a/b" })).toBeNull();
+    expect(resolveHerdrSocketPath({ HOME: "/tmp/fake-home", HERDR_SESSION: ".." })).toBeNull();
+
+    const savedSock = process.env.HERDR_SOCKET_PATH;
+    const savedSess = process.env.HERDR_SESSION;
+    delete process.env.HERDR_SOCKET_PATH;
+    process.env.HERDR_SESSION = "../escape";
+    try {
+      expect(() => resolveOfficeSocketPath()).toThrow("Invalid HERDR_SESSION");
+    } finally {
+      if (savedSock === undefined) delete process.env.HERDR_SOCKET_PATH;
+      else process.env.HERDR_SOCKET_PATH = savedSock;
+      if (savedSess === undefined) delete process.env.HERDR_SESSION;
+      else process.env.HERDR_SESSION = savedSess;
+    }
+  });
+
+  test("M11: installAdapter and installStatusLine enforce 0700 dirs and 0600 files/backups", () => {
+    const dir = mkTmp("sec-m11-");
+    try {
+      const destDir = join(dir, "opencode", "plugins");
+      const destPath = join(destDir, "herdr-jev.js");
+      const backupPath = `${destPath}.bak`;
+      mkdirSync(destDir, { recursive: true, mode: 0o700 });
+      writeFileSync(destPath, "// old\n", { mode: 0o644 });
+
+      const adapterRes = installAdapter("opencode", { destPath, backupPath });
+      expect(adapterRes.applied).toBe(true);
+      expect(adapterRes.backedUp).toBe(true);
+      expect(statSync(destPath).mode & 0o777).toBe(0o600);
+      expect(statSync(backupPath).mode & 0o777).toBe(0o600);
+
+      const settingsDir = join(dir, "claude");
+      const settingsPath = join(settingsDir, "settings.json");
+      const settingsBak = `${settingsPath}.jev-bak`;
+      mkdirSync(settingsDir, { recursive: true, mode: 0o700 });
+      writeFileSync(settingsPath, '{"theme":"dark"}\n', { mode: 0o644 });
+
+      const statusRes = installStatusLine({ target: "claude", settingsPath, backupPath: settingsBak });
+      expect(statusRes.applied).toBe(true);
+      expect(statSync(settingsPath).mode & 0o777).toBe(0o600);
+      expect(statSync(settingsBak).mode & 0o777).toBe(0o600);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("M12: systemd scheduler escapes percent specifiers and rejects leading-dash binaries", () => {
+    const unit = renderSystemdService("/opt/100%safe/herdr-jev");
+    expect(unit).toContain('ExecStart="/opt/100%%safe/herdr-jev" models sync --quiet');
+    expect(() =>
+      installModelsSyncSchedule(
+        { backend: "systemd", binaryPath: "-/usr/local/bin/herdr-jev" },
+        {
+          platform: "linux",
+          home: "/tmp/unused",
+          env: {},
+          exists: () => false,
+          read: () => undefined,
+          write: () => {},
+          remove: () => {},
+          mkdir: () => {},
+          run: () => ({ ok: true, stdout: "", stderr: "" }),
+          which: () => null,
+        },
+      ),
+    ).toThrow("Invalid herdr-jev binary path");
+  });
+
+  test("M13: OpenCode adapter refuses symlinked events.jsonl target", async () => {
+    const dir = mkTmp("sec-m13-");
+    const savedState = process.env.HERDR_JEV_STATE_DIR;
+    process.env.HERDR_JEV_STATE_DIR = dir;
+    try {
+      const victim = join(dir, "victim.txt");
+      writeFileSync(victim, "untouched\n", { mode: 0o600 });
+      const runDir = join(dir, "runs", "opencode-symtest");
+      mkdirSync(runDir, { recursive: true, mode: 0o700 });
+      symlinkSync(victim, join(runDir, "events.jsonl"));
+
+      const plugin = await HerdrJevPlugin({ directory: dir });
+      await plugin.event({ event: { type: "session.created", properties: { info: { id: "symtest" } } } });
+      expect(readFileSync(victim, "utf8")).toBe("untouched\n");
+    } finally {
+      if (savedState === undefined) delete process.env.HERDR_JEV_STATE_DIR;
+      else process.env.HERDR_JEV_STATE_DIR = savedState;
       rmSync(dir, { recursive: true, force: true });
     }
   });

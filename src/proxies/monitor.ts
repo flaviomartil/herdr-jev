@@ -7,7 +7,7 @@ import { RESTART_WINDOW_MS, decide } from "./decide.js";
 import type { Action } from "./decide.js";
 import { probe as defaultProbe } from "./health.js";
 import type { Probe } from "./health.js";
-import type { Proxy } from "./registry.js";
+import { isValidServiceUnit, type Proxy } from "./registry.js";
 
 export type Exec = (argv: string[]) => Promise<{ code: number; stdout: string }>;
 
@@ -165,7 +165,7 @@ export type Result = {
 type UnitInfo = { activeState?: string; restarts?: number };
 
 async function unitInfo(deps: Deps, p: Proxy): Promise<UnitInfo> {
-  if (!p.unit) return {};
+  if (!p.unit || !isValidServiceUnit(p.unit)) return {};
   const flag = p.scope === "system" ? [] : ["--user"];
   const res = await deps.exec(["systemctl", ...flag, "show", p.unit, "-p", "ActiveState,NRestarts"]);
   const out: UnitInfo = {};
@@ -226,7 +226,7 @@ export async function check(proxies: Proxy[], deps: Deps, repair: boolean): Prom
       dependencyDown,
     });
     const r: Result = { id: p.id, healthy: false, activeState: now.activeState, action: d.action, reason: d.reason, restarted: false, command: d.command };
-    if (d.action === "restart" && repair && p.unit) {
+    if (d.action === "restart" && repair && p.unit && isValidServiceUnit(p.unit)) {
       const release = deps.lock();
       if (!release) {
         r.action = "wait";

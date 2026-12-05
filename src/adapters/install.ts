@@ -1,4 +1,5 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
@@ -94,14 +95,33 @@ export function installAdapter(target: string, options: InstallAdapterOptions = 
     if (shouldBackup) {
       assertSafeTargetFile(backupPath, "backup");
     }
-    mkdirSync(dirname(destPath), { recursive: true, mode: 0o755 });
+    mkdirSync(dirname(destPath), { recursive: true, mode: 0o700 });
     if (shouldBackup) {
-      mkdirSync(dirname(backupPath), { recursive: true, mode: 0o755 });
+      mkdirSync(dirname(backupPath), { recursive: true, mode: 0o700 });
       copyFileSync(destPath, backupPath);
+      try {
+        chmodSync(backupPath, 0o600);
+      } catch {
+        void 0;
+      }
     }
-    const tmp = `${destPath}.${process.pid}.tmp`;
-    writeFileSync(tmp, sourceContent, { mode: 0o644 });
-    renameSync(tmp, destPath);
+    const tmp = `${destPath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+    try {
+      writeFileSync(tmp, sourceContent, { mode: 0o600, flag: "wx" });
+      try {
+        chmodSync(tmp, 0o600);
+      } catch {
+        void 0;
+      }
+      renameSync(tmp, destPath);
+    } catch (err) {
+      try {
+        unlinkSync(tmp);
+      } catch {
+        void 0;
+      }
+      throw err;
+    }
   }
 
   return {

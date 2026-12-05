@@ -1,4 +1,5 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -180,9 +181,23 @@ export function formatStatusLineDiff(previous: unknown, next: unknown): string {
 
 function writeJsonAtomic(path: string, value: Record<string, unknown>): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  renameSync(tmp, path);
+  const tmp = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+    try {
+      chmodSync(tmp, 0o600);
+    } catch {
+      void 0;
+    }
+    renameSync(tmp, path);
+  } catch (err) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      void 0;
+    }
+    throw err;
+  }
 }
 
 export function installStatusLine(options: InstallStatusLineOptions = {}): InstallStatusLineResult {
@@ -229,6 +244,11 @@ export function installStatusLine(options: InstallStatusLineOptions = {}): Insta
         assertNotSymlinkOrDir(backupPath, "backup");
         mkdirSync(dirname(backupPath), { recursive: true, mode: 0o700 });
         copyFileSync(settingsPath, backupPath);
+        try {
+          chmodSync(backupPath, 0o600);
+        } catch {
+          void 0;
+        }
       }
     }
     writeJsonAtomic(settingsPath, next);

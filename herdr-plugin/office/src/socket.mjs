@@ -4,13 +4,17 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
+const SAFE_HERDR_SESSION_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+
 export function resolveSocketPath() {
   if (process.env.HERDR_SOCKET_PATH) return process.env.HERDR_SOCKET_PATH;
   const base = path.join(os.homedir(), '.config', 'herdr');
-  const session = process.env.HERDR_SESSION;
-  return session
-    ? path.join(base, 'sessions', session, 'herdr.sock')
-    : path.join(base, 'herdr.sock');
+  const session = process.env.HERDR_SESSION?.trim();
+  if (!session) return path.join(base, 'herdr.sock');
+  if (!SAFE_HERDR_SESSION_RE.test(session) || session.includes('..')) {
+    throw new Error('Invalid HERDR_SESSION');
+  }
+  return path.join(base, 'sessions', session, 'herdr.sock');
 }
 
 function openSocket({ onLine, onClose, onError }) {

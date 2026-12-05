@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { withFileLock } from "../herdr/file-lock.js";
 import { HerdrSocketClient, resolveHerdrSocketPath } from "../herdr/socket.js";
@@ -395,11 +395,31 @@ export async function layoutSave(ctx: Ctx, cwd: string): Promise<Outcome> {
   }
   const file = layoutFile(ctx, repo);
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  writeFileSync(
-    file,
-    JSON.stringify({ repo, savedAt: Date.now(), tabs, entries, ...(nativeLayout !== undefined ? { nativeLayout } : {}) }, null, 2),
-    { mode: 0o600 },
-  );
+  try {
+    const stat = lstatSync(file);
+    if (stat.isSymbolicLink() || stat.isDirectory()) {
+      throw new Error(`Refusing unsafe layout path: ${file}`);
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(
+      tmp,
+      JSON.stringify({ repo, savedAt: Date.now(), tabs, entries, ...(nativeLayout !== undefined ? { nativeLayout } : {}) }, null, 2),
+      { mode: 0o600, flag: "wx" },
+    );
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, file);
+  } catch (err) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      void 0;
+    }
+    throw err;
+  }
   return { ok: true, message: `layout saved: ${entries.length} panes, ${tabs.length} tabs (${file})` };
 }
 

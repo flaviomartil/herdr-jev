@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hasExhaustedUsageQuota } from "../harness/bridge.js";
@@ -113,9 +113,17 @@ export function loadUserOverrides(configDir?: string): Record<string, string> {
 }
 
 function writeAtomicJson(target: string, data: unknown): void {
+  try {
+    const stat = lstatSync(target);
+    if (stat.isSymbolicLink() || stat.isDirectory()) {
+      throw new Error(`Refusing unsafe config path: ${target}`);
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
   const tmp = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   try {
-    writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: "utf-8", mode: 0o600 });
+    writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: "utf-8", mode: 0o600, flag: "wx" });
     chmodSync(tmp, 0o600);
     renameSync(tmp, target);
   } catch (err) {
@@ -358,7 +366,7 @@ export function integrateDiscoveredModel(input: {
 }): { updated: boolean; role: RoleKind; isPrimary: boolean; chain: string[] } {
   const dir = userConfigDir();
   if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 
   const base = resolveBaseClientKind(input.client);

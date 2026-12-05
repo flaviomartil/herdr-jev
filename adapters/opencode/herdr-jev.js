@@ -1,4 +1,4 @@
-import { appendFile, mkdir } from "node:fs/promises";
+import { appendFile, lstat, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -375,17 +375,38 @@ export const HerdrJevPlugin = async ({
     return current;
   }
 
+  async function isSafeDirOrMissing(target) {
+    try {
+      const st = await lstat(target);
+      return !st.isSymbolicLink() && st.isDirectory();
+    } catch (err) {
+      return Boolean(err && err.code === "ENOENT");
+    }
+  }
+
+  async function isSafeFileOrMissing(target) {
+    try {
+      const st = await lstat(target);
+      return !st.isSymbolicLink() && st.isFile();
+    } catch (err) {
+      return Boolean(err && err.code === "ENOENT");
+    }
+  }
+
   function enqueueWrite(sessionId, payload) {
     if (!sessionId) return Promise.resolve();
     const rootId = rootSessionId(sessionId);
     const runId = sanitizeRunId(rootId);
     const stateRoot = resolveStateRoot();
-    const dir = join(stateRoot, "runs", runId);
+    const runsRoot = join(stateRoot, "runs");
+    const dir = join(runsRoot, runId);
     const file = join(dir, "events.jsonl");
     const line = `${JSON.stringify({ t: Date.now(), ...payload })}\n`;
 
     const prev = writeChains.get(runId) ?? Promise.resolve();
     const next = prev.then(async () => {
+      if (!(await isSafeDirOrMissing(runsRoot)) || !(await isSafeDirOrMissing(dir))) return;
+      if (!(await isSafeFileOrMissing(file))) return;
       await mkdir(dir, { recursive: true, mode: 0o700 });
       await appendFile(file, line, { mode: 0o600 });
     }).catch(() => {});
