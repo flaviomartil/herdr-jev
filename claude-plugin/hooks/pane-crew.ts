@@ -25,6 +25,7 @@ let lastPublishedCrew: CrewState | null = null
 let lastProgress: FlowProgressState | null = null
 let misses = new Map<string, number>()
 let goneSince = new Map<string, number>()
+let known = new Set<string>()
 let crewOptions: PluginOptions = {}
 let tick = 0
 let frameTimer: Timer | null = null
@@ -41,6 +42,7 @@ export function resetCrew(): void {
   lastProgress = null
   misses = new Map()
   goneSince = new Map()
+  known = new Set()
   crewOptions = {}
   tick = 0
   drawn = []
@@ -73,7 +75,8 @@ export function reconcileCrew(
   missCounts: ReadonlyMap<string, number>,
   listed: readonly Listed[],
   tracked: readonly string[],
-): { crew: CrewState; misses: Map<string, number>; newlyGone: string[] } {
+  knownIds: ReadonlySet<string> = new Set(),
+): { crew: CrewState; misses: Map<string, number>; newlyGone: string[]; known: Set<string> } {
   const ids = new Set(listed.map(l => l.id))
   const nextMisses = new Map<string, number>()
   const gone = { ...state.gone }
@@ -85,6 +88,10 @@ export function reconcileCrew(
       delete gone[id]
       continue
     }
+    if (!knownIds.has(id)) {
+      delete gone[id]
+      continue
+    }
     const count = (missCounts.get(id) ?? 0) + 1
     nextMisses.set(id, count)
     if (count >= MISSES_TO_GONE && gone[id] === undefined) {
@@ -92,7 +99,7 @@ export function reconcileCrew(
       newlyGone.push(id)
     }
   }
-  return { crew: { ...state, parents, gone, listed: [...ids].sort() }, misses: nextMisses, newlyGone }
+  return { crew: { ...state, parents, gone, listed: [...ids].sort() }, misses: nextMisses, newlyGone, known: new Set([...knownIds, ...ids]) }
 }
 
 const sameCrew = (a: CrewState, b: CrewState): boolean => JSON.stringify(a) === JSON.stringify(b)
@@ -169,8 +176,9 @@ export async function reconcileNow($: EngineInterface): Promise<void> {
     .filter(a => a.status === undefined || ACTIVE_AGENT_STATUS.has(a.status))
     .map(a => ({ id: a.id, status: a.status, ...(a.parentId === undefined ? {} : { parentId: a.parentId }) }))
   const tracked = trackedIds()
-  const result = reconcileCrew(crew, misses, listed, tracked)
+  const result = reconcileCrew(crew, misses, listed, tracked, known)
   misses = result.misses
+  known = result.known
 
   const toReap: string[] = []
   for (const id of tracked) {

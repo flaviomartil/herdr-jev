@@ -62,10 +62,12 @@ test('signal classifier table', () => {
 test('reconcile: a tracked node is gone only after 2 consecutive misses, a return resets', () => {
   let state = emptyCrew()
   let misses = new Map<string, number>()
+  let known = new Set<string>()
   const step = (listed: string[]) => {
-    const out = reconcileCrew(state, misses, listed.map(id => ({ id })), ['a', 'b'])
+    const out = reconcileCrew(state, misses, listed.map(id => ({ id })), ['a', 'b'], known)
     state = out.crew
     misses = out.misses
+    known = out.known
     return out.newlyGone
   }
   expect(MISSES_TO_GONE).toBe(2)
@@ -88,11 +90,27 @@ test('reconcile: parent ids come from the list and are kept', () => {
   expect(again.crew.parents).toEqual({ w: 'h' })
 })
 
+test('reconcile: a tracked node the list never held is never gone', () => {
+  let state = emptyCrew()
+  let misses = new Map<string, number>()
+  let known = new Set<string>()
+  for (let i = 0; i < 20; i += 1) {
+    const out = reconcileCrew(state, misses, [{ id: 'a' }], ['a', 'wf'], known)
+    state = out.crew
+    misses = out.misses
+    known = out.known
+    expect(out.newlyGone).toEqual([])
+  }
+  expect(state.gone.wf).toBeUndefined()
+})
+
 test('reconcile through the engine: gone after 2 lists, toast once, unknown ids grouped', live, async ($, on) => {
   const seen = setup(on)
   await start($)
-  seen.alive.push({ id: 'ghost-1', status: 'running' }, { id: 'ghost-2', status: 'running' })
+  seen.alive.push({ id: 'ghost-1', status: 'running' }, { id: 'ghost-2', status: 'running' }, { id: 'sub-1', status: 'running' })
   await $.tool.call({ tool: 'Read', tool_use_id: 'r', file_path: '/a', agentId: 'sub-1' } as never)
+  await seen.clock.advance(2000)
+  seen.alive.pop()
   await seen.clock.advance(2000)
   expect(seen.toasts.filter(t => /sumiu/.test(t))).toHaveLength(0)
   await seen.clock.advance(2000)
@@ -266,11 +284,14 @@ test('frames stop when no drawn agent is running and nothing animates for slow a
   const seen = setup(on)
   const blits = watchBlits(on)
   await start($)
+  seen.alive.push({ id: 'sub-0', status: 'running' })
   await seed($, 1)
   await seen.clock.advance(300)
   const ui = await jevUi($)
   await seen.clock.advance(250)
   expect(blits.length).toBeGreaterThan(0)
+  await seen.clock.advance(1500)
+  seen.alive.pop()
   await seen.clock.advance(35_000)
   const settled = blits.length
   await seen.clock.advance(2000)
@@ -385,7 +406,10 @@ test('gone agent stays tracked past sumiu and auto-reaps after 30s calling TaskS
   })
   const seen = setup(on)
   await start($)
+  seen.alive.push({ id: 'sub-gone', status: 'running' })
   await $.tool.call({ tool: 'Read', tool_use_id: 'r', file_path: '/a', agentId: 'sub-gone' } as never)
+  await seen.clock.advance(2000)
+  seen.alive.pop()
   await seen.clock.advance(2000)
   await seen.clock.advance(2000)
   let ui = await jevUi($)
@@ -401,6 +425,23 @@ test('gone agent stays tracked past sumiu and auto-reaps after 30s calling TaskS
   expect(await ui.find({ type: 'Text', text: /○ sumiu/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /✗ falhou/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Resumo · 0 ativos/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('an agent the list never held is not gone and is never reaped', { ...live, timeoutMs: 20_000 }, async ($, on) => {
+  const stopped: string[] = []
+  on('tool.call', { tool: 'TaskStop' }, (_$, e) => {
+    stopped.push(String((e as unknown as Record<string, unknown>).task_id ?? ''))
+    return { result: 'stopped' }
+  })
+  const seen = setup(on)
+  await start($)
+  await $.tool.call({ tool: 'Read', tool_use_id: 'r', file_path: '/a', agentId: 'wf-agent' } as never)
+  for (let i = 0; i < 20; i += 1) await seen.clock.advance(2000)
+  expect(seen.toasts.filter(t => /sumiu/.test(t))).toHaveLength(0)
+  expect(stopped).toEqual([])
+  const ui = await jevUi($)
+  expect(await ui.find({ type: 'Text', text: /sumiu/ })).toBeUndefined()
   await ui.unmount()
 })
 
