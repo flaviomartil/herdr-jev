@@ -365,7 +365,7 @@ program
   .action(async () => {
     console.log("=== Herdr-Jev Status ===");
     const apiKey = resolveTypeSafeApiKey();
-    console.log(`TypeSafe API Key: ${apiKey ? "Active (resolved from Vault/Env)" : "Not found (using deterministic fallback)"}`);
+    console.log(`TypeSafe API Key: ${apiKey ? "Active (resolved from Env/Vault)" : "Not found (using deterministic fallback)"}`);
 
     const isHerdr = process.env.HERDR_ENV === "1";
     console.log(`Herdr Environment: ${isHerdr ? "Active (inside Herdr pane)" : "Standalone terminal (outside Herdr)"}`);

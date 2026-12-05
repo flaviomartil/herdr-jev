@@ -20,7 +20,8 @@
 // 3. **A broken state file is no state file.** Every read and write is wrapped, a
 //    file that will not parse is thrown away, and an office with no state dir simply
 //    does not persist. There is no failure mode here that is allowed to be visible.
-import { mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
 // Bumped when the shape below changes incompatibly, which throws away one morning's
@@ -73,10 +74,11 @@ export function load(now = Date.now(), file = stateFile()) {
 // reader either sees the whole previous file or the whole new one.
 export function save(payload, now = Date.now(), file = stateFile()) {
   if (!file) return false;
-  const tmp = `${file}.${process.pid}.tmp`;
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   try {
-    mkdirSync(join(file, '..'), { recursive: true });
-    writeFileSync(tmp, JSON.stringify({ version: VERSION, day: today(now), savedAt: now, ...payload }));
+    mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 });
+    writeFileSync(tmp, JSON.stringify({ version: VERSION, day: today(now), savedAt: now, ...payload }), { mode: 0o600 });
+    chmodSync(tmp, 0o600);
     renameSync(tmp, file);
     return true;
   } catch {

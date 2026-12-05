@@ -1,4 +1,5 @@
-import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, closeSync, existsSync, fstatSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync, appendFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -81,61 +82,82 @@ export class Health {
     return `${this.file}.lock`;
   }
 
-  private stale(path: string): boolean {
+  private parseLock(raw: string): { pid?: number; nonce?: string; expires?: number } | null {
     try {
-      const held = JSON.parse(readFileSync(path, "utf8")) as { pid?: number; expires?: number };
-      if (typeof held.expires === "number" && held.expires < this.clock()) return true;
-      return typeof held.pid === "number" && !this.alive(held.pid);
+      const held = JSON.parse(raw) as { pid?: number; nonce?: string; expires?: number };
+      if (!held || typeof held !== "object") return null;
+      return held;
     } catch {
-      return true;
+      return null;
     }
+  }
+
+  private isHeldStale(held: { pid?: number; expires?: number }): boolean {
+    if (typeof held.expires === "number" && held.expires < this.clock()) return true;
+    return typeof held.pid === "number" && !this.alive(held.pid);
   }
 
   private locked<T>(fn: () => T): T {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
+    const lock = this.lockFile();
     const deadline = Date.now() + this.lockWaitMs;
+    const myNonce = randomBytes(8).toString("hex");
+    let myIno = -1;
     for (;;) {
       try {
-        const fd = openSync(this.lockFile(), "wx", 0o600);
-        writeFileSync(fd, JSON.stringify({ pid: process.pid, expires: this.clock() + LOCK_TTL_MS }));
-        closeSync(fd);
+        const fd = openSync(lock, "wx", 0o600);
+        try {
+          writeSync(fd, JSON.stringify({ pid: process.pid, nonce: myNonce, expires: this.clock() + LOCK_TTL_MS }), 0, "utf8");
+          myIno = fstatSync(fd).ino;
+        } catch (err) {
+          try { unlinkSync(lock); } catch { void 0; }
+          throw err;
+        } finally {
+          closeSync(fd);
+        }
         break;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        const grave = `${this.lockFile()}.${process.pid}.${Math.random().toString(36).slice(2)}.grave`;
+        let st: ReturnType<typeof statSync>;
+        let raw: string;
         try {
-          renameSync(this.lockFile(), grave);
-        } catch {
+          st = statSync(lock);
+          raw = readFileSync(lock, "utf8");
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+          if (Date.now() > deadline) throw new Error("health lock timeout");
+          pause(15);
           continue;
         }
-        if (this.stale(grave)) {
+        const held = this.parseLock(raw);
+        const stale = held === null ? Date.now() - st.mtimeMs >= 2000 : this.isHeldStale(held);
+        if (stale) {
           try {
-            unlinkSync(grave);
+            const curStat = statSync(lock);
+            const curRaw = readFileSync(lock, "utf8");
+            const curHeld = this.parseLock(curRaw);
+            const sameIdentity = curStat.ino === st.ino && (held === null ? curHeld === null : curHeld?.nonce === held.nonce && curHeld?.pid === held.pid && curHeld?.expires === held.expires);
+            if (sameIdentity) {
+              unlinkSync(lock);
+              continue;
+            }
           } catch {
-            void 0;
+            continue;
           }
-          continue;
-        }
-        try {
-          linkSync(grave, this.lockFile());
-        } catch {
-          void 0;
-        }
-        try {
-          unlinkSync(grave);
-        } catch {
-          void 0;
         }
         if (Date.now() > deadline) throw new Error("health lock timeout");
         pause(15);
-        continue;
       }
     }
     try {
       return fn();
     } finally {
       try {
-        unlinkSync(this.lockFile());
+        const curStat = statSync(lock);
+        const curHeld = this.parseLock(readFileSync(lock, "utf8"));
+        if (curStat.ino === myIno && curHeld?.nonce === myNonce) {
+          unlinkSync(lock);
+        }
       } catch {
         void 0;
       }
@@ -152,8 +174,9 @@ export class Health {
   }
 
   private write(data: HealthData): void {
-    const tmp = `${this.file}.${process.pid}.tmp`;
+    const tmp = `${this.file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
     writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
+    chmodSync(tmp, 0o600);
     renameSync(tmp, this.file);
   }
 

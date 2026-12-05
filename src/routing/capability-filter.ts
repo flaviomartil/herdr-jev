@@ -217,8 +217,13 @@ export function discoverMcps(homeDir: string, mcpConfigPath?: string, mcpProfile
   } catch {
     return [];
   }
-  const profPath = mcpProfilesPath ?? join(homeDir, "projects", "ai-harness-core", "catalog", "mcp-profiles.yml");
-  const { core, serverTags } = existsSync(profPath)
+  const envHarnessRoot = process.env.AI_HARNESS_ROOT?.trim() || process.env.AI_HARNESS_CORE_PATH?.trim();
+  const profPath = mcpProfilesPath ?? [
+    envHarnessRoot ? join(envHarnessRoot, "catalog", "mcp-profiles.yml") : "",
+    join(homeDir, ".config", "ai-harness", "mcp-profiles.yml"),
+    join(homeDir, "projects", "ai-harness-core", "catalog", "mcp-profiles.yml"),
+  ].find((candidate) => candidate.length > 0 && existsSync(candidate));
+  const { core, serverTags } = profPath && existsSync(profPath)
     ? parseMcpProfilesYaml(readFileSync(profPath, "utf8"))
     : { core: new Set<string>(), serverTags: new Map<string, string[]>() };
 

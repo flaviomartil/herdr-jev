@@ -16,7 +16,7 @@ export function swarmTrigger(text: string): { count: number | null } | null {
 
 export function orchestratorContext(count: number | null, tools: { run: string; models: string }): string {
   return `<swarm_mode>
-MODO SWARM ativado pelo usuário. Você é o ORQUESTRADOR; os agentes rodam em outros modelos via LLM Router.
+MODO SWARM ativado pelo usuário. Você é o ORQUESTRADOR; os agentes rodam em outros modelos via gateway configurado.
 
 1. Se ainda não fez nesta sessão, chame ${tools.models} para ver os modelos disponíveis.
 2. Planeje ${count ? `exatamente ${count}` : 'de 3 a 8 (decida pelo tamanho do trabalho)'} subtarefas:
@@ -27,7 +27,7 @@ MODO SWARM ativado pelo usuário. Você é o ORQUESTRADOR; os agentes rodam em o
 3. Chame ${tools.run} uma única vez com goal e tasks. O progresso aparece ao vivo na linha da tool; não narre a espera.
 4. Consolide você mesmo: confira contradições e erros entre os agentes, corrija e una num resultado único. Se for código, aplique as mudanças nos arquivos você mesmo.
 5. Responda ao usuário com o resultado consolidado.
-Se ${tools.run} falhar por configuração (URL/token do LLM Router), diga ao usuário como configurar (/config → Swarm) e resolva a tarefa normalmente.
+Se ${tools.run} falhar por configuração (URL/token do gateway), diga ao usuário como configurar (/config → Swarm) e resolva a tarefa normalmente.
 </swarm_mode>`
 }
 
@@ -125,7 +125,9 @@ export function userPrompt(prompt: string, deps: { id: string; title: string; ou
 
 export type StreamEvent = { kind: 'text'; text: string } | { kind: 'usage'; tokens: number } | { kind: 'error'; message: string }
 
-export const STATUS_MARK = '\n__SWARM_HTTP__'
+const HTTP_MARK_PREFIX = '__SWARM_HTTP__'
+const RETRY_MARK_PREFIX = '__SWARM_RETRY__'
+export const STATUS_MARK = `\n${HTTP_MARK_PREFIX}`
 
 export const retryAfterSeconds = (v: string): number | undefined => {
   const n = Number(v.trim())
@@ -169,8 +171,8 @@ export function createSseParser() {
       while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl)
         buf = buf.slice(nl + 1)
-        if (line.startsWith('__SWARM_HTTP__')) status = Number(line.slice(18)) || 0
-        else if (line.startsWith('__SWARM_RETRY__')) retryAfter = retryAfterSeconds(line.slice(19))
+        if (line.startsWith(HTTP_MARK_PREFIX)) status = Number(line.slice(HTTP_MARK_PREFIX.length)) || 0
+        else if (line.startsWith(RETRY_MARK_PREFIX)) retryAfter = retryAfterSeconds(line.slice(RETRY_MARK_PREFIX.length))
         else parseLine(line, out)
       }
       return out

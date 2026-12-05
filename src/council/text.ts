@@ -16,15 +16,19 @@ const PREFIX_SHAPES: RegExp[] = [
   /\bgh[pousr]_[A-Za-z0-9]{16,}/g,
   /\bglpat-[A-Za-z0-9_-]{16,}/g,
   /\bxox[baprs]-[A-Za-z0-9-]{10,}/g,
+  /\bAIza[0-9A-Za-z_-]{20,}/g,
+  /\bhf_[A-Za-z0-9]{16,}/g,
+  /\bnpm_[A-Za-z0-9]{16,}/g,
+  /\bpypi-[A-Za-z0-9_-]{16,}/g,
   /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g,
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}/g,
 ];
 
 const PEM_HEADER = /-----BEGIN [A-Z0-9 ]{2,40}-----/g;
 const URL_USERINFO = /(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]{1,20}:\/\/[^\s:@/]{0,128}:)[^\s@/]{1,256}@/g;
 const BASIC = /\b(Basic[ \t]+)([A-Za-z0-9+/]{8,}={0,2})(?![A-Za-z0-9+/=])/g;
 const AUTH_BEFORE = /authorization\W{0,4}$/i;
-const BEARER = /\b(Bearer[ \t]+)(?=[A-Za-z0-9._~+/-]*\d)[A-Za-z0-9._~+/-]{16,}=*/gi;
+const BEARER = /\b(Bearer[ \t]+)(?:(?=[A-Za-z0-9._~+/-]*\d)[A-Za-z0-9._~+/-]{16,}|(?=[A-Za-z0-9._~+/-]*[A-Z])(?=[A-Za-z0-9._~+/-]*[a-z])[A-Za-z0-9._~+/-]{24,})=*/gi;
 const HEX_RUN = /(?<![A-Za-z0-9])[0-9a-fA-F]{32,}(?![A-Za-z0-9])/g;
 const ALNUM_RUN = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-])/g;
 const VALUE_CAP = 256;
@@ -99,8 +103,8 @@ function redactPem(text: string): string {
     let stop = -1;
     if (endAt >= 0) stop = bodyStart + endAt + endMark.length;
     else {
-      const body = /^(?:[ \t\n]*[A-Za-z0-9+/=]{16,})+/.exec(window);
-      if (body && body[0].replace(/[ \t\n]/g, "").length >= 32) stop = bodyStart + body[0].length;
+      const body = /^(?:[ \t\r\n]*[A-Za-z0-9+/=]{16,})+/.exec(window);
+      if (body && body[0].replace(/[ \t\r\n]/g, "").length >= 32) stop = bodyStart + body[0].length;
     }
     if (stop < 0) continue;
     out += text.slice(last, start) + REDACTED;

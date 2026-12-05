@@ -4,22 +4,75 @@ export const EVIDENCE_KINDS: readonly EvidenceKind[] = ['test', 'lint', 'build',
 
 const MAX_OUTPUT_CHARS = 1000
 
-const URL_USER_PASS_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^:@/\s]+):([^@/\s]+)@/g
-const URL_TOKEN_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^:@/\s]+)@/g
+const ANSI_PATTERN = new RegExp(
+  [
+    '\\x1b\\][^\\x07\\x1b\\n]*(?:\\x07|\\x1b\\\\)?',
+    '\\x1b[PX^_][^\\x1b\\n]*(?:\\x1b\\\\)?',
+    '\\x1b\\[[0-?]*[ -/]*[@-~]',
+    '\\x1b[ -/]*[0-~]',
+    '\\x1b',
+    '[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f]',
+  ].join('|'),
+  'g',
+)
+
+const PEM_PRIVATE_HEADER_RE = /-----BEGIN\s+(?:[A-Z0-9-]+\s+)*PRIVATE KEY(?:\s+BLOCK)?-----/g
+const PEM_WINDOW = 16_384
+const PEM_TRUNCATED_BODY_RE =
+  /^(?:(?:[ \t\r\n]|\\[rn])+(?:(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset):[^\r\n"]*|(?=[A-Za-z0-9+/=]*(?:[+/=0-9]|[A-Z][a-z]|[a-z][A-Z]))[A-Za-z0-9+/=]{8,}))+(?:(?:[ \t\r\n]|\\[rn])+[A-Za-z0-9+/=]{1,64}(?=$|["']))?|^(?:[ \t\r\n]|\\[rn])+[A-Za-z0-9+/=]{1,64}(?=$|["'])/
+
+const URL_USER_PASS_RE = /(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]{1,20}:\/\/)([^:@/\s]*):([^@/\s]+)@/g
+const URL_TOKEN_RE = /(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]{1,20}:\/\/)([^:@/\s]+)@/g
 const AUTH_HEADER_RE = /\b(Authorization:\s*)(?!\[REDACTED\])(?:(?:Bearer|Basic|Token)\s+)?[^\s"',;)}\]]+/gi
 const AUTH_SCHEME_RE = /\b(Bearer|Basic|Token)\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{6,}/gi
 const KNOWN_TOKEN_RE =
-  /\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|glpat-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g
-const KV_SECRET_RE =
-  /((?:"|')?(?:api[_-]?key|apikey|secret[_-]?key|access[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|private[_-]?key|client[_-]?secret|session[_-]?token|bot[_-]?token|token|password|passwd|pwd|secret|credential|aws_secret_access_key|database_url|db_password)(?:"|')?\s*(?:=|:)\s*)(?!\[REDACTED\])(?:"[^"\n]*"|'[^'\n]*'|[^\s"',;)}\]]+)/gi
-const CLI_FLAG_SECRET_RE =
-  /(--(?:token|api-key|apikey|password|passwd|secret|auth-token|access-token|client-secret)(?:=|\s+))(?!\[REDACTED\])(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)/gi
+  /(?<![A-Za-z0-9_-])(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|glpat-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|hf_[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]{8,}\.ey[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})(?![A-Za-z0-9_-])/g
+const QUOTED_OR_SCALAR =
+  `(?:"(?:\\\\[\\s\\S]|[^"\\\\])*"|'(?:\\\\[\\s\\S]|[^'\\\\])*'|"(?:\\\\[^\\r\\n]|[^"\\\\\\r\\n])+|'(?:\\\\[^\\r\\n]|[^'\\\\\\r\\n])+|[^\\s"',;)}\\]\\r\\n]+)`
+const KV_SECRET_RE = new RegExp(
+  `((?:"|')?(?:api[_-]?key|apikey|secret[_-]?key|access[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|private[_-]?key|client[_-]?secret|session[_-]?token|bot[_-]?token|token|password|passwd|pwd|secret|credential|aws_secret_access_key|database_url|db_password)(?:"|')?\\s*(?:=|:)\\s*)(?!["']?\\[REDACTED\\]["']?)${QUOTED_OR_SCALAR}`,
+  'gi',
+)
+const CLI_FLAG_SECRET_RE = new RegExp(
+  `(--(?:token|api-key|apikey|password|passwd|secret|auth-token|access-token|client-secret)(?:=|\\s+))(?!["']?\\[REDACTED\\]["']?)${QUOTED_OR_SCALAR}`,
+  'gi',
+)
+
+function redactPem(text: string): string {
+  if (!text.includes('PRIVATE KEY')) return text
+  let out = ''
+  let last = 0
+  PEM_PRIVATE_HEADER_RE.lastIndex = 0
+  let header: RegExpExecArray | null
+  while ((header = PEM_PRIVATE_HEADER_RE.exec(text)) !== null) {
+    const start = header.index
+    if (start < last) continue
+    const bodyStart = start + header[0].length
+    const label = header[0].replace(/^-----BEGIN\s+/, '').replace(/-----$/, '')
+    const endMark = `-----END ${label}-----`
+    const window = text.slice(bodyStart, bodyStart + PEM_WINDOW)
+    const endAt = window.indexOf(endMark)
+    let stop = bodyStart
+    if (endAt >= 0) {
+      stop = bodyStart + endAt + endMark.length
+    } else {
+      const truncated = PEM_TRUNCATED_BODY_RE.exec(window)
+      if (truncated) stop = bodyStart + truncated[0].length
+    }
+    out += `${text.slice(last, start)}[REDACTED]`
+    last = stop
+    PEM_PRIVATE_HEADER_RE.lastIndex = stop
+  }
+  return out + text.slice(last)
+}
 
 export function redactSecrets(text: string): string {
   if (text === '') return ''
-  return text
-    .replace(URL_USER_PASS_RE, '$1***:***@')
-    .replace(URL_TOKEN_RE, '$1***@')
+  let out = redactPem(text.replace(ANSI_PATTERN, ''))
+  if (out.includes('://')) {
+    out = out.replace(URL_USER_PASS_RE, '$1***:***@').replace(URL_TOKEN_RE, '$1***@')
+  }
+  return out
     .replace(AUTH_HEADER_RE, '$1[REDACTED]')
     .replace(AUTH_SCHEME_RE, '$1 [REDACTED]')
     .replace(KV_SECRET_RE, '$1[REDACTED]')
@@ -139,7 +192,7 @@ export function formatAgentFinishReceipt(
   if (typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0) {
     parts.push(`${compactTokens(tokens)} tok`)
   }
-  const line = flatClip(redactSecrets(firstNonEmptyLine(firstLine)), 60)
+  const line = flatClip(firstNonEmptyLine(redactSecrets(firstLine)), 60)
   if (line !== '') parts.push(line)
   return parts.length === 0 ? head : `${head} · ${parts.join(' · ')}`
 }

@@ -21,7 +21,7 @@ function fixture() {
 
   writeFileSync(join(skillsDir, "ship", "SKILL.md"), `---\nname: ship\ndescription: Commit limpo, push, abrir PR, checar CI e safe-merge com recibo.\n---\n# Ship\n`);
   writeFileSync(join(skillsDir, "eval-repo", "SKILL.md"), `---\nname: eval-repo\ndescription: Avalia repositorio GitHub ou GitLab para decidir se adota ou descarta no ai-harness.\n---\n# Eval\n`);
-  writeFileSync(join(skillsDir, "diagram-gen", "SKILL.md"), `---\nname: explica\ndescription: Gera explicacoes visuais simplificadas e fluxogramas em PDF ou PNG.\n---\n# Explica\n`);
+  writeFileSync(join(skillsDir, "diagram-gen", "SKILL.md"), `---\nname: diagram-gen\ndescription: Gera explicacoes visuais simplificadas e fluxogramas em PDF ou PNG.\n---\n# DiagramGen\n`);
   writeFileSync(join(skillsDir, "broken-skill", "SKILL.md"), `no frontmatter at all\n`);
 
   const mcpJson = join(root, "mcp.json");
@@ -61,7 +61,7 @@ test("filterCapabilitiesWithJev ranks skills and MCPs using Jev System One score
       for (const key of Object.keys(questions)) {
         if (key === "skill::eval-repo") answers[key] = { type: "noul", noul: 0.92 };
         else if (key === "skill::ship") answers[key] = { type: "noul", noul: 0.12 };
-        else if (key === "skill::explica") answers[key] = { type: "noul", noul: 0.10 };
+        else if (key === "skill::diagram-gen") answers[key] = { type: "noul", noul: 0.10 };
         else if (key === "mcp::crawlio-browser") answers[key] = { type: "noul", noul: 0.85 };
         else if (key.startsWith("mcp::")) answers[key] = { type: "noul", noul: 0.15 };
       }

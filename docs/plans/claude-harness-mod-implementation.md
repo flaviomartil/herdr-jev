@@ -97,13 +97,13 @@ Cada fase usa os próprios papéis: Fable especifica e arbitra, Haiku lê e cole
 - Haiku: extrair de `claude-code.d.ts` as assinaturas de `AbovePrompt`, `Pane`, `agent.register`, `tool.register`, `process.run`, `state`; copiar para `docs/plans/mod-api-notes.md`.
 - Sonnet: scaffold do plugin, `harness_plan`, normalização do JSON dos CLIs, banda, pane, contrato de estado, `/harness`.
 - Opus: revisar; `claude plugin validate`, `tsc -p`, `claude plugin test` em terminal e desktop.
-- DoD: plano real do sample-app renderizado, rotas indisponíveis mostradas como indisponíveis, nenhum worker lançado por render ou hook passivo.
+- DoD: plano real de um projeto exemplo renderizado, rotas indisponíveis mostradas como indisponíveis, nenhum worker lançado por render ou hook passivo.
 
 ### Fase 2: execução nativa (3 a 4 dias)
 - Sonnet: `harness_run`, agentes registrados, mapa `agentId`→`taskId`, dependências, `turn.complete`, spawn do reviewer Opus, chamada a `herdr-jev review`, restore após compact/resume com reconciliação via `$.agent.list()`.
 - Haiku: fixtures de planos e respostas de CLI para os testes.
 - Opus: revisar duplicidade de spawn em reload, replay, timeout incerto.
-- DoD: tarefa de exemplo no sample-app vai de proposed a verified com Sonnet + Opus; reload não duplica worker; falha de verificação fica visível.
+- DoD: tarefa de exemplo em `sample-app` vai de proposed a verified com Sonnet + Opus; reload não duplica worker; falha de verificação fica visível.
 
 ### Fase 3: atividade e Needs you (2 dias)
 - Sonnet: aba de atividade por worker (reads/edits por `tool.call`), fila `needsYou` com motivo, critério de conclusão e taskId; resposta volta ao advisor; só dependentes esperam.

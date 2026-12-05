@@ -68,7 +68,7 @@ export type RoleKind = "advisor" | "implementer" | "reviewer" | "researcher";
 
 **Command:** `ai-harness delegation-plan --client claude --role advisor` (or per role)
 
-**Output location:** `/home/user/.local/share/ai-harness/generated/claude/delegation.json`
+**Output location:** `~/.local/share/ai-harness/generated/claude/delegation.json`
 
 **Profile schema (from harness.yml delegation.profiles):**
 ```yaml

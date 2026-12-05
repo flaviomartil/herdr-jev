@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appendCouncilText, consultCouncil, COUNCIL_CANCELLED_BY_REVIEW, parseCouncilMembers, parseCouncilTimeout, parseCouncilWait, renderReview, REVIEW_COUNCIL_HEADING, runCouncilCommand, sanitizeRun, startCouncilAlongside } from "../src/council/command.js";
@@ -318,9 +318,11 @@ describe("council key lookup", () => {
     const dir = mkdtempSync(join(tmpdir(), "council-vault-"));
     const savedPath = process.env.PATH;
     const savedKey = process.env.TYPESAFE_API_KEY;
+    const savedVault = process.env.TYPESAFE_VAULT_ENTRY;
     writeFileSync(join(dir, "vault"), "#!/bin/sh\nexec sleep 30\n");
     chmodSync(join(dir, "vault"), 0o755);
     process.env.PATH = `${dir}:${savedPath}`;
+    process.env.TYPESAFE_VAULT_ENTRY = "test/typesafe-entry";
     delete process.env.TYPESAFE_API_KEY;
     try {
       let ticks = 0;
@@ -334,6 +336,30 @@ describe("council key lookup", () => {
     } finally {
       process.env.PATH = savedPath;
       if (savedKey !== undefined) process.env.TYPESAFE_API_KEY = savedKey;
+      if (savedVault === undefined) delete process.env.TYPESAFE_VAULT_ENTRY;
+      else process.env.TYPESAFE_VAULT_ENTRY = savedVault;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("skips vault lookup completely when TYPESAFE_VAULT_ENTRY is unset", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "council-novault-"));
+    const marker = join(dir, "vault-called");
+    const savedPath = process.env.PATH;
+    const savedKey = process.env.TYPESAFE_API_KEY;
+    const savedVault = process.env.TYPESAFE_VAULT_ENTRY;
+    writeFileSync(join(dir, "vault"), `#!/bin/sh\ntouch '${marker}'\necho should-not-run\n`);
+    chmodSync(join(dir, "vault"), 0o755);
+    process.env.PATH = `${dir}:${savedPath}`;
+    delete process.env.TYPESAFE_API_KEY;
+    delete process.env.TYPESAFE_VAULT_ENTRY;
+    try {
+      expect(await resolveCouncilApiKey(500)).toBeNull();
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      process.env.PATH = savedPath;
+      if (savedKey !== undefined) process.env.TYPESAFE_API_KEY = savedKey;
+      if (savedVault !== undefined) process.env.TYPESAFE_VAULT_ENTRY = savedVault;
       rmSync(dir, { recursive: true, force: true });
     }
   });

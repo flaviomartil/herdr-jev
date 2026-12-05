@@ -667,7 +667,7 @@ describe("herdr-jev diff-gate", () => {
     }> = [
       {
         name: "schema-drop-and-default-fallback",
-        message: "enable bedrock prompt caching on primary reader",
+        message: "enable response caching on reader",
         diff: [
           "diff --git a/app/services/llm_adapter.py b/app/services/llm_adapter.py",
           "--- a/app/services/llm_adapter.py",
@@ -679,8 +679,8 @@ describe("herdr-jev diff-gate", () => {
           "--- a/app/services/reader_config.py",
           "+++ b/app/services/reader_config.py",
           "@@ -140,1 +140,1 @@",
-          "-    modo = payload['block_mode']",
-          "+    modo = payload.get('block_mode', 'basic')",
+          "-    mode = payload['block_mode']",
+          "+    mode = payload.get('block_mode', 'basic')",
         ].join("\n"),
         verdict: "revise",
         probability: 0.86,

@@ -48,7 +48,7 @@ test("herdr adapter splits in the same tab, titles the pane and runs the worker 
   expect(lines.some((l) => l.startsWith("herdr pane split --pane p-origin --direction right --cwd") && l.endsWith("--no-focus"))).toBe(true);
   expect(lines).toContain("herdr pane rename p-1 ana · codex");
   const run = lines.find((l) => l.startsWith("herdr pane run p-1 sh -c"))!;
-  expect(run).toMatch(/worker-run --cli codex --model .{0,6}luna.{0,6} --effort .{0,6}low/);
+  expect(run).toMatch(/worker-run --cli .{0,6}codex.{0,6} --model .{0,6}luna.{0,6} --effort .{0,6}low/);
   expect(run).toContain("panes pump");
 });
 

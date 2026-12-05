@@ -44,7 +44,6 @@ export const DEFAULT_SKILLS: readonly string[] = [
   'herdr-jev',
   'ai-harness-context',
   'plugin-authoring',
-  'vault',
   'promote',
   'code-review',
   'simplify',
@@ -52,7 +51,6 @@ export const DEFAULT_SKILLS: readonly string[] = [
 
 export const DEFAULT_AGENTS: readonly string[] = [
   'business-operator',
-  'task-coordinator',
   'commercial-operator',
   'harness-operator',
   'knowledge-maintainer',

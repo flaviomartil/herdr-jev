@@ -94,7 +94,9 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       }
       case "event": {
         const type = str(opts.type) ?? "";
-        const line = str(opts.line) === undefined ? undefined : redactSecrets(str(opts.line)!).slice(0, 4000);
+        const rawLineArg = str(opts.line);
+        const rawLine = rawLineArg === "-" ? readFileSync(0, "utf8") : rawLineArg;
+        const line = rawLine === undefined ? undefined : redactSecrets(rawLine).slice(0, 4000);
         const outcome = str(opts.outcome);
         manager.recordEvent(ctx, str(opts.run) ?? "", type, {
           ...(type === "out" ? { line: line ?? "" } : {}),

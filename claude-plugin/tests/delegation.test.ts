@@ -168,7 +168,9 @@ test('delegation: 80k-100k Haiku brief warning still surfaces via toast when pro
 
 test('delegation: harness_delegate emits delegation-telemetry-record and passes --telemetry-owned to external panes', opts, async ($, on) => {
   expect(companyFromCwd('/home/user/projects/acme/api')).toBe('acme')
-  expect(companyFromCwd('/tmp/worktrees/sample-fix')).toBe('personal')
+  expect(companyFromCwd('/home/user/projects/Beta_Org/app')).toBe('beta_org')
+  expect(companyFromCwd('/home/user/projects')).toBe('unknown')
+  expect(companyFromCwd('/tmp/worktrees/sample-fix')).toBe('unknown')
   expect(extractVerdict('all ok\nREVIEW_GATE_VERDICT: APPROVE')).toBe('APPROVE')
   expect(sanitizeModel('claude-opus-5-5[1m]')).toBe('claude-opus-5-5')
 
@@ -249,4 +251,39 @@ test('delegation: fan-out of >= 4 tasks refuses when quota >= 90% or wait lockou
   expect(seen.spawns).toHaveLength(3)
   resetWait()
   resetFailover()
+})
+
+test('delegation: watchClaude redacts secrets before spawning panes event', { options: { delegation: true, panes: true, watchClaudeAgents: true } }, async ($, on) => {
+  const seen = setup(on)
+  seen.runHook = async argv => (argv[1] === 'panes' ? { exitCode: 0, stdout: '{"ok":true}', stderr: '' } : undefined)
+  await start($)
+
+  const skTok = ['sk', '-proj-', 'abcdefghijklmnop123456'].join('')
+  const bearerTok = ['Bea', 'rer ', 'watch-secret-tok-999'].join('')
+  const awsKey = ['AS', 'IA', 'IOSFODNN7EXAMPLE'].join('')
+  const pemBlock = ['-----BEGIN ', 'RSA PRIVATE KEY-----\r\n', 'MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\r\n', '-----END ', 'RSA PRIVATE KEY-----'].join('')
+  const urlCred = ['https://alice', ':', 'hunter2@api.example.com/v1'].join('')
+
+  await call($, 'harness_delegate', {
+    tasks: [{ task: `Check API using ${skTok} and ${bearerTok}`, prefer: 'claude-subagent' }],
+  })
+  await finish($, 'agent-1', `Result:\r\n${pemBlock}\r\n${awsKey}\r\n${urlCred}`)
+
+  const outEvent = seen.runs.find(argv => argv[1] === 'panes' && argv[2] === 'event' && argv.includes('out'))
+  const exitEvent = seen.runs.find(argv => argv[1] === 'panes' && argv[2] === 'event' && argv.includes('exit'))
+  expect(outEvent).toBeDefined()
+  expect(exitEvent).toBeDefined()
+
+  const outLine = outEvent![outEvent!.indexOf('--line') + 1]!
+  const exitLine = exitEvent![exitEvent!.indexOf('--line') + 1]!
+
+  expect(outLine).toContain('[REDACTED]')
+  expect(outLine).not.toContain(skTok)
+  expect(outLine).not.toContain('watch-secret-tok-999')
+
+  expect(exitLine).toContain('[REDACTED]')
+  expect(exitLine).not.toContain('MIIEpAIBAAKCAQEA')
+  expect(exitLine).not.toContain(awsKey)
+  expect(exitLine).not.toContain('hunter2')
+  expect(exitLine).toContain('https://***:***@api.example.com/v1')
 })

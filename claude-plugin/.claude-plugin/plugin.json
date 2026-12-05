@@ -60,13 +60,13 @@
       "type": "string",
       "title": "Always visible skills",
       "description": "Comma separated skill names the scope never hides.",
-      "default": "writing-clearly-and-concisely,harness-router,herdr-jev,ai-harness-context,plugin-authoring,vault,promote,code-review,simplify"
+      "default": "writing-clearly-and-concisely,harness-router,herdr-jev,ai-harness-context,plugin-authoring,promote,code-review,simplify"
     },
     "alwaysAllowAgents": {
       "type": "string",
       "title": "Always offered agents",
       "description": "Comma separated agent names the scope never hides, besides built-ins, harness:* and the project's own agents.",
-      "default": "business-operator,task-coordinator,commercial-operator,harness-operator,knowledge-maintainer,legacy-archaeologist,media-producer,platform-reliability,product-discovery,quality-reviewer,recording-analyst,research-analyst,security-operator,software-architect,software-engineer,web-experience"
+      "default": "business-operator,commercial-operator,harness-operator,knowledge-maintainer,legacy-archaeologist,media-producer,platform-reliability,product-discovery,quality-reviewer,recording-analyst,research-analyst,security-operator,software-architect,software-engineer,web-experience"
     },
     "autoReview": {
       "type": "boolean",
@@ -143,7 +143,7 @@
     "router": {
       "type": "string",
       "title": "Router (external or harness)",
-      "description": "external keeps routing in external and records what the harness judge would route to ~/.local/state/herdr-jev/route-shadow.jsonl (herdr-jev router compare reports the difference). harness turns the shadow off.",
+      "description": "external keeps routing in an external router and records what the harness judge would route to ~/.local/state/herdr-jev/route-shadow.jsonl (herdr-jev router compare compares against EXTERNAL_ROUTE_LOG or ~/.config/herdr-jev/external-route-log.jsonl). harness turns the shadow off.",
       "default": "external"
     },
     "rules": {

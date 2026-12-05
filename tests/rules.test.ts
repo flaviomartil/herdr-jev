@@ -48,7 +48,7 @@ describe("work repo docs", () => {
   test("allows overwriting an existing md in a work repo", () => expect(decision({ ...write(`${HOME}/projects/acme/app/docs/plan.md`), isNew: false } as RuleEvent)).toBe("allow"));
   test("allows README.md", () => expect(decision(write(`${HOME}/projects/acme/app/README.md`))).toBe("allow"));
   test("allows md outside the roots", () => expect(decision(write(`${HOME}/notes/plan.md`))).toBe("allow"));
-  test("allows md in an excluded personal repo", () => expect(decision(write(`${HOME}/projects/sandbox/tool/doc.md`))).toBe("allow"));
+  test("allows md in an excluded repo", () => expect(decision(write(`${HOME}/projects/sandbox/tool/doc.md`))).toBe("allow"));
   test("allows code files in a work repo", () => expect(decision(write(`${HOME}/projects/acme/app/src/a.ts`))).toBe("allow"));
 });
 
@@ -162,11 +162,12 @@ describe("review regressions", () => {
     const event = { ...write("/tmp/link.md"), realPaths: { "/tmp/link.md": `${HOME}/projects/acme/app/docs/real.md` } } as RuleEvent;
     expect(decision(event)).toBe("deny");
   });
-  test("F6 .claude and personal are not work docs", () => {
+  test("F6 .claude and configured excludes are not work docs", () => {
     expect(decision(write(`${HOME}/projects/acme/app/.claude/skills/x/SKILL.md`))).toBe("allow");
     expect(decision(write(`${HOME}/projects/acme/app/.claude/agents/a.md`))).toBe("allow");
+    expect(decision(write(`${HOME}/projects/sandbox/tool/doc.md`))).toBe("allow");
     const plain = createEvaluator(loadRules({ JEV_CONFIG_DIR: "/nonexistent" }));
-    expect(plain.evaluate(write(`${HOME}/projects/sandbox/tool/doc.md`)).decision).toBe("allow");
+    expect(plain.evaluate(write(`${HOME}/projects/sandbox/tool/doc.md`)).decision).toBe("deny");
   });
 
   test("F7 a bare push asks on a protected branch only", () => {
@@ -204,5 +205,81 @@ describe("dynamic command position", () => {
   test("N1 dynamic commands without recursive force stay allowed", () => {
     expect(decision(bash("$(echo ls) -la /x"))).toBe("allow");
     expect(decision(bash("$R -r /x"))).toBe("allow");
+  });
+});
+
+describe("M2 + H3 rules hardening", () => {
+  test("rejects prototype-pollution keys in parseRules and ignores them in mergeRules", () => {
+    expect(() => parseRules("__proto__:\n  polluted: yes\n")).toThrow("forbidden key");
+    expect(() => parseRules("constructor:\n  a: b\n")).toThrow("forbidden key");
+    expect(() => parseRules("prototype:\n  a: b\n")).toThrow("forbidden key");
+    const nasty = JSON.parse('{"__proto__":{"polluted":"yes"},"ok":"1"}');
+    const merged = mergeRules(parseRules("a: 1\n"), nasty);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(merged.ok).toBe("1");
+  });
+
+  test("detects rm -rf and forced push inside $(...) and backticks, ignoring single quotes", () => {
+    expect(decision(bash('echo "$(rm -rf /tmp/x)"'))).toBe("ask");
+    expect(decision(bash("echo $(rm -rf /tmp/x)"))).toBe("ask");
+    expect(decision(bash("echo `rm -rf /tmp/x`"))).toBe("ask");
+    expect(decision(bash('echo "`git push --force origin feature/x`"'))).toBe("ask");
+    expect(decision(bash("echo '$(rm -rf /tmp/x)'"))).toBe("allow");
+  });
+
+  test("asks on git push --all and --mirror even from a feature branch", () => {
+    expect(decision(bash("git push --all origin", { branch: "feature/x" } as Partial<RuleEvent>))).toBe("ask");
+    expect(decision(bash("git push --mirror origin", { branch: "feature/x" } as Partial<RuleEvent>))).toBe("ask");
+  });
+
+  test("expanded secret patterns block ASIA, gho_, glpat-, hf_, JWT, URL creds, ENCRYPTED PEM, and unquoted .env secrets", () => {
+    const samples = [
+      ["ASI", "A1234567890ABCDEF"].join(""),
+      ["gh", "o_1234567890abcdefghij"].join(""),
+      ["gl", "pat-1234567890abcdefgh"].join(""),
+      ["h", "f_abcdef1234567890abcd"].join(""),
+      ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTYifQ", "sig12345"].join("."),
+      ["https://svc", ":", "myRealPass99@api.example.com"].join(""),
+      ["redis://", ":", "myRealPass99@db.local:6379"].join(""),
+      `-----BEGIN ${"ENCRYPTED"} PRIVATE KEY-----`,
+      `DB_PASSWORD=${["s3cr3t!@#$%", "12345678", "90abcd"].join("")}`,
+      `DB_PASSWORD=${["super^secret", "*pass~word"].join("")}`,
+      `export API_KEY=${["live_key_", "12345678", "90abcdef"].join("")}`,
+      `API_KEY=${["sk_", "live_", "12345678", "90abcdef"].join("")}`,
+      `PASSWORD=${["real_pw_", "98765432", "10!@#"].join("")}`,
+      `const apiKey = "${["super_secret_literal_", "value_123456"].join("")}";`,
+    ];
+    for (const s of samples) {
+      expect(decision(write("/tmp/config.env", s))).toBe("deny");
+    }
+  });
+
+  test("normal source code referencing env vars and types stays allowed", () => {
+    const benign = [
+      "const apiKey = process.env.TYPESAFE_API_KEY;",
+      "const token = process.env.GITHUB_ACCESS_TOKEN;",
+      "export const config = { api_key: process.env.OPENAI_API_KEY };",
+      "interface Options { token: AuthenticationTokenResponse; }",
+      "const secret = getSecretFromEnvironment();",
+      "API_KEY=$MY_SECRET_TOKEN_VALUE_1234",
+      "API_KEY=${MY_SECRET_TOKEN_VALUE_1234}",
+      "API_KEY=process.env.OPENAI_API_KEY_V2",
+      "export API_KEY=process.env.TYPESAFE_API_KEY_2",
+      "API_KEY=os.environ.OPENAI_API_KEY_V2",
+      "SECRET_PATH=/var/run/secrets/db_password",
+      "API_KEY_FILE=/etc/ssl/private/api-key.txt",
+      "TOKEN_URL=https://auth.acme.io/oauth2/token",
+    ];
+    for (const line of benign) {
+      expect(decision(write("/tmp/app.ts", line))).toBe("allow");
+    }
+  });
+
+  test("secret rules stay linear (no O(N^2) ReDoS) on 100KB input without ://", () => {
+    const e = ev();
+    const big = `${"a".repeat(100_000)}\n${"A".repeat(100_000)}`;
+    const started = performance.now();
+    expect(e.evaluate(write("/tmp/big.txt", big)).decision).toBe("allow");
+    expect(performance.now() - started).toBeLessThan(5_000);
   });
 });

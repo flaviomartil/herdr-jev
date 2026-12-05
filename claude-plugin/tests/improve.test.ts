@@ -39,6 +39,9 @@ function world(on: On, files: Record<string, string>) {
       fs.delete(argv[2] as string)
     }
     if (argv[0] === 'tee') fs.set(argv[2] as string, (fs.get(argv[2] as string) ?? '') + String(init?.stdin ?? ''))
+    if (argv[0] === 'sh' && argv[1] === '-c' && typeof argv[2] === 'string' && argv[2].includes('cat >> "$2"') && typeof argv[5] === 'string') {
+      fs.set(argv[5], (fs.get(argv[5]) ?? '') + String(init?.stdin ?? ''))
+    }
     return argv[0] === 'git' ? undefined : { exitCode: 0, stdout: '', stderr: '' }
   }
   return { fs, seen }
@@ -94,6 +97,12 @@ test('router: default external records a shadow decision with why; harness mode 
   const log = w.fs.get(`${STATE}/route-shadow.jsonl`) ?? ''
   expect(log).toContain('"kind":"shadow"')
   expect(JSON.parse(log.trim().split('\n')[0]!).why.length).toBeGreaterThan(0)
+  expect(w.seen.runs.some(argv => argv[0] === 'tee')).toBe(false)
+  const shadowWrite = w.seen.runs.find(argv => argv[0] === 'sh' && argv[1] === '-c' && argv[5] === `${STATE}/route-shadow.jsonl`)
+  expect(shadowWrite).toBeDefined()
+  expect(shadowWrite![2]).toContain('umask 077')
+  expect(shadowWrite![2]).toContain('chmod 700 "$1"')
+  expect(shadowWrite![2]).toContain('chmod 600 "$2"')
 })
 
 test('router: harness mode keeps the shadow off', { options: { router: 'harness' } }, async ($, on) => {
@@ -102,4 +111,59 @@ test('router: harness mode keeps the shadow off', { options: { router: 'harness'
   await start($)
   await $.tool.call({ tool: 'Agent', tool_use_id: 'a1', subagent_type: 'general-purpose', prompt: 'search the repo' } as never)
   expect(w.fs.has(`${STATE}/route-shadow.jsonl`)).toBe(false)
+})
+
+test('router: shadow log redacts secrets before writing to route-shadow.jsonl', { options: {} }, async ($, on) => {
+  reset()
+  const w = world(on, {})
+  await start($)
+  const skTok = ['sk', '-proj-', 'abcdefghijklmnop123456'].join('')
+  const bearerTok = ['Bea', 'rer ', 'shadow-secret-tok-123'].join('')
+  const urlCred = ['https://alice', ':', 'secretpw@api.example.com/v1'].join('')
+  const pemBlock = ['-----BEGIN ', 'RSA PRIVATE KEY-----\r\n', 'MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\r\n', '-----END ', 'RSA PRIVATE KEY-----'].join('')
+
+  await $.tool.call({
+    tool: 'Agent',
+    tool_use_id: 'a2',
+    subagent_type: 'general-purpose',
+    description: `Check ${bearerTok} with ${skTok}`,
+    prompt: `Fetch ${urlCred} using ${pemBlock}`,
+  } as never)
+
+  const log = w.fs.get(`${STATE}/route-shadow.jsonl`) ?? ''
+  expect(log).toContain('[REDACTED]')
+  expect(log).not.toContain('shadow-secret-tok-123')
+  expect(log).not.toContain(skTok)
+  expect(log).not.toContain('secretpw')
+  expect(log).not.toContain('MIIEpAIBAAKCAQEA')
+})
+
+test('improve: failed attempts are redacted before mining proposals and state files use 0600', { options: { improve: true } }, async ($, on) => {
+  reset()
+  const skTok = ['sk', '-proj-', 'abcdefghijklmnop123456'].join('')
+  const bearerTok = ['Bea', 'rer ', 'failed-attempt-secret-777'].join('')
+  const urlCred = ['https://bob', ':', 'topsecret99@db.example.com/app'].join('')
+  const pemBlock = ['-----BEGIN ', 'PRIVATE KEY-----\n', 'MIIEvQIBADANBgkqhkiG9w0BAQEFAAS\n', '-----END ', 'PRIVATE KEY-----'].join('')
+  const secretFail = (ts: number, cwd: string) =>
+    JSON.stringify({
+      ts: String(ts),
+      tool: 'Bash',
+      input: `{'command': 'API_KEY=${skTok} ssh app-prod uptime'}`,
+      error: `Exit code 1\nssh: connect to host x port 22: Connection timed out ${bearerTok} ${urlCred}\n${pemBlock}`,
+      project: 'acme',
+      cwd,
+    })
+  const secretFailed = [secretFail(1_700_000_000, '/a'), secretFail(1_700_000_100, '/a'), secretFail(1_700_000_000 + DAY, '/b')].join('\n')
+  const w = world(on, { [`${HOME}/.claude/failed-attempts.jsonl`]: secretFailed })
+  await start($)
+
+  const [proposalFile] = pending(w.fs)
+  expect(proposalFile).toBeDefined()
+  const proposalText = w.fs.get(proposalFile!) ?? ''
+  expect(proposalText).toContain('[REDACTED]')
+  expect(proposalText).not.toContain(skTok)
+  expect(proposalText).not.toContain('failed-attempt-secret-777')
+  expect(proposalText).not.toContain('topsecret99')
+  expect(proposalText).not.toContain('MIIEvQIBADANBgkq')
+  expect(w.seen.runs.some(argv => argv[0] === 'chmod' && argv[1] === '600' && argv[2] === proposalFile)).toBe(true)
 })

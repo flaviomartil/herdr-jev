@@ -1,4 +1,5 @@
 import { resolveTypeSafeApiKey } from "./client.js";
+import { assertSafeState, DEFAULT_JEV_MODEL, getResolvedDeadlineMs } from "./jev-client.js";
 import type { RoleKind, ReasoningEffort } from "../types/index.js";
 
 const TYPESAFE_ENDPOINT = "https://api.typesafe.ai/v1/systemone";
@@ -15,10 +16,16 @@ export interface ModelClassificationResult {
   latencyMs: number;
 }
 
+export interface ModelClassifierOptions {
+  timeoutMs?: number;
+  fetch?: typeof fetch;
+}
+
 export async function classifyModelWithJev(
   client: string,
   modelName: string,
   apiKey?: string | null,
+  options: ModelClassifierOptions = {},
 ): Promise<ModelClassificationResult> {
   const resolvedKey = apiKey ?? resolveTypeSafeApiKey();
   const startTime = Date.now();
@@ -29,7 +36,7 @@ export async function classifyModelWithJev(
 
   const payload = {
     state: `You are the model evaluator for an AI development harness. A new LLM model named "${modelName}" has been detected for the client "${client}". Evaluate its naming conventions, architecture tier, and provider patterns to determine its optimal role in an autonomous software development pipeline.`,
-    model: "jev-latest",
+    model: process.env.TYPESAFE_DEFAULT_MODEL ?? DEFAULT_JEV_MODEL,
     questions: {
       optimal_role: {
         type: "choice",
@@ -67,13 +74,26 @@ export async function classifyModelWithJev(
   };
 
   try {
-    const response = await fetch(TYPESAFE_ENDPOINT, {
+    assertSafeState({ state: payload.state, client, modelName });
+  } catch {
+    return createDeterministicModelFallback(client, modelName, Date.now() - startTime);
+  }
+
+  const timeoutMs = options.timeoutMs ?? Math.max(getResolvedDeadlineMs(), 5000);
+  const fetchImpl = options.fetch ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+
+  try {
+    const response = await fetchImpl(TYPESAFE_ENDPOINT, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${resolvedKey}`,
       },
       body: JSON.stringify(payload),
+      signal: controller.signal,
     });
 
     const latencyMs = Date.now() - startTime;
@@ -114,6 +134,8 @@ export async function classifyModelWithJev(
     };
   } catch {
     return createDeterministicModelFallback(client, modelName, Date.now() - startTime);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

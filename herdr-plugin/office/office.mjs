@@ -13,9 +13,9 @@ import { classifyPane, jevClassificationEnabled, CLASSIFY_TAIL_LINES } from "./s
 //   node office.mjs --no-graphics  text only, no pixel charts
 //   node office.mjs --no-git   do not run git in anybody's checkout
 //   node office.mjs --no-context  do not read how full anybody's context window is
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ApiClient, EventStream, resolveSocketPath } from './src/socket.mjs';
@@ -148,8 +148,17 @@ function recordDepartedAgent(person, shift, now) {
   if (endedLog.length > 50) endedLog.pop();
   try {
     const dir = join(JEV_STATE_DIR, 'office');
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, `ended-${today(now)}.json`), JSON.stringify(endedLog, null, 2));
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const target = join(dir, `ended-${today(now)}.json`);
+    const tmp = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+    try {
+      writeFileSync(tmp, JSON.stringify(endedLog, null, 2), { mode: 0o600 });
+      chmodSync(tmp, 0o600);
+      renameSync(tmp, target);
+    } catch (err) {
+      try { unlinkSync(tmp); } catch {}
+      throw err;
+    }
   } catch (e) {
     // ignore
   }

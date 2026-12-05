@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { approve, listProposals, loadProposal, mineAndSave, reject, whereFor } from "./index.js";
@@ -9,13 +10,17 @@ import { compare, formatCompare, parseRouteLog, parseShadow } from "../router/sh
 export const nodePorts: Ports = {
   read: async (p) => (existsSync(p) ? readFileSync(p, "utf8") : undefined),
   write: async (p, text) => {
-    mkdirSync(dirname(p), { recursive: true });
-    writeFileSync(p, text);
+    mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
+    const tmp = `${p}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+    writeFileSync(tmp, text, { mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, p);
   },
   list: async (d) => (existsSync(d) ? readdirSync(d) : []),
   append: async (p, text) => {
-    mkdirSync(dirname(p), { recursive: true });
-    appendFileSync(p, text);
+    mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
+    appendFileSync(p, text, { mode: 0o600 });
+    chmodSync(p, 0o600);
   },
   run: async (argv) => {
     const r = spawnSync(argv[0]!, argv.slice(1), { encoding: "utf8" });
@@ -27,7 +32,7 @@ const env = (): Record<string, string | undefined> => process.env;
 const home = (): string => env().HOME ?? homedir();
 
 export function routeLogPath(): string {
-  return env().EXTERNAL_ROUTE_LOG ?? join(env().EXTERNAL_ROUTER_HOME ?? join(home(), "external-router"), ".external-router", "route-log.jsonl");
+  return env().EXTERNAL_ROUTE_LOG ?? join(home(), ".config", "herdr-jev", "external-route-log.jsonl");
 }
 
 export async function improveMain(action: string, id: string | undefined, options: { events?: string; failed?: string; json?: boolean; dryRun?: boolean }): Promise<number> {

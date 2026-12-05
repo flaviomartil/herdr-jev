@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { RESTART_WINDOW_MS, decide } from "./decide.js";
@@ -34,9 +35,10 @@ export function fileStore(path = statePath()): Store {
       }
     },
     save: (h) => {
-      mkdirSync(dirname(path), { recursive: true });
-      const tmp = `${path}.${process.pid}.tmp`;
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      const tmp = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
       writeFileSync(tmp, JSON.stringify(h), { mode: 0o600 });
+      chmodSync(tmp, 0o600);
       renameSync(tmp, path);
     },
   };
@@ -48,28 +50,67 @@ export const LOCK_STALE_MS = 120_000;
 
 export type Lock = () => (() => void) | null;
 
+function parseMonitorLock(raw: string): { pid: number; nonce?: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as { pid?: unknown; nonce?: unknown };
+      if (typeof parsed.pid === "number" && Number.isInteger(parsed.pid) && parsed.pid > 0) {
+        return { pid: parsed.pid, nonce: typeof parsed.nonce === "string" ? parsed.nonce : undefined };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  const pid = Number(trimmed);
+  return Number.isInteger(pid) && pid > 0 ? { pid } : null;
+}
+
 export function fileLock(path = lockPath(), staleMs = LOCK_STALE_MS, alive: (pid: number) => boolean = pidAlive): Lock {
   return () => {
-    mkdirSync(dirname(path), { recursive: true });
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    const myNonce = randomBytes(8).toString("hex");
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const fd = openSync(path, "wx", 0o600);
-        writeFileSync(fd, String(process.pid));
-        closeSync(fd);
+        let myIno = -1;
+        try {
+          writeSync(fd, JSON.stringify({ pid: process.pid, nonce: myNonce }), 0, "utf8");
+          myIno = fstatSync(fd).ino;
+        } catch (err) {
+          try { unlinkSync(path); } catch {}
+          throw err;
+        } finally {
+          closeSync(fd);
+        }
         return () => {
           try {
-            unlinkSync(path);
+            const curStat = statSync(path);
+            const cur = parseMonitorLock(readFileSync(path, "utf8"));
+            if (curStat.ino === myIno && cur?.nonce === myNonce) {
+              unlinkSync(path);
+            }
           } catch {}
         };
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== "EEXIST") return null;
         try {
-          const pid = Number(readFileSync(path, "utf8"));
-          const old = Date.now() - statSync(path).mtimeMs > staleMs;
-          if (!old && Number.isInteger(pid) && pid > 0 && alive(pid)) return null;
-          const stale = `${path}.${process.pid}.stale`;
-          renameSync(path, stale);
-          unlinkSync(stale);
+          const st = statSync(path);
+          const raw = readFileSync(path, "utf8");
+          const age = Date.now() - st.mtimeMs;
+          const old = age > staleMs;
+          const held = parseMonitorLock(raw);
+          if (!held) {
+            if (!old && age < Math.min(staleMs, 2000)) return null;
+          } else if (!old && alive(held.pid)) {
+            return null;
+          }
+          const curStat = statSync(path);
+          const curRaw = readFileSync(path, "utf8");
+          if (curStat.ino !== st.ino || curRaw !== raw) return null;
+          unlinkSync(path);
         } catch {
           return null;
         }

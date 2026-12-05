@@ -10,6 +10,7 @@ import {
   type SystemOneResult,
 } from "@typesafe-ai/sdk";
 import { Lru, hashKey } from "../cache/lru.js";
+import { ANSI_PATTERN } from "../herdr/pane-text.js";
 import { resolveTypeSafeApiKey } from "./client.js";
 
 /** Pinned default model, never unpinned 'jev-latest' */
@@ -38,13 +39,15 @@ const EXPLICIT_SECRET_PATTERNS: readonly RegExp[] = [
   /\bglpat-[A-Za-z0-9_-]{16,}\b/,
   /\bAIza[0-9A-Za-z_-]{20,}\b/,
   /\bhf_[A-Za-z0-9]{16,}\b/,
+  /\bnpm_[A-Za-z0-9]{16,}\b/,
+  /\bpypi-[A-Za-z0-9_-]{16,}\b/,
   /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/,
-  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/,
+  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b/,
   /\bBearer[ \t]+(?!\[REDACTED\])[A-Za-z0-9._~+/-]{8,}=*/i,
   /\bBasic[ \t]+(?!\[REDACTED\])(?=[A-Za-z0-9+/=]*[0-9+/=A-Z])[A-Za-z0-9+/]{8,}={0,2}/,
 ];
 
-const URL_CREDENTIALS_PATTERN = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*:\/\/([^\s:@/]+):([^\s@/]{1,512})@/g;
+const URL_CREDENTIALS_PATTERN = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]{1,20}:\/\/([^\s:@/]*):([^\s@/]{1,512})@/g;
 
 const INLINE_SECRET_KEY =
   "(?:[a-zA-Z0-9_.-]*(?:pass(?:word|wd|wrd|phrase)|secret|credentials?)|(?:api|access|secret|private)[_-]?key|(?:auth|access|refresh|id|session|oauth|bot|csrf)[_-]?token|token|bearer)";
@@ -69,20 +72,23 @@ function isBenignTokenValue(raw: string): boolean {
 
 function scanStringForSecrets(text: string): void {
   if (!text) return;
-  for (let offset = 0; offset < text.length; offset += GUARD_CHUNK_STEP) {
-    const chunk = text.slice(offset, offset + MAX_GUARD_CHUNK);
+  const clean = text.replace(ANSI_PATTERN, "");
+  for (let offset = 0; offset < clean.length; offset += GUARD_CHUNK_STEP) {
+    const chunk = clean.slice(offset, offset + MAX_GUARD_CHUNK);
     for (const pattern of EXPLICIT_SECRET_PATTERNS) {
       if (pattern.test(chunk)) {
         throw new JevError("unsafe_state", "Refusing to send unredacted secret material to TypeSafe Jev");
       }
     }
-    URL_CREDENTIALS_PATTERN.lastIndex = 0;
-    for (const match of chunk.matchAll(URL_CREDENTIALS_PATTERN)) {
-      const user = match[1] ?? "";
-      const pass = match[2] ?? "";
-      const isHostAndPort = /^\d{1,5}(?:\/|$)/.test(pass) && (user === "localhost" || user.includes("."));
-      if (!isHostAndPort && !isBenignTokenValue(pass)) {
-        throw new JevError("unsafe_state", "Refusing to send unredacted secret material to TypeSafe Jev");
+    if (chunk.includes("://")) {
+      URL_CREDENTIALS_PATTERN.lastIndex = 0;
+      for (const match of chunk.matchAll(URL_CREDENTIALS_PATTERN)) {
+        const user = match[1] ?? "";
+        const pass = match[2] ?? "";
+        const isHostAndPort = /^\d{1,5}(?:\/|$)/.test(pass) && (user === "localhost" || user.includes("."));
+        if (!isHostAndPort && !isBenignTokenValue(pass)) {
+          throw new JevError("unsafe_state", "Refusing to send unredacted secret material to TypeSafe Jev");
+        }
       }
     }
     for (const pattern of [INLINE_KEY_VALUE_SECRET, INLINE_FLAG_SECRET]) {
@@ -94,7 +100,7 @@ function scanStringForSecrets(text: string): void {
         }
       }
     }
-    if (offset + MAX_GUARD_CHUNK >= text.length) break;
+    if (offset + MAX_GUARD_CHUNK >= clean.length) break;
   }
 }
 
@@ -206,7 +212,7 @@ export class ResilientJevClient {
     if (this.client) return this.client;
     const resolvedKey = this.apiKey ?? resolveTypeSafeApiKey();
     if (!resolvedKey && !this.injectedFetch) {
-      throw new JevError("missing_key", "TYPESAFE_API_KEY is not set or resolved from Vault.");
+      throw new JevError("missing_key", "TYPESAFE_API_KEY is not set or resolved via TYPESAFE_VAULT_ENTRY.");
     }
 
     this.client = new TypeSafeClient({

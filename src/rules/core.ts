@@ -27,6 +27,10 @@ const scalar = (value: string): string => {
   return v
 }
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+const emptyMap = (): { [key: string]: Json } => Object.create(null) as { [key: string]: Json }
+
 export function parseRules(source: string): RuleConfig {
   const lines: Line[] = []
   for (const raw of source.split('\n')) {
@@ -44,24 +48,26 @@ export function parseRules(source: string): RuleConfig {
       }
       return items
     }
-    const map: { [key: string]: Json } = {}
+    const map = emptyMap()
     while (pos < lines.length && lines[pos]!.indent === indent) {
       const line = lines[pos]!.text
       const match = /^([A-Za-z0-9_.-]+):(?:\s+(.*))?$/.exec(line)
       if (!match) throw new Error(`rules: cannot parse line "${line}"`)
+      const key = match[1]!
+      if (FORBIDDEN_KEYS.has(key)) throw new Error(`rules: forbidden key "${key}"`)
       pos++
       const rest = match[2]
       if (rest !== undefined && rest.length > 0) {
-        map[match[1]!] = rest === '[]' ? [] : scalar(rest)
+        map[key] = rest === '[]' ? [] : scalar(rest)
       } else if (pos < lines.length && lines[pos]!.indent > indent) {
-        map[match[1]!] = block(lines[pos]!.indent)
+        map[key] = block(lines[pos]!.indent)
       } else {
-        map[match[1]!] = []
+        map[key] = []
       }
     }
     return map
   }
-  if (lines.length === 0) return {}
+  if (lines.length === 0) return emptyMap()
   const root = block(lines[0]!.indent)
   if (pos < lines.length || typeof root !== 'object' || Array.isArray(root)) throw new Error('rules: bad structure')
   return root
@@ -70,8 +76,13 @@ export function parseRules(source: string): RuleConfig {
 const isMap = (v: Json | undefined): v is { [key: string]: Json } => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 export function mergeRules(base: RuleConfig, local: RuleConfig): RuleConfig {
-  const out: { [key: string]: Json } = { ...base }
+  const out = emptyMap()
+  for (const [key, value] of Object.entries(base)) {
+    if (FORBIDDEN_KEYS.has(key)) continue
+    out[key] = value
+  }
   for (const [key, value] of Object.entries(local)) {
+    if (FORBIDDEN_KEYS.has(key)) continue
     const prior = out[key]
     if (isMap(prior) && isMap(value)) out[key] = mergeRules(prior, value)
     else if (Array.isArray(prior) && Array.isArray(value)) out[key] = [...prior, ...value]
@@ -113,8 +124,53 @@ const build = (pattern: string, caseless: boolean, global: boolean): RegExp => {
 }
 const compile = (patterns: string[], caseless = true, global = false): RegExp[] => patterns.map(p => build(p, caseless, global))
 
-export function shellSplit(input: string): string[][] {
+function scanDollarParen(input: string, start: number): { inner: string; end: number } | null {
+  let depth = 1
+  let quote = ''
+  let i = start
+  while (i < input.length) {
+    const ch = input[i]!
+    if (quote) {
+      if (ch === quote) quote = ''
+      else if (ch === '\\' && quote === '"' && i + 1 < input.length) i++
+      i++
+      continue
+    }
+    if (ch === '"' || ch === "'") quote = ch
+    else if (ch === '\\' && i + 1 < input.length) i++
+    else if (ch === '(') depth++
+    else if (ch === ')') {
+      depth--
+      if (depth === 0) return { inner: input.slice(start, i), end: i }
+    }
+    i++
+  }
+  return { inner: input.slice(start), end: input.length - 1 }
+}
+
+function scanBacktick(input: string, start: number): { inner: string; end: number } {
+  let inner = ''
+  let i = start
+  while (i < input.length) {
+    const ch = input[i]!
+    if (ch === '\\' && i + 1 < input.length) {
+      const next = input[i + 1]!
+      if (next === '`' || next === '$' || next === '\\') {
+        inner += next
+        i += 2
+        continue
+      }
+    }
+    if (ch === '`') return { inner, end: i }
+    inner += ch
+    i++
+  }
+  return { inner, end: input.length - 1 }
+}
+
+export function shellSplit(input: string, depth = 0): string[][] {
   const segments: string[][] = []
+  const nested: string[] = []
   let tokens: string[] = []
   let cur = ''
   let has = false
@@ -134,7 +190,19 @@ export function shellSplit(input: string): string[][] {
     if (quote) {
       if (c === quote) quote = ''
       else if (c === '\\' && quote === '"' && i + 1 < input.length) cur += input[++i]
-      else cur += c
+      else if (quote === '"' && c === '$' && input[i + 1] === '(') {
+        const sub = scanDollarParen(input, i + 2)
+        if (sub) {
+          nested.push(sub.inner)
+          cur += input.slice(i, sub.end + 1)
+          i = sub.end
+        } else cur += c
+      } else if (quote === '"' && c === '`') {
+        const sub = scanBacktick(input, i + 1)
+        nested.push(sub.inner)
+        cur += input.slice(i, sub.end + 1)
+        i = sub.end
+      } else cur += c
       continue
     }
     if (c === '"' || c === "'") {
@@ -143,6 +211,23 @@ export function shellSplit(input: string): string[][] {
     } else if (c === '\\' && i + 1 < input.length) {
       cur += input[++i]
       has = true
+    } else if (c === '$' && input[i + 1] === '(') {
+      const sub = scanDollarParen(input, i + 2)
+      if (sub) {
+        nested.push(sub.inner)
+        cur += input.slice(i, sub.end + 1)
+        has = true
+        i = sub.end
+      } else {
+        cur += c
+        has = true
+      }
+    } else if (c === '`') {
+      const sub = scanBacktick(input, i + 1)
+      nested.push(sub.inner)
+      cur += input.slice(i, sub.end + 1)
+      has = true
+      i = sub.end
     } else if (c === ';' || c === '|' || c === '&' || c === '\n' || c === '(' || c === ')') {
       pushSegment()
     } else if (c === ' ' || c === '\t') {
@@ -153,6 +238,11 @@ export function shellSplit(input: string): string[][] {
     }
   }
   pushSegment()
+  if (depth < 4) {
+    for (const inner of nested) {
+      if (inner.trim().length > 0) segments.push(...shellSplit(inner, depth + 1))
+    }
+  }
   return segments
 }
 
@@ -279,33 +369,36 @@ const isProtectedRef = (ref: string, protectedBranches: string[]): boolean => {
   return protectedBranches.includes(target)
 }
 
-type PushInfo = { force: boolean; positional: string[] }
+type PushInfo = { force: boolean; allOrMirror: boolean; positional: string[] }
 
 function pushInfo(seg: string[]): PushInfo | null {
   const call = gitCall(seg)
   if (call?.sub !== 'push') return null
   const positional: string[] = []
   let force = false
+  let allOrMirror = false
   for (const a of call.args) {
     if (a === '-f' || a === '--force' || a.startsWith('--force-with-lease') || a === '--force-if-includes') force = true
     else if (/^-[A-Za-z]*f[A-Za-z]*$/.test(a)) force = true
+    else if (a === '--all' || a === '--mirror') allOrMirror = true
     else if (!a.startsWith('-')) positional.push(a)
   }
-  return { force, positional }
+  return { force, allOrMirror, positional }
 }
 
 export function pushNeedsBranch(command: string): boolean {
   return expandSegments(shellSplit(command)).some(seg => {
     const info = pushInfo(seg)
-    return info !== null && !info.force && info.positional.length <= 1
+    return info !== null && !info.force && !info.allOrMirror && info.positional.length <= 1
   })
 }
 
 function pushReason(seg: string[], protectedBranches: string[], branch: string | undefined): string | null {
   const info = pushInfo(seg)
   if (info === null) return null
-  const { force, positional } = info
+  const { force, allOrMirror, positional } = info
   if (force) return 'git push with force'
+  if (allOrMirror) return 'git push with --all or --mirror'
   if (positional.slice(1).some(r => r.startsWith('+'))) return 'git push with force refspec'
   if (positional.slice(1).some(r => isProtectedRef(r, protectedBranches))) return 'git push to a protected branch'
   if (positional.length <= 1 && branch !== undefined && protectedBranches.includes(branch)) return 'git push from a protected branch'

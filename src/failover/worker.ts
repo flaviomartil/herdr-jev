@@ -1,5 +1,6 @@
 import { emitWorkerTelemetry, runWorkerDetailed } from "../panes/worker-run.js";
 import type { WorkerOptions } from "../panes/worker-run.js";
+import { redactSecrets } from "../herdr/pane-text.js";
 import { appendEvent } from "../panes/events.js";
 import { Health } from "./health.js";
 import { runChain } from "./failover.js";
@@ -59,9 +60,11 @@ export async function runWorkerFailover(opts: FailoverWorkerOptions): Promise<nu
         return report;
       },
     });
-    const tail = code === 0 ? "" : lastOutput.slice(-4000) || `failover ended with ${code}`;
+    const safeOutput = redactSecrets(lastOutput);
+    const tail = code === 0 ? "" : safeOutput.slice(-4000) || `failover ended with ${code}`;
+    const safeResult = lastResult ? redactSecrets(lastResult) : "";
     const outcome = code === 0 ? "done" : code === 124 ? "timeout" : code === 130 ? "interrupted" : "failed";
-    appendEvent(opts.runId, { type: "exit", code, outcome, tail, ...(code === 0 && lastResult ? { result: lastResult } : {}) }, env);
+    appendEvent(opts.runId, { type: "exit", code, outcome, tail, ...(code === 0 && safeResult ? { result: safeResult } : {}) }, env);
     if (!opts.telemetryOwned) {
       emitWorkerTelemetry({
         runId: opts.runId,

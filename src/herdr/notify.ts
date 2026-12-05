@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync, accessSync, constants, statSync, linkSync, realpathSync, copyFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync, accessSync, constants, statSync, linkSync, realpathSync, copyFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
@@ -128,9 +128,10 @@ function readEscalationsForUpdate(file: string): EscalationRecord[] {
 }
 
 function writeEscalations(file: string, escalations: EscalationRecord[]) {
-  const tempFile = `${file}.${process.pid}.tmp`;
+  const tempFile = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   try {
-    writeFileSync(tempFile, JSON.stringify(escalations));
+    writeFileSync(tempFile, JSON.stringify(escalations), { mode: 0o600 });
+    chmodSync(tempFile, 0o600);
     renameSync(tempFile, file);
   } catch (e) {
     try { unlinkSync(tempFile); } catch (err) {}
@@ -227,7 +228,7 @@ function releaseLock(lockFile: string, token: string) {
 }
 
 export async function updateEscalations(file: string, mutate: (records: EscalationRecord[]) => EscalationRecord[], hooks: EscalationLockHooks = {}): Promise<void> {
-  mkdirSync(dirname(file), { recursive: true });
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const lockFile = `${file}.lock`;
   const deadline = Date.now() + (hooks.lockWaitMs ?? LOCK_WAIT_MS);
   let overtime = 0;
@@ -259,7 +260,7 @@ function holdsLock(lockFile: string, token: string): boolean {
 async function acquireLock(lockFile: string, token: string, deadline: number, hooks: EscalationLockHooks, countOvertime: () => number): Promise<void> {
   for (;;) {
     try {
-      writeFileSync(lockFile, token, { flag: "wx" });
+      writeFileSync(lockFile, token, { flag: "wx", mode: 0o600 });
       return;
     } catch (e: any) {
       if (e?.code !== "EEXIST") throw e;
@@ -391,9 +392,10 @@ function releaseClaim(claimFile: string, owner: string) {
 }
 
 function writeStateFile(stateFile: string, now: number) {
-  const tempFile = `${stateFile}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  const tempFile = `${stateFile}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   try {
-    writeFileSync(tempFile, JSON.stringify({ time: now }));
+    writeFileSync(tempFile, JSON.stringify({ time: now }), { mode: 0o600 });
+    chmodSync(tempFile, 0o600);
     renameSync(tempFile, stateFile);
   } catch (e) {
     try { unlinkSync(tempFile); } catch (err) {}
@@ -553,7 +555,7 @@ export async function handleNotifyCommand(opts: NotifyOptions, runner: RunComman
   const stateDir = resolveStateDir();
   const notifyDir = join(stateDir, "notify");
   if (!opts.dryRun) {
-    mkdirSync(notifyDir, { recursive: true });
+    mkdirSync(notifyDir, { recursive: true, mode: 0o700 });
   }
 
   const sanitizedPane = sanitizePaneId(opts.pane);
@@ -573,7 +575,7 @@ export async function handleNotifyCommand(opts: NotifyOptions, runner: RunComman
     let claimed = false;
     for (let attempt = 0; attempt < 2 && !claimed; attempt++) {
       try {
-        writeFileSync(claimFile, JSON.stringify({ time: now, owner: claimToken }), { flag: "wx" });
+        writeFileSync(claimFile, JSON.stringify({ time: now, owner: claimToken }), { flag: "wx", mode: 0o600 });
         claimed = true;
       } catch (e: any) {
         if (e?.code !== "EEXIST") return { sent: false, skippedReason: "claim failed", channels: [] };

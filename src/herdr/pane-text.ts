@@ -242,8 +242,10 @@ const PLAIN_FLAG_VALUE = new RegExp(
   `(?<![a-z0-9_-])(?<p>--[a-z0-9_-]*${SECRET_WORD}\\b["']?\\s+)${PLAIN_VALUE}`,
   "gi",
 );
+const PEM_PRIVATE_KEY =
+  /-----BEGIN\s+(?:[A-Z0-9-]+\s+)*PRIVATE KEY(?:\s+BLOCK)?-----(?:[\s\S]*?-----END\s+(?:[A-Z0-9-]+\s+)*PRIVATE KEY(?:\s+BLOCK)?-----|(?:[\r\n \t]+[A-Za-z0-9+/=]{8,})+)?/g;
 const SENSITIVE_LINE = new RegExp(
-  `(?:pass(?:word|wd|wrd|phrase)|secret|token|api[ _-]?key|authorization|credential|bearer)${KEY_CHAR}*["']?\\]?\\s*${SEPARATOR}|\\bbearer\\s+\\S`,
+  `(?:pass(?:word|wd|wrd|phrase)|secret|token|api[ _-]?key|authorization|credential|bearer)${KEY_CHAR}*["']?\\]?\\s*${SEPARATOR}|\\bbearer\\s+\\S|-----BEGIN\\s+(?:[A-Z0-9-]+\\s+)*PRIVATE KEY`,
   "i",
 );
 
@@ -271,7 +273,8 @@ function boundRedactionInput(text: string): { text: string; truncated: boolean }
 
 export function redactSecrets(text: string): string {
   if (!text) return "";
-  const bounded = boundRedactionInput(text);
+  const stripped = text.replace(ANSI_PATTERN, "");
+  const bounded = boundRedactionInput(stripped);
   if (bounded.truncated && bounded.text === "") return WHOLE_INPUT_REDACTED;
   let result = bounded.text;
   result = result.replace(QUOTED_KEY_VALUE, "$<p>$<q>[REDACTED]$<c>");
@@ -279,23 +282,34 @@ export function redactSecrets(text: string): string {
   result = result.replace(PLAIN_KEY_VALUE, "$<p>[REDACTED]");
   result = result.replace(QUOTED_FLAG_VALUE, "$<p>$<q>[REDACTED]$<c>");
   result = result.replace(PLAIN_FLAG_VALUE, "$<p>[REDACTED]");
+  if (result.includes("-----BEGIN")) {
+    result = result.replace(PEM_PRIVATE_KEY, "[REDACTED]");
+  }
   result = result.replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/g, "Bearer [REDACTED]");
   result = result.replace(/\b(bearer)\s+[A-Za-z0-9._~+/-]{8,}=*/gi, "$1 [REDACTED]");
   result = result.replace(/(\bAuthorization["']?\s*[:=]\s*["']?Basic\s+)[A-Za-z0-9+/_-]+={0,2}/gi, "$1[REDACTED]");
   result = result.replace(/\bBasic\s+([A-Za-z0-9+/]{8,}={0,2})(?![A-Za-z0-9+/=])/g, (match, token: string) =>
     looksLikeBasicCredential(token) ? "Basic [REDACTED]" : match,
   );
-  result = result.replace(/\b(?:sk-[a-zA-Z0-9_-]+|ghp_[a-zA-Z0-9]+|xoxb-[a-zA-Z0-9_-]+|glpat-[a-zA-Z0-9_-]+)\b/g, "[REDACTED]");
+  result = result.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b/g, "[REDACTED]");
+  result = result.replace(
+    /\b(?:sk-[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9_-]+|glpat-[A-Za-z0-9_-]+|AIza[0-9A-Za-z_-]{20,}|hf_[A-Za-z0-9]{16,}|npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,})\b/g,
+    "[REDACTED]",
+  );
   result = result.replace(/\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g, "[REDACTED]");
-  result = result.replace(
-    /(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s:@/]+):([^\s]{1,2048})@/g,
-    (match, scheme: string, user: string, rest: string) =>
-      looksLikeHostAndPort(user, rest) ? match : `${scheme}${user}:[REDACTED]@`,
-  );
-  result = result.replace(
-    /(?<![a-zA-Z0-9_.~%-])([a-zA-Z0-9_.~%-]+):([^\s/]{1,512})@/g,
-    "$1:[REDACTED]@",
-  );
+  if (result.includes("://")) {
+    result = result.replace(
+      /(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]{1,20}:\/\/)([^\s:@/]*):([^\s]{1,2048})@/g,
+      (match, scheme: string, user: string, rest: string) =>
+        looksLikeHostAndPort(user, rest) ? match : `${scheme}${user}:[REDACTED]@`,
+    );
+  }
+  if (result.includes("@")) {
+    result = result.replace(
+      /(?<![a-zA-Z0-9_.~%-])([a-zA-Z0-9_.~%-]+):([^\s/]{1,512})@/g,
+      "$1:[REDACTED]@",
+    );
+  }
   result = result.replace(/\b(?=[0-9a-fA-F]{0,128}[0-9])[0-9a-fA-F]{32,}\b/g, "[REDACTED]");
   result = result.replace(
     /\b(?=[A-Za-z0-9_+=~-]{0,128}[0-9])(?=[A-Za-z0-9_+=~-]{0,128}[a-zA-Z])[A-Za-z0-9_+=~-]{32,}={0,2}(?![A-Za-z0-9_+=~-])/g,

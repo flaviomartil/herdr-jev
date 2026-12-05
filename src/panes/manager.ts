@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { withFileLock } from "../herdr/file-lock.js";
 import { HerdrSocketClient, resolveHerdrSocketPath } from "../herdr/socket.js";
@@ -65,8 +66,9 @@ function readRegistry(ctx: Ctx): Registry {
 function writeRegistry(ctx: Ctx, reg: Registry): void {
   const file = registryFile(ctx);
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.tmp`;
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   writeFileSync(tmp, JSON.stringify(reg), { mode: 0o600 });
+  chmodSync(tmp, 0o600);
   renameSync(tmp, file);
 }
 
@@ -82,18 +84,32 @@ export function workerBin(ctx: Ctx): string {
   return ctx.bin ?? ctx.env.HERDR_JEV_BIN ?? join(dirname(new URL(import.meta.url).pathname), "..", "..", "bin", "herdr-jev.js");
 }
 
+const ALLOWED_WORKER_CLIS = new Set<string>(["codex", "agy", "claude"]);
+
+function safeNonNegInt(value: unknown, field: string): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || !Number.isInteger(value) || value < 0) {
+    throw new Error(`invalid ${field}: ${String(value)}`);
+  }
+  return value;
+}
+
 export function buildLine(ctx: Ctx, entry: Entry, interactive: boolean): string {
+  if (!ALLOWED_WORKER_CLIS.has(entry.cli)) throw new Error(`invalid cli: ${String(entry.cli)}`);
+  const lingerSec = safeNonNegInt(entry.lingerSec, "lingerSec");
+  const timeoutSec = entry.timeoutSec !== null && entry.timeoutSec !== undefined ? safeNonNegInt(entry.timeoutSec, "timeoutSec") : null;
+  const inactivitySec = entry.inactivitySec !== null && entry.inactivitySec !== undefined ? safeNonNegInt(entry.inactivitySec, "inactivitySec") : null;
+  const attemptsLeft = entry.attemptsLeft !== undefined ? safeNonNegInt(entry.attemptsLeft, "attemptsLeft") : undefined;
   const bin = shq(workerBin(ctx));
-  const worker = [bin, "worker-run", "--cli", entry.cli, "--model", shq(entry.model),
+  const worker = [bin, "worker-run", "--cli", shq(entry.cli), "--model", shq(entry.model),
     ...(entry.effort ? ["--effort", shq(entry.effort)] : []),
     "--prompt-file", shq(entry.promptFile), "--run-id", shq(entry.runId), "--cwd", shq(entry.cwd),
-    ...(entry.timeoutSec ? ["--timeout", String(entry.timeoutSec)] : []),
-    ...(entry.inactivitySec ? ["--inactivity", String(entry.inactivitySec)] : []),
-    ...(entry.failover ? ["--failover"] : []), ...(entry.chain ? ["--chain", shq(entry.chain)] : []), ...(entry.attemptsLeft ? ["--attempts-left", String(entry.attemptsLeft)] : []),
+    ...(timeoutSec ? ["--timeout", String(timeoutSec)] : []),
+    ...(inactivitySec ? ["--inactivity", String(inactivitySec)] : []),
+    ...(entry.failover ? ["--failover"] : []), ...(entry.chain ? ["--chain", shq(entry.chain)] : []), ...(attemptsLeft ? ["--attempts-left", String(attemptsLeft)] : []),
     ...(entry.telemetryOwned ? ["--telemetry-owned"] : [])].join(" ");
   const pump = `${bin} panes pump >/dev/null 2>&1`;
   if (!interactive) return `${worker}; ${pump}`;
-  return `${worker}; rc=$?; ${pump}; if [ "$rc" -eq 0 ]; then sleep ${entry.lingerSec}; exit 0; else echo "worker exited with $rc"; exec "\${SHELL:-sh}"; fi`;
+  return `${worker}; rc=$?; ${pump}; if [ "$rc" -eq 0 ]; then sleep ${lingerSec}; exit 0; else echo "worker exited with $rc"; exec "\${SHELL:-sh}"; fi`;
 }
 
 export interface StartInput {

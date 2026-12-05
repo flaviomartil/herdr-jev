@@ -22,7 +22,7 @@ import { publishDelegations } from './jev-state'
 import type { ChainOverrides, ChainStep, Decision, Hints, JudgeClass, Models, Worker } from './judge-core'
 import { guardHaikuBrief } from './judge-core'
 import { summarizeEvents } from './panes-core'
-import { formatAgentFinishReceipt, formatAgentStartReceipt } from './receipts'
+import { formatAgentFinishReceipt, formatAgentStartReceipt, redactSecrets } from './receipts'
 
 const TOOL_WAIT = /^mcp__harness__harness_wait$/
 const HARD_CAP = 20
@@ -40,26 +40,13 @@ const MODELS_FILE = '.config/jev/models.local.yml'
 const CLASSES: readonly string[] = ['explore', 'search', 'summary', 'mechanical', 'feature', 'fix', 'review', 'architecture']
 const WORKERS: readonly string[] = ['claude-subagent', 'codex', 'agy']
 const VALID_EFFORTS: readonly string[] = ['low', 'standard', 'medium', 'high', 'xhigh', 'max', 'none']
-const KNOWN_COMPANY_RE = /\/projects\/([a-z0-9][a-z0-9_-]*)(?:\/|$)/i
-const WORKTREE_HINTS: ReadonlyArray<readonly [RegExp, string]> = [
-  [/(?:^|[/._-])(ai-harness|herdr|sample-app)/i, 'personal'],
-  [/(?:^|[/._-])(acme)/i, 'acme'],
-  [/(?:^|[/._-])(beta)/i, 'beta'],
-  [/(?:^|[/._-])(gamma)/i, 'gamma'],
-  [/(?:^|[/._-])(delta)/i, 'delta'],
-]
+const PROJECT_ORG_RE = /\/projects\/([a-z0-9][a-z0-9_-]*)(?:\/|$)/i
 
 export function companyFromCwd(cwd?: string): string {
   if (typeof cwd !== 'string' || cwd.trim() === '') return 'unknown'
   const normalized = cwd.trim().replaceAll('\\', '/').replace(/\/+/g, '/')
-  const direct = KNOWN_COMPANY_RE.exec(normalized)
-  if (direct) return direct[1] as string
-  if (/^\/home\/[^/]+\/projects(?:\/|$)/.test(normalized)) return 'personal'
-  if (normalized.includes('/worktrees/')) {
-    for (const [pattern, company] of WORKTREE_HINTS) {
-      if (pattern.test(normalized)) return company
-    }
-  }
+  const direct = PROJECT_ORG_RE.exec(normalized)
+  if (direct?.[1]) return direct[1].toLowerCase()
   return 'unknown'
 }
 
@@ -485,7 +472,8 @@ async function watchClaude($: EngineInterface, run: Run, options: PluginOptions)
     const id = `c${Date.now().toString(36)}-${run.id.replace(/\D/g, '')}`
     const name = `${run.decision.class}-${run.id.replace(/\D/g, '')}`
     await paneCli($, options, ['event', '--run', id, '--type', 'start'])
-    await paneCli($, options, ['event', '--run', id, '--type', 'out', '--line', `${run.decision.agentType} ${run.decision.model}: ${run.task.replace(/\s+/g, ' ').slice(0, 200)}`])
+    const safeTask = redactSecrets(run.task).replace(/\s+/g, ' ').slice(0, 200)
+    await paneCli($, options, ['event', '--run', id, '--type', 'out', '--line', `${run.decision.agentType} ${run.decision.model}: ${safeTask}`])
     run.watch = id
     await paneCli($, options, ['watch-open', '--run', id, '--name', name], run.cwd === undefined ? {} : { cwd: run.cwd })
   } catch {
@@ -496,7 +484,7 @@ async function watchClaude($: EngineInterface, run: Run, options: PluginOptions)
 async function watchClaudeEnd($: EngineInterface, run: Run, options: PluginOptions, ok: boolean, text: string): Promise<void> {
   if (run.watch === undefined) return
   try {
-    await paneCli($, options, ['event', '--run', run.watch, '--type', 'exit', '--outcome', ok ? 'done' : 'failed', '--line', text.slice(0, 1500)])
+    await paneCli($, options, ['event', '--run', run.watch, '--type', 'exit', '--outcome', ok ? 'done' : 'failed', '--line', redactSecrets(text).slice(0, 1500)])
   } catch {
     return
   }

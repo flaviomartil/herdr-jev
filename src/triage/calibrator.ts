@@ -1,5 +1,6 @@
 import { noul } from "@typesafe-ai/sdk";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { ResilientJevClient } from "./jev-client.js";
 
 export interface CalibrationOptions {
@@ -118,5 +119,13 @@ function updateEnvFile(filePath: string, key: string, value: string): void {
     content = content ? `${content.trimEnd()}\n${newLine}\n` : `${newLine}\n`;
   }
 
-  writeFileSync(filePath, content, "utf-8");
+  const tmp = `${filePath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(tmp, content, { encoding: "utf-8", mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, filePath);
+  } catch (err) {
+    try { unlinkSync(tmp); } catch { void 0; }
+    throw err;
+  }
 }

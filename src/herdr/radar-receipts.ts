@@ -35,7 +35,7 @@ export function writeRadarReceipts(receipts: readonly RadarReceipt[], alias: str
       const upsert = db.query(`INSERT INTO receipts (id, session, alias, observed_at, payload) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET payload = CASE WHEN json_extract(receipts.payload, '$.state') = 'confirmed' THEN receipts.payload ELSE json_set(excluded.payload, '$.observedAt', receipts.observed_at) END`);
       for (const receipt of receipts) upsert.run(receipt.id, receipt.session, alias, receipt.observedAt, JSON.stringify(receipt));
-      db.run(`DELETE FROM receipts WHERE id IN (SELECT id FROM receipts ORDER BY observed_at DESC, id DESC LIMIT -1 OFFSET ${LIMIT})`);
+      db.run(`DELETE FROM receipts WHERE id IN (SELECT id FROM receipts ORDER BY observed_at DESC, rowid DESC LIMIT -1 OFFSET ${LIMIT})`);
     }).immediate();
   } finally { db.close(); }
 }
@@ -57,7 +57,7 @@ export function readRadarReceipts(sessionKeys: readonly string[], stateDir?: str
     db.run("PRAGMA busy_timeout = 5000");
     if (!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'receipts'").get()) return [];
     const marks = keys.map(() => "?").join(",");
-    const rows = db.query(`SELECT payload FROM receipts WHERE session IN (${marks}) OR alias IN (${marks}) ORDER BY observed_at DESC, id DESC LIMIT ${LIMIT}`).all(...keys, ...keys) as { payload: string }[];
+    const rows = db.query(`SELECT payload FROM receipts WHERE session IN (${marks}) OR alias IN (${marks}) ORDER BY observed_at DESC, rowid DESC LIMIT ${LIMIT}`).all(...keys, ...keys) as { payload: string }[];
     return rows.map(row => JSON.parse(row.payload) as RadarReceipt);
   } finally { db.close(); }
 }

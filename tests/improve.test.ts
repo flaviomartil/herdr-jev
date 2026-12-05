@@ -51,7 +51,7 @@ test("approve writes the target file; rerun refuses overwrite", async () => {
   const res = await approve(ports, w, p!.id);
   expect(res.ok).toBe(true);
   expect(files.get(p!.target)).toBe(p!.content);
-  expect(p!.target.startsWith("/h/projects/ai-harness-core/runbooks/")).toBe(true);
+  expect(p!.target.startsWith("/h/.local/share/ai-harness/runbooks/")).toBe(true);
   expect((await approve(ports, w, p!.id)).ok).toBe(false);
   expect((await listProposals(ports, w, "pending")).length).toBe(0);
 });
@@ -103,9 +103,9 @@ test("ids are validated: traversal ids are refused and a tampered target is igno
   const file = `/h/.local/state/herdr-jev/proposals/${p!.id}.json`;
   files.set(file, JSON.stringify({ ...JSON.parse(files.get(file)!), target: "/etc/evil", name: "../../evil" }));
   const res = await approve(ports, w, p!.id);
-  expect([...files.keys()].every((k) => k.startsWith("/h/.local/state/herdr-jev/proposals/") || k.startsWith("/h/projects/ai-harness-core/runbooks/evil.yml"))).toBe(true);
+  expect([...files.keys()].every((k) => k.startsWith("/h/.local/state/herdr-jev/proposals/") || k.startsWith("/h/.local/share/ai-harness/runbooks/evil.yml"))).toBe(true);
   expect(files.has("/etc/evil")).toBe(false);
-  expect(res.ok === false || [...files.keys()].some((k) => k.startsWith("/h/projects/ai-harness-core/runbooks/"))).toBe(true);
+  expect(res.ok === false || [...files.keys()].some((k) => k.startsWith("/h/.local/share/ai-harness/runbooks/"))).toBe(true);
 });
 
 test("dry run writes nothing and reject moves instead of copying", async () => {
@@ -169,6 +169,97 @@ test("rtk case: different cd dirs and one cause give exactly one clean proposal"
   expect(p.content).toContain("cd /home/dev/projects/acme/tool-b");
   expect(p.count).toBe(3);
   expect(p.sessions).toBe(3);
+});
+
+test("H2 redacts secrets from mined proposals, approved artifacts, and shadow entries", async () => {
+  const { ports, files } = mem();
+  const fakeSk = ["sk-", "liveTestSecret1234567890"].join("");
+  const fakeUrl = ["https://alice", ":", "superSecretPw99@api.example.com/v1"].join("");
+  const fakePem = [`-----BEGIN ${"RSA"} PRIVATE KEY-----`, "MIIEowIBAAKCAQEA1234567890abcdef", `-----END ${"RSA"} PRIVATE KEY-----`].join("\n");
+  const fakeBearer = ["Bea", "rer ", "tok_secret_9876543210"].join("");
+  const secretRows = [0, 1, 2]
+    .map((i) =>
+      JSON.stringify({
+        ts: String(1_700_000_000 + i * DAY),
+        tool: "Bash",
+        input: `{"command": "curl -H 'Authorization: ${fakeBearer}' ${fakeUrl} --token ${fakeSk}"}`,
+        error: `Exit code 1\nauth request failed with ${fakeSk} and ${fakeUrl}\n${fakePem}`,
+        project: "acme",
+        cwd: `/c${i}`,
+      }),
+    )
+    .join("\n");
+  const found = await mineAndSave(ports, w, { failed: secretRows }, 5);
+  expect(found.length).toBe(1);
+  const p = found[0]!;
+  const res = await approve(ports, w, p.id);
+  expect(res.ok).toBe(true);
+  const written = [p.content, p.diff, ...p.evidence, files.get(p.target) ?? ""].join("\n");
+  expect(written).toContain("[REDACTED]");
+  expect(written).not.toContain("liveTestSecret1234567890");
+  expect(written).not.toContain("superSecretPw99");
+  expect(written).not.toContain("tok_secret_9876543210");
+  expect(written).not.toContain("MIIEowIBAAKCAQEA");
+
+  const d = { class: "search", worker: "codex", model: "m", effort: "low", tier: "luna", reason: "r" };
+  const s = shadowEntry({ prompt: `fetch ${fakeUrl} with ${fakeBearer} and ${fakeSk}` }, d, 100);
+  expect(s.summary).toContain("[REDACTED]");
+  expect(s.summary).not.toContain("superSecretPw99");
+  expect(s.summary).not.toContain("tok_secret_9876543210");
+  expect(s.summary).not.toContain("liveTestSecret1234567890");
+});
+
+test("H2 redacts quoted env-var secrets with spaces in commandOf (both Python-dict and JSON inputs)", () => {
+  const secretPhrase = ["my", " secret with spaces"].join("");
+  const emptyUserUrl = ["redis://", ":", "emptyUserSecret99@cache.local:6379"].join("");
+  const pyRow = JSON.stringify({
+    ts: "1700000000",
+    tool: "Bash",
+    input: `{'command': 'API_KEY="${secretPhrase}" curl ${emptyUserUrl}'}`,
+    error: "Exit code 1\nconnection timed out while reaching cache",
+    project: "acme",
+    cwd: "/c1",
+  });
+  const jsonObjRow = JSON.stringify({
+    ts: "1700086400",
+    tool: "Bash",
+    input: { command: `API_KEY="${secretPhrase}" curl ${emptyUserUrl}` },
+    error: "Exit code 1\nconnection timed out while reaching cache",
+    project: "acme",
+    cwd: "/c2",
+  });
+  const pyMixedRow = JSON.stringify({
+    ts: "1700172800",
+    tool: "Bash",
+    input: `{'command': "API_KEY='${secretPhrase}' curl ${emptyUserUrl}"}`,
+    error: "Exit code 1\nconnection timed out while reaching cache",
+    project: "acme",
+    cwd: "/c3",
+  });
+  const jsonStrRow = JSON.stringify({
+    ts: "1700259200",
+    tool: "Bash",
+    input: JSON.stringify({ command: `FOO="bar baz" API_KEY="${secretPhrase}" curl ${emptyUserUrl}` }),
+    error: "Exit code 1\nconnection timed out while reaching cache",
+    project: "acme",
+    cwd: "/c4",
+  });
+  const envWrapperRow = JSON.stringify({
+    ts: "1700345600",
+    tool: "Bash",
+    input: { command: `env API_KEY="${secretPhrase}" curl ${emptyUserUrl}` },
+    error: "Exit code 1\nconnection timed out while reaching cache",
+    project: "acme",
+    cwd: "/c5",
+  });
+  const obs = parseFailedAttempts([pyRow, jsonObjRow, pyMixedRow, jsonStrRow, envWrapperRow].join("\n"));
+  expect(obs).toHaveLength(5);
+  for (const o of obs) {
+    expect(o.command).not.toContain("secret with spaces");
+    expect(o.command).not.toContain("emptyUserSecret99");
+    expect(o.command).toContain("curl redis://:[REDACTED]@cache.local:6379");
+  }
+  expect(obs[4]!.command).toContain("env API_KEY=[REDACTED] curl");
 });
 
 test("generic exit code groups are dropped", () => {

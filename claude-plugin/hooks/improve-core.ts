@@ -29,11 +29,31 @@ export type Where = { home: string; state: string; harnessRoot: string; rulesLoc
 export const MIN_COUNT = 3;
 export const MIN_SESSIONS = 2;
 
+const ANSI_RE = /\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)?|\x1b[PX^_][^\x1b\n]*(?:\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]|\x1b|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
+const PEM_RE = /-----BEGIN\s+(?:[A-Z0-9-]+\s+)*PRIVATE KEY(?:\s+BLOCK)?-----(?:[\s\S]*?-----END\s+(?:[A-Z0-9-]+\s+)*PRIVATE KEY(?:\s+BLOCK)?-----|(?:[\r\n \t]+[A-Za-z0-9+/=]{8,})+)?/g;
+const URL_CRED_RE = /(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]{1,20}:\/\/[^\s:@/]*:)[^\s@/]{1,512}@/g;
+const BEARER_RE = /\b(Bearer|Basic|Token)\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{6,}/gi;
+const KV_RE = /((?:"|')?(?:api[_-]?key|apikey|secret[_-]?key|access[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|private[_-]?key|client[_-]?secret|session[_-]?token|bot[_-]?token|token|password|passwd|pwd|secret|credential)(?:"|')?\s*(?:===|==|=>|:=|=|:)\s*)(?!\[REDACTED\])(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"',;)}\]]+)/gi;
+const FLAG_RE = /(--[a-z0-9_-]*(?:password|passwd|secret|api-key|apikey|private-key|auth-token|access-token|refresh-token|client-secret|credential|token)(?:=|\s+))(?!\[REDACTED\])(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"']+)/gi;
+const TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|glpat-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9_-]{10,}|(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|hf_[A-Za-z0-9]{16,}|npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,})\b/g;
+
+function redactInline(text: string): string {
+  if (!text) return "";
+  let out = text.replace(ANSI_RE, "");
+  if (out.includes("-----BEGIN")) out = out.replace(PEM_RE, "[REDACTED]");
+  if (out.includes("://")) out = out.replace(URL_CRED_RE, "$1[REDACTED]@");
+  return out
+    .replace(KV_RE, "$1[REDACTED]")
+    .replace(FLAG_RE, "$1[REDACTED]")
+    .replace(BEARER_RE, "$1 [REDACTED]")
+    .replace(TOKEN_RE, "[REDACTED]");
+}
+
 export function whereFor(env: Record<string, string | undefined>, home: string): Where {
   return {
     home,
     state: `${env.HERDR_JEV_STATE_DIR ?? `${home}/.local/state/herdr-jev`}`,
-    harnessRoot: env.AI_HARNESS_CORE ?? `${home}/projects/ai-harness-core`,
+    harnessRoot: env.AI_HARNESS_CORE ?? env.AI_HARNESS_ROOT ?? `${home}/.local/share/ai-harness`,
     rulesLocal: `${env.JEV_CONFIG_DIR ?? `${home}/.config/jev`}/rules.local.yml`,
   };
 }
@@ -72,9 +92,31 @@ function errorLine(error: string): string {
   const real = lines.find((l) => !/^exit code \d+$/i.test(l));
   return normalizeLine(real ?? lines[0] ?? "empty");
 }
-function commandOf(input: string): string {
-  const m = /'command':\s*'([^']*)/.exec(input) ?? /"command":\s*"([^"]*)/.exec(input);
-  return (m?.[1] ?? "").replace(/^(?:\w+=\S+\s+)+/, "").replace(/\s+/g, " ").trim().slice(0, 120);
+function extractRawCommand(input: unknown): string {
+  if (typeof input === "object" && input !== null && typeof (input as Record<string, unknown>).command === "string") {
+    return (input as Record<string, unknown>).command as string;
+  }
+  const text = typeof input === "string" ? input : JSON.stringify(input ?? "");
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    if (parsed && typeof parsed === "object" && typeof parsed.command === "string") return parsed.command;
+  } catch {
+    // fall through to Python-dict / loose string extraction
+  }
+  const single = /['"]command['"]:\s*'((?:\\.|[^'\\])*)'/.exec(text);
+  if (single) return single[1]!.replace(/\\(['\\])/g, "$1");
+  const dbl = /['"]command['"]:\s*"((?:\\.|[^"\\])*)"/.exec(text);
+  if (dbl) return dbl[1]!.replace(/\\(["\\])/g, "$1");
+  return "";
+}
+
+function commandOf(input: unknown): string {
+  const redacted = redactInline(extractRawCommand(input));
+  return redacted
+    .replace(/^(?:[A-Za-z_]\w*=(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\S+)\s+)+/, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
 }
 export function projectOf(cwd: string, fallback: string): string {
   const m = /\/projects\/[^/]+\/([^/]+)/.exec(cwd);
@@ -96,11 +138,11 @@ export function parseFailedAttempts(text: string): Observation[] {
       continue;
     }
     const tool = typeof row.tool === "string" ? row.tool : "";
-    const error = typeof row.error === "string" ? row.error : "";
+    const rawError = typeof row.error === "string" ? row.error : "";
     const ts = Number(row.ts);
-    if (!tool || !error || !Number.isFinite(ts)) continue;
-    const input = typeof row.input === "string" ? row.input : JSON.stringify(row.input ?? "");
-    const command = commandOf(input);
+    if (!tool || !rawError || !Number.isFinite(ts)) continue;
+    const error = redactInline(rawError);
+    const command = commandOf(row.input);
     const cwd = typeof row.cwd === "string" ? row.cwd : "";
     const project = projectOf(cwd, typeof row.project === "string" && row.project ? row.project : "unknown");
     out.push({

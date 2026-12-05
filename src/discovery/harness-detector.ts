@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { BaseClientKind } from "../types/index.js";
 import { BASE_CLIENTS, resolveClientExecutable } from "../config/aliases.js";
@@ -51,11 +52,20 @@ async function probeBinaryVersion(binPath: string): Promise<string | undefined> 
   try {
     const proc = Bun.spawn([binPath, "--version"], {
       stdout: "pipe",
-      stderr: "pipe",
+      stderr: "ignore",
     });
 
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<undefined>((resolvePromise) => {
-      setTimeout(() => resolvePromise(undefined), 1200);
+      timer = setTimeout(() => {
+        try {
+          proc.kill("SIGKILL");
+        } catch {
+          void 0;
+        }
+        resolvePromise(undefined);
+      }, 1200);
+      timer.unref?.();
     });
 
     const readVersion = async () => {
@@ -67,7 +77,11 @@ async function probeBinaryVersion(binPath: string): Promise<string | undefined> 
       return undefined;
     };
 
-    return await Promise.race([readVersion(), timeout]);
+    try {
+      return await Promise.race([readVersion(), timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   } catch {
     return undefined;
   }
@@ -257,5 +271,13 @@ export function writeAutoConfigEnv(targetPath: string, rec: AutoConfigRecommenda
     }
   }
 
-  writeFileSync(fullPath, newContent.trim() + "\n", "utf-8");
+  const tmp = `${fullPath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(tmp, newContent.trim() + "\n", { encoding: "utf-8", mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, fullPath);
+  } catch (err) {
+    try { unlinkSync(tmp); } catch { void 0; }
+    throw err;
+  }
 }

@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hasExhaustedUsageQuota } from "../harness/bridge.js";
@@ -95,15 +96,21 @@ export function loadUserOverrides(): Record<string, string> {
 }
 
 function writeAtomicJson(target: string, data: unknown): void {
-  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2), "utf-8");
-  renameSync(tmp, target);
+  const tmp = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: "utf-8", mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, target);
+  } catch (err) {
+    try { unlinkSync(tmp); } catch { void 0; }
+    throw err;
+  }
 }
 
 export function saveUserOverride(clientRoleKey: string, newModel: string): void {
   const dir = userConfigDir();
   if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
   const current = loadUserOverrides();
   current[clientRoleKey] = newModel;
@@ -149,7 +156,7 @@ export function parseResetUntil(input?: string): Date | null {
 export function markModelExhausted(client: string, model: string, durationMinutes: number | string = 120, untilIso?: string): void {
   const dir = userConfigDir();
   if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
   const now = new Date();
   const rawUntil = typeof durationMinutes === "string" ? durationMinutes : untilIso;
@@ -168,7 +175,7 @@ export function markModelExhausted(client: string, model: string, durationMinute
 }
 
 export function resetQuotas(filterClient?: string, filterModel?: string): void {
-  mkdirSync(userConfigDir(), { recursive: true });
+  mkdirSync(userConfigDir(), { recursive: true, mode: 0o700 });
   if (!filterClient && !filterModel) {
     writeAtomicJson(userQuotasFile(), []);
     return;

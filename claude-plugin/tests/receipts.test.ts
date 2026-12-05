@@ -45,6 +45,137 @@ test('redactSecrets masks tokens, keys, passwords, Bearer headers and URL creden
   expect(redactSecrets('bun test && bun run typecheck')).toBe('bun test && bun run typecheck')
 })
 
+test('redactSecrets masks PEM private keys (LF, CRLF, truncated), provider tokens, JWTs, URL credentials and multi-line quoted values', () => {
+  const pemLf = [
+    'prefix\n',
+    '-----BEGIN ',
+    'RSA PRIVATE KEY-----\n',
+    'MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0\n',
+    '-----END ',
+    'RSA PRIVATE KEY-----\nsuffix',
+  ].join('')
+  expect(redactSecrets(pemLf)).toBe('prefix\n[REDACTED]\nsuffix')
+
+  const pemCrlf = [
+    '-----BEGIN ',
+    'EC PRIVATE KEY-----\r\n',
+    'MHcCAQEEI1234567890abcdef1234567890\r\n',
+    '-----END ',
+    'EC PRIVATE KEY-----',
+  ].join('')
+  expect(redactSecrets(pemCrlf)).toBe('[REDACTED]')
+
+  const pemTruncatedCrlf = [
+    'key:\r\n',
+    '-----BEGIN ',
+    'OPENSSH PRIVATE KEY-----\r\n',
+    'Proc-Type: 4,ENCRYPTED\r\n',
+    'DEK-Info: AES-128-CBC,0123456789ABCDEF\r\n\r\n',
+    'b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ==\r\n',
+    'MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\r\n',
+    'All checks passed',
+  ].join('')
+  expect(redactSecrets(pemTruncatedCrlf)).toBe('key:\r\n[REDACTED]\r\nAll checks passed')
+
+  const pemTruncatedEof = ['-----BEGIN ', 'ENCRYPTED PRIVATE KEY-----\r\n', 'MIIE'].join('')
+  expect(redactSecrets(pemTruncatedEof)).toBe('[REDACTED]')
+
+  const pemPgp = [
+    '-----BEGIN ',
+    'PGP PRIVATE KEY BLOCK-----\n',
+    'lQOYBGV4YW1wbGUBCAD9aBcDeFgHiJkLmNoPqRsT\n',
+    '-----END ',
+    'PGP PRIVATE KEY BLOCK-----',
+  ].join('')
+  expect(redactSecrets(pemPgp)).toBe('[REDACTED]')
+
+  const tokens = [
+    ['AS', 'IA', 'IOSFODNN7EXAMPLE'].join(''),
+    ['AB', 'IA', 'IOSFODNN7EXAMPLE'].join(''),
+    ['AC', 'CA', 'IOSFODNN7EXAMPLE'].join(''),
+    ['hf', '_', 'aBcDeFgHiJkLmNoPqRsT'].join(''),
+    ['gho', '_', '1234567890abcdef'].join(''),
+    ['ghu', '_', '1234567890abcdef'].join(''),
+    ['ghs', '_', '1234567890abcdef'].join(''),
+    ['ghr', '_', '1234567890abcdef'].join(''),
+    ['github_', 'pat_', '11ABCDEFG_1234567890abcd'].join(''),
+    ['glp', 'at-', 'abcd1234efgh5678'].join(''),
+    ['xox', 'p-', '1234567890-abcdef'].join(''),
+    ['xox', 'a-', '1234567890-abcdef'].join(''),
+    ['xox', 'r-', '1234567890-abcdef'].join(''),
+    ['xox', 's-', '1234567890-abcdef'].join(''),
+    ['AIz', 'a', 'SyA1234567890abcdefghijk'].join(''),
+    ['npm', '_', '1234567890abcdef1234'].join(''),
+    ['pyp', 'i-', 'AgEIcHlwaS5vcmc1234567890'].join(''),
+    ['eyJ', 'hbGciOiJub25lIn0', '.', 'eyJ', 'zdWIiOiIxMjM0In0', '.', 'c2lnbmF0dXJlMTIz'].join(''),
+    ['eyJ', 'hbGciOiJIUzI1NiJ9', '.', 'eyI', 'xIjoiYWJjZGVmIn0', '.', 'c2lnMTIzNDU2Nzg'].join(''),
+  ]
+  for (const tok of tokens) {
+    const out = redactSecrets(`leak ${tok} end`)
+    expect(out).toBe('leak [REDACTED] end')
+  }
+
+  const emptyUserUrl = ['https://', ':', 'secret-pass@api.example.com/hook'].join('')
+  expect(redactSecrets(emptyUserUrl)).toBe('https://***:***@api.example.com/hook')
+
+  const multiDouble = ['SE', 'CRET="first-line-secret\nsecond-line-secret" ok'].join('')
+  expect(redactSecrets(multiDouble)).toBe('SECRET=[REDACTED] ok')
+
+  const multiSingleCrlf = ['PRIVATE_', "KEY='line-one-secret\r\nline-two-secret' ok"].join('')
+  expect(redactSecrets(multiSingleCrlf)).toBe('PRIVATE_KEY=[REDACTED] ok')
+
+  const multiFlag = ['cli --sec', 'ret "flag-line-1\nflag-line-2" run'].join('')
+  expect(redactSecrets(multiFlag)).toBe('cli --secret [REDACTED] run')
+})
+
+test('formatAgentFinishReceipt redacts full multi-line text before selecting firstNonEmptyLine', () => {
+  const multiQuoted = ['SE', 'CRET="first-line-secret\nsecond-line-secret"\nAll done'].join('')
+  const outQuoted = formatAgentFinishReceipt('Ada', true, 5000, 1, 500, multiQuoted)
+  expect(outQuoted).toBe('✓ Ada · 5s · 1 tool · 500 tok · SECRET=[REDACTED]')
+  expect(outQuoted).not.toContain('first-line-secret')
+
+  const pemOutput = [
+    '\r\n',
+    '-----BEGIN ',
+    'RSA PRIVATE KEY-----\r\n',
+    'MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\r\n',
+    '-----END ',
+    'RSA PRIVATE KEY-----\r\n',
+    'All done',
+  ].join('')
+  const outPem = formatAgentFinishReceipt('Ada', true, 5000, 1, 500, pemOutput)
+  expect(outPem).toBe('✓ Ada · 5s · 1 tool · 500 tok · [REDACTED]')
+  expect(outPem).not.toContain('PRIVATE KEY')
+  expect(outPem).not.toContain('MIIEpAIBAAKCAQEA')
+})
+
+test('redactSecrets strips ANSI escapes before matching and avoids quadratic ReDoS on 50KB input', () => {
+  const ansiSk = ['\x1b[31m', 'sk', '-proj-', '\x1b[0m', 'abcdefghijklmnop123456'].join('')
+  expect(redactSecrets(`token ${ansiSk} ok`)).toBe('token [REDACTED] ok')
+
+  const ansiKv = ['\x1b[31mAPI', '_KEY\x1b[0m=\x1b[32mmy-ansi-secret-999\x1b[0m done'].join('')
+  expect(redactSecrets(ansiKv)).toBe('API_KEY=[REDACTED] done')
+
+  const ansiPem = [
+    '\x1b[33m-----BEGIN ',
+    'RSA PRIVATE KEY-----\x1b[0m\n',
+    'MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\n',
+    '\x1b[33m-----END ',
+    'RSA PRIVATE KEY-----\x1b[0m',
+  ].join('')
+  expect(redactSecrets(ansiPem)).toBe('[REDACTED]')
+
+  const noScheme = 'a'.repeat(50_000)
+  const t0 = performance.now()
+  expect(redactSecrets(noScheme)).toBe(noScheme)
+  expect(performance.now() - t0).toBeLessThan(200)
+
+  const longUrlNoAt = `https://${'a'.repeat(50_000)}`
+  const t1 = performance.now()
+  expect(redactSecrets(longUrlNoAt)).toBe(longUrlNoAt)
+  expect(performance.now() - t1).toBeLessThan(200)
+})
+
 test('recordEvidence redacts commands and outputs and caps at max entries', () => {
   let list: EvidenceEntry[] = []
   for (let i = 1; i <= 5; i += 1) {

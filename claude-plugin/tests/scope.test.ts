@@ -20,16 +20,16 @@ const LISTING = [
   HEADER,
   '',
   '- tdd: Test driven development.',
-  '- vault: Read secrets from the vault.',
+  '- code-review: Review code changes.',
   '- repo-skill: Only for this repo.',
-  '- demo-skill: Make videos.',
+  '- demo-skill: Run a sample workflow.',
   'TRIGGER — read BEFORE opening the target file.',
   '- claude-api: Reference for the Claude API.',
   '- hookify:configure: Configure hooks',
   '- promote: Promote rules.',
 ].join('\n')
 
-const NAMES = ['tdd', 'vault', 'repo-skill', 'demo-skill', 'claude-api', 'hookify:configure', 'promote']
+const NAMES = ['tdd', 'code-review', 'repo-skill', 'demo-skill', 'claude-api', 'hookify:configure', 'promote']
 
 const start = ($: Engine) => $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
 
@@ -57,10 +57,10 @@ const offer = ($: Engine, agent: string, source = 'userSettings') =>
 
 test('filterSkillListing keeps what the predicate keeps byte for byte and ignores unknown formats', async () => {
   const out = filterSkillListing(LISTING, name => name === 'tdd' || name === 'claude-api')
-  expect(out?.removed).toEqual(['vault', 'repo-skill', 'demo-skill', 'hookify:configure', 'promote'])
+  expect(out?.removed).toEqual(['code-review', 'repo-skill', 'demo-skill', 'hookify:configure', 'promote'])
   expect(out?.text).toContain('- tdd: Test driven development.')
   expect(out?.text).not.toContain('TRIGGER')
-  expect(out?.text).not.toContain('vault')
+  expect(out?.text).not.toContain('code-review')
   const kept = filterSkillListing(LISTING, name => name !== 'repo-skill')
   expect(kept?.text).toContain('TRIGGER — read BEFORE opening the target file.\n- claude-api')
   expect(filterSkillListing('Something else entirely', () => false)).toBeNull()
@@ -69,11 +69,11 @@ test('filterSkillListing keeps what the predicate keeps byte for byte and ignore
 
 test('skillReason ranks project, invoked, always, skill-select and route-turn', async () => {
   const state = { ...EMPTY_SCOPE, status: 'ready' as const, selected: ['tdd'], clis: ['sample-cli'], turn: ['refactor'], invoked: ['demo-skill'] }
-  const ctx = { own: new Map([['repo-skill', 'project' as const]]), always: ['vault'], state }
+  const ctx = { own: new Map([['repo-skill', 'project' as const]]), always: ['code-review'], state }
   expect(skillReason('repo-skill', ctx)).toBe('project')
   expect(skillReason('demo-skill', ctx)).toBe('invoked')
-  expect(skillReason('vault', ctx)).toBe('always')
-  expect(skillReason('plug:vault', ctx)).toBe('always')
+  expect(skillReason('code-review', ctx)).toBe('always')
+  expect(skillReason('plug:code-review', ctx)).toBe('always')
   expect(skillReason('tdd', ctx)).toBe('skill-select')
   expect(skillReason('sample-cli', ctx)).toBe('skill-select')
   expect(skillReason('refactor', ctx)).toBe('route-turn')
@@ -111,7 +111,7 @@ test('enforce hides skills nothing selected, keeps project, always, selected and
   expect(seen.runs.some(argv => argv[0] === 'ai-harness' && argv[1] === 'skill-select')).toBe(true)
 
   const names = listed(await listing($))
-  expect(names).toEqual(['tdd', 'vault', 'repo-skill', 'promote'])
+  expect(names).toEqual(['tdd', 'code-review', 'repo-skill', 'promote'])
 
   await $.prompt.submit({ text: '/demo-skill make a clip' } as never)
   await settle()

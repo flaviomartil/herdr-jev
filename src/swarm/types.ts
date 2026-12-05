@@ -1,6 +1,6 @@
 export type SwarmTaskStatus = 'queued' | 'running' | 'done' | 'error' | 'skipped'
 
-/** Um agente do swarm: uma subtarefa rodando num modelo do LLM Router. Tempos em epoch ms. */
+/** Um agente do swarm: uma subtarefa rodando num modelo remoto configurado. Tempos em epoch ms. */
 export type SwarmTask = {
   id: string
   title: string

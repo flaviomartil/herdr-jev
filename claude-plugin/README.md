@@ -63,11 +63,11 @@ Skills mantidas, na ordem do motivo:
 
 1. `project` e `built-in`: skills cuja origem é `projectSettings` ou `built-in` em `$.session.usage({ breakdown: 'summary' })`.
 2. `invoked`: qualquer skill que você chamou com `/nome` na sessão (observado em `prompt.submit`).
-3. `always`: `alwaysAllowSkills` (padrão `writing-clearly-and-concisely, harness-router, herdr-jev, ai-harness-context, plugin-authoring, vault, promote, code-review, simplify`), também com prefixo de plugin (`plug:vault`).
+3. `always`: `alwaysAllowSkills` (padrão `writing-clearly-and-concisely, harness-router, herdr-jev, ai-harness-context, plugin-authoring, promote, code-review, simplify`), também com prefixo de plugin (`plug:code-review`).
 4. `skill-select`: `selected[].name` e `cliSelected[].name` de `ai-harness skill-select --client claude --query <consulta> [--runbook <id>]`. Roda no `session.start` (depois do `next(e)`, sem bloquear) com a consulta `<pasta> session` e de novo a cada `harness_plan` com o objetivo.
 5. `route-turn`: `decision.skill` de `herdr-jev route-turn <texto> --json` a cada prompt (limite de 2 s, falha ignorada, nunca bloqueia).
 
-Agentes mantidos: os embutidos (`general-purpose`, `Explore`, `Plan`, `claude-code-guide`, `statusline-setup`, `PlanChecker`), `harness:*`, os agentes do projeto (`source` `projectSettings`) e `alwaysAllowAgents` (padrão: os 16 nomes do ROUTER do AI Harness). O resto (`unused-*`, `extra-agent`, `pr-review-toolkit:*`, agentes depreciados) recebe `{ isOffered: false }`.
+Agentes mantidos: os embutidos (`general-purpose`, `Explore`, `Plan`, `claude-code-guide`, `statusline-setup`, `PlanChecker`), `harness:*`, os agentes do projeto (`source` `projectSettings`) e `alwaysAllowAgents` (padrão: os agentes do ROUTER do AI Harness). O resto (`unused-agent`, `extra-agent`, `pr-review-toolkit:*`, agentes depreciados) recebe `{ isOffered: false }`.
 
 `scopeMode`: `enforce` (padrão) esconde; `report` não esconde nada mas calcula o recibo (`would hide`); `off` desliga tudo. `runbook` (vazio por padrão) vai em `--runbook`.
 
@@ -301,4 +301,4 @@ Aviso direto: a leitura NÃO é restrita. Um worker Codex lê tudo o que o usuá
 - Limite conhecido do ODD: a data de um commit pode ser forjada com `GIT_COMMITTER_DATE`. A checagem de evidência aceita isso, porque exige fraude deliberada e o sha fica registrado no documento da feature.
 
 ## Propostas e shadow do roteador
-Flag `improve` (padrao desligada): ao iniciar a sessao, minera `~/.claude/failed-attempts.jsonl` e `~/.local/state/herdr-jev/events.jsonl` e lista no pane, em `Propostas`, ate 3 propostas com Approve, Reject e View diff. Nada e aplicado antes do Approve. Opcao `router` (`external` por padrao): grava em `~/.local/state/herdr-jev/route-shadow.jsonl` o que o juiz do harness roteraria para cada Agent; `harness` desliga o shadow. `herdr-jev router compare` compara com o route-log do external.
+Flag `improve` (padrao desligada): ao iniciar a sessao, minera `~/.claude/failed-attempts.jsonl` e `~/.local/state/herdr-jev/events.jsonl` e lista no pane, em `Propostas`, ate 3 propostas com Approve, Reject e View diff. Nada e aplicado antes do Approve. Opcao `router` (`external` por padrao): grava em `~/.local/state/herdr-jev/route-shadow.jsonl` o que o juiz do harness roteraria para cada Agent; `harness` desliga o shadow. `herdr-jev router compare` compara com o route-log externo (`EXTERNAL_ROUTE_LOG`, padrao `~/.config/herdr-jev/external-route-log.jsonl`).

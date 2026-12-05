@@ -1,4 +1,4 @@
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { choice, noul } from "@typesafe-ai/sdk";
 import { JevError, ResilientJevClient, getGlobalJevClient } from "./jev-client.js";
 import type { TaskComplexity, ReasoningEffort, TriageDecision } from "../types/index.js";
@@ -8,17 +8,22 @@ export function resolveTypeSafeApiKey(): string | null {
     return process.env.TYPESAFE_API_KEY.trim();
   }
 
+  const vaultEntry = process.env.TYPESAFE_VAULT_ENTRY?.trim();
+  if (!vaultEntry) return null;
+
   try {
-    const stdout = execSync("vault get <vault-entry>", {
+    const stdout = execFileSync("vault", ["get", vaultEntry], {
       encoding: "utf-8",
-      stdio: ["pipe", "pipe", "ignore"],
+      timeout: 5000,
+      env: process.env,
+      stdio: ["ignore", "pipe", "ignore"],
     });
     const key = stdout.trim();
     if (key.length > 0 && !key.includes("Error") && !key.includes("vault:")) {
       return key;
     }
   } catch {
-    // Vault lookup failed or vault is locked
+    // Vault lookup failed, timed out, or vault is locked
   }
 
   return null;

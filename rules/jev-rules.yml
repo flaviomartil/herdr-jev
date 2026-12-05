@@ -13,22 +13,27 @@ guard:
 
 secrets:
   patterns:
-    - 'AKIA[0-9A-Z]{16}'
-    - '-----BEGIN (RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----'
-    - 'ghp_[A-Za-z0-9]{36}'
-    - 'github_pat_[A-Za-z0-9_]{40,}'
+    - '(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}'
+    - '-----BEGIN\s+(?:[A-Z0-9-]+\s+)*PRIVATE KEY(?:\s+BLOCK)?-----'
+    - '(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})'
+    - 'glpat-[A-Za-z0-9_-]{16,}'
     - '(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{32,}'
     - 'xox[abprs]-[A-Za-z0-9-]{10,}'
     - 'AIza[0-9A-Za-z_-]{35}'
-    - '(?i)(api[_-]?key|secret|token|passw(or)?d)["'']?\s*[:=]\s*["''][A-Za-z0-9/+_.-]{20,}["'']'
+    - '\bhf_[A-Za-z0-9]{16,}\b'
+    - '\bnpm_[A-Za-z0-9]{16,}\b'
+    - '\bpypi-[A-Za-z0-9_-]{16,}\b'
+    - '\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b'
+    - '(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]{1,20}://[^\s:@/]*:[^\s@/]{6,}@'
+    - '(?i)(api[_-]?key|secret|token|passw(or)?d)["'']?\s*[:=]\s*["''][^\s"''\n]{20,}["'']'
+    - '(?:^|\n)[ \t]*(?:export[ \t]+)?[A-Z0-9_]{0,64}(?:API_?KEY|SECRET|TOKEN|PASSW(?:OR)?D)[A-Z0-9_]{0,64}=(?!\$|process\.env\.|os\.environ\b|https?://|(?:~|\.{1,2})?/[A-Za-z0-9_.-]{1,64}/)(?=[A-Za-z0-9/+_.=@!#$%^*~:-]{0,256}[0-9!@#$%^*+/~:-])[A-Za-z0-9/+_.=@!#$%^*~:-]{16,}(?=[ \t]*(?:#|\r?\n|$))'
   allow:
     - '(?i)(your|example|placeholder|changeme|xxxx|dummy|sample|<.*>|\$\{)'
 
 workRepo:
   roots:
     - '~/projects'
-  exclude:
-    - '~/projects/sandbox'
+  exclude: []
   excludeSegments:
     - .claude
   allowFiles:

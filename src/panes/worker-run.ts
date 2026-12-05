@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { AGY_AUTH_EARLY } from "../failover/outcome/agy.js";
@@ -131,15 +131,7 @@ function telemetryCompany(cwd?: string): string {
   if (!cwd) return "unknown";
   const normalized = cwd.trim().replaceAll("\\", "/").replace(/\/+/g, "/");
   const direct = /\/projects\/([a-z0-9][a-z0-9_-]*)(?:\/|$)/i.exec(normalized);
-  if (direct) return direct[1]!;
-  if (/^\/home\/[^/]+\/projects(?:\/|$)/.test(normalized)) return "personal";
-  if (normalized.includes("/worktrees/")) {
-    if (/(?:^|[/._-])(ai-harness|herdr|sample-app)/i.test(normalized)) return "personal";
-    if (/(?:^|[/._-])(acme)/i.test(normalized)) return "acme";
-    if (/(?:^|[/._-])(beta)/i.test(normalized)) return "beta";
-    if (/(?:^|[/._-])(gamma)/i.test(normalized)) return "gamma";
-    if (/(?:^|[/._-])(delta)/i.test(normalized)) return "delta";
-  }
+  if (direct) return direct[1]!.toLowerCase();
   return "unknown";
 }
 
@@ -235,13 +227,13 @@ function collectResult(resultFile: string, raw: string[]): string {
   } catch {
     void 0;
   }
-  const text = fromFile || cleanAnswer(raw);
-  if (text !== fromFile) {
-    try {
-      writeFileSync(resultFile, `${text}\n`, { mode: 0o600 });
-    } catch {
-      void 0;
-    }
+  const combined = fromFile || cleanAnswer(raw);
+  const text = redactSecrets(combined);
+  try {
+    writeFileSync(resultFile, text ? `${text}\n` : "", { mode: 0o600 });
+    chmodSync(resultFile, 0o600);
+  } catch {
+    void 0;
   }
   return text;
 }
@@ -261,7 +253,7 @@ export async function runWorkerDetailed(opts: WorkerOptions): Promise<WorkerRepo
     resetResult(resultFile);
     invocation = buildInvocation({ cli: opts.cli, model: opts.model, effort: opts.effort, prompt, resultFile }, { codexMap: opts.cli === "codex" ? loadCodexMap(env.HOME || homedir()) : undefined, codexProfileExists: (n) => codexProfileExists(n, env.HOME || homedir()) });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = redactSecrets(error instanceof Error ? error.message : String(error));
     echo(message);
     if (opts.finalExit !== false) appendEvent(opts.runId, { type: "exit", code: 2, outcome: "failed", tail: message }, env);
     return { code: 2, outcome: "failed", output: message, result: "" };
@@ -369,7 +361,7 @@ export async function runWorkerDetailed(opts: WorkerOptions): Promise<WorkerRepo
       for (const [s, h] of handlers) process.off(s, h);
       if (outcome === "failed" && code === 0) outcome = "done";
       const exitCode = outcome === "timeout" ? 124 : outcome === "interrupted" ? 130 : authKilled ? 1 : code ?? 1;
-      const joined = tail.join("\n");
+      const joined = redactSecrets(tail.join("\n"));
       const result = outcome === "done" ? boundResult(collectResult(resultFile, raw)) : "";
       if (opts.finalExit !== false) {
         appendEvent(opts.runId, { type: "exit", code: exitCode, signal, outcome, tail: joined.length > TAIL_CHARS ? joined.slice(-TAIL_CHARS) : joined, ...(result ? { result } : {}) }, env);

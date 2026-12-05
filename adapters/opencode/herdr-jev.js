@@ -48,9 +48,25 @@ function looksLikeHostAndPort(user, rest) {
   return /^\d{1,5}\//.test(rest) && (user === "localhost" || user.includes("."));
 }
 
+const ANSI_PATTERN = new RegExp(
+  [
+    "\\x1b\\][^\\x07\\x1b\\n]*(?:\\x07|\\x1b\\\\)?",
+    "\\x1b[PX^_][^\\x1b\\n]*(?:\\x1b\\\\)?",
+    "\\x1b\\[[0-?]*[ -/]*[@-~]",
+    "\\x1b[ -/]*[0-~]",
+    "\\x1b",
+    "[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f]",
+  ].join("|"),
+  "g",
+);
+const PEM_PRIVATE_KEY =
+  /-----BEGIN\s+(?:[A-Z0-9-]+\s+)*PRIVATE KEY(?:\s+BLOCK)?-----(?:[\s\S]*?-----END\s+(?:[A-Z0-9-]+\s+)*PRIVATE KEY(?:\s+BLOCK)?-----|(?:[\r\n \t]+[A-Za-z0-9+/=]{8,})+)?/g;
+const ORPHAN_PEM_TAIL =
+  /(?:^|[\r\n])(?:[A-Za-z0-9+/=]{16,}[\r\n \t]+)*-----END\s+(?:[A-Z0-9-]+\s+)*PRIVATE KEY(?:\s+BLOCK)?-----/g;
+
 export function redactSecrets(input) {
   if (!input) return "";
-  let text = String(input);
+  let text = String(input).replace(ANSI_PATTERN, "");
   if (text.length > MAX_REDACT_CHARS) {
     text = text.slice(0, MAX_REDACT_CHARS - 12) + " [TRUNCATED]";
   }
@@ -59,20 +75,33 @@ export function redactSecrets(input) {
   text = text.replace(PLAIN_KEY_VALUE, "$<p>[REDACTED]");
   text = text.replace(QUOTED_FLAG_VALUE, "$<p>$<q>[REDACTED]$<c>");
   text = text.replace(PLAIN_FLAG_VALUE, "$<p>[REDACTED]");
+  if (text.includes("-----BEGIN")) {
+    text = text.replace(PEM_PRIVATE_KEY, "[REDACTED]");
+  }
+  if (text.includes("-----END")) {
+    text = text.replace(ORPHAN_PEM_TAIL, "\n[REDACTED]");
+  }
   text = text.replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/g, "Bearer [REDACTED]");
   text = text.replace(/\b(bearer)\s+[A-Za-z0-9._~+/-]{8,}=*/gi, "$1 [REDACTED]");
   text = text.replace(/(\bAuthorization["']?\s*[:=]\s*["']?Basic\s+)[A-Za-z0-9+/_-]+={0,2}/gi, "$1[REDACTED]");
   text = text.replace(/\bBasic\s+([A-Za-z0-9+/]{8,}={0,2})(?![A-Za-z0-9+/=])/g, (match, token) =>
     looksLikeBasicCredential(token) ? "Basic [REDACTED]" : match,
   );
-  text = text.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)?\b/g, "[REDACTED]");
-  text = text.replace(/\b(?:sk-[a-zA-Z0-9_-]+|ghp_[a-zA-Z0-9]+|xoxb-[a-zA-Z0-9_-]+|glpat-[a-zA-Z0-9_-]+)\b/g, "[REDACTED]");
-  text = text.replace(/\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g, "[REDACTED]");
+  text = text.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{6,})?\b/g, "[REDACTED]");
   text = text.replace(
-    /(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s:@/]+):([^\s]{1,2048})@/g,
-    (match, scheme, user, rest) => (looksLikeHostAndPort(user, rest) ? match : `${scheme}${user}:[REDACTED]@`),
+    /\b(?:sk-[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9_-]+|glpat-[A-Za-z0-9_-]+|AIza[0-9A-Za-z_-]{20,}|hf_[A-Za-z0-9]{16,}|npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,})\b/g,
+    "[REDACTED]",
   );
-  text = text.replace(/(?<![a-zA-Z0-9_.~%-])([a-zA-Z0-9_.~%-]+):([^\s/]{1,512})@/g, "$1:[REDACTED]@");
+  text = text.replace(/\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g, "[REDACTED]");
+  if (text.includes("://")) {
+    text = text.replace(
+      /(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]{1,20}:\/\/)([^\s:@/]*):([^\s]{1,2048})@/g,
+      (match, scheme, user, rest) => (looksLikeHostAndPort(user, rest) ? match : `${scheme}${user}:[REDACTED]@`),
+    );
+  }
+  if (text.includes("@")) {
+    text = text.replace(/(?<![a-zA-Z0-9_.~%-])([a-zA-Z0-9_.~%-]+):([^\s/]{1,512})@/g, "$1:[REDACTED]@");
+  }
   text = text.replace(/\b(?=[0-9a-fA-F]{0,128}[0-9])[0-9a-fA-F]{32,}\b/g, "[REDACTED]");
   text = text.replace(
     /\b(?=[A-Za-z0-9_+=~-]{0,128}[0-9])(?=[A-Za-z0-9_+=~-]{0,128}[a-zA-Z])[A-Za-z0-9_+=~-]{32,}={0,2}(?![A-Za-z0-9_+=~-])/g,
@@ -141,11 +170,31 @@ function extractExitCode(output) {
   return null;
 }
 
-function extractOutputTail(output) {
-  if (typeof output === "string") return output.slice(-500);
+function extractRawOutput(output) {
+  if (typeof output === "string") return output;
   if (!output || typeof output !== "object") return "";
   const raw = output.output ?? output.stdout ?? output.stderr ?? output.error ?? "";
-  return typeof raw === "string" ? raw.slice(-500) : "";
+  return typeof raw === "string" ? raw : "";
+}
+
+function redactOutputTail(output, tailChars = 500) {
+  const clean = extractRawOutput(output).replace(ANSI_PATTERN, "");
+  if (!clean) return "";
+  let window = clean;
+  if (window.length > MAX_REDACT_CHARS) {
+    window = window.slice(-MAX_REDACT_CHARS);
+    const nl = window.indexOf("\n");
+    if (nl !== -1 && nl < window.length - tailChars) {
+      window = window.slice(nl + 1);
+    } else {
+      const ws = window.search(/\s/);
+      if (ws !== -1 && ws < window.length - tailChars) {
+        window = window.slice(ws + 1);
+      }
+    }
+  }
+  const redacted = redactSecrets(window);
+  return redacted.length > tailChars ? redacted.slice(-tailChars) : redacted;
 }
 
 function trimSet(set) {
@@ -193,6 +242,7 @@ export const HerdrJevPlugin = async ({ directory } = {}) => {
       await appendFile(file, line, { mode: 0o600 });
     }).catch(() => {});
     writeChains.set(runId, next);
+    trimMap(writeChains);
     return next;
   }
 
@@ -248,8 +298,7 @@ export const HerdrJevPlugin = async ({ directory } = {}) => {
 
     const receiptKind = command ? classifyVerificationCommand(command) : null;
     if (receiptKind) {
-      const rawTail = extractOutputTail(output);
-      const summary = redactSecrets(rawTail).trim().slice(0, 240);
+      const summary = redactOutputTail(output, 500).trim().slice(0, 240);
       await enqueueWrite(rootId, {
         type: "receipt",
         cli: "opencode",
@@ -396,13 +445,16 @@ export const HerdrJevPlugin = async ({ directory } = {}) => {
         }
 
         if (event.type === "session.deleted") {
-          await enqueueWrite(rootId, {
+          const runId = sanitizeRunId(rootId);
+          const flush = enqueueWrite(rootId, {
             type: "exit",
             cli: "opencode",
             sessionId: rootId,
             outcome: "done",
             code: 0,
           });
+          await flush;
+          if (writeChains.get(runId) === flush) writeChains.delete(runId);
           startedSessions.delete(rootId);
           for (const key of pendingCalls.keys()) {
             if (key.startsWith(`${rootId}:`)) pendingCalls.delete(key);

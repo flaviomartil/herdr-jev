@@ -41,7 +41,7 @@ export function normalizePaneClassification(raw: any): FlatClassification {
   };
 }
 
-import { redactSecrets } from "../herdr/pane-text.js";
+import { ANSI_PATTERN, redactSecrets } from "../herdr/pane-text.js";
 
 export const MAX_CLASSIFY_INPUT_CHARS = 131072;
 export const MAX_CLASSIFY_PANE_TEXT_CHARS = 6000;
@@ -72,8 +72,9 @@ function dropPartialHead(text: string): string {
 }
 
 function redactedTail(text: string): string {
-  const clipped = text.length > MAX_CLASSIFY_PANE_TEXT_CHARS;
-  const redacted = redactSecrets(clipped ? text.slice(-(MAX_CLASSIFY_PANE_TEXT_CHARS + CLASSIFY_REDACT_MARGIN_CHARS)) : text);
+  const clean = text.replace(ANSI_PATTERN, "");
+  const clipped = clean.length > MAX_CLASSIFY_PANE_TEXT_CHARS;
+  const redacted = redactSecrets(clipped ? clean.slice(-(MAX_CLASSIFY_PANE_TEXT_CHARS + CLASSIFY_REDACT_MARGIN_CHARS)) : clean);
   if (!clipped && redacted.length <= MAX_CLASSIFY_PANE_TEXT_CHARS) return redacted;
   return dropPartialHead(redacted.slice(-MAX_CLASSIFY_PANE_TEXT_CHARS));
 }

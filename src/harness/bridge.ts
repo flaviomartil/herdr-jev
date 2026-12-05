@@ -37,7 +37,6 @@ export function resolveHarnessRoot(): string {
   const home = process.env.HOME || homedir();
   const candidates = [
     join(home, "projects/ai-harness-core"),
-    join(home, "projects/ai-harness-core"),
     join(home, ".ai-harness"),
     join(home, ".local/share/ai-harness"),
   ];
