@@ -1,5 +1,6 @@
 import type { EngineInterface, PluginOptions } from 'claude-code'
 import { cliConfig, runJson } from './cli'
+import { notifyToast } from './toast'
 
 const CHECK_EVERY_MS = 30_000
 const CHECK_TIMEOUT_MS = 90_000
@@ -48,7 +49,15 @@ export async function startProxies($: EngineInterface, options: PluginOptions, c
       if (!Array.isArray(raw)) return
       const out = summarize(raw as Row[])
       note = out.note
-      for (const text of out.toasts) $.ui.toast(text.slice(0, 200), { timeoutMs: 10000 })
+      for (const text of out.toasts) {
+        notifyToast($, {
+          source: 'proxies',
+          text,
+          severity: text.includes('down') ? 'warn' : 'info',
+          ttlMs: 10000,
+          options,
+        })
+      }
     } catch {
       return
     } finally {

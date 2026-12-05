@@ -1,7 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
-import type { ClaimCheck, ClaimEntry, ClaimKind, ClaimWarning } from '../types'
+import type { ClaimCheck, ClaimEntry, ClaimKind, ClaimWarning, VerifierTaint } from '../types'
+
+export type { VerifierTaint }
 
 const logAtom = atom({ plugin: 'harness', key: 'claimLog' } as const, [])
 export const claimWarningsAtom = atom({ plugin: 'harness', key: 'claimWarnings' } as const, [])
@@ -625,6 +627,410 @@ export function classifyCommand(command: string): ClaimCheck[] {
   const found = new Set<ClaimCheck>()
   for (const segment of segmentsOf(command)) for (const check of checksOf(segment)) found.add(check)
   return CHECK_ORDER.filter(check => found.has(check))
+}
+
+const TAINT_ORDER: readonly VerifierTaint[] = [
+  'narrowed-verifier',
+  'edited-tests',
+  'edited-verifier-config',
+]
+
+const TEST_SOURCE_EXT = '(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|py|go|rs|rb|php|java|kt|cs|swift|dart|exs?)'
+const TEST_FILE_BASENAME_PATTERNS: readonly RegExp[] = [
+  new RegExp(`\\.(?:test|spec)\\.${TEST_SOURCE_EXT}$`, 'i'),
+  new RegExp(`(?:_test|_spec)\\.${TEST_SOURCE_EXT}$`, 'i'),
+  /^test_[^/]+\.py$/i,
+  /^[A-Z][A-Za-z0-9_]*Test\.(?:php|java|kt|cs)$/,
+]
+
+const EDITED_TEST_BASENAME_PATTERNS: readonly RegExp[] = [
+  /\.test\.[^/]+$/i,
+  /\.spec\.[^/]+$/i,
+  /_test\.[^/]+$/i,
+  /_spec\.[^/]+$/i,
+  /^test_[^/]+\.py$/i,
+]
+
+const EDITED_TEST_DIR_RE = /(?:^|\/)(?:tests|__tests__|test)\//i
+
+const VERIFIER_CONFIG_BASENAME_RE =
+  /^(?:vitest\.config\.[^/]+|jest\.config\.[^/]+|playwright\.config\.[^/]+|pytest\.ini|pyproject\.toml|package\.json|tsconfig[^/]*\.json|bunfig\.toml|\.eslintrc(?:\.[^/]+)?|eslint\.config\.[^/]+|biome\.jsonc?|cargo\.toml|go\.mod|\.gitleaks\.toml)$/i
+
+const NARROW_EXACT_FLAGS = new Set([
+  '--passWithNoTests',
+  '--pass-with-no-tests',
+  '-t',
+  '--test-name-pattern',
+  '--testNamePattern',
+  '-k',
+  '--skip',
+  '-skip',
+  '--deselect',
+  '-run',
+  '--grep',
+  '--grep-invert',
+  '--filter',
+  '--only',
+  '--only-failures',
+  '--onlyChanged',
+  '--only-changed',
+  '--testPathPattern',
+  '--test-path-pattern',
+])
+
+const NARROW_PREFIX_FLAGS: readonly string[] = [
+  '-t=',
+  '--test-name-pattern=',
+  '--testNamePattern=',
+  '-k=',
+  '--skip=',
+  '-skip=',
+  '--deselect=',
+  '-run=',
+  '--grep=',
+  '--grep-invert=',
+  '--filter=',
+  '--only=',
+  '--testPathPattern=',
+  '--test-path-pattern=',
+]
+
+const NON_NARROW_VALUE_FLAGS = new Set([
+  '-c',
+  '--config',
+  '--cwd',
+  '-C',
+  '--prefix',
+  '--reporter',
+  '--reporters',
+  '--output',
+  '--outputFile',
+  '--timeout',
+  '--concurrency',
+  '--maxWorkers',
+  '--preload',
+  '--root',
+  '--dir',
+  '--env-file',
+])
+
+const REDIRECT_ONLY_RE = /^(?:\d+|&)?(?:>>?|<)$/
+const REDIRECT_ATTACHED_RE = /^(?:\d+|&)?(?:>>?|<)\S/
+const WORD_PREFIX_SET = new Set(['exec', 'time', 'command', 'if', 'then', 'do', 'while', 'until', 'else', 'elif'])
+const RTK_SUBCOMMANDS = new Set(['test', 'err', 'proxy', 'summary'])
+
+function splitRawSegments(command: string): string[] {
+  const segments: string[] = []
+  let start = 0
+  let i = 0
+  while (i < command.length) {
+    const ch = command[i]!
+    if (ch === '\\' && i + 1 < command.length) {
+      i += 2
+      continue
+    }
+    if (ch === '#' && (i === 0 || /\s/.test(command[i - 1]!))) {
+      const nl = command.indexOf('\n', i + 1)
+      if (nl < 0) {
+        segments.push(command.slice(start, i))
+        return segments
+      }
+      segments.push(command.slice(start, i))
+      i = nl + 1
+      start = i
+      continue
+    }
+    if (ch === '$' && command[i + 1] === "'") {
+      const q = scanAnsiQuote(command, i)
+      if (q !== null) {
+        i = q.next
+        continue
+      }
+    }
+    if (ch === "'") {
+      const close = command.indexOf("'", i + 1)
+      if (close >= 0) {
+        i = close + 1
+        continue
+      }
+    }
+    if (ch === '"') {
+      const q = scanDoubleQuote(command, i, 0)
+      if (q !== null) {
+        i = q.next
+        continue
+      }
+    }
+    if (ch === ';' || ch === '\n') {
+      segments.push(command.slice(start, i))
+      i += 1
+      start = i
+      continue
+    }
+    if (ch === '|' || ch === '&') {
+      const next = command[i + 1]
+      if (ch === '|' && (next === '|' || next === '&')) {
+        segments.push(command.slice(start, i))
+        i += 2
+        start = i
+        continue
+      }
+      if (ch === '|') {
+        segments.push(command.slice(start, i))
+        i += 1
+        start = i
+        continue
+      }
+      if (ch === '&' && next === '&') {
+        segments.push(command.slice(start, i))
+        i += 2
+        start = i
+        continue
+      }
+    }
+    i += 1
+  }
+  if (start < command.length) segments.push(command.slice(start))
+  return segments
+}
+
+function tokenizeShellSegment(raw: string): string[] {
+  let end = raw.length
+  while (end > 0 && /[)}`\s]/.test(raw[end - 1] ?? '')) end -= 1
+  const text = raw.slice(0, end)
+  const tokens: string[] = []
+  let current = ''
+  let hasToken = false
+  let i = 0
+  while (i < text.length) {
+    const ch = text[i]!
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+      if (hasToken) {
+        tokens.push(current)
+        current = ''
+        hasToken = false
+      }
+      i += 1
+      continue
+    }
+    if (ch === '#' && !hasToken) break
+    if (ch === '\\' && i + 1 < text.length) {
+      const next = text[i + 1]!
+      if (next === '\n') {
+        i += 2
+        continue
+      }
+      current += next
+      hasToken = true
+      i += 2
+      continue
+    }
+    if (ch === '$' && text[i + 1] === "'") {
+      const q = scanAnsiQuote(text, i)
+      if (q !== null) {
+        current += q.inner
+        hasToken = true
+        i = q.next
+        continue
+      }
+    }
+    if (ch === "'") {
+      const close = text.indexOf("'", i + 1)
+      if (close >= 0) {
+        current += text.slice(i + 1, close)
+        hasToken = true
+        i = close + 1
+        continue
+      }
+    }
+    if (ch === '"') {
+      const q = scanDoubleQuote(text, i, 0)
+      if (q !== null) {
+        current += q.inner
+        hasToken = true
+        i = q.next
+        continue
+      }
+    }
+    current += ch
+    hasToken = true
+    i += 1
+  }
+  if (hasToken) tokens.push(current)
+  return tokens
+}
+
+function unwrapRawTokens(rawTokens: readonly string[]): string[] {
+  let tokens = [...rawTokens]
+  for (let round = 0; round < UNWRAP_DEPTH && tokens.length > 0; round += 1) {
+    const first = tokens[0]!
+    const strippedGroup = first.replace(/^[({!]+/, '')
+    if (strippedGroup !== first) {
+      tokens = strippedGroup === '' ? tokens.slice(1) : [strippedGroup, ...tokens.slice(1)]
+      continue
+    }
+    const substMatch = /^\w+=(?:\$\(|`)/.exec(first)
+    if (substMatch !== null) {
+      const restOfFirst = first.slice(substMatch[0].length)
+      tokens = restOfFirst === '' ? tokens.slice(1) : [restOfFirst, ...tokens.slice(1)]
+      continue
+    }
+    if (/^\w+=/.test(first)) {
+      tokens = tokens.slice(1)
+      continue
+    }
+    if (first === 'command' && (tokens[1] === '-v' || tokens[1] === '-V')) break
+    if (WORD_PREFIX_SET.has(first)) {
+      tokens = tokens.slice(1)
+      continue
+    }
+    const head = first.replace(/^.*\//, '')
+    if (head === 'rtk') {
+      let idx = 1
+      if (tokens[idx] === '-u') idx += 1
+      if (tokens[idx] !== undefined && RTK_SUBCOMMANDS.has(tokens[idx]!)) idx += 1
+      tokens = tokens.slice(idx)
+      continue
+    }
+    const wrapper = WRAPPERS.get(head)
+    if (wrapper !== undefined) {
+      const after = dropFlags(tokens.slice(1), wrapper.flagsWithValue)
+      tokens = after.slice(wrapper.operands)
+      continue
+    }
+    if (head === 'docker' || head === 'docker-compose') {
+      let args = tokens.slice(1)
+      if (head === 'docker') {
+        if (args[0] === 'compose') args = args.slice(1)
+        else if (args[0] === 'exec') {
+          tokens = dropFlags(args.slice(1), COMPOSE_FLAGS).slice(1)
+          continue
+        } else break
+      }
+      args = dropFlags(args, COMPOSE_GLOBAL_FLAGS)
+      if (args[0] !== 'exec' && args[0] !== 'run') break
+      tokens = dropFlags(args.slice(1), COMPOSE_FLAGS).slice(1)
+      continue
+    }
+    break
+  }
+  return tokens
+}
+
+function isTestFileArg(token: string): boolean {
+  if (token.length === 0 || token.length > 512) return false
+  if (token.startsWith('-') || token.includes('=') || token.includes('://')) return false
+  if (token.endsWith('/')) return false
+  const colonIdx = token.lastIndexOf(':')
+  const clean =
+    colonIdx > 0 && /^\d+$/.test(token.slice(colonIdx + 1))
+      ? token.slice(0, colonIdx)
+      : token
+  const norm = clean.replace(/\\/g, '/')
+  const base = norm.slice(norm.lastIndexOf('/') + 1)
+  if (base.length === 0 || base.length > 256) return false
+  return TEST_FILE_BASENAME_PATTERNS.some(re => re.test(base))
+}
+
+function isPytestOrNodeIdArg(token: string): boolean {
+  if (token.length === 0 || token.length > 512) return false
+  if (token.startsWith('-') || token.includes('=') || token.includes('://') || token.startsWith('[::')) return false
+  const sep = token.indexOf('::')
+  if (sep <= 0 || sep + 2 >= token.length) return false
+  const after = token.charCodeAt(sep + 2)
+  return (after >= 65 && after <= 90) || (after >= 97 && after <= 122) || after === 95
+}
+
+function isNarrowedTestTokens(program: string, args: readonly string[]): boolean {
+  const isPytest = program === 'pytest' || args.includes('pytest')
+  const isCargoTest = program === 'cargo' && (args[0] === 'test' || args[0] === 'nextest')
+  const isGrepShortRunner = program === 'mocha' || program === 'playwright' || args.includes('playwright') || args.includes('mocha')
+
+  let skipNext = false
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!
+    if (skipNext) {
+      skipNext = false
+      continue
+    }
+    if (arg === '--') continue
+    if (REDIRECT_ONLY_RE.test(arg)) {
+      skipNext = true
+      continue
+    }
+    if (REDIRECT_ATTACHED_RE.test(arg)) continue
+
+    if (NARROW_EXACT_FLAGS.has(arg)) return true
+    if (NARROW_PREFIX_FLAGS.some(prefix => arg.startsWith(prefix))) return true
+    if (isPytest && arg.length > 2 && arg.startsWith('-k') && !arg.startsWith('--')) return true
+    if (isGrepShortRunner && (arg === '-g' || arg.startsWith('-g='))) return true
+    if (isCargoTest && (arg === '--test' || arg.startsWith('--test='))) return true
+
+    if (NON_NARROW_VALUE_FLAGS.has(arg)) {
+      skipNext = true
+      continue
+    }
+    if (isPytestOrNodeIdArg(arg)) return true
+    if (isTestFileArg(arg)) return true
+  }
+  return false
+}
+
+export function detectNarrowedVerifier(command: string): boolean {
+  if (command.length === 0) return false
+  const body = dropHeredocs(command)
+  if (body.length > COMMAND_SIZE_LIMIT) return false
+  const unwrapped = unwrapShells(body)
+  for (const raw of splitRawSegments(unwrapped)) {
+    const seg = segmentOf(stripQuoted(raw))
+    if (seg.program.length === 0 || !checksOf(seg).includes('test')) continue
+    const tokens = unwrapRawTokens(tokenizeShellSegment(raw))
+    if (tokens.length === 0) continue
+    const program = tokens[0]!.replace(/^.*\//, '')
+    if (isNarrowedTestTokens(program, tokens.slice(1))) return true
+  }
+  return false
+}
+
+export function classifyEditedPath(filePath: string): 'edited-tests' | 'edited-verifier-config' | null {
+  if (typeof filePath !== 'string') return null
+  const norm = filePath.trim().replace(/\\/g, '/')
+  if (norm.length === 0 || norm.length > 4096) return null
+  const base = norm.slice(norm.lastIndexOf('/') + 1)
+  if (base.length === 0) return null
+  if (EDITED_TEST_BASENAME_PATTERNS.some(re => re.test(base))) return 'edited-tests'
+  if (VERIFIER_CONFIG_BASENAME_RE.test(base)) return 'edited-verifier-config'
+  const padded = norm.startsWith('/') ? norm : `/${norm}`
+  if (EDITED_TEST_DIR_RE.test(padded)) return 'edited-tests'
+  return null
+}
+
+const turnEditTaints = new Set<'edited-tests' | 'edited-verifier-config'>()
+
+export function recordTurnEditedPath(filePath: string): void {
+  const kind = classifyEditedPath(filePath)
+  if (kind !== null) turnEditTaints.add(kind)
+}
+
+export function getTurnEditTaints(): VerifierTaint[] {
+  return TAINT_ORDER.filter(t => t !== 'narrowed-verifier' && turnEditTaints.has(t))
+}
+
+export function resetTurnEditTaints(): void {
+  turnEditTaints.clear()
+}
+
+export function computeVerifierTaints(
+  command: string,
+  extraTaints?: readonly VerifierTaint[],
+): VerifierTaint[] {
+  const found = new Set<VerifierTaint>()
+  if (detectNarrowedVerifier(command)) found.add('narrowed-verifier')
+  for (const t of turnEditTaints) found.add(t)
+  if (extraTaints !== undefined) {
+    for (const t of extraTaints) found.add(t)
+  }
+  return TAINT_ORDER.filter(t => found.has(t))
 }
 
 function gitCommand(args: readonly string[]): { name: string; rest: string[]; flags: string[]; dir?: string } | null {

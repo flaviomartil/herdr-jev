@@ -32,7 +32,7 @@ import {
   shortModel,
 } from './plan'
 import type { Hue, ReviewPhase } from './plan'
-import { EVIDENCE_KINDS, latestByKind, redactSecrets } from './receipts'
+import { EVIDENCE_KINDS, formatReceiptTaints, latestByKind, redactSecrets } from './receipts'
 import { scopeHeading } from './scope'
 import type { Receipt } from './scope'
 import { costText, externalModel, usageParts } from './visual'
@@ -446,8 +446,10 @@ export function EvidenceTab(
             const color = entry.ok ? 'success' : 'error'
             const isSelected = selected?.id === entry.id
             const dur = entry.durationMs !== undefined ? elapsedWord(entry.durationMs) : ''
+            const taintText = formatReceiptTaints(entry.taints)
+            const rowCmdRoom = taintText !== '' ? Math.max(12, cmdRoom - Math.min(24, taintText.length + 2)) : cmdRoom
             const safeCmd = sanitizeCode(entry.command).replace(/\s+/g, ' ').trim()
-            const label = `${isSelected ? '▾' : '▸'} [${entry.kind}] ${fit(safeCmd, cmdRoom)}`
+            const label = `${isSelected ? '▾' : '▸'} [${entry.kind}] ${fit(safeCmd, rowCmdRoom)}`
             return (
               <Box key={`ev-${entry.id}`} flexDirection="row" columnGap={1} width={columns}>
                 <Box flexShrink={0}><Text color={color}>{mark}</Text></Box>
@@ -460,6 +462,11 @@ export function EvidenceTab(
                     onPress={() => onSelect(isSelected ? null : entry.id)}
                   />
                 </Box>
+                {taintText !== '' && (
+                  <Box key={`ev-taint-${entry.id}`} flexShrink={0}>
+                    <Text color="warning" wrap="truncate-end">{taintText}</Text>
+                  </Box>
+                )}
                 {dur !== '' && <Box flexShrink={0}><Text color={palette?.textMuted} dimColor={palette === undefined} tabular>{dur}</Text></Box>}
               </Box>
             )
@@ -491,13 +498,18 @@ export function EvidenceTab(
                 label={copied === true ? 'Copied' : 'Copy'}
                 onPress={(press: { surface: string }) => {
                   const payload = selected.output ? `${selected.command}\n\n${selected.output}` : selected.command
-                  return onCopy(payload, press.surface)
+                  return onCopy(sanitizeCode(payload), press.surface)
                 }}
               />
             )}
             <Button key="ev-close" plain dimColor label="Close" onPress={() => onSelect(null)} />
           </Box>
           <Text color={palette?.textPrimary} wrap="truncate-end">{`command: ${sanitizeCode(selected.command).replace(/\s+/g, ' ').trim()}`}</Text>
+          {selected.taints !== undefined && selected.taints.length > 0 && (
+            <Box key="ev-detail-taints" flexDirection="row" columnGap={1}>
+              <Text color="warning" wrap="truncate-end">{`taint: ${formatReceiptTaints(selected.taints)}`}</Text>
+            </Box>
+          )}
           <Box flexDirection="row" columnGap={2}>
             {selected.exitCode !== undefined && selected.exitCode !== null && (
               <Text color={palette?.textMuted} dimColor={palette === undefined} tabular>{`exit: ${selected.exitCode}`}</Text>
@@ -992,24 +1004,36 @@ export function DoctorTab(
           {shown.length === 0 ? (
             <Text color="success">{`✓ All ${passingCount} checks passed.`}</Text>
           ) : (
-            shown.map(check => (
-              <Box key={`doc-${check.id}`} flexDirection="column">
-                <Box flexDirection="row" columnGap={1}>
-                  <Box flexShrink={0}><Text color={check.ok ? 'success' : 'error'}>{check.ok ? '✓' : '✗'}</Text></Box>
-                  <Box flexShrink={0}><Text weight="semibold" color={palette?.textPrimary}>{check.label}</Text></Box>
-                  <Box flexGrow={1} flexShrink={1} overflow="hidden">
-                    <Text color={palette?.textMuted} dimColor={palette === undefined} wrap="truncate-end">
-                      {fit(check.detail, Math.max(16, columns - check.label.length - 6))}
-                    </Text>
+            shown.map(check => {
+              const glyph = check.ok ? '✓' : check.severity === 'warn' ? '⚠' : check.severity === 'info' ? 'ℹ' : '✗'
+              const glyphColor = check.ok
+                ? 'success'
+                : check.severity === 'warn'
+                  ? 'warning'
+                  : check.severity === 'info'
+                    ? (palette?.textMuted ?? 'warning')
+                    : 'error'
+              const safeDetail = sanitizeCode(check.detail).replace(/\s+/g, ' ').trim()
+              const safeFix = check.fix !== undefined ? sanitizeCode(check.fix).replace(/\s+/g, ' ').trim() : undefined
+              return (
+                <Box key={`doc-${check.id}`} flexDirection="column">
+                  <Box flexDirection="row" columnGap={1}>
+                    <Box flexShrink={0}><Text color={glyphColor}>{glyph}</Text></Box>
+                    <Box flexShrink={0}><Text weight="semibold" color={palette?.textPrimary}>{check.label}</Text></Box>
+                    <Box flexGrow={1} flexShrink={1} overflow="hidden">
+                      <Text color={palette?.textMuted} dimColor={palette === undefined} wrap="truncate-end">
+                        {fit(safeDetail, Math.max(16, columns - check.label.length - 6))}
+                      </Text>
+                    </Box>
                   </Box>
+                  {!check.ok && safeFix !== undefined && (
+                    <Box paddingLeft={2}>
+                      <Text color="warning" wrap="truncate-end">{`fix: ${safeFix}`}</Text>
+                    </Box>
+                  )}
                 </Box>
-                {!check.ok && check.fix !== undefined && (
-                  <Box paddingLeft={2}>
-                    <Text color="warning" wrap="truncate-end">{`fix: ${check.fix}`}</Text>
-                  </Box>
-                )}
-              </Box>
-            ))
+              )
+            })
           )}
         </Box>
       )}
@@ -1021,7 +1045,11 @@ export function evidenceFallbackText(evidence: readonly EvidenceEntry[]): string
   const latest = latestByKind(evidence)
   const summary = EVIDENCE_KINDS.map(k => `${k}:${latest[k] === undefined ? '-' : latest[k]?.ok ? '✓' : '✗'}`).join(' ')
   if (evidence.length === 0) return `${summary}\nNo verification evidence recorded.`
-  const lines = evidence.slice(-10).map(e => `${e.ok ? '✓' : '✗'} [${e.kind}] ${e.command}`)
+  const lines = evidence.slice(-10).map(e => {
+    const taintText = formatReceiptTaints(e.taints)
+    const cmd = sanitizeCode(e.command).replace(/\s+/g, ' ').trim()
+    return `${e.ok ? '✓' : '✗'} [${e.kind}] ${cmd}${taintText !== '' ? ` · ${taintText}` : ''}`
+  })
   return [summary, ...lines].join('\n')
 }
 

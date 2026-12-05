@@ -105,6 +105,7 @@ export interface StatusLineContextInput {
 
 export interface StatusLineCostInput {
   total_cost_usd?: number;
+  budget_usd?: number;
   total_duration_ms?: number;
   total_api_duration_ms?: number;
   total_lines_added?: number;
@@ -717,6 +718,47 @@ function formatCost(usd?: number | null): string {
   return `$${usd.toFixed(2)}`;
 }
 
+function parsePositiveBudgetUsd(raw: unknown): number | null {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw > 0 ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+function resolveSessionBudgetUsd(
+  cost: StatusLineCostInput | null | undefined,
+  env?: NodeJS.ProcessEnv,
+): number | null {
+  if (cost && cost.budget_usd != null) {
+    return parsePositiveBudgetUsd(cost.budget_usd);
+  }
+  return parsePositiveBudgetUsd(env?.HERDR_JEV_SESSION_BUDGET_USD);
+}
+
+function formatBudgetCap(usd: number): string {
+  if (usd < 0.01) return `$${usd.toFixed(3)}`;
+  return `$${usd.toFixed(2).replace(/\.00$/, "")}`;
+}
+
+function formatCostWithBudget(
+  cost: StatusLineCostInput | null | undefined,
+  env?: NodeJS.ProcessEnv,
+): { text: string; budgetPct: number | null } {
+  const base = formatCost(cost?.total_cost_usd);
+  if (!base) return { text: "", budgetPct: null };
+  const budget = resolveSessionBudgetUsd(cost, env);
+  if (budget === null) return { text: base, budgetPct: null };
+  const spend = cost!.total_cost_usd!;
+  const pct = Math.max(0, Math.round((spend / budget) * 100));
+  return { text: `${base}/${formatBudgetCap(budget)} ${pct}%`, budgetPct: pct };
+}
+
 function formatTokenCount(count: number): string {
   if (count >= 1_000_000) {
     return `${(count / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
@@ -1234,7 +1276,7 @@ function buildPowerlineSegments(
 
   // 5. Session cost + duration + lines delta (+ optional cache hit rate)
   if (level.showMetrics) {
-    const cost = formatCost(input.cost?.total_cost_usd);
+    const costInfo = formatCostWithBudget(input.cost, env);
     const dur = formatDuration(input.cost?.total_duration_ms);
     const added = typeof input.cost?.total_lines_added === "number" && input.cost.total_lines_added > 0
       ? Math.floor(input.cost.total_lines_added)
@@ -1248,9 +1290,17 @@ function buildPowerlineSegments(
     const mPlain: string[] = [];
     const mStyled: string[] = [];
 
-    if (cost) {
-      mPlain.push(cost);
-      mStyled.push(color ? `${fgCode(pal.accent, ansi256)}${cost}` : cost);
+    if (costInfo.text) {
+      mPlain.push(costInfo.text);
+      if (!color) {
+        mStyled.push(costInfo.text);
+      } else if (costInfo.budgetPct !== null && costInfo.budgetPct >= 90) {
+        mStyled.push(`${BOLD_ON}${fgCode(theme.error, ansi256)}${costInfo.text}${BOLD_OFF}`);
+      } else if (costInfo.budgetPct !== null && costInfo.budgetPct >= 75) {
+        mStyled.push(`${BOLD_ON}${fgCode(theme.warn, ansi256)}${costInfo.text}${BOLD_OFF}`);
+      } else {
+        mStyled.push(`${fgCode(pal.accent, ansi256)}${costInfo.text}`);
+      }
     }
     if (dur) {
       mPlain.push(dur);
@@ -1555,7 +1605,13 @@ function renderArcLines(
 
   const tokens = contextTokens(input.context_window, pct);
   const dur = formatDuration(input.cost?.total_duration_ms);
-  const cost = formatCost(input.cost?.total_cost_usd);
+  const costInfo = formatCostWithBudget(input.cost, env);
+  const costHex = costInfo.budgetPct !== null && costInfo.budgetPct >= 90
+    ? theme.error
+    : costInfo.budgetPct !== null && costInfo.budgetPct >= 75
+      ? theme.warn
+      : theme.muted;
+  const costBold = costInfo.budgetPct !== null && costInfo.budgetPct >= 75;
   const added = typeof input.cost?.total_lines_added === "number" && input.cost.total_lines_added > 0
     ? Math.floor(input.cost.total_lines_added)
     : 0;
@@ -1585,7 +1641,7 @@ function renderArcLines(
     ...(tokens > 0 ? [paintFg(`${formatTokenCount(tokens)} tok`, theme.muted, color, ansi256)] : []),
     ...quotaParts,
     ...(dur ? [paintFg(dur, theme.muted, color, ansi256)] : []),
-    ...(cost ? [paintFg(cost, theme.muted, color, ansi256)] : []),
+    ...(costInfo.text ? [paintFg(costInfo.text, costHex, color, ansi256, costBold)] : []),
     ...(linesSeg ? [linesSeg] : []),
   ];
 
@@ -1668,8 +1724,15 @@ function renderMinimalLine(
       ? paintFg(`7d ${quota.sevenDay}%`, quota.sevenDay >= 90 ? theme.error : quota.sevenDay >= 75 ? theme.warn : theme.muted, color, ansi256)
       : "";
 
-  const cost = formatCost(input.cost?.total_cost_usd);
-  const costSeg = cost ? paintFg(cost, theme.muted, color, ansi256) : "";
+  const costInfo = formatCostWithBudget(input.cost, env);
+  const costHex = costInfo.budgetPct !== null && costInfo.budgetPct >= 90
+    ? theme.error
+    : costInfo.budgetPct !== null && costInfo.budgetPct >= 75
+      ? theme.warn
+      : theme.muted;
+  const costSeg = costInfo.text
+    ? paintFg(costInfo.text, costHex, color, ansi256, costInfo.budgetPct !== null && costInfo.budgetPct >= 75)
+    : "";
 
   const activeSeg = activeCount > 0
     ? paintFg(`${ascii ? "*" : "●"} ${activeCount}`, theme.success, color, ansi256)

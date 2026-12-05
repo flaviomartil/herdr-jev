@@ -5,6 +5,9 @@ import { join } from "node:path";
 const MAX_REDACT_CHARS = 4096;
 const MAX_TRACKED_KEYS = 2000;
 const DEFAULT_TOAST_DEBOUNCE_MS = 4000;
+const TOAST_DEDUPE_WINDOW_MS = 60_000;
+const TOAST_RATE_WINDOW_MS = 60_000;
+const TOAST_RATE_CAP = 4;
 const MAX_TOAST_CHARS = 140;
 
 function resolveStateRoot() {
@@ -211,19 +214,48 @@ function trimMap(map) {
   if (oldest !== undefined) map.delete(oldest);
 }
 
-function formatToastMessage(raw) {
-  const clean = redactSecrets(String(raw ?? ""))
+const ANSI_EXT_PATTERN = new RegExp(
+  [
+    "\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)",
+    "\\x1b[PX^_][^\\x1b]*(?:\\x1b\\\\)",
+    "\\x1b\\][^\\x07\\x1b\\n]*(?:\\x07|\\x1b\\\\)?",
+    "\\x1b[PX^_][^\\x1b\\n]*(?:\\x1b\\\\)?",
+    "\\x1b\\[[0-?]*[ -/]*[@-~]",
+    "\\x1b[ -/]*[0-~]",
+    "\\x1b",
+    "[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f]",
+  ].join("|"),
+  "g",
+);
+const BIDI_INVISIBLE_PATTERN = /[\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+const HOME_PATH_PATTERN = /(?<![A-Za-z0-9._\-/])\/(?:home|Users)\/[A-Za-z0-9._-]+(?=\/|[^A-Za-z0-9._-]|$)/g;
+
+export function washToastText(raw) {
+  if (raw === null || raw === undefined) return "";
+  const stripped = String(raw).replace(ANSI_EXT_PATTERN, "").replace(BIDI_INVISIBLE_PATTERN, "");
+  const clean = redactSecrets(stripped)
+    .replace(HOME_PATH_PATTERN, "~")
     .replace(/\s+/g, " ")
     .trim();
   if (!clean) return "";
   if (clean.length <= MAX_TOAST_CHARS) return clean;
-  return `${clean.slice(0, MAX_TOAST_CHARS - 1).trimEnd()}…`;
+  let cut = MAX_TOAST_CHARS - 1;
+  const code = clean.charCodeAt(cut - 1);
+  if (code >= 0xd800 && code <= 0xdbff) cut -= 1;
+  return `${clean.slice(0, cut).trimEnd()}…`;
+}
+
+function formatToastMessage(raw) {
+  return washToastText(raw);
 }
 
 export const HerdrJevPlugin = async ({
   directory,
   client,
   toastDebounceMs = DEFAULT_TOAST_DEBOUNCE_MS,
+  toastDedupeWindowMs = TOAST_DEDUPE_WINDOW_MS,
+  toastRateWindowMs = TOAST_RATE_WINDOW_MS,
+  toastRateCap = TOAST_RATE_CAP,
   now = Date.now,
 } = {}) => {
   const cwd = directory || process.cwd();
@@ -233,7 +265,17 @@ export const HerdrJevPlugin = async ({
   const completedCalls = new Set();
   const writeChains = new Map();
   const lastToastAt = new Map();
+  const toastDedupeAt = new Map();
+  const toastRateBuckets = new Map();
   const sessionStats = new Map();
+  let lastMonoTs = Number.NEGATIVE_INFINITY;
+
+  function readNow() {
+    const raw = typeof now === "function" ? now() : Date.now();
+    if (!Number.isFinite(raw)) return lastMonoTs === Number.NEGATIVE_INFINITY ? 0 : lastMonoTs;
+    if (raw >= lastMonoTs) lastMonoTs = raw;
+    return lastMonoTs;
+  }
 
   function getSessionStats(rootId) {
     let stats = sessionStats.get(rootId);
@@ -245,12 +287,25 @@ export const HerdrJevPlugin = async ({
     return stats;
   }
 
-  async function emitToast(sessionId, { variant, message, duration }) {
+  async function emitToast(sessionId, { variant, message, duration, dedupeKey }) {
     if (typeof client?.tui?.showToast !== "function") return false;
     const text = formatToastMessage(message);
     if (!text) return false;
     const rootId = sessionId ? rootSessionId(sessionId) : "global";
-    const ts = typeof now === "function" ? now() : Date.now();
+    const ts = readNow();
+    const dedupeWin = typeof toastDedupeWindowMs === "number" && Number.isFinite(toastDedupeWindowMs)
+      ? Math.max(0, toastDedupeWindowMs)
+      : TOAST_DEDUPE_WINDOW_MS;
+    const dedupeComposite = `${rootId}\0${dedupeKey || text}`;
+    if (dedupeWin > 0) {
+      for (const [k, seenAt] of toastDedupeAt) {
+        if (ts - seenAt >= dedupeWin) toastDedupeAt.delete(k);
+      }
+      const prevSameTs = toastDedupeAt.get(dedupeComposite);
+      if (typeof prevSameTs === "number" && ts - prevSameTs < dedupeWin) {
+        return false;
+      }
+    }
     const debounce = typeof toastDebounceMs === "number" && Number.isFinite(toastDebounceMs)
       ? Math.max(0, toastDebounceMs)
       : DEFAULT_TOAST_DEBOUNCE_MS;
@@ -258,8 +313,32 @@ export const HerdrJevPlugin = async ({
     if (debounce > 0 && typeof prevTs === "number" && ts - prevTs < debounce) {
       return false;
     }
+    const rateCap = typeof toastRateCap === "number" && Number.isFinite(toastRateCap)
+      ? Math.max(0, Math.floor(toastRateCap))
+      : TOAST_RATE_CAP;
+    const rateWin = typeof toastRateWindowMs === "number" && Number.isFinite(toastRateWindowMs)
+      ? Math.max(0, toastRateWindowMs)
+      : TOAST_RATE_WINDOW_MS;
+    let bucket = toastRateBuckets.get(rootId);
+    if (!bucket) {
+      bucket = [];
+      toastRateBuckets.set(rootId, bucket);
+      trimMap(toastRateBuckets);
+    }
+    if (rateWin > 0) {
+      const cutoff = ts - rateWin;
+      let keepFrom = 0;
+      while (keepFrom < bucket.length && bucket[keepFrom] <= cutoff) keepFrom += 1;
+      if (keepFrom > 0) bucket.splice(0, keepFrom);
+    }
+    if (rateCap > 0 && bucket.length >= rateCap) {
+      return false;
+    }
     lastToastAt.set(rootId, ts);
     trimMap(lastToastAt);
+    toastDedupeAt.set(dedupeComposite, ts);
+    trimMap(toastDedupeAt);
+    bucket.push(ts);
     try {
       await Promise.resolve(
         client.tui.showToast({
@@ -616,6 +695,10 @@ export const HerdrJevPlugin = async ({
           startedSessions.delete(rootId);
           sessionStats.delete(rootId);
           lastToastAt.delete(rootId);
+          toastRateBuckets.delete(rootId);
+          for (const key of toastDedupeAt.keys()) {
+            if (key.startsWith(`${rootId}\0`)) toastDedupeAt.delete(key);
+          }
           for (const key of pendingCalls.keys()) {
             if (key.startsWith(`${rootId}:`)) pendingCalls.delete(key);
           }

@@ -1,6 +1,31 @@
-import type { EvidenceEntry, EvidenceKind } from '../types'
+import type { EvidenceEntry, EvidenceKind, VerifierTaint } from '../types'
+import { computeVerifierTaints } from './claims'
+
+export type { VerifierTaint }
 
 export const EVIDENCE_KINDS: readonly EvidenceKind[] = ['test', 'lint', 'build', 'ci']
+
+const TAINT_ORDER: readonly VerifierTaint[] = [
+  'narrowed-verifier',
+  'edited-tests',
+  'edited-verifier-config',
+]
+
+const TAINT_LABELS: Record<VerifierTaint, string> = {
+  'narrowed-verifier': '⚠ narrowed',
+  'edited-tests': '⚠ edited-tests',
+  'edited-verifier-config': '⚠ edited-config',
+}
+
+export function formatReceiptTaints(taints?: readonly VerifierTaint[]): string {
+  if (taints === undefined || taints.length === 0) return ''
+  const seen = new Set<VerifierTaint>(taints)
+  const parts: string[] = []
+  for (const taint of TAINT_ORDER) {
+    if (seen.has(taint)) parts.push(TAINT_LABELS[taint])
+  }
+  return parts.join(' · ')
+}
 
 const MAX_OUTPUT_CHARS = 1000
 
@@ -118,10 +143,13 @@ export function recordEvidence(
   max = 60,
 ): EvidenceEntry[] {
   if (max <= 0) return []
+  const taints = computeVerifierTaints(entry.command, entry.taints)
+  const { taints: _prevTaints, ...rest } = entry
   const sanitized: EvidenceEntry = {
-    ...entry,
+    ...rest,
     command: redactSecrets(entry.command),
     ...(entry.output === undefined ? {} : { output: redactSecrets(entry.output).slice(0, MAX_OUTPUT_CHARS) }),
+    ...(taints.length > 0 ? { taints } : {}),
   }
   return [...list, sanitized].slice(-Math.floor(max))
 }
@@ -158,7 +186,8 @@ export function formatBashReceipt(entry: EvidenceEntry): string {
       : typeof entry.durationMs === 'number' && entry.durationMs >= 1000
         ? ` (${formatDuration(entry.durationMs)})`
         : ''
-  return `[${kinds}] ${mark} ${cmd}${suffix}`
+  const taintBadge = formatReceiptTaints(entry.taints)
+  return `[${kinds}] ${mark} ${cmd}${suffix}${taintBadge !== '' ? ` · ${taintBadge}` : ''}`
 }
 
 export function formatAgentStartReceipt(

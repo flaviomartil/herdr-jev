@@ -25,6 +25,7 @@ import {
   writerWarning,
 } from './odd-core'
 import type { EvidencePorts, FeatureDoc, Phase } from './odd-core'
+import { notifyToast } from './toast'
 
 export const TOOL_DONE = 'mcp__harness__harness_task_done'
 export const TOOL_ADD = 'mcp__harness__harness_task_add'
@@ -316,7 +317,14 @@ export async function oddToolCall($: EngineInterface, options: PluginOptions, e:
   }
   if (e.tool === 'Agent') {
     const warn = writerWarning(typeof input.subagent_type === 'string' ? input.subagent_type : undefined, String(input.prompt ?? ''))
-    if (warn !== null) $.ui.toast(warn)
+    if (warn !== null) {
+      notifyToast($, {
+        source: 'odd',
+        text: warn,
+        severity: 'warn',
+        options,
+      })
+    }
   }
   const out = await next(e)
   if (command !== undefined && out.deny === undefined && !/[\r\n]/.test(command)) {

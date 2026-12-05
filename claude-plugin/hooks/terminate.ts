@@ -6,6 +6,7 @@ import { terminateDelegation } from './delegation'
 import { cleanupAgent } from './external'
 import type { AgentState, External, Ports } from './external'
 import { stopExternal } from './visual'
+import { notifyToast } from './toast'
 
 const CODEX_STORE_PREFIX = 'codex-agent:'
 
@@ -63,7 +64,12 @@ export function buildExternalPorts($: EngineInterface, sessionId?: string): Port
       return (await $.store.keys()).filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length))
     },
     notify: text => {
-      $.ui.toast(text.slice(0, 600), { timeoutMs: 15000 })
+      notifyToast($, {
+        source: 'external',
+        text,
+        severity: 'warn',
+        ttlMs: 15000,
+      })
     },
   }
 }

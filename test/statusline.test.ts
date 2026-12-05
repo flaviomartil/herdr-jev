@@ -803,3 +803,117 @@ describe("statusline CLI & performance", () => {
     expect(elapsedMs / 100).toBeLessThan(5);
   });
 });
+
+describe("statusline session spend budget cue", () => {
+  test("leaves default statusline output completely unchanged when budget is unset or zero", () => {
+    const base = sampleRichInput();
+    const withoutBudget = renderStatusLine(base, sampleIdleState(), 140, { env: CLEAN_ENV });
+    const withZeroInput = renderStatusLine(
+      { ...base, cost: { ...base.cost, budget_usd: 0 } },
+      sampleIdleState(),
+      140,
+      { env: CLEAN_ENV },
+    );
+    const withZeroEnv = renderStatusLine(base, sampleIdleState(), 140, {
+      env: { ...CLEAN_ENV, HERDR_JEV_SESSION_BUDGET_USD: "0" },
+    });
+
+    expect(withZeroInput).toBe(withoutBudget);
+    expect(withZeroEnv).toBe(withoutBudget);
+    expect(stripAnsi(withoutBudget)).toContain("$1.72 · 4m06s");
+    expect(stripAnsi(withoutBudget)).not.toContain("/$");
+  });
+
+  test("renders compact budget cue (<75% neutral, >=75% amber, >=90% red) across powerline, arc, and minimal styles", () => {
+    const base = sampleRichInput();
+
+    // <75%: neutral accent (no amber/red on cost)
+    const under = renderStatusLine(
+      { ...base, cost: { total_cost_usd: 2.5, total_duration_ms: 60_000, budget_usd: 5 } },
+      sampleIdleState(),
+      160,
+      { env: CLEAN_ENV },
+    );
+    expect(stripAnsi(under)).toContain("$2.50/$5 50%");
+    expect(under).toContain("\x1b[38;2;203;213;225m$2.50/$5 50%");
+
+    // >=75% (76%): Arc Dark amber (#fbbf24 -> 251;191;36)
+    const warn = renderStatusLine(
+      { ...base, cost: { total_cost_usd: 3.8, total_duration_ms: 60_000, budget_usd: 5 } },
+      sampleIdleState(),
+      160,
+      { env: CLEAN_ENV },
+    );
+    expect(stripAnsi(warn)).toContain("$3.80/$5 76%");
+    expect(warn).toContain("\x1b[1m\x1b[38;2;251;191;36m$3.80/$5 76%\x1b[22m");
+
+    // Exactly 75% via HERDR_JEV_SESSION_BUDGET_USD env var: amber
+    const warnEnv = renderStatusLine(
+      { ...base, cost: { total_cost_usd: 3.75, total_duration_ms: 60_000 } },
+      sampleIdleState(),
+      160,
+      { env: { ...CLEAN_ENV, HERDR_JEV_SESSION_BUDGET_USD: "5" } },
+    );
+    expect(stripAnsi(warnEnv)).toContain("$3.75/$5 75%");
+    expect(warnEnv).toContain("\x1b[1m\x1b[38;2;251;191;36m$3.75/$5 75%\x1b[22m");
+
+    // >=90%: Arc Dark red (#f87171 -> 248;113;113)
+    const crit = renderStatusLine(
+      { ...base, cost: { total_cost_usd: 4.5, total_duration_ms: 60_000, budget_usd: 5 } },
+      sampleIdleState(),
+      160,
+      { env: CLEAN_ENV },
+    );
+    expect(stripAnsi(crit)).toContain("$4.50/$5 90%");
+    expect(crit).toContain("\x1b[1m\x1b[38;2;248;113;113m$4.50/$5 90%\x1b[22m");
+
+    // Arc and minimal styles render the same cue & warning color
+    const arcWarn = renderStatusLine(
+      { ...base, cost: { total_cost_usd: 3.8, total_duration_ms: 60_000, budget_usd: 5 } },
+      sampleIdleState({ style: "arc" }),
+      140,
+      { env: CLEAN_ENV },
+    );
+    expect(stripAnsi(arcWarn)).toContain("$3.80/$5 76%");
+    expect(arcWarn).toContain("38;2;251;191;36m$3.80/$5 76%");
+
+    const minimalCrit = renderStatusLine(
+      { ...base, cost: { total_cost_usd: 5.0, budget_usd: 5 } },
+      sampleIdleState({ style: "minimal" }),
+      120,
+      { env: CLEAN_ENV },
+    );
+    expect(stripAnsi(minimalCrit)).toContain("$5.00/$5 100%");
+    expect(minimalCrit).toContain("38;2;248;113;113m$5.00/$5 100%");
+  });
+
+  test("ignores negative, NaN, Infinity, or non-numeric budget values and omits cue when total_cost_usd is missing", () => {
+    const base = sampleRichInput();
+    const baseline = renderStatusLine(base, sampleIdleState(), 140, { env: CLEAN_ENV });
+
+    for (const bad of [-5, -0.01, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const out = renderStatusLine(
+        { ...base, cost: { ...base.cost, budget_usd: bad } },
+        sampleIdleState(),
+        140,
+        { env: CLEAN_ENV },
+      );
+      expect(out).toBe(baseline);
+    }
+
+    for (const badEnv of ["-10", "abc", "NaN", "Infinity", ""]) {
+      const out = renderStatusLine(base, sampleIdleState(), 140, {
+        env: { ...CLEAN_ENV, HERDR_JEV_SESSION_BUDGET_USD: badEnv },
+      });
+      expect(out).toBe(baseline);
+    }
+
+    const noSpend = renderStatusLine(
+      { ...base, cost: { budget_usd: 5 } },
+      sampleIdleState({ noColor: true }),
+      140,
+      { env: CLEAN_ENV },
+    );
+    expect(noSpend).not.toContain("/$5");
+  });
+});

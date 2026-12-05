@@ -24,6 +24,7 @@ import type { ChainOverrides, ChainStep, ClaudeTier, Decision, Effort, Hints, Ju
 import { guardHaikuBrief } from './judge-core'
 import { summarizeEvents } from './panes-core'
 import { formatAgentFinishReceipt, formatAgentStartReceipt, redactSecrets } from './receipts'
+import { notifyToast } from './toast'
 import {
   applyOverridesToLocalPatch,
   claudeTierFromModel,
@@ -959,7 +960,14 @@ export async function spawnWithTier<E extends SpawnE, R>(
   }
   const fix = enforceSpawn(normalized, models)
   const warnNote = fix.notes.find(n => n.startsWith('haiku-brief-warn:'))
-  if (warnNote !== undefined) $.ui.toast(`harness: ${warnNote} (Haiku perto do cliff de 100k)`)
+  if (warnNote !== undefined) {
+    notifyToast($, {
+      source: 'delegation',
+      text: `harness: ${warnNote} (Haiku perto do cliff de 100k)`,
+      severity: 'warn',
+      options,
+    })
+  }
   if (!fix.changed) return next(e)
   if (fix.subagentType !== normalized.subagentType && (!isRegisteredType(fix.subagentType) || fix.model === undefined)) {
     return { deny: `harness delegation: ${fix.notes.join('; ') || 'tier rule'} has no registered type. Use harness_delegate.` } as unknown as R

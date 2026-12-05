@@ -4,6 +4,7 @@ import type { HarnessConsult, HarnessPlan, HarnessRoleTable, HarnessTask, Harnes
 import type { RunPort } from './cli'
 import { claudeEffort, CONSULT_REPORT_LIMIT, fit, modelRoleOf, parseNeedsYou, parseVerdict, spawnModelOf } from './plan'
 import type { AgentKind } from './plan'
+import { washToastText } from './toast'
 
 export type AgentSpec = Parameters<EngineInterface['agent']['register']>[0]
 
@@ -435,7 +436,7 @@ export function decideWorkerTurn(task: HarnessTask, turn: CompletedTurn): Transi
       note: `turn ended: ${turn.reason}`,
       report,
       isEnded: true,
-      toast: `harness: "${label}" failed (${turn.reason})`,
+      toast: washToastText(`harness: "${label}" failed (${turn.reason})`),
       startReview: false,
     }
   }
@@ -448,7 +449,7 @@ export function decideWorkerTurn(task: HarnessTask, turn: CompletedTurn): Transi
       report,
       isEnded: true,
       question,
-      toast: `harness: "${label}" needs you`,
+      toast: washToastText(`harness: "${label}" needs you`),
       startReview: false,
     }
   }
@@ -477,7 +478,7 @@ export function decideReviewTurn(task: HarnessTask, turn: CompletedTurn): Transi
       reviewReport: fit(turn.answer.trim(), REVIEW_REPORT_LIMIT),
       note: fit(turn.answer.trim().split('\n').slice(-6).join(' '), 240),
       isEnded: true,
-      toast: `harness: review requires changes on "${label}"`,
+      toast: washToastText(`harness: review requires changes on "${label}"`),
       startReview: false,
       rejections: nextRejections,
       escalated,
@@ -490,7 +491,7 @@ export function decideReviewTurn(task: HarnessTask, turn: CompletedTurn): Transi
     note: why,
     isEnded: true,
     question: `${task.title}: ${why}`,
-    toast: `harness: review of "${label}" needs you`,
+    toast: washToastText(`harness: review of "${label}" needs you`),
     startReview: false,
   }
 }

@@ -105,18 +105,19 @@ test('doctor tab never runs on agents render, runs on Check/Refresh and /jev doc
   expect(await ui.find({ type: 'Text', text: 'rsvg-convert' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '~/.tmux.conf passthrough' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'claude' })).toBeUndefined()
-  expect((await ui.find({ type: 'Button', key: 'doc-toggle-ok' }))?.props.label).toBe('Show passing (6)')
+  expect((await ui.find({ type: 'Button', key: 'doc-toggle-ok' }))?.props.label).toBe('Show passing (7)')
   expect(await ui.find({ type: 'Text', text: ' !2' })).toBeDefined()
 
   await ui.press({ key: 'doc-toggle-ok' })
   expect(await ui.find({ type: 'Text', text: 'claude' })).toBeDefined()
-  expect((await ui.find({ type: 'Button', key: 'doc-toggle-ok' }))?.props.label).toBe('Hide passing (6)')
+  expect(await ui.find({ type: 'Text', text: 'Project settings' })).toBeDefined()
+  expect((await ui.find({ type: 'Button', key: 'doc-toggle-ok' }))?.props.label).toBe('Hide passing (7)')
   await ui.unmount()
 
   const cmdRes = await runJev($, 'doctor')
-  expect(cmdRes.text).toBe('doctor: 2 failed, 6/8 passed')
+  expect(cmdRes.text).toBe('doctor: 2 failed, 7/9 passed')
   seen.unplaced = true
   const headless = await runJev($, 'doctor')
-  expect(headless.text).toContain('doctor: 2 failed, 6/8 passed')
+  expect(headless.text).toContain('doctor: 2 failed, 7/9 passed')
   expect(headless.text).toContain('✗ rsvg-convert:')
 })

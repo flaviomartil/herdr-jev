@@ -2,6 +2,7 @@ import { atom, update } from 'claude-code'
 import type { EngineInterface, PluginOptions, Timer } from 'claude-code'
 import type { Activity, ActivityStep } from '../types'
 import { redactSecrets } from './receipts'
+import { notifyToast } from './toast'
 
 export const STEP_TOOL = /^mcp__harness__harness_step$/
 export const STEP_BRIEF =
@@ -432,7 +433,12 @@ export async function toastFailureOnce($: EngineInterface, id: string, label: st
   } catch {
     return
   }
-  $.ui.toast(`Agent failed: ${clip(label, 60)}`)
+  notifyToast($, {
+    source: 'activity',
+    text: `Agent failed: ${clip(label, 60)}`,
+    severity: 'error',
+    dedupeKey: key,
+  })
 }
 
 export function percentOf(act: Activity | undefined): number | null {

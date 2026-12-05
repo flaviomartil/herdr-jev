@@ -14,7 +14,10 @@ import type {
   HarnessTask,
   HarnessWorkerRow,
 } from '../types'
-import { classifyCommand, registerClaims, SHOWN_WARNINGS, warningLine } from './claims'
+import { classifyCommand, recordTurnEditedPath, registerClaims, resetTurnEditTaints, SHOWN_WARNINGS, warningLine } from './claims'
+import { checkSessionBudget, readSessionBudgetUsd, resetBudgetState } from './budget'
+import { consumePostCompactCarry, handleSessionCompact, resetCompactState } from './compact'
+import { configureToastPolicy, normalizeToastMode, notifyToast, resetToastPolicy } from './toast'
 import { autoReview, autoRun, availableModels, cliConfig, maxWorkers, runConsultPlan, runModels, runReview, runTriage } from './cli'
 import type { CliConfig, RunPort } from './cli'
 import {
@@ -226,6 +229,16 @@ async function* watchMainTokens(
     }
     yield step.value
   }
+}
+
+const TAINT_EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
+
+function maybeCheckSessionBudget($: EngineInterface, options: PluginOptions, spendUsd: number | undefined): void {
+  const budgetUsd = readSessionBudgetUsd(options)
+  if (budgetUsd <= 0 || typeof spendUsd !== 'number' || !Number.isFinite(spendUsd) || spendUsd < 0) return
+  checkSessionBudget($, spendUsd, budgetUsd, toastOpts => notifyToast($, toastOpts), {
+    mode: normalizeToastMode(options.toastMode),
+  })
 }
 
 const TOOL_PLAN = 'mcp__harness__harness_plan'
@@ -562,7 +575,11 @@ async function startTask(
       endedAt: undefined,
       note: `spawn refused: ${outcome.reason}`,
     }))
-    $.ui.toast(`harness: could not start "${fit(task.title, 40)}"`)
+    notifyToast($, {
+      source: 'plan',
+      text: `harness: could not start "${fit(task.title, 40)}"`,
+      severity: 'error',
+    })
     return { text: `${task.id} not started: ${outcome.reason}.`, started: false }
   }
 
@@ -592,7 +609,11 @@ async function startReviewer(
   const target = resolveLaunch(plan, task, 'reviewer')
   if (!target.ok) {
     await patchTask($, task.id, current => ({ ...current, note: `reviewer not started: ${target.reason}` }))
-    $.ui.toast(`harness: reviewer for "${fit(task.title, 40)}" did not start`)
+    notifyToast($, {
+      source: 'plan',
+      text: `harness: reviewer for "${fit(task.title, 40)}" did not start`,
+      severity: 'warn',
+    })
     return `${task.id} reviewer not started: ${target.reason}.`
   }
 
@@ -621,7 +642,11 @@ async function startReviewer(
       reviewStarting: undefined,
       note: `reviewer not started: ${outcome.reason}`,
     }))
-    $.ui.toast(`harness: reviewer for "${fit(task.title, 40)}" did not start`)
+    notifyToast($, {
+      source: 'plan',
+      text: `harness: reviewer for "${fit(task.title, 40)}" did not start`,
+      severity: 'warn',
+    })
     return `${task.id} reviewer not started: ${outcome.reason}.`
   }
 
@@ -1258,7 +1283,7 @@ async function maybeAutoReview(
   reviewed.add(key)
   void attempt('auto review', $, async () => {
     const text = await refreshReview($, options, cwd)
-    $.ui.toast(fit(text, 100))
+    notifyToast($, { source: 'review', text: fit(text, 100), severity: 'info', options })
   })
 }
 
@@ -1475,7 +1500,7 @@ async function saveAutomatic($: EngineInterface, run: Automatic, replace = false
     await update($, automaticAtom, () => run)
     await $.store.set(`harness:auto:${await $.session.id()}:current`, run)
     if (run.state === 'failed' && (current?.turn !== run.turn || current.state !== 'failed')) {
-      $.ui.toast('Herdr-Jev: failed', { timeoutMs: 8000 })
+      notifyToast($, { source: 'automatic', text: 'Herdr-Jev: failed', severity: 'error', timeoutMs: 8000 })
       void $.prompt.submit({ text: `Herdr-Jev: delegated task ${run.id ?? run.turn} failed (${run.reason}). Report this failure. ${run.id ? `Persistent evidence: herdr-jev run-status ${run.id}.` : 'Read harness_status; no implementation was confirmed.'}` }).catch(() => {})
     }
     return true
@@ -1605,7 +1630,13 @@ async function collectAutomatic($: EngineInterface, options: PluginOptions, gate
       return
     }
     if (result.state === 'verified' || result.state === 'returned' && previous.state !== 'returned') {
-      $.ui.toast(`Herdr-Jev: ${result.state}`, { timeoutMs: 8000 })
+      notifyToast($, {
+        source: 'automatic',
+        text: `Herdr-Jev: ${result.state}`,
+        severity: result.state === 'verified' ? 'success' : 'info',
+        timeoutMs: 8000,
+        options,
+      })
       void $.prompt.submit({ text: `Herdr-Jev: delegated task ${result.id} ${result.state}. Read harness_status and the bounded handoff before reporting completion.` }).catch(() => {})
     }
   } catch (error) {
@@ -1624,9 +1655,24 @@ async function queueAutomatic($: EngineInterface, options: PluginOptions, gate: 
   if (!consultReviewed && previous?.turn === turn && !pendingDispatch) return
   if (runtime.dispatching || !consultReviewed && !pendingDispatch && previous !== null && !['direct', 'verified', 'failed', ...(drain ? ['unknown'] : [])].includes(previous.state)) {
     if (previous !== null && previous.turn !== turn && !previous.pending?.some(row => row.turn === turn)) {
-      if ((previous.pending?.length ?? 0) >= 32) { $.ui.toast('Herdr-Jev request queue is full; collect the active task before resubmitting.', { timeoutMs: 8000 }); return }
+      if ((previous.pending?.length ?? 0) >= 32) {
+        notifyToast($, {
+          source: 'automatic',
+          text: 'Herdr-Jev request queue is full; collect the active task before resubmitting.',
+          severity: 'warn',
+          timeoutMs: 8000,
+          options,
+        })
+        return
+      }
       await saveAutomatic($, { ...previous, pending: [...(previous.pending ?? []), { turn, task, cwd: await $.session.cwd(), model: await $.session.model() }] })
-      $.ui.toast('Herdr-Jev queued this request until the active task finishes.', { timeoutMs: 8000 })
+      notifyToast($, {
+        source: 'automatic',
+        text: 'Herdr-Jev queued this request until the active task finishes.',
+        severity: 'info',
+        timeoutMs: 8000,
+        options,
+      })
     }
     return
   }
@@ -1704,6 +1750,7 @@ async function openJevPane(
 }
 
 export const register: Register = (on, options) => {
+  configureToastPolicy(options)
   registerClaims(on)
   const external = createExternal(maxMinutesOf(options.codexMaxMinutes))
   const gate = createGate()
@@ -1767,14 +1814,26 @@ export const register: Register = (on, options) => {
       await attempt('run ready', $, async () => {
         const text = await runTasks($, { cwd, maxWorkers: maxWorkers(options), gate })
         await save($, cwd)
-        $.ui.toast(fit(text.split('\n')[0] ?? text, 100))
+        notifyToast($, {
+          source: 'pane',
+          text: fit(text.split('\n')[0] ?? text, 100),
+          severity: 'info',
+          dedupeKey: 'pane:run-ready',
+          options,
+        })
       })
     }
 
     const onRefresh = async () => {
       await attempt('refresh review', $, async () => {
         const text = await refreshReview($, options, cwd)
-        $.ui.toast(fit(text, 100))
+        notifyToast($, {
+          source: 'pane',
+          text: fit(text, 100),
+          severity: 'info',
+          dedupeKey: 'pane:refresh-review',
+          options,
+        })
       })
     }
 
@@ -1782,7 +1841,13 @@ export const register: Register = (on, options) => {
       await attempt('rerun', $, async () => {
         const text = await runTasks($, { cwd, maxWorkers: maxWorkers(options), gate, taskId: id })
         await save($, cwd)
-        $.ui.toast(fit(text.split('\n')[0] ?? text, 100))
+        notifyToast($, {
+          source: 'pane',
+          text: fit(text.split('\n')[0] ?? text, 100),
+          severity: 'info',
+          dedupeKey: `pane:rerun:${id}`,
+          options,
+        })
       })
     }
 
@@ -1909,6 +1974,10 @@ export const register: Register = (on, options) => {
     await attempt('start proxies', $, () => startProxies($, options, e.cwd, e.isInteractive))
     resetWait()
     resetFailover()
+    resetToastPolicy(options)
+    resetCompactState()
+    resetBudgetState()
+    resetTurnEditTaints()
     if (failoverEnabled(options)) await attempt('health gc', $, () => $.process.run([cliConfig(options, e.cwd).bin, 'health', 'gc'], { cwd: e.cwd, timeoutMs: 10000 }))
     await attempt('read session model', $, async () => {
       const model = await $.session.model()
@@ -2024,10 +2093,16 @@ export const register: Register = (on, options) => {
     return next(e)
   }).catch(($, e, next) => next(e))
 
+  on('session.compact', handleSessionCompact).catch(($, e, next) => next(e))
+
   on('session.end', async ($, e, next) => {
     await attempt('arc session end', $, () => arcSessionEnd($, e))
     resetWait()
     resetFailover()
+    resetToastPolicy()
+    resetCompactState()
+    resetBudgetState()
+    resetTurnEditTaints()
     spawnReceipts.clear()
     automaticRuntime.pendingVerify = false
     automaticRuntime.dispatchTimer?.cancel()
@@ -2143,6 +2218,7 @@ export const register: Register = (on, options) => {
 
   on('prompt.submit', async ($, e, next) => {
     resetTurnCard()
+    if (e.origin?.kind !== 'plugin') resetTurnEditTaints()
     await attempt('arc prompt submit', $, () => arcPromptSubmit($))
     await attempt('turn card hide', $, () => hideTurnCard($))
     const pluginSender = e.origin?.kind === 'plugin' ? (e.origin.name?.trim() || 'another plugin') : undefined
@@ -2204,9 +2280,11 @@ export const register: Register = (on, options) => {
       })
     }
 
+    const compactCarry = !isPluginOrigin ? consumePostCompactCarry(text) : null
     const reminder = await rulesPromptContext($, e.origin?.kind, options)
     const context = [
       ...(e.context ?? []),
+      ...(compactCarry === null ? [] : [compactCarry]),
       ...(eligible ? [AUTOMATIC_CONTEXT] : []),
       ...reminder,
       ...(delegationBlock === null ? [] : [delegationBlock]),
@@ -2220,6 +2298,7 @@ export const register: Register = (on, options) => {
       await update($, automaticPromptsAtom, rows => rows[0]?.text === e.text ? rows.slice(1) : rows)
       return next(e)
     }
+    resetTurnEditTaints()
     await attempt('clear claim warnings', $, () => update($, claimWarningsAtom, () => []))
     let eligible = false
     await update($, automaticPromptsAtom, rows => {
@@ -2307,6 +2386,10 @@ export const register: Register = (on, options) => {
     const nextUsage = usageOf(e.context, e.rateLimits)
     await attempt('usage', $, () => update($, usageAtom, () => nextUsage))
     await attempt('persist claude usage', $, () => persistClaudeUsage($, nextUsage))
+    const costUsd = (e as { cost?: { usd?: unknown } }).cost?.usd
+    if (typeof costUsd === 'number') {
+      maybeCheckSessionBudget($, options, costUsd)
+    }
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -2349,6 +2432,18 @@ export const register: Register = (on, options) => {
       await attempt('arc tool finish', $, () => arcToolCallFinish($, e, arcStartedAt, ran))
     }
     if (e.agentId === undefined && ran.deny === undefined) noteTurnCall(toolName, e as unknown as Record<string, unknown>, ran)
+    if (ran.deny === undefined && ran.isError !== true && TAINT_EDIT_TOOLS.has(toolName)) {
+      const inputObj = e as unknown as Record<string, unknown>
+      const editedPath =
+        typeof inputObj.file_path === 'string'
+          ? inputObj.file_path
+          : typeof inputObj.notebook_path === 'string'
+            ? inputObj.notebook_path
+            : typeof inputObj.path === 'string'
+              ? inputObj.path
+              : ''
+      if (editedPath !== '') recordTurnEditedPath(editedPath)
+    }
     if (detected.length > 0 && ran.deny === undefined) {
       await attempt('bash evidence receipt', $, async () => {
         const endedAt = await $.clock.now().catch(() => Date.now())
@@ -2378,8 +2473,13 @@ export const register: Register = (on, options) => {
           ...(e.agentId === undefined ? {} : { agentId: e.agentId }),
           durationMs: Math.max(0, endedAt - bashStartedAt),
         }
-        await update($, evidenceAtom, list => recordEvidence(list ?? [], entry))
-        if (options.bashReceipts === true) $.ui.log(formatBashReceipt(entry))
+        let recorded: EvidenceEntry = entry
+        await update($, evidenceAtom, list => {
+          const nextList = recordEvidence(list ?? [], entry)
+          recorded = nextList[nextList.length - 1] ?? entry
+          return nextList
+        })
+        if (options.bashReceipts === true) $.ui.log(formatBashReceipt(recorded))
       })
     }
     return ran
@@ -2399,6 +2499,15 @@ export const register: Register = (on, options) => {
     await attempt('live turn complete', $, () => liveTurnComplete($, options, e))
     await attempt('arc turn complete', $, () => arcTurnComplete($, options, e))
     if (e.agentId === undefined) await attempt('turn card show', $, () => showTurnCard($, options))
+    if (e.agentId === undefined && readSessionBudgetUsd(options) > 0) {
+      await attempt('session budget check', $, async () => {
+        const live = await $.session.usage()
+        const costUsd = (live as { cost?: { usd?: unknown } } | null | undefined)?.cost?.usd
+        if (typeof costUsd === 'number') {
+          maybeCheckSessionBudget($, options, costUsd)
+        }
+      })
+    }
     if (e.agentId !== undefined) {
       const agentId = e.agentId
       await attempt('agent finish receipt', $, async () => {
@@ -2454,7 +2563,17 @@ export const register: Register = (on, options) => {
       await attempt('turn complete', $, async () => {
         const cwd = await $.session.cwd()
         const outcome = await onWorkerTurnComplete($, gate, { agentId, answer: e.answer, reason: e.reason }, cwd)
-        if (outcome.toast !== null) $.ui.toast(outcome.toast, { timeoutMs: 8000 })
+        if (outcome.toast !== null) {
+          const isWarn = /requires changes|needs you|not started/i.test(outcome.toast)
+          const isErr = /failed/i.test(outcome.toast)
+          notifyToast($, {
+            source: 'worker',
+            text: outcome.toast,
+            severity: isErr ? 'error' : isWarn ? 'warn' : 'info',
+            timeoutMs: 8000,
+            options,
+          })
+        }
         if (outcome.settled && autoRun(options)) {
           await runTasks($, { cwd, maxWorkers: maxWorkers(options), gate })
         }

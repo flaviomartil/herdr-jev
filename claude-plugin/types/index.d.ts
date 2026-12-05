@@ -256,6 +256,7 @@ export type CrewState = {
   listed: string[]
 }
 export type FlowProgressState = { title: string; phase: string; planned: number; accepted: number }
+export type VerifierTaint = 'narrowed-verifier' | 'edited-tests' | 'edited-verifier-config'
 export type EvidenceKind = 'test' | 'lint' | 'build' | 'ci'
 export type EvidenceFilter = 'all' | 'fail' | EvidenceKind
 export type EvidenceEntry = {
@@ -270,15 +271,18 @@ export type EvidenceEntry = {
   at: number
   agentId?: string
   durationMs?: number
+  taints?: VerifierTaint[]
 }
 export type JevTab = 'agents' | 'evidence' | 'tasks' | 'doctor'
 export type AgentViewMode = 'auto' | 'grid' | 'cards'
+export type DoctorCheckSeverity = 'warn' | 'info'
 export type DoctorCheck = {
   id: string
   label: string
   ok: boolean
   detail: string
   fix?: string
+  severity?: DoctorCheckSeverity
 }
 declare module 'claude-code' {
   interface PluginState {

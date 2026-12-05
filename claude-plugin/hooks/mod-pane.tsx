@@ -374,6 +374,7 @@ const doctorPorts = ($: EngineInterface, options: PluginOptions): DoctorPorts =>
   },
   env: async key => (key === 'HOME' ? $.env.get('HOME') : key === 'TMUX' ? $.env.get('TMUX') : undefined),
   options,
+  cwd: () => $.session.root().catch(() => undefined),
 })
 
 const JEV_SUBTABS = new Set<JevTab>(['agents', 'evidence', 'tasks', 'doctor'])
