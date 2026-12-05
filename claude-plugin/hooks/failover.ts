@@ -7,7 +7,7 @@ import {
   roleForClaudeFamily,
 } from './routing-config'
 import type { RoutingClient, RoutingConfig, WorkerTarget } from './routing-config'
-import { family, isWaiting, startWait } from './wait'
+import { clearPreservedLockout, family, isWaiting, startWait } from './wait'
 
 export const failoverEnabled = (options: PluginOptions): boolean => options.failover === true
 
@@ -18,6 +18,7 @@ const TIER_BELOW: Record<string, string> = { fable: 'opus', opus: 'sonnet', sonn
 
 const swapped = new Set<string>()
 const turnModels = new Map<string, string>()
+const answeredModels = new Map<string, string>()
 const diagnosedAt = new Map<string, number>()
 
 type StepNext = ((input: TurnStepInput) => AsyncGenerator<TurnStepChunk, TurnStepResult>) & {
@@ -28,6 +29,7 @@ type StepNext = ((input: TurnStepInput) => AsyncGenerator<TurnStepChunk, TurnSte
 export function resetFailover(): void {
   swapped.clear()
   turnModels.clear()
+  answeredModels.clear()
   diagnosedAt.clear()
 }
 
@@ -113,11 +115,17 @@ export async function* failoverStep(options: PluginOptions, e: TurnStepInput, ne
   const first = yield* next(e)
   if (!failoverEnabled(options)) return first
   if (!turnModels.has(e.turnId)) turnModels.set(e.turnId, e.model)
-  if (!isEmptyStep(first) || swapped.has(e.turnId) || next.signal.aborted || next.budget.remainingMs <= 0) return first
+  if (!isEmptyStep(first)) {
+    answeredModels.set(e.turnId, e.model)
+    return first
+  }
+  if (swapped.has(e.turnId) || next.signal.aborted || next.budget.remainingMs <= 0) return first
   const to = tierBelow(e.model)
   if (to === null) return first
   swapped.add(e.turnId)
-  return yield* next({ ...e, model: to })
+  const second = yield* next({ ...e, model: to })
+  if (!isEmptyStep(second)) answeredModels.set(e.turnId, to)
+  return second
 }
 
 type Diagnosis = { kind: 'ok' } | { kind: 'quota' | 'overload' | 'auth'; status: number | null }
@@ -162,9 +170,18 @@ export async function diagnose($: EngineInterface, options: PluginOptions, model
 
 export async function onTurnComplete($: EngineInterface, options: PluginOptions, turnId: string, reason: string): Promise<void> {
   const model = turnModels.get(turnId)
+  const answered = answeredModels.get(turnId)
   turnModels.delete(turnId)
+  answeredModels.delete(turnId)
   swapped.delete(turnId)
-  if (!failoverEnabled(options) || reason !== 'error' || model === undefined || isWaiting()) return
+  if (!failoverEnabled(options)) return
+  if (reason !== 'error') {
+    if (answered !== undefined && (await clearPreservedLockout($, options, answered).catch(() => false))) {
+      diagnosedAt.delete(family(answered))
+    }
+    return
+  }
+  if (model === undefined || isWaiting()) return
   try {
     const state = await lockState($, options, `claude/${family(model)}`)
     if (state.locked) {

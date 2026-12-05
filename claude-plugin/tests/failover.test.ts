@@ -182,6 +182,38 @@ test('failover: a user prompt cancels the wait and nothing fires later', on_, as
   expect(await say($, 'wait')).toBe('No wait is active.')
 })
 
+test('failover: a prompt from another plugin ends the wait and nothing fires later', on_, async ($, on) => {
+  resetWait()
+  resetFailover()
+  const { seen } = arrange(on, () => empty)
+  health(seen, () => ({ locked: true, until: seen.clock.now() + 60_000 }))
+  await start($)
+  await step($, 't1')
+  await fail($, 't1')
+  await seen.clock.advance(5)
+  expect(await say($, 'wait')).toContain('back in')
+  await $.prompt.submit({ text: 'The previous request failed. Continue where you stopped.', origin: { kind: 'plugin', name: 'auto-retry' } } as never)
+  expect(seen.toasts.some(text => text.includes('Wait for opus ended: auto-retry resumed the conversation'))).toBe(true)
+  await seen.clock.advance(120_000)
+  expect(seen.toasts.some(text => text.includes('is back'))).toBe(false)
+  expect(seen.logs.some(text => text.includes('Continue the interrupted task?'))).toBe(false)
+  expect(await say($, 'wait')).toBe('No wait is active.')
+})
+
+test('failover: a prompt the mod itself sends keeps the wait', on_, async ($, on) => {
+  resetWait()
+  resetFailover()
+  const { seen } = arrange(on, () => empty)
+  health(seen, () => ({ locked: true, until: seen.clock.now() + 60_000 }))
+  await start($)
+  await step($, 't1')
+  await fail($, 't1')
+  await seen.clock.advance(5)
+  await $.prompt.submit({ text: 'worker result', origin: { kind: 'plugin', name: 'harness' } } as never)
+  expect(await say($, 'wait')).toContain('back in')
+  expect(seen.toasts.some(text => text.includes('Wait for opus'))).toBe(false)
+})
+
 test('failover: /harness wait cancel stops the wait', on_, async ($, on) => {
   resetWait()
   resetFailover()
@@ -235,4 +267,135 @@ test('failover: cancelling the wait clears the lockout', on_, async ($, on) => {
   seen.runs.length = 0
   await cancel($)
   expect(seen.runs.some(argv => argv[1] === 'health' && argv[2] === 'clear' && argv.includes('claude/opus'))).toBe(true)
+})
+
+test('failover: another plugin resuming ends the wait without clearing the lockout', on_, async ($, on) => {
+  resetWait()
+  resetFailover()
+  const { seen } = arrange(on, () => empty)
+  health(seen, () => ({ locked: false }))
+  modelComplete(on, () => ({ isAnswered: false, status: 429 }))
+  await start($)
+  await step($, 't1')
+  await fail($, 't1')
+  await seen.clock.advance(5)
+  seen.runs.length = 0
+  await $.prompt.submit({ text: 'Retry now', origin: { kind: 'plugin', name: 'auto-retry' } } as never)
+  expect(await say($, 'wait')).toBe('No wait is active.')
+  expect(seen.toasts.some(text => text.includes('Wait for opus ended: auto-retry resumed the conversation'))).toBe(true)
+  expect(seen.runs.some(argv => argv[1] === 'health' && argv[2] === 'clear')).toBe(false)
+})
+
+test('failover: a failed plugin retry within the 5-minute cooldown reuses the preserved lockout and restarts the wait', on_, async ($, on) => {
+  resetWait()
+  resetFailover()
+  const { seen } = arrange(on, () => empty)
+  let lockedUntil: number | null = null
+  let lockReason: string | null = null
+  seen.runHook = async argv => {
+    if (argv[1] !== 'health') return undefined
+    if (argv[2] === 'lock') {
+      lockReason = argv[argv_index(argv, '--reason')] ?? 'quota'
+      lockedUntil = Number(argv[argv_index(argv, '--until')]) || null
+      return { exitCode: 0, stdout: '{"ok":true}', stderr: '' }
+    }
+    if (argv[2] === 'clear') {
+      lockedUntil = null
+      lockReason = null
+      return { exitCode: 0, stdout: '{"ok":true}', stderr: '' }
+    }
+    if (argv[2] === 'check') {
+      const active = lockedUntil !== null && seen.clock.now() < lockedUntil
+      return { exitCode: 0, stdout: JSON.stringify(active ? { locked: true, until: lockedUntil, reason: lockReason } : { locked: false }), stderr: '' }
+    }
+    return { exitCode: 0, stdout: '{"ok":true}', stderr: '' }
+  }
+  const calls = modelComplete(on, () => ({ isAnswered: false, status: 429 }))
+  await start($)
+  await step($, 't1')
+  await fail($, 't1')
+  await seen.clock.advance(5)
+  expect(calls).toHaveLength(1)
+  expect(lockedUntil).not.toBeNull()
+  expect(await say($, 'wait')).toContain('waiting: opus quota')
+
+  await seen.clock.advance(10_000)
+  await $.prompt.submit({ text: 'Automatic retry', origin: { kind: 'plugin', name: 'auto-retry' } } as never)
+  expect(await say($, 'wait')).toBe('No wait is active.')
+  expect(lockedUntil).not.toBeNull()
+
+  await step($, 't2')
+  await fail($, 't2')
+  await seen.clock.advance(5)
+  expect(calls).toHaveLength(1)
+  expect(await say($, 'wait')).toContain('waiting: opus quota, back in')
+
+  const remaining = Math.max(0, (lockedUntil ?? 0) - seen.clock.now())
+  await seen.clock.advance(remaining + 500)
+  expect(seen.toasts.some(text => text.includes('opus is back. Send a message to continue'))).toBe(true)
+})
+
+test('failover: a successful plugin retry on the locked model clears the preserved lockout, while a lower-tier fallback keeps it', on_, async ($, on) => {
+  resetWait()
+  resetFailover()
+  let mode: 'fail' | 'fallback' | 'recovered' = 'fail'
+  const { seen } = arrange(on, model => {
+    if (mode === 'recovered') return fine
+    if (mode === 'fallback' && model === 'sonnet') return fine
+    return empty
+  })
+  let lockedUntil: number | null = null
+  seen.runHook = async argv => {
+    if (argv[1] !== 'health') return undefined
+    if (argv[2] === 'lock') {
+      lockedUntil = Number(argv[argv_index(argv, '--until')]) || null
+      return { exitCode: 0, stdout: '{"ok":true}', stderr: '' }
+    }
+    if (argv[2] === 'clear') {
+      lockedUntil = null
+      return { exitCode: 0, stdout: '{"ok":true}', stderr: '' }
+    }
+    if (argv[2] === 'check') {
+      const active = lockedUntil !== null && seen.clock.now() < lockedUntil
+      return { exitCode: 0, stdout: JSON.stringify(active ? { locked: true, until: lockedUntil, reason: 'quota' } : { locked: false }), stderr: '' }
+    }
+    return { exitCode: 0, stdout: '{"ok":true}', stderr: '' }
+  }
+  const calls = modelComplete(on, () => ({ isAnswered: false, status: 429 }))
+  await start($)
+  await step($, 't1')
+  await fail($, 't1')
+  await seen.clock.advance(5)
+  expect(calls).toHaveLength(1)
+  expect(lockedUntil).not.toBeNull()
+
+  await $.prompt.submit({ text: 'Automatic retry', origin: { kind: 'plugin', name: 'auto-retry' } } as never)
+  expect(await say($, 'wait')).toBe('No wait is active.')
+  expect(lockedUntil).not.toBeNull()
+
+  // Lower-tier fallback answering does not clear the locked opus family.
+  mode = 'fallback'
+  seen.runs.length = 0
+  await step($, 't2')
+  await $.turn.complete({ answer: 'ok', durationMs: 10, isAborted: false, turnId: 't2', reason: 'answer' } as never)
+  expect(seen.runs.some(argv => argv[1] === 'health' && argv[2] === 'clear')).toBe(false)
+  expect(lockedUntil).not.toBeNull()
+
+  // Direct response from the locked opus family clears the preserved lockout and resets diagnosis cooldown.
+  mode = 'recovered'
+  seen.runs.length = 0
+  await step($, 't3')
+  await $.turn.complete({ answer: 'ok', durationMs: 10, isAborted: false, turnId: 't3', reason: 'answer' } as never)
+  expect(seen.runs.some(argv => argv[1] === 'health' && argv[2] === 'clear' && argv.includes('claude/opus'))).toBe(true)
+  expect(lockedUntil).toBeNull()
+
+  // Relapsing within the original 5-minute window diagnoses again and starts a new wait.
+  mode = 'fail'
+  await seen.clock.advance(60_000)
+  await step($, 't4')
+  await fail($, 't4')
+  await seen.clock.advance(5)
+  expect(calls).toHaveLength(2)
+  expect(lockedUntil).not.toBeNull()
+  expect(await say($, 'wait')).toContain('waiting: opus quota')
 })

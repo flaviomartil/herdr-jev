@@ -2144,7 +2144,10 @@ export const register: Register = (on, options) => {
     resetTurnCard()
     await attempt('arc prompt submit', $, () => arcPromptSubmit($))
     await attempt('turn card hide', $, () => hideTurnCard($))
-    if (isWaiting() && e.origin?.kind !== 'plugin') await attempt('cancel wait on prompt', $, () => cancelWait($, options))
+    const pluginSender = e.origin?.kind === 'plugin' ? (e.origin.name?.trim() || 'another plugin') : undefined
+    if (isWaiting() && pluginSender !== 'harness') {
+      await attempt('cancel wait on prompt', $, () => cancelWait($, pluginSender === undefined ? options : undefined, pluginSender))
+    }
     const text = e.text
     const trimmed = text.trim()
     const isSlash = trimmed.startsWith('/')
