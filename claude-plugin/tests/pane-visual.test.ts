@@ -330,11 +330,11 @@ test('a waiting approval shows the bang and a toast, and clears on the next tool
   await $.tool.check({ tool: 'Write', tool_use_id: 'w', file_path: '/a', agentId: 'sub-1' } as never)
   expect(seen.toasts.some(t => /waiting for approval/.test(t))).toBe(true)
   let ui = await jevUi($)
-  expect(await ui.find({ type: 'Text', text: /waiting approval/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /✋ Waiting/ })).toBeDefined()
   await ui.unmount()
   await $.tool.call({ tool: 'Read', tool_use_id: 'r2', file_path: '/b', agentId: 'sub-1' } as never)
   ui = await jevUi($)
-  expect(await ui.find({ type: 'Text', text: /waiting approval/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /✋ Waiting/ })).toBeUndefined()
 })
 
 test('AbovePrompt stays clear during normal work while BesidePrompt and StatusLine carry ambient status; urgent failures appear in AbovePrompt', live, async ($, on) => {
@@ -400,7 +400,7 @@ test('terminal status in agent.list closes Activity immediately without waiting 
   await $.tool.call({ tool: 'Read', tool_use_id: 'r', file_path: '/a', agentId: 'sub-1' } as never)
   await seen.clock.advance(2000)
   let ui = await jevUi($)
-  expect(await ui.find({ type: 'Text', text: /1 active · 0 done/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^1 active$/ })).toBeDefined()
   await ui.unmount()
 
   seen.alive[0]!.status = 'completed'

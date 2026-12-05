@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import { resetDelegation } from '../hooks/delegation'
-import { resetModPane, agentRows, cleanSnippet } from '../hooks/mod-pane'
+import { resetModPane, agentRows, cleanSnippet, formatClaudeModelDisplay } from '../hooks/mod-pane'
 import { resetActivity } from '../hooks/activity'
 import { avatar, avatarSignature } from '../hooks/identity-core'
 import { BAND_PROPS, CWD, PANE_PROPS, wire } from './support'
@@ -21,7 +21,21 @@ const THREE = {
 }
 const jevUi = ($: Engine) => $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, title: 'Jev' } })
 
-test('mod pane: 3 agents of distinct CLIs get stable names, distinct avatars and their states', { options: { delegation: true } }, async ($, on) => {
+function assertNoNestedButtons(buttons: readonly { key?: string; children?: unknown[] }[]) {
+  const walk = (nodes: unknown[], parentKey: string) => {
+    for (const child of nodes) {
+      if (typeof child !== 'object' || child === null) continue
+      const el = child as { type?: string; key?: string; children?: unknown[] }
+      expect(el.type, `nested Button (${el.key ?? 'unnamed'}) inside Button (${parentKey})`).not.toBe('Button')
+      if (Array.isArray(el.children)) walk(el.children, parentKey)
+    }
+  }
+  for (const btn of buttons) {
+    if (Array.isArray(btn.children)) walk(btn.children, String(btn.key ?? 'unnamed'))
+  }
+}
+
+test('mod pane: 3 agents of distinct CLIs render Hero Arc Cards with real titles, distinct CLI badges, and stable roster', { options: { delegation: true } }, async ($, on) => {
   resetDelegation()
   resetModPane()
   const seen = wire(on)
@@ -31,24 +45,30 @@ test('mod pane: 3 agents of distinct CLIs get stable names, distinct avatars and
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: 'mcp__harness__harness_delegate', tool_use_id: 't1', tasks: [{ task: 'Find the config' }, { task: 'Find a', prefer: 'codex' }, { task: 'Find b', prefer: 'agy' }] } as never)
   const ui = await jevUi($)
-  for (const text of ['Ada', 'Bo', 'Cass']) {
+  // Real task titles take the headline (never Ada/Bo/Cass stealing the title when real titles exist)
+  for (const text of ['Find the config', 'Find a', 'Find b']) {
     expect(await ui.find({ type: 'Text', text })).toBeDefined()
   }
+  expect(await ui.find({ type: 'Text', text: /^(Ada|Bo|Cass)$/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /\d+%/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: 'codex' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'agy' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^claude$/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /Working/ })).toBeDefined()
+  // Single KPI strip with no redundant Working (3) or ◆ lead header
+  expect(await ui.find({ type: 'Text', text: /^Working \(/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^◆ lead/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: 'Needs you' })).toBeDefined()
   expect(await ui.find({ type: 'Raster' })).toBeUndefined()
   expect(await ui.find({ type: 'Button', key: 'close' })).toBeUndefined()
   for (const section of ['Proposals', 'Lockouts', 'Working · ATIVOS']) {
     expect(await ui.find({ type: 'Text', text: new RegExp(section) })).toBeUndefined()
   }
-  const first = (await ui.findAll({ type: 'Text', text: /^(Ada|Bo|Cass)$/ })).map(t => t.text)
+  assertNoNestedButtons(await ui.findAll({ type: 'Button' }))
+  const first = (await ui.findAll({ type: 'Text', text: /^(Find the config|Find a|Find b)$/ })).map(t => t.text)
+  expect(first).toEqual(['Find the config', 'Find a', 'Find b'])
   await ui.unmount()
   const again = await jevUi($)
-  expect((await again.findAll({ type: 'Text', text: /^(Ada|Bo|Cass)$/ })).map(t => t.text)).toEqual(first)
+  expect((await again.findAll({ type: 'Text', text: /^(Find the config|Find a|Find b)$/ })).map(t => t.text)).toEqual(first)
   const rows = agentRows({ delegations: [], roster: {}, plan: null, asks: [], workers: {}, usage: null, external: THREE as never })
   expect(new Set(rows.map(r => r.kind))).toEqual(new Set(['codex', 'agy', 'haiku']))
   expect(new Set(rows.map(r => avatarSignature(avatar(r.kind, r.id)))).size).toBe(3)
@@ -81,7 +101,7 @@ test('mod pane: a delegation started after the pane is mounted redraws it', dele
   const ui = await jevUi($)
   expect(await ui.find({ type: 'Text', text: /No active agents/ })).toBeDefined()
   await delegate($, [{ task: 'Find the config' }])
-  expect(await ui.find({ type: 'Text', text: 'Ada' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Find the config' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /No active agents/ })).toBeUndefined()
 })
 
@@ -95,9 +115,13 @@ test('mod pane: names survive a reload through the stored roster', delegating, a
   seen.saved.set('jev.roster', { stored: 5 })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await delegate($, [{ task: 'Find the config' }])
+  // Hero Card displays the real task title while roster stores the reloaded index ('Gus') for Grid/commands
   const ui = await jevUi($)
+  expect(await ui.find({ type: 'Text', text: 'Find the config' })).toBeDefined()
+  await ui.press({ key: 'view-toggle' })
   expect(await ui.find({ type: 'Text', text: 'Gus' })).toBeDefined()
   expect(seen.saved.get('jev.roster')).toMatchObject({ stored: 5 })
+  await ui.unmount()
 })
 
 test('mod pane: text uses theme tokens, avatars carry a background, runs are merged', { options: { delegation: true, pixelCrew: true } }, async ($, on) => {
@@ -146,7 +170,7 @@ test("mod pane: run ids are unique across sessions so stored names never collide
   for (const id of ids) expect(id).toMatch(/^[0-9a-z]{6,}-run-\d+$/)
 })
 
-test('mod pane: Arc sleek cards use borderless KPI strip, sleek progress bars, sticky scroll, widget glance, and bordered detail drawers only on expand', delegating, async ($, on) => {
+test('mod pane: Hero Arc cards open directly for 1..3 active agents with single KPI strip, horizontal Progress row, sticky scroll, and widget glance', delegating, async ($, on) => {
   resetDelegation()
   resetModPane()
   const seen = wire(on)
@@ -175,19 +199,28 @@ test('mod pane: Arc sleek cards use borderless KPI strip, sleek progress bars, s
   expect(await ui.find({ type: 'Box', key: 'pane-footer' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /1-4 tabs · Enter expand · Esc close/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /2 active · 1 done/ })).toBeDefined()
+  // No triple-stacked headers: Working (2) and ◆ lead are omitted when 1..3 Hero Arc Cards are shown
+  expect(await ui.find({ type: 'Text', text: /^Working \(/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^◆ lead/ })).toBeUndefined()
+  // overall-progress renders all 4 elements as direct horizontal row siblings (no JSX Fragment wrapper!)
+  const overallProgress = await ui.find({ type: 'Box', key: 'overall-progress' })
+  expect(overallProgress?.props.flexDirection).toBe('row')
+  expect(overallProgress?.children).toHaveLength(4)
   expect(await ui.find({ type: 'Text', text: 'Progress' })).toBeDefined()
   const quota = await ui.find({ type: 'Text', text: '7d 53%' })
   expect(quota?.props.dimColor).toBe(true)
   expect(await ui.find({ type: 'Text', text: /━/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /─/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Needs you/ })).toBeUndefined()
-  // No borders on healthy summary or unexpanded active rows
+  // 2 active agents render directly as rounded Arc Agent Cards (#27272a border)
   const boxes = await ui.findAll({ type: 'Box' })
-  expect(boxes.some(b => b.props.borderStyle !== undefined)).toBe(false)
-  // Expanding an agent opens a subtle neutral bordered drawer
+  const heroCards = boxes.filter(b => typeof b.key === 'string' && b.key.startsWith('hero-card-'))
+  expect(heroCards).toHaveLength(2)
+  expect(heroCards.every(b => b.props.borderStyle === 'round' && b.props.borderColor === '#27272a')).toBe(true)
+  // Expanding a finished agent opens its bordered Arc detail drawer
   await ui.press({ key: 'tg-sub-done' })
-  const expandedBoxes = await ui.findAll({ type: 'Box' })
-  expect(expandedBoxes.some(b => b.props.borderStyle === 'round' && b.props.borderDimColor === true)).toBe(true)
+  expect(await ui.find({ type: 'Box', key: 'log-sub-done' })).toBeDefined()
+  assertNoNestedButtons(await ui.findAll({ type: 'Button' }))
   await ui.unmount()
 
   // Widget placement renders compact 2-3 line glance layout
@@ -338,7 +371,7 @@ test('mod pane separates recent history and reaped agents cleanly and hides band
   await ui.unmount()
 })
 
-test('mod pane shows [model·effort] chip and task title across active, recent and reaped cards with deduplication', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
+test('mod pane shows warm model badges and task titles on active Hero cards and [model·effort] chips on recent/reaped cards with deduplication', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
   resetDelegation()
   resetModPane()
   const seen = wire(on)
@@ -353,10 +386,13 @@ test('mod pane shows [model·effort] chip and task title across active, recent a
   await seen.clock.advance(300)
 
   let ui = await jevUi($)
-  expect(await ui.find({ type: 'Text', text: '[sonnet·xhigh]' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /Fix auth parser · Read auth\.ts/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: '[opus-5.5]' })).toBeDefined()
+  // Active 1..3 Hero Arc Cards render real bold titles + warm ✳ model badges + inline step timeline
+  expect(await ui.find({ type: 'Text', text: 'Fix auth parser' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Sonnet · xhigh' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Read auth.ts' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Opus 5.5' })).toBeDefined()
   expect(await ui.findAll({ type: 'Text', text: 'Audit routes' })).toHaveLength(1)
+  expect(await ui.find({ type: 'Text', text: '✳' })).toBeDefined()
   await ui.unmount()
 
   await $.turn.complete({ turnId: 't-1', reason: 'answer', answer: 'Found 2 bugs in parser', agentId: 'agent-1' } as never)
@@ -431,7 +467,7 @@ test('waiting and unchanged activity flushes are suppressed cleanly', { ...deleg
   expect(seen.sets['harness.activity']).toBe(actSetsAfterStart)
 })
 
-test('0.7.0 regression: no duplicate close button and 48-col pane shows full 1m05s · ↓99k unclipped on active and recent rows', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
+test('0.8.2 regression: no duplicate close button and 48-col pane shows unclipped timer + ↓99k on Hero Arc Card and 1m05s · ↓99k on recent rows', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
   resetDelegation()
   resetModPane()
   resetActivity()
@@ -464,14 +500,17 @@ test('0.7.0 regression: no duplicate close button and 48-col pane shows full 1m0
   })
   // Bug 1: no duplicate × button in TabBar
   expect(await ui.find({ type: 'Button', key: 'close' })).toBeUndefined()
-  // Bug 2: full combined right-edge metric with no internal space after ↓
-  const metric = await ui.find({ type: 'Text', text: '1m05s · ↓99k' })
+  // Bug 2: Hero Arc Card shows full right-aligned timer + compact ↓99k metric unclipped at 48 cols
+  const timer = await ui.find({ type: 'Text', text: '◔ 1:05' })
+  expect(timer).toBeDefined()
+  expect(timer?.props.tabular).toBe(true)
+  const metric = await ui.find({ type: 'Text', text: '↓99k · 1 step' })
   expect(metric).toBeDefined()
   expect(metric?.props.tabular).toBe(true)
-  // Verify outer row uses full innerW (46) so paddingLeft (2) is not double-subtracted, and card button child subtracts 1-col gutter (43)
+  // Root Hero Arc Card sits flush with innerW (46) without wasting 2 cols on a hidden hub header
   const rowBox = await ui.find({ type: 'Box', key: 'agent-1' })
   expect(rowBox?.props.width).toBe(46)
-  expect(rowBox?.props.paddingLeft).toBe(2)
+  expect(rowBox?.props.paddingLeft).toBe(0)
   await ui.unmount()
 
   // Complete the agent and verify Recent row at 48 cols also shows full 1m05s · ↓99k unclipped
@@ -489,7 +528,7 @@ test('0.7.0 regression: no duplicate close button and 48-col pane shows full 1m0
   await recentUi.unmount()
 })
 
-test('Arc Pro Agent Card renders structured step timeline (0.9s ✓ ⌄), clickable diff detail, live Client shimmer and Waiting status', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
+test('Arc Pro Hero Agent Card renders inline step timeline on mount, expands to clickable diffs + × Stop with zero nested Buttons, and updates Waiting timer', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
   resetDelegation()
   resetModPane()
   resetActivity()
@@ -524,22 +563,27 @@ test('Arc Pro Agent Card renders structured step timeline (0.9s ✓ ⌄), clicka
   await seen.clock.advance(900)
 
   const ui = await jevUi($)
-  await ui.press({ key: 'tg-agent-1' })
 
-  // Header shows task title, model pill, and live ◔ Working 0:03 status
+  // Default (unexpanded) Hero Card ALREADY renders header, live ◔ 0:03 timer, hairline divider, inline steps, and live Client shimmer!
+  expect(await ui.find({ type: 'Box', key: 'hero-card-agent-1' })).toBeDefined()
   expect(await ui.find({ type: 'Box', key: 'arc-head-agent-1' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: '◔ Working 0:03' })).toBeDefined()
-  // Vertical │ timeline with exact per-step duration, emerald ✓, and ⌄ chevron
-  expect(await ui.find({ type: 'Text', text: '│' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Harden rate limit' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '◔ 0:03' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Read routes.ts' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '0.9s' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Edit rate-limit.ts' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '1.2s' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: '⌄' })).toBeDefined()
-  // Live shimmer island mounted for active agent on terminal
   const shimmer = await ui.find({ type: 'Client', key: 'shimmer-agent-1' })
   expect(shimmer).toBeDefined()
   expect(shimmer?.props.module).toBe('hooks/arc-shimmer-client.tsx')
+  assertNoNestedButtons(await ui.findAll({ type: 'Button' }))
+
+  // Clicking the card header toggles full expansion with vertical │ rail, clickable steps, and × Stop (zero nested Buttons!)
+  await ui.press({ key: 'tg-agent-1' })
+  expect(await ui.find({ type: 'Text', text: '│' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '⌄' })).toBeDefined()
+  expect((await ui.find({ type: 'Button', key: 'kill-exp-agent-1' }))?.props.label).toBe('× Stop')
+  assertNoNestedButtons(await ui.findAll({ type: 'Button' }))
 
   // Clicking the Edit step expands its unified diff via <Code format="diff">
   await ui.press({ key: 'step-agent-1-step-e1' })
@@ -549,10 +593,10 @@ test('Arc Pro Agent Card renders structured step timeline (0.9s ✓ ⌄), clicka
   expect(stepCode?.props.format).toBe('diff')
   expect(String(stepCode?.props.source)).toContain('+const burst = 20')
 
-  // Trigger waiting approval state at 0:06 -> status switches to ✋ Waiting for you 0:06
+  // Trigger waiting approval state at 0:06 -> status switches to ✋ Waiting 0:06
   await seen.clock.advance(3000)
   await $.tool.check({ tool: 'Write', tool_use_id: 'w-ask', file_path: '/src/api/rate-limit.ts', agentId: 'agent-1' } as never)
-  expect(await ui.find({ type: 'Text', text: '✋ Waiting for you 0:06' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '✋ Waiting 0:06' })).toBeDefined()
   await ui.unmount()
 
   // Non-Client surface (vscode) renders Arc shimmer fallback cleanly without mounting Client
@@ -649,5 +693,100 @@ test('ArcDiffCard renders multi-file Proposal diffs with clickable file tabs, di
   await ui.press({ key: 'prop-diff-p-deadbeef-tab-1' })
   const secondCode = await ui.find({ type: 'Code' })
   expect(String(secondCode?.props.source)).toContain('+app.use(rateLimit())')
+  await ui.unmount()
+})
+
+test('0.8.2 redesign: suppresses dead 0% bar, shows sleek bar only when percent > 0, caps inline timeline at 4 steps with 24-step expand, and switches to compact 2-line Arc cards at 4..6 agents', { ...delegating, timeoutMs: 25_000 }, async ($, on) => {
+  resetDelegation()
+  resetModPane()
+  resetActivity()
+  const seen = wire(on)
+  mock.env(on, { HOME: '/home/user' })
+  on('fs.read', () => ({ value: '' }))
+  seen.runHook = async () => ({ exitCode: 0, stdout: '/bin/x', stderr: '' })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  expect(formatClaudeModelDisplay('claude-opus-5-5')).toBe('Opus 5.5')
+  expect(formatClaudeModelDisplay('claude-haiku-4-5-20251001')).toBe('Haiku 4.5')
+  expect(formatClaudeModelDisplay('?')).toBe('Claude')
+
+  // 1 active agent reporting 0/6 (0%) must NEVER render a flat grey 0% progress bar!
+  await $.agent.spawn({ subagentType: 'Explore', model: 'claude-opus-5-5', prompt: 'Inspect acme-api', description: 'Inspect acme-api' } as never)
+  await $.tool.call({ tool: 'mcp__harness__harness_step', tool_use_id: 's0', done: 0, total: 6, note: 'starting scan', agentId: 'agent-1' } as never)
+  for (let i = 1; i <= 6; i += 1) {
+    await $.tool.call({ tool: 'Read', tool_use_id: `r-acme-${i}`, file_path: `/src/acme-api/mod-${i}.ts`, agentId: 'agent-1' } as never)
+  }
+  await seen.clock.advance(300)
+
+  let ui = await jevUi($)
+  expect(await ui.find({ type: 'Text', text: '1 active' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '0%' })).toBeUndefined()
+  expect(await ui.find({ type: 'Box', key: 'hero-prog-agent-1' })).toBeUndefined()
+  // Collapsed Hero Card shows last 4 inline steps + "+N earlier steps" caption
+  expect(await ui.find({ type: 'Text', text: 'Read mod-6.ts' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Read mod-3.ts' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Read mod-1.ts' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /\+\d+ earlier steps/ })).toBeDefined()
+
+  // Expanding reveals earlier steps up to 24 cleanly
+  await ui.press({ key: 'tg-agent-1' })
+  expect(await ui.find({ type: 'Text', text: 'Read mod-1.ts' })).toBeDefined()
+  assertNoNestedButtons(await ui.findAll({ type: 'Button' }))
+
+  // Advancing progress to 2/6 (33% > 0) renders the sleek progress bar cleanly
+  await $.tool.call({ tool: 'mcp__harness__harness_step', tool_use_id: 's2', done: 2, total: 6, note: 'parsed routes', agentId: 'agent-1' } as never)
+  await seen.clock.advance(300)
+  expect(await ui.find({ type: 'Box', key: 'hero-prog-agent-1' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '33%' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'step 2/6' })).toBeDefined()
+  await ui.unmount()
+
+  // Spawning 4 more active agents (5 total -> 4..6 tier) switches to compact 2-line Arc cards with real titles first (no Hero borders, no Ada/Bo stealing titles)
+  for (const name of ['audit-routes', 'verify-schema', 'check-cache', 'lint-worker']) {
+    await $.agent.spawn({ subagentType: 'Explore', model: 'claude-haiku-4-5', prompt: `Check ${name}`, description: `Check ${name}` } as never)
+  }
+  await seen.clock.advance(300)
+  ui = await jevUi($)
+  expect(await ui.find({ type: 'Box', key: 'hero-card-agent-1' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'Working (5)' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Check audit-routes' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Check lint-worker' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^(Ada|Bo|Cass|Dev|Ede)$/ })).toBeUndefined()
+  assertNoNestedButtons(await ui.findAll({ type: 'Button' }))
+  await ui.unmount()
+})
+
+test('0.8.2 sanitization: redacts secrets and strips ANSI/bidi chars across Hero Card titles and inline steps', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
+  resetDelegation()
+  resetModPane()
+  resetActivity()
+  const seen = wire(on)
+  mock.env(on, { HOME: '/home/user' })
+  on('fs.read', () => ({ value: '' }))
+  seen.runHook = async () => ({ exitCode: 0, stdout: '/bin/x', stderr: '' })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  const bearerDemo = ['Bea', 'rer ', 'demo-secret-token-4242'].join('')
+  await $.agent.spawn({
+    subagentType: 'Explore',
+    model: 'claude-opus-5-5',
+    prompt: 'Inspect acme-api',
+    description: `\x1b[31mInspect acme-api\x1b[0m \u202e${bearerDemo}`,
+  } as never)
+  await $.tool.call({
+    tool: 'Bash',
+    tool_use_id: 'b-sec',
+    command: `curl -H "Authorization: ${bearerDemo}" https://api.acme.example/v1`,
+    agentId: 'agent-1',
+  } as never)
+  await seen.clock.advance(300)
+
+  const ui = await jevUi($)
+  const allText = (await ui.findAll({ type: 'Text' })).map(t => t.text).join('\n')
+  expect(allText).toContain('Inspect acme-api')
+  expect(allText).toContain('[REDACTED]')
+  expect(allText).not.toContain('demo-secret-token-4242')
+  expect(allText).not.toContain('[31m')
+  expect(allText).not.toContain('\u202e')
   await ui.unmount()
 })

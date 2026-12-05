@@ -398,6 +398,7 @@ async function startClaude($: EngineInterface, run: Run, options: PluginOptions)
   const rawPrompt = withPasso0(run.task)
   const prompt = run.decision.tier === 'haiku' ? guardHaikuBrief(rawPrompt).prompt : rawPrompt
   ownPrompts.set(prompt, (ownPrompts.get(prompt) ?? 0) + 1)
+  let published = false
   try {
     const spawned = await $.agent.spawn({
       subagentType: run.decision.agentType,
@@ -410,13 +411,14 @@ async function startClaude($: EngineInterface, run: Run, options: PluginOptions)
     if (spawned.agentId === undefined) return settleAndRecord($, run, 'failed', 'spawn returned no agent id')
     run.agentId = spawned.agentId
     byAgent.set(spawned.agentId, run.id)
-    void publish($)
+    await publish($)
     await watchClaude($, run, options)
+    published = true
   } catch (error) {
     settleAndRecord($, run, 'failed', `spawn failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 200))
   } finally {
     releaseOwn(prompt)
-    void publish($)
+    if (!published) await publish($)
   }
 }
 
@@ -846,8 +848,8 @@ export async function delegateBatch($: EngineInterface, input: Record<string, un
     if (run.decision.worker === 'claude-subagent') queue.push(run.id)
     else await startExternal($, run, options)
   }
-  void publish($)
   await pump($, options, requestedLimit)
+  await publish($)
   return JSON.stringify({ runs: created.map(view) })
 }
 

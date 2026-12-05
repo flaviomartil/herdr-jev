@@ -79,7 +79,7 @@ export const BUILTIN_AGENTS: readonly string[] = [
 const SKILL_HEADER = 'The following skills are available for use with the Skill tool:'
 const SELECT_TIMEOUT_MS = 8000
 const ROUTE_TIMEOUT_MS = 2000
-export const TURN_ROUTE_TIMEOUT_MS = 450
+export const TURN_ROUTE_TIMEOUT_MS = 1200
 const ROUTE_TEXT_LIMIT = 2000
 
 export function newReceipt(): Receipt {

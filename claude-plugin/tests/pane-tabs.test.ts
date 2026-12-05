@@ -53,6 +53,7 @@ test('jev pane renders 4 Arc tabs with live badges, filters evidence with Select
   expect(await ui.find({ type: 'Text', text: /^── / })).toBeUndefined()
 
   await ui.press({ key: 'tab-evidence' })
+  expect(await ui.find({ type: 'Box', key: 'ev-summary-card' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'test ✓' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'lint ✗' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'build -' })).toBeDefined()

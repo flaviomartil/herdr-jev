@@ -4,19 +4,234 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  buildStatusLineCommand,
   defaultAgySettingsPath,
   defaultClaudeSettingsPath,
   installStatusLine,
   installStatusLineForTargets,
 } from "../src/statusline/install.js";
-import { loadStatusLineState, parseStatusLineInput, renderStatusLine } from "../src/statusline/render.js";
+import {
+  collapseHomePath,
+  loadStatusLineState,
+  parseStatusLineInput,
+  readGitStatus,
+  renderStatusLine,
+  sanitizeStatusLineText,
+  STATUSLINE_THEMES,
+  type StatusLineInput,
+  type StatusLineState,
+} from "../src/statusline/render.js";
 
 const REPO_DIR = resolve(import.meta.dir, "..");
-const ANSI_RE = /\x1b\[[0-9;]*m/g;
+const ANSI_RE = /\x1b\[[0-9;:]*m/g;
 const stripAnsi = (s: string) => s.replace(ANSI_RE, "");
+const POWERLINE_PUA_RE = /[\ue0b0-\ue0b7]/;
+const PRINTABLE_ASCII_RE = /^[\x20-\x7e\n]*$/;
 
-describe("statusline renderer", () => {
-  test("renders calm 2-line Arc layout for rich payloads without pipe or ALL-CAPS clutter", () => {
+const CLEAN_ENV: NodeJS.ProcessEnv = { HOME: "/home/alice" };
+
+function sampleRichInput(): StatusLineInput {
+  return {
+    model: { id: "claude-opus-5-5", display_name: "Opus 5.5" },
+    workspace: { current_dir: "/tmp/herdr-jev" },
+    context_window: {
+      context_window_size: 400_000,
+      used_percentage: 33,
+      current_usage: {
+        input_tokens: 100_000,
+        cache_read_input_tokens: 30_000,
+        output_tokens: 3_000,
+      },
+    },
+    cost: {
+      total_cost_usd: 1.72,
+      total_duration_ms: 246_000,
+      total_lines_added: 42,
+      total_lines_removed: 8,
+    },
+    effort: "high",
+    rate_limits: {
+      five_hour: { used_percentage: 15 },
+      seven_day: { used_percentage: 16 },
+    },
+  };
+}
+
+function sampleIdleState(overrides: Partial<StatusLineState> = {}): StatusLineState {
+  return {
+    activeRuns: 0,
+    lockouts: [],
+    git: { branch: "main", dirty: 3, ahead: 1 },
+    noColor: false,
+    ...overrides,
+  };
+}
+
+describe("statusline powerline renderer (default)", () => {
+  test("renders rich single-line TrueColor powerline bar with all segments when idle (HUD hidden)", () => {
+    const out = renderStatusLine(
+      sampleRichInput(),
+      sampleIdleState(),
+      140,
+      { env: CLEAN_ENV },
+    );
+
+    const lines = out.split("\n");
+    expect(lines).toHaveLength(1);
+    expect(out).toContain("\x1b[38;2;");
+    expect(out).toContain("\x1b[48;2;");
+    expect(out).toContain("\ue0b0");
+    expect(out.endsWith("\x1b[0m")).toBe(true);
+
+    const plain = stripAnsi(lines[0]!);
+    expect(plain).toContain("◆ Opus 5.5 high");
+    expect(plain).toContain("herdr-jev  main *3 ↑1");
+    expect(plain).toContain("━━───── 33% 133k");
+    expect(plain).toContain("5h 15% · 7d 16%");
+    expect(plain).toContain("$1.72 · 4m06s · +42/-8");
+    expect(plain).not.toContain("active");
+    expect(plain).not.toContain("↳");
+  });
+
+  test("supports round pill caps (\\ue0b6/\\ue0b4) and minimal flat caps (no PUA glyphs)", () => {
+    const roundOut = renderStatusLine(
+      sampleRichInput(),
+      sampleIdleState({ caps: "round" }),
+      160,
+      { env: CLEAN_ENV },
+    );
+    expect(roundOut).toContain("\ue0b6");
+    expect(roundOut).toContain("\ue0b4");
+    expect(roundOut).not.toContain("\ue0b0");
+
+    const minCapsOut = renderStatusLine(
+      sampleRichInput(),
+      sampleIdleState({ caps: "minimal" }),
+      160,
+      { env: CLEAN_ENV },
+    );
+    expect(minCapsOut).toContain("\x1b[48;2;");
+    expect(minCapsOut).not.toMatch(POWERLINE_PUA_RE);
+  });
+
+  test("renders all 6 cohesive palettes with distinct TrueColor codes and supports 256-color mode", () => {
+    const seenOutputs = new Set<string>();
+    for (const theme of STATUSLINE_THEMES) {
+      const out = renderStatusLine(
+        sampleRichInput(),
+        sampleIdleState({ theme }),
+        140,
+        { env: CLEAN_ENV },
+      );
+      expect(out).toContain("\x1b[48;2;");
+      expect(stripAnsi(out)).toContain("Opus 5.5");
+      seenOutputs.add(out);
+    }
+    expect(seenOutputs.size).toBe(STATUSLINE_THEMES.length);
+
+    const ansi256Out = renderStatusLine(
+      sampleRichInput(),
+      sampleIdleState({ theme: "arc" }),
+      140,
+      { env: { ...CLEAN_ENV, HERDR_JEV_STATUSLINE_COLOR: "256" } },
+    );
+    expect(ansi256Out).toContain("\x1b[48;5;");
+    expect(ansi256Out).not.toContain("\x1b[48;2;");
+  });
+
+  test("transitions context bar palette from emerald (<65%) to amber (>=65%) to red (>=85%)", () => {
+    const base = sampleRichInput();
+    const normal = renderStatusLine(
+      { ...base, context_window: { used_percentage: 40 } },
+      sampleIdleState(),
+      140,
+      { env: CLEAN_ENV },
+    );
+    const warn = renderStatusLine(
+      { ...base, context_window: { used_percentage: 70 } },
+      sampleIdleState(),
+      140,
+      { env: CLEAN_ENV },
+    );
+    const crit = renderStatusLine(
+      { ...base, context_window: { used_percentage: 92 } },
+      sampleIdleState(),
+      140,
+      { env: CLEAN_ENV },
+    );
+
+    // Arc Dark emerald (#34d399 -> 52;211;153), amber (#fbbf24 -> 251;191;36), red (#f87171 -> 248;113;113)
+    expect(normal).toContain("38;2;52;211;153");
+    expect(warn).toContain("38;2;251;191;36");
+    expect(crit).toContain("38;2;248;113;113");
+  });
+
+  test("hides unavailable optional segments (quota, cost, lines delta, active workers) without clutter", () => {
+    const out = renderStatusLine(
+      {
+        conversation_id: "conv-1",
+        model: { id: "gemini-3-8-pro", display_name: "Gemini 3.8 Pro", effort: "high" },
+        cwd: "/tmp/demo-app",
+        context_window: { used_percentage: 25 },
+        vcs: { type: "git", branch: "main", dirty: false },
+      },
+      { activeRuns: 0, lockouts: [], git: null, noColor: true },
+      120,
+      { env: CLEAN_ENV },
+    );
+
+    expect(out.split("\n")).toHaveLength(1);
+    expect(out).toContain("Gemini 3.8 Pro high");
+    expect(out).toContain("demo-app  main");
+    expect(out).toContain("25%");
+    expect(out).not.toContain("5h");
+    expect(out).not.toContain("7d");
+    expect(out).not.toContain("$0.00");
+    expect(out).not.toContain("0 active");
+    expect(out).not.toContain("health:ok");
+  });
+
+  test("reads array-style rate_limits and respects expired resets_at timestamps", () => {
+    const now = 1_750_000_000_000;
+    const out = renderStatusLine(
+      {
+        model: { display_name: "Fable 5.2" },
+        effort: "med",
+        context_window: { used_percentage: 12 },
+        rate_limits: [
+          { kind: "five_hour", percentUsed: 42, resets_at: now + 60_000 },
+          { kind: "seven_day", percentUsed: 88, resets_at: now - 1_000 }, // expired
+        ],
+      },
+      { activeRuns: 0, lockouts: [], git: null, noColor: true, now },
+      120,
+      { env: CLEAN_ENV },
+    );
+
+    expect(out).toContain("5h 42%");
+    expect(out).not.toContain("7d 88%");
+  });
+
+  test("degrades gracefully across narrow terminal widths without overflowing", () => {
+    const rich = sampleRichInput();
+    const state = sampleIdleState({
+      activeRuns: 2,
+      lockouts: [{ key: "codex/gpt-5", reason: "quota" }],
+      git: { branch: "feat/very-long-branch-name-for-testing", dirty: 5, ahead: 2, behind: 1 },
+    });
+
+    for (const width of [120, 90, 72, 55, 40, 28]) {
+      const out = renderStatusLine(rich, state, width, { env: CLEAN_ENV });
+      for (const line of out.split("\n")) {
+        expect(stripAnsi(line).length).toBeLessThanOrEqual(width);
+      }
+      expect(out.endsWith("\x1b[0m")).toBe(true);
+    }
+  });
+});
+
+describe("statusline styles (arc, minimal) and NO_COLOR / ASCII fallbacks", () => {
+  test("arc style renders calm 2-line layout for rich payloads without pipe clutter", () => {
     const out = renderStatusLine(
       {
         model: { id: "claude-opus-4-6", display_name: "Opus 4.6" },
@@ -26,17 +241,19 @@ describe("statusline renderer", () => {
           total_input_tokens: 12500,
           total_output_tokens: 2500,
         },
-        cost: { total_cost_usd: 1.25, total_duration_ms: 125_000 },
+        cost: { total_cost_usd: 1.25, total_duration_ms: 125_000, total_lines_added: 18, total_lines_removed: 4 },
         effort: "high",
         agent: { name: "implementer" },
       },
       {
         activeRuns: 2,
         lockouts: [{ key: "codex/gpt-5", reason: "quota", until: Date.now() + 60_000 }],
-        git: { branch: "feat/demo", dirty: 3 },
+        git: { branch: "feat/demo", dirty: 3, ahead: 1 },
         noColor: true,
+        style: "arc",
       },
       100,
+      { env: CLEAN_ENV },
     );
 
     const lines = out.split("\n");
@@ -46,15 +263,16 @@ describe("statusline renderer", () => {
     expect(lines[0]).toContain("high");
     expect(lines[0]).toContain("@implementer");
     expect(lines[0]).toContain("2 active");
-    expect(lines[0]).toContain("my-repo (feat/demo *3)");
+    expect(lines[0]).toContain("my-repo (feat/demo *3 ↑1)");
     expect(lines[1]).toContain("━━━━━───── 50%");
-    expect(lines[1]).toContain("15.0k tok");
+    expect(lines[1]).toContain("15k tok");
     expect(lines[1]).toContain("2m05s");
     expect(lines[1]).toContain("$1.25");
+    expect(lines[1]).toContain("+18/-4");
     expect(lines[1]).toContain("! codex/gpt-5 (quota)");
   });
 
-  test("collapses clean minimal payload into 1 calm line and supports agy stdin fields", () => {
+  test("arc style collapses clean minimal payload into 1 calm line", () => {
     const out = renderStatusLine(
       {
         conversation_id: "conv-1",
@@ -63,56 +281,206 @@ describe("statusline renderer", () => {
         context_window: { used_percentage: 25 },
         vcs: { type: "git", branch: "main", dirty: false },
       },
-      {
-        activeRuns: 0,
-        lockouts: [],
-        git: null,
-        noColor: true,
-      },
+      { activeRuns: 0, lockouts: [], git: null, noColor: true, style: "arc" },
       100,
+      { env: CLEAN_ENV },
     );
 
     const lines = out.split("\n");
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("Gemini 3.8 Pro");
-    expect(lines[0]).toContain("high");
     expect(lines[0]).toContain("demo-app (main)");
     expect(lines[0]).toContain("25%");
-    expect(lines[0]).not.toContain("health:ok");
-    expect(lines[0]).not.toContain("$0.00");
-    expect(lines[0]).not.toContain("0 active");
   });
 
-  test("renders at most 2 compact rows at narrow width and reserves color for active/warn/error", () => {
+  test("minimal style stays strictly ultra-compact single-line", () => {
     const out = renderStatusLine(
       {
-        model: { display_name: "Sonnet 4.6" },
-        workspace: { current_dir: "/tmp/very-long-repository-name-for-narrow-terminal" },
-        context_window: { used_percentage: 75, total_input_tokens: 4000, total_output_tokens: 1000 },
-        cost: { total_cost_usd: 0.42, total_duration_ms: 45_000 },
-        effort: "medium",
-        agent: "reviewer",
+        ...sampleRichInput(),
+        subagents: [{ name: "Ada", model: "sonnet", status: "running", activity: "reading routes.ts", elapsed_ms: 12_000 }],
       },
-      {
-        activeRuns: 1,
-        lockouts: [{ key: "agy/gemini", reason: "overload" }],
-        git: { branch: "main", dirty: 0 },
-        noColor: false,
-      },
-      60,
+      sampleIdleState({ style: "minimal", noColor: true }),
+      70,
+      { env: CLEAN_ENV },
     );
 
     const lines = out.split("\n");
-    expect(lines).toHaveLength(2);
-    for (const line of lines) {
-      expect(stripAnsi(line).length).toBeLessThanOrEqual(60);
-    }
-    expect(stripAnsi(lines[1]!)).toContain("75%");
-    expect(stripAnsi(lines[1]!)).toContain("━");
-    expect(stripAnsi(lines[1]!)).toContain("! 1 lockout");
-    expect(out).toContain("38;5;");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]!.length).toBeLessThanOrEqual(70);
+    expect(lines[0]).toContain("Opus 5.5");
+    expect(lines[0]).toContain("33%");
+    expect(lines[0]).toContain("● 1");
   });
 
+  test("NO_COLOR and TERM=dumb strip all ANSI and Powerline PUA glyphs", () => {
+    const noColorOut = renderStatusLine(
+      sampleRichInput(),
+      { activeRuns: 1, lockouts: [], git: { branch: "main", dirty: 2, ahead: 1 } },
+      140,
+      { env: { ...CLEAN_ENV, NO_COLOR: "1" } },
+    );
+    expect(noColorOut).not.toContain("\x1b[");
+    expect(noColorOut).not.toMatch(POWERLINE_PUA_RE);
+
+    const dumbOut = renderStatusLine(
+      sampleRichInput(),
+      { activeRuns: 0, lockouts: [], git: { branch: "main", dirty: 0 } },
+      140,
+      { env: { ...CLEAN_ENV, TERM: "dumb" } },
+    );
+    expect(dumbOut).not.toContain("\x1b[");
+    expect(dumbOut).not.toMatch(POWERLINE_PUA_RE);
+  });
+
+  test("HERDR_JEV_STATUSLINE_ASCII=1 emits strictly printable 7-bit ASCII across styles and HUD", () => {
+    const input: StatusLineInput = {
+      ...sampleRichInput(),
+      subagents: [{ name: "Ada", model: "sonnet", status: "running", activity: "reading routes.ts", elapsed_ms: 12_000 }],
+    };
+
+    for (const style of ["powerline", "arc", "minimal"] as const) {
+      const coloredAscii = renderStatusLine(
+        input,
+        sampleIdleState({ style, ascii: true, noColor: false }),
+        120,
+        { env: CLEAN_ENV },
+      );
+      expect(coloredAscii).not.toMatch(POWERLINE_PUA_RE);
+      expect(stripAnsi(coloredAscii)).toMatch(PRINTABLE_ASCII_RE);
+
+      const plainAscii = renderStatusLine(
+        input,
+        sampleIdleState({ style, ascii: true, noColor: true }),
+        120,
+        { env: CLEAN_ENV },
+      );
+      expect(plainAscii).not.toContain("\x1b[");
+      expect(plainAscii).toMatch(PRINTABLE_ASCII_RE);
+    }
+  });
+});
+
+describe("statusline HUD line 2 (best-claude-hud style)", () => {
+  test("auto mode stays hidden (1 line) when idle, and renders sleek 2nd line when subagents/tools/tasks are active", () => {
+    const idleOut = renderStatusLine(
+      sampleRichInput(),
+      sampleIdleState({ hud: "auto", noColor: true }),
+      140,
+      { env: CLEAN_ENV },
+    );
+    expect(idleOut.split("\n")).toHaveLength(1);
+
+    const activeOut = renderStatusLine(
+      {
+        ...sampleRichInput(),
+        subagents: [
+          { name: "Ada", model: "claude-sonnet-4-6", status: "running", activity: "reading routes.ts", elapsed_ms: 12_000 },
+          { name: "Bo", model: "claude-opus-4-6", status: "running", activity: "testing", elapsed_ms: 4_000 },
+          { name: "IdleAgent", model: "haiku", status: "done", activity: "finished" },
+        ],
+      },
+      sampleIdleState({ hud: "auto", noColor: false }),
+      140,
+      { env: CLEAN_ENV },
+    );
+
+    const lines = activeOut.split("\n");
+    expect(lines).toHaveLength(2);
+    expect(stripAnsi(lines[0]!)).toContain("● 2 active");
+    const hudPlain = stripAnsi(lines[1]!);
+    expect(hudPlain).toBe("↳ Ada [sonnet] · reading routes.ts · 12s   ·   Bo [opus] · testing · 4s");
+    expect(hudPlain).not.toContain("IdleAgent");
+    expect(lines[1]).toContain("\x1b[2m"); // dimmed styling
+  });
+
+  test("HUD off suppresses line 2 even with active workers, and HUD on renders idle indicator when quiet", () => {
+    const activeInput: StatusLineInput = {
+      ...sampleRichInput(),
+      active_tools: [{ name: "Bash", target: "bun test", elapsed_ms: 3_000 }],
+      tasks: [{ title: "Ship powerline statusline", status: "in_progress" }, { title: "Audit", status: "done" }],
+    };
+
+    const offOut = renderStatusLine(
+      activeInput,
+      sampleIdleState({ hud: "off", noColor: true }),
+      140,
+      { env: CLEAN_ENV },
+    );
+    expect(offOut.split("\n")).toHaveLength(1);
+
+    const toolsTasksOut = renderStatusLine(
+      activeInput,
+      sampleIdleState({ hud: "auto", noColor: true }),
+      140,
+      { env: CLEAN_ENV },
+    );
+    const ttLines = toolsTasksOut.split("\n");
+    expect(ttLines).toHaveLength(2);
+    expect(ttLines[1]).toContain("Bash · bun test · 3s");
+    expect(ttLines[1]).toContain("task 2/2 · Ship powerline statusline");
+
+    const onIdleOut = renderStatusLine(
+      sampleRichInput(),
+      sampleIdleState({ hud: "on", noColor: true }),
+      140,
+      { env: CLEAN_ENV },
+    );
+    expect(onIdleOut.split("\n")).toEqual([expect.any(String), "↳ idle"]);
+  });
+});
+
+describe("statusline security & sanitization", () => {
+  test("strips ANSI, OSC, bidi overrides, control chars, collapses home path, and redacts secrets without mangling branch names", () => {
+    const evilOsc = "\x1b]0;pwned-title\x07\x1b]8;;https://evil.test\x1b\\link\x1b]8;;\x1b\\";
+    const bidi = "\u202ereversed\u2066hidden\ufeff";
+    const fakeToken = ["s", "k-secretkey1234567890abcdef"].join("");
+    const longValidBranch = "feat-1234-upgrade-powerline-statusline-renderer";
+
+    const out = renderStatusLine(
+      {
+        model: { display_name: `${evilOsc}Opus\n5.5${bidi}` },
+        workspace: { current_dir: "/home/alice" },
+        context_window: { used_percentage: 20 },
+        subagents: [
+          {
+            name: "Worker\x1b[31m1\x1b[0m",
+            status: "running",
+            activity: `curl /home/alice/secret.env Authorization: Bearer ${fakeToken}`,
+            elapsed_ms: 5_000,
+          },
+        ],
+      },
+      {
+        activeRuns: 0,
+        lockouts: [{ key: "codex/gpt-5", reason: "token=supersecret123\x07" }],
+        git: { branch: longValidBranch, dirty: 1 },
+        noColor: true,
+      },
+      180,
+      { env: { HOME: "/home/alice" } },
+    );
+
+    expect(out).not.toContain("\x1b");
+    expect(out).not.toContain("\x07");
+    expect(out).not.toContain("\u202e");
+    expect(out).not.toContain("\u2066");
+    expect(out).not.toContain("\ufeff");
+    expect(out).not.toContain("alice");
+    expect(out).not.toContain(fakeToken);
+    expect(out).not.toContain("supersecret123");
+    expect(out).toContain("Opus 5.5");
+    expect(out).toContain("~");
+    expect(out).toContain(longValidBranch);
+    expect(out).toContain("~/secret.env");
+    expect(out).toContain("[REDACTED]");
+
+    expect(collapseHomePath("/home/alice/projects/app", { HOME: "/home/alice" })).toBe("~/projects/app");
+    expect(collapseHomePath("/home/alice-other/app", { HOME: "/home/alice" })).toBe("/home/alice-other/app");
+    expect(sanitizeStatusLineText("a\r\nb\tc", 20)).toBe("a b c");
+  });
+});
+
+describe("statusline state loading & git parsing", () => {
   test("parseStatusLineInput fails open on empty and invalid JSON", () => {
     expect(parseStatusLineInput("")).toEqual({});
     expect(parseStatusLineInput("   ")).toEqual({});
@@ -120,7 +488,7 @@ describe("statusline renderer", () => {
     expect(parseStatusLineInput("[]")).toEqual({});
   });
 
-  test("loadStatusLineState counts live runs and active lockouts from HERDR_JEV_STATE_DIR", () => {
+  test("loadStatusLineState loads active runs, activeWorkers, fresh quota cache, and active lockouts", () => {
     const stateDir = mkdtempSync(join(tmpdir(), "statusline-state-"));
     try {
       const activeDir = join(stateDir, "runs", "codex-active-1");
@@ -131,7 +499,11 @@ describe("statusline renderer", () => {
       mkdirSync(idleOpencodeDir, { recursive: true });
 
       const now = 1_700_000_000_000;
-      writeFileSync(join(activeDir, "events.jsonl"), `${JSON.stringify({ t: now - 1000, type: "start", pid: 111 })}\n`);
+      writeFileSync(
+        join(activeDir, "events.jsonl"),
+        `${JSON.stringify({ t: now - 12_000, type: "start", cli: "codex", model: "gpt-5.6-luna", pid: 111 })}\n`
+        + `${JSON.stringify({ t: now - 2_000, type: "tool", tool: "Bash", command: "bun test" })}\n`,
+      );
       writeFileSync(
         join(doneDir, "events.jsonl"),
         `${JSON.stringify({ t: now - 2000, type: "start", pid: 222 })}\n${JSON.stringify({ t: now - 1000, type: "exit", code: 0, outcome: "done" })}\n`,
@@ -152,16 +524,43 @@ describe("statusline renderer", () => {
         }),
       );
 
+      writeFileSync(
+        join(stateDir, "usage-claude.json"),
+        JSON.stringify({
+          client: "claude",
+          updatedAtMs: now - 5_000,
+          fiveHourPercent: 18,
+          sevenDayPercent: 42,
+          rateLimits: [
+            { kind: "five_hour", percentUsed: 18 },
+            { kind: "seven_day", percentUsed: 42 },
+          ],
+        }),
+      );
+
       const state = loadStatusLineState(undefined, { HERDR_JEV_STATE_DIR: stateDir }, now);
       expect(state.activeRuns).toBe(1);
+      expect(state.activeWorkers).toHaveLength(1);
+      expect(state.activeWorkers![0]).toMatchObject({
+        name: "codex",
+        model: "gpt-5.6-luna",
+        activity: "Bash: bun test",
+        elapsedMs: 12_000,
+        status: "running",
+      });
       expect(state.lockouts).toHaveLength(1);
       expect(state.lockouts[0]!.key).toBe("codex/gpt-5");
+      expect(state.quota).toMatchObject({ fiveHourPercent: 18, sevenDayPercent: 42 });
+
+      // Stale quota cache (>15m old) is ignored
+      const staleState = loadStatusLineState(undefined, { HERDR_JEV_STATE_DIR: stateDir }, now + 20 * 60_000);
+      expect(staleState.quota).toBeNull();
     } finally {
       rmSync(stateDir, { recursive: true, force: true });
     }
   });
 
-  test("loadStatusLineState skips symlinked or oversized health.json and bounds oversized events.jsonl", () => {
+  test("loadStatusLineState skips symlinked health.json and usage-claude.json and bounds oversized events.jsonl", () => {
     const stateDir = mkdtempSync(join(tmpdir(), "statusline-bound-"));
     try {
       const now = 1_700_000_000_000;
@@ -175,17 +574,56 @@ describe("statusline renderer", () => {
       writeFileSync(realTarget, JSON.stringify({ lockouts: { "codex/a": { reason: "quota", at: now } } }));
       symlinkSync(realTarget, join(stateDir, "health.json"));
 
+      const realQuota = join(stateDir, "real-quota.json");
+      writeFileSync(realQuota, JSON.stringify({ updatedAtMs: now, fiveHourPercent: 55 }));
+      symlinkSync(realQuota, join(stateDir, "usage-claude.json"));
+
       const state = loadStatusLineState(undefined, { HERDR_JEV_STATE_DIR: stateDir }, now);
       expect(state.activeRuns).toBe(1);
       expect(state.lockouts).toEqual([]);
+      expect(state.quota).toBeNull();
     } finally {
       rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test("readGitStatus reports branch, dirty counts, and ahead count on a real temp git repo", () => {
+    const root = mkdtempSync(join(tmpdir(), "statusline-git-"));
+    try {
+      const remote = join(root, "remote.git");
+      const repo = join(root, "work");
+      spawnSync("git", ["init", "--bare", remote], { stdio: "ignore" });
+      spawnSync("git", ["init", "-b", "main", repo], { stdio: "ignore" });
+      spawnSync("git", ["-C", repo, "config", "user.email", "test@example.com"], { stdio: "ignore" });
+      spawnSync("git", ["-C", repo, "config", "user.name", "Test"], { stdio: "ignore" });
+      writeFileSync(join(repo, "a.txt"), "one\n");
+      spawnSync("git", ["-C", repo, "add", "a.txt"], { stdio: "ignore" });
+      spawnSync("git", ["-C", repo, "commit", "-m", "init"], { stdio: "ignore" });
+      spawnSync("git", ["-C", repo, "remote", "add", "origin", remote], { stdio: "ignore" });
+      spawnSync("git", ["-C", repo, "push", "-u", "origin", "main"], { stdio: "ignore" });
+
+      // Ahead by 1 commit + 1 untracked + 1 modified
+      writeFileSync(join(repo, "a.txt"), "two\n");
+      spawnSync("git", ["-C", repo, "commit", "-am", "second"], { stdio: "ignore" });
+      writeFileSync(join(repo, "a.txt"), "three\n");
+      writeFileSync(join(repo, "untracked.txt"), "u\n");
+
+      const git = readGitStatus(repo);
+      expect(git).not.toBeNull();
+      expect(git!.branch).toBe("main");
+      expect(git!.ahead).toBe(1);
+      expect(git!.behind).toBe(0);
+      expect(git!.dirty).toBe(2);
+      expect(git!.unstaged).toBe(1);
+      expect(git!.untracked).toBe(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });
 
 describe("statusline installer", () => {
-  test("dry-run prints diff without modifying settings, install backs up, and uninstall restores", () => {
+  test("dry-run prints diff without modifying settings, install backs up, reconfiguration keeps original backup, and uninstall restores", () => {
     const dir = mkdtempSync(join(tmpdir(), "statusline-install-"));
     try {
       const settingsPath = join(dir, "settings.json");
@@ -213,12 +651,37 @@ describe("statusline installer", () => {
         command: "herdr-jev statusline",
       });
 
+      // Reconfiguring style/theme updates command without overwriting pre-jev backup
+      const reconfigured = installStatusLine({
+        settingsPath,
+        backupPath,
+        style: "powerline",
+        theme: "tokyo-night",
+        caps: "round",
+        hud: "auto",
+      });
+      expect(reconfigured.applied).toBe(true);
+      expect(JSON.parse(readFileSync(settingsPath, "utf8")).statusLine).toEqual({
+        type: "command",
+        command: "HERDR_JEV_STATUSLINE_STYLE=powerline HERDR_JEV_STATUSLINE_THEME=tokyo-night HERDR_JEV_STATUSLINE_CAPS=round HERDR_JEV_STATUSLINE_HUD=auto herdr-jev statusline",
+      });
+      expect(JSON.parse(readFileSync(backupPath, "utf8"))).toEqual(original);
+
       const uninstalled = installStatusLine({ settingsPath, backupPath, uninstall: true });
       expect(uninstalled.applied).toBe(true);
       expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual(original);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("buildStatusLineCommand validates allowlisted style/theme/caps/hud values against injection", () => {
+    expect(buildStatusLineCommand()).toBe("herdr-jev statusline");
+    expect(buildStatusLineCommand({ style: "arc", theme: "catppuccin", ascii: true })).toBe(
+      "HERDR_JEV_STATUSLINE_STYLE=arc HERDR_JEV_STATUSLINE_THEME=catppuccin HERDR_JEV_STATUSLINE_ASCII=1 herdr-jev statusline",
+    );
+    expect(() => buildStatusLineCommand({ theme: "arc; rm -rf /" as any })).toThrow(/Unsupported statusline theme/);
+    expect(() => buildStatusLineCommand({ style: "evil$(whoami)" as any })).toThrow(/Unsupported statusline style/);
   });
 
   test("installs and uninstalls statusLine for Antigravity CLI (agy) and both targets in temp HOME", () => {
@@ -258,8 +721,8 @@ describe("statusline installer", () => {
   });
 });
 
-describe("statusline CLI", () => {
-  test("reads stdin JSON and renders statusline via src/cli.ts and bin/herdr-jev.js", () => {
+describe("statusline CLI & performance", () => {
+  test("reads stdin JSON and renders statusline via src/cli.ts and bin/herdr-jev.js with env overrides", () => {
     const tempHome = mkdtempSync(join(tmpdir(), "statusline-cli-home-"));
     const tempState = mkdtempSync(join(tmpdir(), "statusline-cli-state-"));
     try {
@@ -297,6 +760,24 @@ describe("statusline CLI", () => {
       expect(binLines.length).toBeGreaterThanOrEqual(1);
       expect(binLines.length).toBeLessThanOrEqual(2);
 
+      // Rich colored powerline + round caps + tokyo-night via env vars
+      const richEnv = { ...env, TERM: "xterm-256color" };
+      delete richEnv.NO_COLOR;
+      const styledRes = spawnSync("bun", ["run", "src/cli.ts", "statusline", "--width", "120"], {
+        cwd: REPO_DIR,
+        env: {
+          ...richEnv,
+          HERDR_JEV_STATUSLINE_STYLE: "powerline",
+          HERDR_JEV_STATUSLINE_THEME: "tokyo-night",
+          HERDR_JEV_STATUSLINE_CAPS: "round",
+        },
+        input: payload,
+        encoding: "utf8",
+      });
+      expect(styledRes.status).toBe(0);
+      expect(styledRes.stdout).toContain("\ue0b6");
+      expect(styledRes.stdout).toContain("\x1b[48;2;");
+
       const agyInstallDry = spawnSync("bun", ["run", "src/cli.ts", "statusline", "install", "--target", "agy", "--dry-run"], {
         cwd: REPO_DIR,
         env,
@@ -309,5 +790,16 @@ describe("statusline CLI", () => {
       rmSync(tempHome, { recursive: true, force: true });
       rmSync(tempState, { recursive: true, force: true });
     }
+  });
+
+  test("renders well within <30ms performance budget", () => {
+    const input = sampleRichInput();
+    const state = sampleIdleState({ activeRuns: 2 });
+    const start = performance.now();
+    for (let i = 0; i < 100; i++) {
+      renderStatusLine(input, state, 140, { env: CLEAN_ENV });
+    }
+    const elapsedMs = performance.now() - start;
+    expect(elapsedMs / 100).toBeLessThan(5);
   });
 });

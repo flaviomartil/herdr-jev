@@ -5,7 +5,19 @@ import { crewNow, ensureCrewTimers, recordParent, setProgress, setWaiting } from
 
 export const PROGRESS_TOOL = /^mcp__harness__harness_progress$/
 
-export const autoOpenAny = (options: PluginOptions): boolean => options.autoOpenMode === 'any'
+export const autoOpenAny = (options: PluginOptions): boolean =>
+  options.autoOpenMode === 'any' || options.autoOpenMode === 'always'
+
+export const autoOpenAlways = (options: PluginOptions): boolean => options.autoOpenMode === 'always'
+
+export async function paneSessionStart(
+  $: EngineInterface,
+  options: PluginOptions,
+  isInteractive: boolean,
+): Promise<void> {
+  if (!isInteractive || !autoOpenAlways(options)) return
+  await maybeAutoOpen($, options)
+}
 
 export async function registerProgressTool($: EngineInterface, options: PluginOptions): Promise<void> {
   if (!liveEnabled(options)) return

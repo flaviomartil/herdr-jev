@@ -1740,20 +1740,25 @@ program
   .option("-c, --client <client>", "Source harness client", "claude")
   .option("-j, --json", "Output raw JSON")
   .option("--prompt", "Show generated system prompt suffix (<skill_relevance>)")
-  .option("--cold", "Skip connection prewarming (fresh TLS handshake)")
+  .option("--cold", "Skip connection prewarming (default on one-shot CLI)")
+  .option("--prewarm", "Prewarm TLS/HTTP connection before routing")
   .option("--deadline <ms>", "Override deadline in milliseconds")
   .addOption(new Option("--mode <mode>", "Apply Jev, compare it with the heuristic, or skip it").choices(["off", "shadow", "active"]).default("active"))
   .option("--record", "Record value-free decision metadata in AI Harness")
-  .action(async (turn: string, options: { client?: string; json?: boolean; prompt?: boolean; cold?: boolean; deadline?: string; mode: RouteMode; record?: boolean }) => {
+  .option("--skills <skills>", "Comma-separated candidate skill names")
+  .action(async (turn: string, options: { client?: string; json?: boolean; prompt?: boolean; cold?: boolean; prewarm?: boolean; deadline?: string; mode: RouteMode; record?: boolean; skills?: string }) => {
+    const { parseSkillsCsv } = await import("./routing/route-turn-fast.js");
     const deadlineMs = options.deadline ? parseInt(options.deadline, 10) : undefined;
     const client = (options.client?.trim().toLowerCase() || "claude") as ClientKind;
+    const skills = options.skills ? parseSkillsCsv(options.skills) : undefined;
     const router = new TurnRouter({
       jevOptions: deadlineMs ? { deadlineMs } : undefined,
       mode: options.mode,
       client,
+      skills: skills && Object.keys(skills).length > 0 ? skills : undefined,
     });
 
-    if (!options.cold && options.mode !== "off" && !isShortcut({ message: turn, client })) {
+    if (options.prewarm && !options.cold && options.mode !== "off" && !isShortcut({ message: turn, client })) {
       await router.prewarm();
     }
 
@@ -2001,11 +2006,37 @@ const statuslineCommand = program
   .command("statusline", { hidden: true })
   .description("Render compact status line for Claude Code and Antigravity CLI (agy) from stdin JSON and local Jev state")
   .option("--width <columns>", "Override terminal width in columns")
-  .action(async (options: { width?: string }) => {
-    const { runStatusLineCli } = await import("./statusline/render.js");
+  .option("--style <style>", "Statusline style: powerline, arc, or minimal")
+  .option("--theme <theme>", "Color theme: arc, tokyo-night, catppuccin, rose-pine, nord, or dark")
+  .option("--caps <caps>", "Powerline cap glyph style: powerline, round, or minimal")
+  .option("--hud <mode>", "Second-line worker HUD mode: auto, on, or off")
+  .option("--ascii", "Render ASCII-only glyphs")
+  .option("--plain", "Disable ANSI colors and Powerline glyphs")
+  .action(async (options: {
+    width?: string;
+    style?: string;
+    theme?: string;
+    caps?: string;
+    hud?: string;
+    ascii?: boolean;
+    plain?: boolean;
+  }) => {
+    const {
+      runStatusLineCli,
+      normalizeStatusLineStyle,
+      normalizeStatusLineTheme,
+      normalizeStatusLineCaps,
+      normalizeStatusLineHud,
+    } = await import("./statusline/render.js");
     const parsedWidth = options.width !== undefined ? Number(options.width) : undefined;
     const output = await runStatusLineCli({
       width: parsedWidth !== undefined && Number.isFinite(parsedWidth) ? parsedWidth : undefined,
+      style: options.style !== undefined ? normalizeStatusLineStyle(options.style) : undefined,
+      theme: options.theme !== undefined ? normalizeStatusLineTheme(options.theme) : undefined,
+      caps: options.caps !== undefined ? normalizeStatusLineCaps(options.caps) : undefined,
+      hud: options.hud !== undefined ? normalizeStatusLineHud(options.hud) : undefined,
+      ascii: options.ascii ? true : undefined,
+      noColor: options.plain ? true : undefined,
     });
     process.stdout.write(`${output}\n`);
   });
@@ -2014,12 +2045,43 @@ statuslineCommand
   .command("install")
   .description("Install or uninstall herdr-jev statusline in Claude Code and/or Antigravity CLI (agy) settings.json")
   .option("--target <harness>", "Target harness: claude, agy, or all", "claude")
+  .option("--style <style>", "Statusline style: powerline, arc, or minimal")
+  .option("--theme <theme>", "Color theme: arc, tokyo-night, catppuccin, rose-pine, nord, or dark")
+  .option("--caps <caps>", "Powerline cap glyph style: powerline, round, or minimal")
+  .option("--hud <mode>", "Second-line worker HUD mode: auto, on, or off")
+  .option("--ascii", "Render ASCII-only glyphs")
   .option("--dry-run", "Show diff without modifying settings.json")
   .option("--uninstall", "Restore previous statusLine from backup or remove it")
-  .action(async (options: { target?: string; dryRun?: boolean; uninstall?: boolean }) => {
+  .action(async (options: {
+    target?: string;
+    style?: string;
+    theme?: string;
+    caps?: string;
+    hud?: string;
+    ascii?: boolean;
+    dryRun?: boolean;
+    uninstall?: boolean;
+  }) => {
+    const parentOpts = statuslineCommand.opts<{
+      style?: string;
+      theme?: string;
+      caps?: string;
+      hud?: string;
+      ascii?: boolean;
+    }>();
+    const style = options.style ?? parentOpts.style;
+    const theme = options.theme ?? parentOpts.theme;
+    const caps = options.caps ?? parentOpts.caps;
+    const hud = options.hud ?? parentOpts.hud;
+    const ascii = Boolean(options.ascii ?? parentOpts.ascii);
     const { installStatusLineForTargets } = await import("./statusline/install.js");
     const results = installStatusLineForTargets({
       target: options.target as "claude" | "agy" | "all" | undefined,
+      style: style as import("./statusline/render.js").StatusLineStyle | undefined,
+      theme: theme as import("./statusline/render.js").StatusLineTheme | undefined,
+      caps: caps as import("./statusline/render.js").StatusLineCaps | undefined,
+      hud: hud as import("./statusline/render.js").StatusLineHudMode | undefined,
+      ascii: ascii ? true : undefined,
       dryRun: Boolean(options.dryRun),
       uninstall: Boolean(options.uninstall),
     });

@@ -1,6 +1,6 @@
 {
   "name": "harness",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "license": "Apache-2.0",
   "author": {
     "name": "flaviomartil"
@@ -161,7 +161,8 @@
     "autoOpenMode": {
       "type": "string",
       "title": "When to open the Jev pane",
-      "description": "delegated opens the pane when a delegation or an Agent tool call starts. any also opens it when any subagent is spawned or runs a tool.",
+      "description": "delegated opens the pane when a delegation or an Agent tool call starts. any also opens it when any subagent is spawned or runs a tool. always opens the Jev pane automatically on interactive session start.",
+      "options": ["delegated", "any", "always"],
       "default": "delegated"
     },
     "reducedMotion": {

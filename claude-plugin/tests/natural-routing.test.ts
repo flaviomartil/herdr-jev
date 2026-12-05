@@ -12,7 +12,8 @@ import {
   parseRoutingConfig,
   resolveModelAlias,
 } from '../hooks/routing-config'
-import { formatDelegationRouteBlock, parseTurnRoute } from '../hooks/scope'
+import { formatDelegationRouteBlock, parseTurnRoute, TURN_ROUTE_TIMEOUT_MS } from '../hooks/scope'
+import { resetAutoOpen } from '../hooks/activity-hooks'
 import { resetWait } from '../hooks/wait'
 import { CWD, PANE_PROPS, wire } from './support'
 
@@ -126,8 +127,42 @@ test('natural prompt.submit routing: direct injects nothing, delegate injects ca
   expect(seen.runs.filter(argv => argv[1] === 'route-turn').length).toBe(beforeSlash)
 })
 
-test('natural prompt.submit routing fails open on 450ms timeout without stalling', async ($, on) => {
+test('natural prompt.submit routing uses 1200ms budget (accepts 600ms response, fails open at 1200ms without stalling)', async ($, on) => {
+  expect(TURN_ROUTE_TIMEOUT_MS).toBe(1200)
   const { seen } = fsHarness(on)
+
+  // 1. A 600ms route-turn response (which previously timed out at 450ms) succeeds and injects <delegation_route>
+  let release600: () => void = () => undefined
+  seen.runHook = async argv => {
+    if (argv[1] === 'route-turn') {
+      await new Promise<void>(resolve => {
+        release600 = resolve
+      })
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          decision: {
+            skill: null,
+            delegation: { mode: 'delegate', workShape: 'implement', tier: 'implementer', target: { client: 'codex', model: 'gpt-6-luna', effort: 'xhigh' } },
+          },
+        }),
+        stderr: '',
+      }
+    }
+    return undefined
+  }
+  await start($)
+
+  const okPending = $.prompt.submit({ text: 'Implement rate limiter across 4 files', origin: { kind: 'composer' } } as never)
+  await seen.clock.advance(600)
+  release600()
+  await okPending
+  const okInit = [...seen.inits].reverse().find(i => i.argv[1] === 'route-turn')
+  expect(okInit?.timeoutMs).toBe(1200)
+  const okCtx = seen.promptContext[seen.promptContext.length - 1] ?? []
+  expect(okCtx.some(c => c.includes('<delegation_route>'))).toBe(true)
+
+  // 2. A hung route-turn still fails open cleanly at 1200ms without stalling the prompt
   let releaseHang: () => void = () => undefined
   seen.runHook = async argv => {
     if (argv[1] === 'route-turn') {
@@ -142,15 +177,49 @@ test('natural prompt.submit routing fails open on 450ms timeout without stalling
     }
     return undefined
   }
-  await start($)
 
   const pending = $.prompt.submit({ text: 'Refactor the parser module', origin: { kind: 'composer' } } as never)
-  await seen.clock.advance(450)
+  await seen.clock.advance(1200)
   const out = await pending
   expect(out.text).toBe('Refactor the parser module')
   const ctx = seen.promptContext[seen.promptContext.length - 1] ?? []
   expect(ctx.some(c => c.includes('<delegation_route>'))).toBe(false)
   releaseHang()
+})
+
+test('autoOpenMode always opens the Jev pane on interactive session.start with Arc backgroundColor', { options: { delegation: true, autoOpenPane: true, autoOpenMode: 'always', arcSkin: 'full', arcPalette: 'dark' } }, async ($, on) => {
+  resetAutoOpen()
+  const openArgs: Array<{ id?: string; backgroundColor?: string }> = []
+  on('ui.open', { id: 'jev' }, (_$, e, next) => {
+    openArgs.push({ id: e.id, backgroundColor: e.backgroundColor })
+    return next(e)
+  })
+  const { seen } = fsHarness(on)
+
+  await start($)
+  expect(seen.opened).toContain('jev')
+  expect(openArgs.some(a => a.id === 'jev' && a.backgroundColor === '#111113')).toBe(true)
+})
+
+test('autoOpenMode always skips non-interactive sessions and respects autoOpenPane false', { options: { delegation: true, autoOpenPane: true, autoOpenMode: 'always' } }, async ($, on) => {
+  resetAutoOpen()
+  const { seen } = fsHarness(on)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
+  expect(seen.opened).not.toContain('jev')
+})
+
+test('autoOpenMode always respects autoOpenPane false on interactive session.start', { options: { delegation: true, autoOpenPane: false, autoOpenMode: 'always' } }, async ($, on) => {
+  resetAutoOpen()
+  const { seen } = fsHarness(on)
+  await start($)
+  expect(seen.opened).not.toContain('jev')
+})
+
+test('autoOpenMode delegated does not auto-open the Jev pane on plain session.start', { options: { delegation: true, autoOpenPane: true, autoOpenMode: 'delegated' } }, async ($, on) => {
+  resetAutoOpen()
+  const { seen } = fsHarness(on)
+  await start($)
+  expect(seen.opened).not.toContain('jev')
 })
 
 test('/jev pin, /jev pins, /jev unpin persist routing.json (0o600), render calm 1-line pane indicator, and drive cross-harness routing even with failover off', { options: { delegation: true, failover: false } }, async ($, on) => {

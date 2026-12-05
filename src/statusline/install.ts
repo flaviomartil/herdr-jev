@@ -1,6 +1,16 @@
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import {
+  STATUSLINE_CAPS,
+  STATUSLINE_HUD_MODES,
+  STATUSLINE_STYLES,
+  STATUSLINE_THEMES,
+  type StatusLineCaps,
+  type StatusLineHudMode,
+  type StatusLineStyle,
+  type StatusLineTheme,
+} from "./render.js";
 
 export type StatusLineTarget = "claude" | "agy";
 export type StatusLineTargetInput = StatusLineTarget | "antigravity" | "claude-code";
@@ -11,7 +21,15 @@ export interface StatusLineSetting {
   command: string;
 }
 
-export interface InstallStatusLineOptions {
+export interface StatusLineInstallStyleOptions {
+  style?: StatusLineStyle;
+  theme?: StatusLineTheme;
+  caps?: StatusLineCaps;
+  hud?: StatusLineHudMode;
+  ascii?: boolean;
+}
+
+export interface InstallStatusLineOptions extends StatusLineInstallStyleOptions {
   target?: StatusLineTargetInput;
   settingsPath?: string;
   backupPath?: string;
@@ -21,7 +39,7 @@ export interface InstallStatusLineOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-export interface InstallStatusLineTargetsOptions {
+export interface InstallStatusLineTargetsOptions extends StatusLineInstallStyleOptions {
   target?: StatusLineTargetSelector;
   settingsPath?: string;
   backupPath?: string;
@@ -44,6 +62,46 @@ export interface InstallStatusLineResult {
 }
 
 const DEFAULT_COMMAND = "herdr-jev statusline";
+
+function assertAllowedOption<T extends string>(
+  raw: string,
+  allowed: readonly T[],
+  label: string,
+): T {
+  const normalized = raw.trim().toLowerCase() as T;
+  if (!allowed.includes(normalized)) {
+    throw new Error(`Unsupported statusline ${label} "${raw}". Supported: ${allowed.join(", ")}.`);
+  }
+  return normalized;
+}
+
+export function buildStatusLineCommand(
+  options: StatusLineInstallStyleOptions & { command?: string } = {},
+): string {
+  if (options.command !== undefined) return options.command;
+  const envPrefix: string[] = [];
+  if (options.style !== undefined) {
+    envPrefix.push(`HERDR_JEV_STATUSLINE_STYLE=${assertAllowedOption(options.style, STATUSLINE_STYLES, "style")}`);
+  }
+  if (options.theme !== undefined) {
+    envPrefix.push(`HERDR_JEV_STATUSLINE_THEME=${assertAllowedOption(options.theme, STATUSLINE_THEMES, "theme")}`);
+  }
+  if (options.caps !== undefined) {
+    envPrefix.push(`HERDR_JEV_STATUSLINE_CAPS=${assertAllowedOption(options.caps, STATUSLINE_CAPS, "caps")}`);
+  }
+  if (options.hud !== undefined) {
+    envPrefix.push(`HERDR_JEV_STATUSLINE_HUD=${assertAllowedOption(options.hud, STATUSLINE_HUD_MODES, "hud")}`);
+  }
+  if (options.ascii) {
+    envPrefix.push("HERDR_JEV_STATUSLINE_ASCII=1");
+  }
+  return envPrefix.length > 0 ? `${envPrefix.join(" ")} ${DEFAULT_COMMAND}` : DEFAULT_COMMAND;
+}
+
+function isManagedStatusLineCommand(cmd: unknown): boolean {
+  if (typeof cmd !== "string") return false;
+  return cmd === DEFAULT_COMMAND || cmd.endsWith(` ${DEFAULT_COMMAND}`);
+}
 
 export function normalizeStatusLineTarget(raw?: string): StatusLineTarget | "all" {
   const normalized = (raw ?? "claude").trim().toLowerCase();
@@ -136,7 +194,7 @@ export function installStatusLine(options: InstallStatusLineOptions = {}): Insta
   const target: StatusLineTarget = resolvedTarget;
   const settingsPath = options.settingsPath ?? defaultStatusLineSettingsPath(target, env);
   const backupPath = options.backupPath ?? `${settingsPath}.jev-bak`;
-  const command = options.command ?? DEFAULT_COMMAND;
+  const command = buildStatusLineCommand(options);
   const dryRun = Boolean(options.dryRun);
   const uninstall = Boolean(options.uninstall);
 
@@ -167,7 +225,7 @@ export function installStatusLine(options: InstallStatusLineOptions = {}): Insta
     assertNotSymlinkOrDir(settingsPath, "settings");
     if (!uninstall && existsSync(settingsPath)) {
       const prevCmd = (previousStatusLine as { command?: unknown } | undefined)?.command;
-      if (!existsSync(backupPath) || prevCmd !== command) {
+      if (!existsSync(backupPath) || (!isManagedStatusLineCommand(prevCmd) && prevCmd !== command)) {
         assertNotSymlinkOrDir(backupPath, "backup");
         mkdirSync(dirname(backupPath), { recursive: true, mode: 0o700 });
         copyFileSync(settingsPath, backupPath);
@@ -203,6 +261,11 @@ export function installStatusLineForTargets(
         dryRun: options.dryRun,
         uninstall: options.uninstall,
         command: options.command,
+        style: options.style,
+        theme: options.theme,
+        caps: options.caps,
+        hud: options.hud,
+        ascii: options.ascii,
         env: options.env,
       }),
     );
@@ -215,6 +278,11 @@ export function installStatusLineForTargets(
       dryRun: options.dryRun,
       uninstall: options.uninstall,
       command: options.command,
+      style: options.style,
+      theme: options.theme,
+      caps: options.caps,
+      hud: options.hud,
+      ascii: options.ascii,
       env: options.env,
     }),
   ];

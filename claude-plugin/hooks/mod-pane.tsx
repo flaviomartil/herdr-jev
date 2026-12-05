@@ -131,10 +131,14 @@ const WORKER_CLI = { 'claude-subagent': 'claude', codex: 'codex', agy: 'agy', ki
 
 const WORKER_ROLE: Record<string, RoleMark> = { implementer: 'implement', reviewer: 'review', reader: 'explore' }
 const HISTORY_PREVIEW = 5
-const TIMELINE_PREVIEW = 10
+const TIMELINE_PREVIEW = 24
+const HERO_CARD_MAX = 3
+const HERO_INLINE_STEPS = 4
+const BIDI_INVISIBLE_RE = /[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g
 const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
 export const cleanSnippet = (text: string): string =>
   redactSecrets(text.replace(/\r\n?/g, '\n'))
+    .replace(BIDI_INVISIBLE_RE, '')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/(\*\*|__)(.*?)\1/g, '$2')
@@ -142,6 +146,16 @@ export const cleanSnippet = (text: string): string =>
     .replace(/^\s{0,3}(?:#{1,6}\s+|[-*•>]\s+)/gm, '')
     .replace(/\s+/g, ' ')
     .trim()
+export function formatClaudeModelDisplay(rawModel: string): string {
+  const clean = cleanSnippet(rawModel)
+    .replace(/\[[^\]]+\]$/, '')
+    .replace(/^claude-/i, '')
+    .replace(/-\d{8}$/, '')
+    .replace(/-(\d+)-(\d+)$/, ' $1.$2')
+    .replace(/-(\d+(?:\.\d+)?)$/, ' $1')
+  if (clean === '' || clean === '?') return 'Claude'
+  return clean.charAt(0).toUpperCase() + clean.slice(1)
+}
 const realPercent = (value: unknown): number | null =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100 ? Math.round(value) : null
 
@@ -693,6 +707,10 @@ export function registerModPane(on: On, options: PluginOptions): void {
       doctorFailing: doctorChecks.filter(c => !c.ok).length,
     }
 
+    const arcSkin = await resolveArcSkin($, options)
+    const arcPaletteColors = arcColors(arcSkin.palette)
+    const shellPalette = arcSkin.mode !== 'off' && options.pixelCrew !== true ? arcPaletteColors : undefined
+
     const wrapPane = (body: unknown) =>
       PaneShell(tabKit, {
         activeTab,
@@ -701,6 +719,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
         badges,
         headerLine: header,
         isFocused: e.props.isFocused === true,
+        palette: shellPalette,
         onSelectTab: tab => update($, jevTabAtom, () => tab),
         body,
       })
@@ -722,6 +741,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
             filter,
             columns: innerW,
             copied: selectedId !== null && lastCopiedEvidenceId === selectedId,
+            palette: shellPalette,
             onSelect: id => {
               if (id !== lastCopiedEvidenceId) lastCopiedEvidenceId = null
               return update($, selectedEvidenceIdAtom, () => id)
@@ -745,6 +765,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
           checks: doctorChecks,
           showPassing,
           columns: innerW,
+          palette: shellPalette,
           onRun: async () => {
             const nextChecks = await runDoctorChecks(doctorPorts($, options))
             await update($, doctorChecksAtom, () => nextChecks)
@@ -760,8 +781,6 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const expanded = await read($, expandedAtom)
     const expandedSteps = await read($, expandedStepsAtom)
     const proposalDiffTabs = await read($, proposalDiffTabAtom)
-    const arcSkin = await resolveArcSkin($, options)
-    const arcPaletteColors = arcColors(arcSkin.palette)
     const showAllHistory = await read($, showAllHistoryAtom)
     const showReaped = await read($, showReapedAtom)
     const viewMode = await read($, agentViewModeAtom)
@@ -783,7 +802,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const overallTotal = share !== null ? share.total : Math.max(0, rows.length - reapedCount)
     const overallDone = share !== null ? share.done : doneCount
     const overallPercent = share !== null ? share.percent : Math.round((doneCount / Math.max(1, overallTotal)) * 100)
-    const hasProgress = share !== null || (overallTotal > 0 && doneCount > 0)
+    const hasProgress = overallPercent > 0 && overallTotal > 0 && overallDone > 0
     const totalTokens = rows.reduce((sum, r) => sum + (r.act?.tokens ?? 0), 0)
     const showSummary = rows.length > 0 || share !== null || odd.features.length > 0 || limits.length > 0
     const hasNeeds = needs.length > 0
@@ -874,6 +893,30 @@ export function registerModPane(on: On, options: PluginOptions): void {
       : []
     const swarmTick = Math.floor(now / 500) + currentTick()
 
+    const useHeroArcCards =
+      !useSwarmGrid &&
+      arcSkin.mode !== 'off' &&
+      !withFace &&
+      options.pixelCrew !== true &&
+      activeModel.pageRows.length >= 1 &&
+      activeModel.pageRows.length <= HERO_CARD_MAX
+    const useCompactArcCards =
+      !useSwarmGrid &&
+      arcSkin.mode !== 'off' &&
+      !withFace &&
+      options.pixelCrew !== true &&
+      activeModel.pageRows.length > HERO_CARD_MAX
+    const distinctHubParents = new Set(
+      activeAndGoneRows
+        .map(r => crew.parents[r.act?.id ?? r.actId ?? r.id] ?? crew.parents[r.id])
+        .filter((p): p is string => p !== undefined),
+    )
+    const hasMultipleHubs = distinctHubParents.size > 1
+    const showWorkingHeader = !useHeroArcCards
+    const showHubHeader = activeModel.hub !== null && (arcSkin.mode === 'off' || options.pixelCrew === true ? true : hasMultipleHubs)
+    const hubBase = !showHubHeader && activeModel.hub !== null ? 1 : 0
+    const canMountClientShimmer = Client !== undefined && !reducedMotion(options) && (e.surface === 'terminal' || e.surface === 'desktop')
+
     const sectionTitle = (key: string, label: string) => (
       <Text key={key} size="caption" weight="medium" dimColor wrap="truncate-end">
         {label}
@@ -919,9 +962,9 @@ export function registerModPane(on: On, options: PluginOptions): void {
       const clockText = formatClockTimer(elapsedMs)
       const statusBadge: { text: string; color?: string; dimColor?: boolean } =
         signal === 'waiting'
-          ? { text: `✋ Waiting for you ${clockText}`, color: 'warning' }
+          ? { text: `✋ Waiting ${clockText}`, color: 'warning' }
           : row.state === 'working'
-            ? { text: `◔ Working ${clockText}`, color: 'success' }
+            ? { text: `◔ ${clockText}`, color: 'success' }
             : row.state === 'queued'
               ? { text: '○ Queued', dimColor: true }
               : row.state === 'done'
@@ -934,18 +977,18 @@ export function registerModPane(on: On, options: PluginOptions): void {
       const hiddenCompleted = Math.max(0, completedSteps.length - shownCompleted.length)
       const inFlightStep = [...timeline].reverse().find(step => step.endedAt === undefined)
       const showActiveShimmer = row.state === 'working' && (inFlightStep !== undefined || (act !== null && act.end === null))
-      const activeStepLabel = inFlightStep !== undefined ? inFlightStep.label : cleanSnippet(act?.line || 'Working…')
-      const activeStepIcon = inFlightStep !== undefined ? toolStepIcon(inFlightStep.kind, e.surface) : '◔'
+      const activeStepLabel = inFlightStep !== undefined ? cleanSnippet(inFlightStep.label) : cleanSnippet(act?.line || 'Planning next steps...')
+      const activeStepIcon = inFlightStep !== undefined ? toolStepIcon(inFlightStep.kind, e.surface) : '✦'
       const activeStepStartedAt = inFlightStep?.startedAt ?? act?.startedAt ?? now
       const shimmerPhase = signal === 'waiting' ? 'waiting' : isGenericHeartbeat(activeStepLabel) ? 'thinking' : 'working'
       const stepRowW = Math.max(14, cardInnerW - 1)
-      const useClientShimmer = Client !== undefined && !reducedMotion(options)
 
       return (
         <Box
           key={`log-${row.id}`}
           flexDirection="column"
           borderStyle="round"
+          borderColor={arcPaletteColors.border}
           borderDimColor
           backgroundColor={arcPaletteColors.surface1}
           paddingX={1}
@@ -1037,7 +1080,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
             <Box key={`step-active-${row.id}`} flexDirection="row" columnGap={1} width={cardInnerW}>
               <Box flexShrink={0}><Text color={arcPaletteColors.border}>│</Text></Box>
               <Box flexGrow={1} flexShrink={1} overflow="hidden">
-                {useClientShimmer ? (
+                {canMountClientShimmer ? (
                   <Client
                     key={`shimmer-${row.id}`}
                     module="./arc-shimmer-client.tsx"
@@ -1087,6 +1130,452 @@ export function registerModPane(on: On, options: PluginOptions): void {
       )
     }
 
+    const renderHeroArcCard = (view: CrewRow) => {
+      const row = byId.get(view.id) as AgentRow
+      const act = row.act
+      const pal = arcPaletteColors
+      const isOpen = expanded[row.id] === true
+      const effectiveDepth = Math.max(0, view.depth - hubBase)
+      const effectiveIndent = effectiveDepth * 2
+      const cardOuterW = Math.max(20, innerW - effectiveIndent)
+      const cardContentW = Math.max(16, cardOuterW - 4)
+      const btnInnerW = Math.max(15, cardContentW - 1)
+      const color = CLI_THEME[row.kind]
+      const cleanTitle = row.title ? cleanSnippet(row.title) : ''
+      const rawDetail = cleanSnippet(row.detail)
+      const headline =
+        cleanTitle !== ''
+          ? cleanTitle
+          : row.cli !== 'claude' && rawDetail !== '' && !isGenericHeartbeat(rawDetail)
+            ? rawDetail
+            : view.name
+      const statusWord = row.state === 'queued' ? STATE_WORD.queued : view.word
+      const elapsedMs = act === null ? 0 : Math.max(0, (act.endedAt ?? now) - act.startedAt)
+      const clockText = act === null ? '' : formatClockTimer(elapsedMs)
+      const headerStatus: { text: string; color?: string; dimColor?: boolean } =
+        view.signal === 'waiting'
+          ? {
+              text: clockText !== '' ? (btnInnerW >= 34 ? `✋ Waiting ${clockText}` : `✋ ${clockText}`) : '✋ Waiting',
+              color: pal.warning,
+            }
+          : view.signal === 'gone'
+            ? { text: '○ Missing', color: pal.textMuted }
+            : row.state === 'queued'
+              ? { text: '○ Queued', color: pal.textMuted }
+              : view.signal === 'slow'
+                ? { text: clockText !== '' ? `◔ ${clockText}` : '◔ Slow', color: pal.warning }
+                : view.signal === 'quiet'
+                  ? { text: clockText !== '' ? `◔ ${clockText}` : '◔ Quiet', color: pal.textMuted }
+                  : { text: clockText !== '' ? `◔ ${clockText}` : '◔', color: pal.success }
+
+      const isClaude = row.cli === 'claude'
+      const claudeModelLabel = isClaude
+        ? [formatClaudeModelDisplay(row.model), row.effort ?? ''].filter(Boolean).join(' · ')
+        : ''
+      const externalRest = !isClaude
+        ? [row.model !== '?' && row.model !== '' ? cleanSnippet(row.model) : '', row.effort ?? ''].filter(Boolean).join(' · ')
+        : ''
+
+      const steps = act === null ? 0 : act.steps
+      const pct = realPercent(row.percent)
+      const hasRealPct = pct !== null && pct > 0
+      const tokensStr = act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''
+      const stepsStr = steps > 0 ? `${steps} ${steps === 1 ? 'step' : 'steps'}` : ''
+      const rightMetricsText =
+        tokensStr !== '' && stepsStr !== ''
+          ? `${tokensStr} · ${stepsStr}`
+          : tokensStr !== ''
+            ? tokensStr
+            : stepsStr !== ''
+              ? stepsStr
+              : !hasRealPct && row.state !== 'queued' && view.signal !== 'gone'
+                ? '· starting'
+                : ''
+
+      const timeline = act?.timeline ?? []
+      const completedSteps = timeline.filter(step => step.endedAt !== undefined)
+      const inFlightStep = [...timeline].reverse().find(step => step.endedAt === undefined)
+      const isLiveWorking = row.state === 'working' && view.signal !== 'gone'
+      const inlineCap = inFlightStep !== undefined ? Math.max(1, HERO_INLINE_STEPS - 1) : HERO_INLINE_STEPS
+      const shownCompleted = isOpen ? completedSteps.slice(-TIMELINE_PREVIEW) : completedSteps.slice(-inlineCap)
+      const hiddenCompleted = Math.max(0, completedSteps.length - shownCompleted.length)
+
+      const lastCompletedLabel = completedSteps.length > 0 ? cleanSnippet(completedSteps[completedSteps.length - 1]!.label) : ''
+      const rawActLine = cleanSnippet(act?.line ?? '')
+      let shimmerIcon = '✦'
+      let shimmerText = 'Planning next steps...'
+      let shimmerPhase: 'working' | 'thinking' | 'waiting' = 'thinking'
+      let shimmerRightGlyph = '◔'
+      if (view.signal === 'waiting') {
+        shimmerIcon = '✋'
+        shimmerText = 'Waiting for approval'
+        shimmerPhase = 'waiting'
+        shimmerRightGlyph = '✋'
+      } else if (inFlightStep !== undefined) {
+        shimmerIcon = toolStepIcon(inFlightStep.kind, e.surface)
+        shimmerText = cleanSnippet(inFlightStep.label) || 'Working…'
+        shimmerPhase = 'working'
+      } else if (rawActLine !== '' && !isGenericHeartbeat(rawActLine) && rawActLine !== lastCompletedLabel && rawActLine !== headline) {
+        shimmerIcon = '✦'
+        shimmerText = rawActLine
+        shimmerPhase = 'working'
+      }
+
+      const agentId = act?.id ?? row.id
+      const tools = act === null ? '' : Object.entries(act.tools).map(([tool, n]) => `${tool} ${n}`).join(' · ')
+      const cost = data.costs?.[agentId] ?? data.costs?.[row.id]
+      const costLine = costText(cost)
+      const tokenSummary = costLine !== '' ? costLine : act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''
+      const canKill = view.signal === 'gone' || view.signal === 'quiet' || view.signal === 'slow'
+      const cardBorderColor =
+        view.signal === 'waiting' ? pal.warning : view.signal === 'gone' ? pal.borderSubtle : pal.border
+      const toggle = () => update($, expandedAtom, cur => ({ ...cur, [row.id]: !cur[row.id] }))
+
+      return (
+        <Box key={row.id} flexDirection="column" paddingLeft={effectiveIndent} width={innerW}>
+          <Box
+            key={`hero-card-${row.id}`}
+            flexDirection="column"
+            borderStyle="round"
+            borderColor={cardBorderColor}
+            backgroundColor={pal.surface2}
+            paddingX={1}
+            width={cardOuterW}
+          >
+            <Button
+              key={`tg-${row.id}`}
+              plain
+              label={`${headline} ${statusWord}`}
+              hover={{ color: 'text' }}
+              onPress={toggle}
+            >
+              <Box flexDirection="column" width={btnInnerW}>
+                <Box key={`arc-head-${row.id}`} flexDirection="row" columnGap={1} width={btnInnerW}>
+                  <Box flexGrow={1} flexShrink={1} overflow="hidden">
+                    <Text weight="semibold" color={pal.textPrimary} wrap="truncate-end">
+                      {headline}
+                    </Text>
+                  </Box>
+                  <Box flexShrink={0}>
+                    <Text color={headerStatus.color} dimColor={headerStatus.dimColor} tabular wrap="truncate-end">
+                      {headerStatus.text}
+                    </Text>
+                  </Box>
+                </Box>
+                <Box key={`arc-meta-${row.id}`} flexDirection="row" columnGap={1} width={btnInnerW}>
+                  <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
+                    {isClaude ? (
+                      <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
+                        <Box flexShrink={0}><Text color="claude">✳</Text></Box>
+                        <Box flexGrow={1} flexShrink={1} overflow="hidden">
+                          <Text color={pal.textSecondary} wrap="truncate-end">{claudeModelLabel}</Text>
+                        </Box>
+                      </Box>
+                    ) : (
+                      <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
+                        <Box flexShrink={0}><Text color={color}>{row.cli}</Text></Box>
+                        {externalRest !== '' && (
+                          <Box flexGrow={1} flexShrink={1} overflow="hidden">
+                            <Text color={pal.textSecondary} wrap="truncate-end">{`· ${externalRest}`}</Text>
+                          </Box>
+                        )}
+                      </Box>
+                    )}
+                  </Box>
+                  {rightMetricsText !== '' && (
+                    <Box flexShrink={0}>
+                      <Text dimColor tabular wrap="truncate-end">
+                        {rightMetricsText}
+                      </Text>
+                    </Box>
+                  )}
+                </Box>
+              </Box>
+            </Button>
+
+            {hasRealPct && (
+              <Box key={`hero-prog-${row.id}`} flexDirection="row" columnGap={1} width={cardContentW}>
+                {sleekBar(kit, `pb-${row.id}`, pct!, color, Math.min(barW, 10))}
+                {act?.stepTotal != null && (
+                  <Box flexShrink={0}>
+                    <Text color={pal.textMuted} tabular>{`step ${act.stepDone ?? 0}/${act.stepTotal}`}</Text>
+                  </Box>
+                )}
+              </Box>
+            )}
+
+            <Text key={`hero-div-${row.id}`} color={pal.borderSubtle} wrap="truncate-end">
+              {'─'.repeat(Math.max(8, cardContentW))}
+            </Text>
+
+            {hiddenCompleted > 0 && (
+              <Text key={`step-more-${row.id}`} size="caption" color={pal.textFaint} tabular wrap="truncate-end">
+                {`${isOpen ? '│ ' : ''}+${hiddenCompleted} earlier ${hiddenCompleted === 1 ? 'step' : 'steps'}`}
+              </Text>
+            )}
+
+            {!isOpen && shownCompleted.map(step => {
+              const durText = formatStepDuration(Math.max(0, (step.endedAt ?? step.startedAt) - step.startedAt))
+              const icon = toolStepIcon(step.kind, e.surface)
+              const mark = step.ok === false ? '✗' : '✓'
+              const safeLabel = cleanSnippet(step.label)
+              return (
+                <Box key={`step-inline-${row.id}-${step.id}`} flexDirection="row" columnGap={1} width={cardContentW}>
+                  <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
+                    <Box flexShrink={0}><Text color={pal.textMuted}>{icon}</Text></Box>
+                    <Box flexGrow={1} flexShrink={1} overflow="hidden">
+                      <Text color={step.ok === false ? pal.danger : pal.textSecondary} wrap="truncate-end">
+                        {safeLabel}
+                      </Text>
+                    </Box>
+                  </Box>
+                  <Box flexShrink={0} flexDirection="row" columnGap={1}>
+                    <Text color={pal.textMuted} tabular>{durText}</Text>
+                    <Text color={step.ok === false ? pal.danger : pal.success}>{mark}</Text>
+                  </Box>
+                </Box>
+              )
+            })}
+
+            {isOpen && shownCompleted.map(step => {
+              const stepKey = `${row.id}:${step.id}`
+              const stepOpen = expandedSteps[stepKey] === true
+              const durText = formatStepDuration(Math.max(0, (step.endedAt ?? step.startedAt) - step.startedAt))
+              const icon = toolStepIcon(step.kind, e.surface)
+              const mark = step.ok === false ? '✗' : '✓'
+              const chevron = stepOpen ? '⌃' : '⌄'
+              const safeLabel = cleanSnippet(step.label)
+              const safeDetail = step.detail !== undefined && step.detail !== '' ? sanitizeCode(step.detail) : ''
+              const safeDiff = step.diff !== undefined && step.diff !== '' ? sanitizeCode(step.diff) : ''
+              return (
+                <Box key={`step-wrap-${row.id}-${step.id}`} flexDirection="column">
+                  <Button
+                    key={`step-${row.id}-${step.id}`}
+                    plain
+                    label={`${safeLabel} ${durText} ${mark} ${chevron}`}
+                    onPress={() => update($, expandedStepsAtom, cur => ({ ...cur, [stepKey]: !cur[stepKey] }))}
+                  >
+                    <Box flexDirection="row" columnGap={1} width={btnInnerW}>
+                      <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
+                        <Box flexShrink={0}><Text color={pal.border}>│</Text></Box>
+                        <Box flexShrink={0}><Text color={pal.textMuted}>{icon}</Text></Box>
+                        <Box flexGrow={1} flexShrink={1} overflow="hidden">
+                          <Text color={step.ok === false ? pal.danger : pal.textSecondary} wrap="truncate-end">
+                            {safeLabel}
+                          </Text>
+                        </Box>
+                      </Box>
+                      <Box flexShrink={0} flexDirection="row" columnGap={1}>
+                        <Text color={pal.textMuted} tabular>{durText}</Text>
+                        <Text color={step.ok === false ? 'error' : 'success'}>{mark}</Text>
+                        <Text color={pal.textFaint}>{chevron}</Text>
+                      </Box>
+                    </Box>
+                  </Button>
+                  {stepOpen && (
+                    <Box key={`step-detail-${row.id}-${step.id}`} flexDirection="column" paddingLeft={3}>
+                      {safeDetail !== '' &&
+                        safeDetail.split('\n').slice(0, 8).map((line, idx) => (
+                          <Text key={`sd-${step.id}-${idx}`} dimColor wrap="truncate-end">{line}</Text>
+                        ))}
+                      {safeDiff !== '' && (
+                        table.Code !== undefined ? (
+                          <table.Code source={safeDiff} format="diff" wrap="truncate-end" />
+                        ) : (
+                          safeDiff.split('\n').slice(0, 12).map((line, idx) => (
+                            <Text key={`sdiff-${step.id}-${idx}`} dimColor wrap="truncate-end">{line}</Text>
+                          ))
+                        )
+                      )}
+                      {safeDetail === '' && safeDiff === '' && (
+                        <Text dimColor>No extra step details.</Text>
+                      )}
+                    </Box>
+                  )}
+                </Box>
+              )
+            })}
+
+            {isLiveWorking && (
+              <Box key={`step-active-${row.id}`} flexDirection="row" columnGap={1} width={cardContentW}>
+                {isOpen && <Box flexShrink={0}><Text color={pal.border}>│</Text></Box>}
+                <Box flexGrow={1} flexShrink={1} overflow="hidden">
+                  {canMountClientShimmer ? (
+                    <Client
+                      key={`shimmer-${row.id}`}
+                      module="./arc-shimmer-client.tsx"
+                      props={{
+                        text: shimmerText,
+                        prefix: `${shimmerIcon} `,
+                        phase: shimmerPhase,
+                        palette: arcSkin.palette,
+                        maxChars: Math.max(12, cardContentW - (isOpen ? 8 : 6)),
+                      }}
+                    />
+                  ) : (
+                    renderArcShimmerFallback(
+                      { Text, Box },
+                      {
+                        text: shimmerText,
+                        prefix: `${shimmerIcon} `,
+                        phase: shimmerPhase,
+                        palette: arcSkin.palette,
+                        maxChars: Math.max(12, cardContentW - (isOpen ? 8 : 6)),
+                      },
+                    )
+                  )}
+                </Box>
+                <Box flexShrink={0}>
+                  <Text color={shimmerPhase === 'waiting' ? pal.warning : pal.textMuted}>{shimmerRightGlyph}</Text>
+                </Box>
+              </Box>
+            )}
+
+            {!isLiveWorking && row.state === 'queued' && (
+              <Text key={`step-queued-${row.id}`} color={pal.textMuted} wrap="truncate-end">
+                ○ Waiting for worker slot…
+              </Text>
+            )}
+
+            {!isLiveWorking && view.signal === 'gone' && (
+              <Text key={`step-gone-${row.id}`} color={pal.textMuted} wrap="truncate-end">
+                ○ Process missing
+              </Text>
+            )}
+
+            {isOpen && tools !== '' && <Text dimColor wrap="truncate-end">{`tools: ${tools}`}</Text>}
+            {isOpen && tokenSummary !== '' && <Text dimColor tabular wrap="truncate-end">{`tokens: ${tokenSummary}`}</Text>}
+            {isOpen && act !== null && timeline.length === 0 && act.log.slice(-EXPAND_LINES).map((line, i) => (
+              <Text key={`${row.id}-l${i}`} dimColor wrap="truncate-end">{cleanSnippet(line)}</Text>
+            ))}
+            {isOpen && act !== null && act.snippet !== '' && <Text dimColor wrap="truncate-end">{`» ${cleanSnippet(act.snippet)}`}</Text>}
+            {isOpen && act === null && <Text dimColor>No activity recorded yet.</Text>}
+
+            {!isOpen && canKill && (
+              <Box key={`hero-stop-${row.id}`} flexDirection="row">
+                <Button
+                  key={`kill-${row.id}`}
+                  plain
+                  dimColor
+                  label="× Stop"
+                  onPress={() => void terminateRow($, options, row, `stopped (${view.signal})`)}
+                />
+              </Box>
+            )}
+
+            {isOpen && (
+              <Box key={`hero-actions-${row.id}`} flexDirection="row" columnGap={2}>
+                <Button key={`tr-${row.id}`} plain dimColor label="Open transcript" onPress={() => $.ui.view({ agentId }).then(() => undefined)} />
+                <Button key={`kill-exp-${row.id}`} plain dimColor label="× Stop" onPress={() => void terminateRow($, options, row, 'stopped (pane)')} />
+              </Box>
+            )}
+          </Box>
+        </Box>
+      )
+    }
+
+    const renderCompactArcCard = (view: CrewRow) => {
+      const row = byId.get(view.id) as AgentRow
+      const pal = arcPaletteColors
+      const name = view.name
+      const color = CLI_THEME[row.kind]
+      const chip = row.effort === null || row.effort === '' ? row.model : `${row.model}·${row.effort}`
+      const act = row.act
+      const isOpen = expanded[row.id] === true
+      const elapsed = act === null ? '' : elapsedWord((act.endedAt ?? now) - act.startedAt)
+      const rightMetric = [elapsed, act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''].filter(Boolean).join(' · ')
+      const toggle = () => update($, expandedAtom, cur => ({ ...cur, [row.id]: !cur[row.id] }))
+      const steps = act === null ? 0 : act.steps
+      const pct = realPercent(row.percent)
+      const hasRealPct = pct !== null && pct > 0
+      const effectiveDepth = Math.max(0, view.depth - hubBase)
+      const effectiveIndent = effectiveDepth * 2
+      const cardW = Math.max(18, innerW - effectiveIndent - 1)
+      const compactRow = cardW < 58
+      const cleanTitle = row.title ? cleanSnippet(row.title) : ''
+      const headline = cleanTitle !== '' ? cleanTitle : name
+      const rawDoing = cleanSnippet(act !== null && act.line !== '' ? act.line : row.detail)
+      const doing = isGenericHeartbeat(rawDoing) && cleanTitle !== '' ? '' : rawDoing
+      const snippet = act !== null && act.snippet !== '' ? cleanSnippet(act.snippet) : ''
+      const showDoing = doing !== '' && doing !== headline
+      const statusWord = row.state === 'queued' ? STATE_WORD.queued : view.word
+      const showStatusWord = row.state === 'queued' || view.signal !== 'running'
+      const canKill = view.signal === 'gone' || view.signal === 'quiet' || view.signal === 'slow'
+      const narrowModelLabel =
+        row.cli === 'claude'
+          ? `✳ ${[formatClaudeModelDisplay(row.model), row.effort ?? ''].filter(Boolean).join(' · ')}`
+          : [row.cli, row.model !== '?' && row.model !== '' ? cleanSnippet(row.model) : '', row.effort ?? ''].filter(Boolean).join(' · ')
+      const line2 =
+        compactRow && row.model !== '?' && row.model !== ''
+          ? showDoing
+            ? `${narrowModelLabel} · ${doing}`
+            : narrowModelLabel
+          : showDoing
+            ? doing
+            : snippet !== '' && snippet !== headline
+              ? snippet
+              : steps > 0
+                ? `${steps} ${steps === 1 ? 'step' : 'steps'}`
+                : ''
+
+      return (
+        <Box key={row.id} flexDirection="column" paddingLeft={effectiveIndent} width={innerW}>
+          <Button
+            key={`tg-${row.id}`}
+            plain
+            label={`${headline} ${statusWord}`}
+            hover={{ color: 'text' }}
+            onPress={toggle}
+          >
+            <Box flexDirection="column" width={cardW}>
+              <Box flexDirection="row" columnGap={1} width={cardW}>
+                <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
+                  <Box flexShrink={0}><Text color={view.color}>{view.glyph}</Text></Box>
+                  <Box flexGrow={1} flexShrink={1} overflow="hidden">
+                    <Text weight="semibold" color={pal.textPrimary} wrap="truncate-end">{headline}</Text>
+                  </Box>
+                  {row.cli !== 'claude' && <Box flexShrink={0}><Text color={color}>{row.cli}</Text></Box>}
+                  {showStatusWord && <Box flexShrink={0}><Text color={view.color}>{statusWord}</Text></Box>}
+                </Box>
+                <Box flexDirection="row" columnGap={1} flexShrink={0}>
+                  {!compactRow && row.model !== '?' && row.model !== '' && (
+                    <Text color={pal.textMuted}>{`[${chip}]`}</Text>
+                  )}
+                  {rightMetric !== '' && (
+                    <Text dimColor tabular wrap="truncate-end">{rightMetric}</Text>
+                  )}
+                </Box>
+              </Box>
+              {(line2 !== '' || hasRealPct) && (
+                <Box flexDirection="row" columnGap={1} paddingLeft={2} width={cardW}>
+                  <Box flexGrow={1} flexShrink={1} overflow="hidden">
+                    {line2 !== '' && (
+                      <Text color={showDoing ? pal.textSecondary : pal.textMuted} wrap="truncate-end">
+                        {clip(line2, Math.max(10, cardW - (hasRealPct ? 18 : 2)))}
+                      </Text>
+                    )}
+                  </Box>
+                  {hasRealPct && sleekBar(kit, `pb-${row.id}`, pct!, color, Math.min(barW, 8))}
+                </Box>
+              )}
+            </Box>
+          </Button>
+          {canKill && (
+            <Box paddingLeft={2}>
+              <Button
+                key={`kill-${row.id}`}
+                plain
+                dimColor
+                label="× Stop"
+                onPress={() => void terminateRow($, options, row, `stopped (${view.signal})`)}
+              />
+            </Box>
+          )}
+          {isOpen && renderDetailDrawer(row, true, view)}
+        </Box>
+      )
+    }
+
     const renderFinishedRow = (view: CrewRow) => {
       const row = byId.get(view.id) as AgentRow
       const name = view.name
@@ -1105,19 +1594,28 @@ export function registerModPane(on: On, options: PluginOptions): void {
       const result = clip(headerSummary, Math.max(10, finishedW - 26))
       const showSubSnippet = !isOpen && title !== '' && snippet !== '' && snippet !== title
       const showFinishedChip = finishedW >= 58
+      const showFinishedName = title === '' || arcSkin.mode === 'off' || options.pixelCrew === true
       const toggle = () => update($, expandedAtom, cur => ({ ...cur, [row.id]: !cur[row.id] }))
       return (
         <Box key={row.id} flexDirection="column" width={innerW}>
-          <Button key={`tg-${row.id}`} plain label={`${name} ${STATE_WORD[row.state]}`} onPress={toggle}>
+          <Button key={`tg-${row.id}`} plain label={`${title || name} ${STATE_WORD[row.state]}`} onPress={toggle}>
             <Box flexDirection="column" width={finishedW}>
               <Box flexDirection="row" columnGap={1} width={finishedW}>
                 <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
                   <Box flexShrink={0}><Text color={STATE_COLOR[row.state]}>{mark}</Text></Box>
-                  <Box flexShrink={0}><Text weight="semibold" color={color}>{name}</Text></Box>
+                  {showFinishedName && <Box flexShrink={0}><Text weight="semibold" color={color}>{name}</Text></Box>}
                   {row.cli !== 'claude' && <Box flexShrink={0}><Text dimColor>{row.cli}</Text></Box>}
                   {showFinishedChip && row.model !== '?' && row.model !== '' && <Box flexShrink={0}><Text dimColor>{`[${chip}]`}</Text></Box>}
                   {row.state !== 'done' && <Box flexShrink={0}><Text color={STATE_COLOR[row.state]}>{STATE_WORD[row.state]}</Text></Box>}
-                  <Box flexGrow={1} flexShrink={1} overflow="hidden"><Text dimColor={row.state === 'done' || title === ''} wrap="truncate-end">{result}</Text></Box>
+                  <Box flexGrow={1} flexShrink={1} overflow="hidden">
+                    <Text
+                      color={arcSkin.mode !== 'off' && options.pixelCrew !== true ? (row.state === 'failed' ? arcPaletteColors.textPrimary : arcPaletteColors.textSecondary) : undefined}
+                      dimColor={(arcSkin.mode === 'off' || options.pixelCrew === true) && (row.state === 'done' || title === '')}
+                      wrap="truncate-end"
+                    >
+                      {result}
+                    </Text>
+                  </Box>
                 </Box>
                 {rightMetric !== '' && (
                   <Box flexShrink={0}><Text dimColor tabular wrap="truncate-end">{rightMetric}</Text></Box>
@@ -1137,6 +1635,11 @@ export function registerModPane(on: On, options: PluginOptions): void {
 
     const visibleHistory = showAllHistory ? finishedModel.rows : finishedModel.rows.slice(0, HISTORY_PREVIEW)
     const showInlineReaped = realFinishedRows.length === 0 && reapedModel.rows.length <= 3
+    const useNativeProgress = !isTerminal && table.Progress !== undefined
+    const kpiPrimaryText =
+      activeCount > 0 && doneCount === 0
+        ? `${activeCount} active`
+        : `${activeCount} active · ${doneCount} done`
 
     return wrapPane(
       <Box key="agents-root" flexDirection="column" rowGap={1} width={innerW}>
@@ -1148,29 +1651,61 @@ export function registerModPane(on: On, options: PluginOptions): void {
         ) : null}
         {!useSwarmGrid && showSummary ? (
           <Box key="summary" flexDirection="column" width={innerW}>
-            <Box flexDirection="row" columnGap={1}>
-              <Box flexShrink={0}>
-                <Text weight="semibold" tabular>{`${activeCount} active · ${doneCount} done`}</Text>
-              </Box>
-              {goneRows.length > 0 && <Box flexShrink={0}><Text dimColor tabular>{`· ${goneRows.length} missing`}</Text></Box>}
-              {realFailedCount > 0 && <Box flexShrink={0}><Text color="error" tabular>{`· ${realFailedCount} failed`}</Text></Box>}
-              {reapedCount > 0 && <Box flexShrink={0}><Text dimColor tabular>{`· ${reapedCount} reaped`}</Text></Box>}
-              <Box flexGrow={1} />
-              {totalTokens > 0 && <Box flexShrink={0}><Text dimColor tabular>{tokensDown(totalTokens)}</Text></Box>}
-              {limits.map((limit, idx) => {
-                const pct = Math.max(0, Math.min(100, Math.round(limit.percentUsed)))
-                const showSep = totalTokens > 0 || idx > 0
-                return (
-                  <Box key={`lim-${limit.kind}`} flexDirection="row" columnGap={1} flexShrink={0}>
-                    {showSep && <Text dimColor>·</Text>}
-                    <Text {...limitTone(pct)} tabular>{`${limitLabel(limit.kind)} ${pct}%`}</Text>
+            <Box key="kpi-strip" flexDirection="row" columnGap={1} width={innerW}>
+              <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
+                <Box flexShrink={0}>
+                  <Text weight="semibold" color={shellPalette?.textPrimary} tabular>
+                    {kpiPrimaryText}
+                  </Text>
+                </Box>
+                {goneRows.length > 0 && <Box flexShrink={0}><Text dimColor tabular>{`· ${goneRows.length} missing`}</Text></Box>}
+                {realFailedCount > 0 && <Box flexShrink={0}><Text color="error" tabular>{`· ${realFailedCount} failed`}</Text></Box>}
+                {reapedCount > 0 && <Box flexShrink={0}><Text dimColor tabular>{`· ${reapedCount} reaped`}</Text></Box>}
+                {totalTokens > 0 && (
+                  <Box flexDirection="row" columnGap={1} flexShrink={0}>
+                    <Text dimColor>·</Text>
+                    <Text dimColor tabular>{tokensDown(totalTokens)}</Text>
                   </Box>
-                )
-              })}
+                )}
+                {limits.map(limit => {
+                  const pct = Math.max(0, Math.min(100, Math.round(limit.percentUsed)))
+                  return (
+                    <Box key={`lim-${limit.kind}`} flexDirection="row" columnGap={1} flexShrink={0}>
+                      <Text dimColor>·</Text>
+                      <Text {...limitTone(pct)} tabular>{`${limitLabel(limit.kind)} ${pct}%`}</Text>
+                    </Box>
+                  )
+                })}
+              </Box>
+              {useHeroArcCards && (goneRows.length > 0 || swarmRows.length > 0) && (
+                <Box flexDirection="row" columnGap={1} flexShrink={0}>
+                  {goneRows.length > 0 && (
+                    <Button
+                      key="kill-gone"
+                      plain
+                      dimColor
+                      label={`Stop missing (${goneRows.length})`}
+                      onPress={async () => {
+                        for (const goneRow of goneRows) await terminateRow($, options, goneRow, 'stopped (missing)')
+                      }}
+                    />
+                  )}
+                  {swarmRows.length > 0 && (
+                    <Button
+                      key="view-toggle"
+                      plain
+                      dimColor
+                      hotkey="g"
+                      label="Grid"
+                      onPress={toggleView}
+                    />
+                  )}
+                </Box>
+              )}
             </Box>
             {hasProgress && (
               <Box key="overall-progress" flexDirection="row" columnGap={1}>
-                {!isTerminal && table.Progress !== undefined ? (
+                {useNativeProgress && (
                   <table.Progress
                     label="Progress"
                     value={overallPercent}
@@ -1178,20 +1713,17 @@ export function registerModPane(on: On, options: PluginOptions): void {
                     valueText={`${overallDone}/${overallTotal} (${overallPercent}%)`}
                     color={realFailedCount > 0 && share === null ? 'warning' : 'success'}
                   />
-                ) : (
-                  <>
-                    <Box width={9} flexShrink={0}><Text dimColor>Progress</Text></Box>
-                    {sleekBar(kit, 'feature-bar', overallPercent, realFailedCount > 0 && share === null ? 'warning' : 'success', barW)}
-                    <Box flexShrink={0}><Text dimColor>·</Text></Box>
-                    <Box flexShrink={0}><Text dimColor tabular>{`${overallDone}/${overallTotal}`}</Text></Box>
-                  </>
                 )}
+                {!useNativeProgress && <Box width={9} flexShrink={0}><Text dimColor>Progress</Text></Box>}
+                {!useNativeProgress && sleekBar(kit, 'feature-bar', overallPercent, realFailedCount > 0 && share === null ? 'warning' : 'success', barW)}
+                {!useNativeProgress && <Box flexShrink={0}><Text dimColor>·</Text></Box>}
+                {!useNativeProgress && <Box flexShrink={0}><Text dimColor tabular>{`${overallDone}/${overallTotal}`}</Text></Box>}
               </Box>
             )}
             {odd.features.map(f => (
               <Box key={`odd-${f.name}`} flexDirection="row" columnGap={1}>
                 <Box flexGrow={1} flexShrink={1}><Text wrap="truncate-end">{f.name}</Text></Box>
-                {sleekBar(kit, `odd-bar-${f.name}`, f.percent, 'success', barW)}
+                {f.percent > 0 && sleekBar(kit, `odd-bar-${f.name}`, f.percent, 'success', barW)}
                 <Box flexShrink={0}><Text dimColor tabular>{`${f.done}/${f.total}`}</Text></Box>
                 {odd.current === f.name && odd.phase !== null && <Box flexShrink={0}><Text dimColor>{PHASE_WORD[odd.phase]}</Text></Box>}
               </Box>
@@ -1243,177 +1775,202 @@ export function registerModPane(on: On, options: PluginOptions): void {
           </Box>
         ) : null}
         {!useSwarmGrid && (activeAndGoneRows.length > 0 || rows.length === 0) ? (
-          <Box key="work" flexDirection="column" width={innerW} rowGap={0}>
-            <Box flexDirection="row" justifyContent="space-between" columnGap={2}>
-              {sectionTitle('work-h', activeCount > 0 ? `Working (${activeCount})` : 'Working')}
-              <Box flexDirection="row" columnGap={1} flexShrink={0}>
-                {goneRows.length > 0 && (
-                  <Button
-                    key="kill-gone"
-                    plain
-                    dimColor
-                    label={`Stop missing (${goneRows.length})`}
-                    onPress={async () => {
-                      for (const goneRow of goneRows) await terminateRow($, options, goneRow, 'stopped (missing)')
-                    }}
-                  />
-                )}
-                {swarmRows.length > 0 && (
-                  <Button
-                    key="view-toggle"
-                    plain
-                    dimColor
-                    hotkey="g"
-                    label="Grid"
-                    onPress={toggleView}
-                  />
-                )}
+          <Box key="work" flexDirection="column" width={innerW} rowGap={useHeroArcCards ? 1 : 0}>
+            {showWorkingHeader && (
+              <Box flexDirection="row" justifyContent="space-between" columnGap={2}>
+                {sectionTitle('work-h', activeCount > 0 ? `Working (${activeCount})` : 'Working')}
+                <Box flexDirection="row" columnGap={1} flexShrink={0}>
+                  {goneRows.length > 0 && (
+                    <Button
+                      key="kill-gone"
+                      plain
+                      dimColor
+                      label={`Stop missing (${goneRows.length})`}
+                      onPress={async () => {
+                        for (const goneRow of goneRows) await terminateRow($, options, goneRow, 'stopped (missing)')
+                      }}
+                    />
+                  )}
+                  {swarmRows.length > 0 && (
+                    <Button
+                      key="view-toggle"
+                      plain
+                      dimColor
+                      hotkey="g"
+                      label="Grid"
+                      onPress={toggleView}
+                    />
+                  )}
+                </Box>
               </Box>
-            </Box>
-            {activeModel.hub !== null && (
+            )}
+            {showHubHeader && activeModel.hub !== null && (
               <Text key="hub" weight="medium" dimColor wrap="truncate-end" tabular>
                 {`◆ lead · ${activeModel.hub.running}/${activeModel.hub.total} working`}
               </Text>
             )}
             {rows.length === 0
-              ? empty('work-0', 'No active agents.')
-              : activeModel.pageRows.map(view => {
-                  const row = byId.get(view.id) as AgentRow
-                  const name = view.name
-                  const color = CLI_THEME[row.kind]
-                  const chip = row.effort === null || row.effort === '' ? row.model : `${row.model}·${row.effort}`
-                  const act = row.act
-                  const isOpen = expanded[row.id] === true
-                  const elapsed = act === null ? '' : elapsedWord((act.endedAt ?? now) - act.startedAt)
-                  const rightMetric = [elapsed, act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''].filter(Boolean).join(' · ')
-                  const toggle = () => update($, expandedAtom, cur => ({ ...cur, [row.id]: !cur[row.id] }))
-                  const steps = act === null ? 0 : act.steps
-                  const pct = realPercent(row.percent)
-                  const indent = view.depth * 2
-                  const cardW = Math.max(18, innerW - indent - 1)
-                  const compactRow = cardW < 58
-                  const inlineProgress =
-                    pct !== null ? (
-                      <Box key={`pr-${row.id}`} flexDirection="row" columnGap={1} flexShrink={0}>
-                        {sleekBar(kit, `pb-${row.id}`, pct, color, Math.min(barW, 10))}
-                        {!compactRow && act?.stepTotal != null && (
-                          <Box flexShrink={0}><Text dimColor tabular>{`step ${act.stepDone ?? 0}/${act.stepTotal}`}</Text></Box>
-                        )}
-                      </Box>
-                    ) : row.state === 'queued' ? null : (
-                      <Box key={`pr-${row.id}`} flexShrink={0}>
-                        <Text dimColor tabular>{`· ${steps > 0 ? `${steps} ${steps === 1 ? 'step' : 'steps'}` : 'starting'}`}</Text>
-                      </Box>
-                    )
-                  const title = row.title ? cleanSnippet(row.title) : ''
-                  const rawDoing = cleanSnippet(act !== null && act.line !== '' ? act.line : row.detail)
-                  const doing = isGenericHeartbeat(rawDoing) && title !== '' ? '' : rawDoing
-                  const snippet = act !== null && act.snippet !== '' ? cleanSnippet(act.snippet) : ''
-                  const showDoing = doing !== '' && doing !== title
-                  const statusWord = row.state === 'queued' ? STATE_WORD.queued : view.word
-                  const showStatusWord = row.state === 'queued' || view.signal !== 'running'
-                  const canKill = view.signal === 'gone' || view.signal === 'quiet' || view.signal === 'slow'
-                  const line2 = title !== '' && showDoing ? `${title} · ${doing}` : title !== '' ? title : doing !== '' ? doing : snippet
-
-                  if (!withFace) {
-                    return (
-                      <Box key={row.id} flexDirection="column" paddingLeft={indent} width={innerW}>
-                        <Button
-                          key={`tg-${row.id}`}
-                          plain
-                          label={`${name} ${statusWord}`}
-                          hover={{ color: 'text' }}
-                          onPress={toggle}
-                        >
-                          <Box flexDirection="column" width={cardW}>
-                            <Box flexDirection="row" columnGap={1} width={cardW}>
-                              <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
-                                <Box flexShrink={0}><Text color={view.color}>{view.glyph}</Text></Box>
-                                <Box flexShrink={0}><Text weight="semibold" color={color}>{name}</Text></Box>
-                                {row.cli !== 'claude' && <Box flexShrink={0}><Text dimColor>{row.cli}</Text></Box>}
-                                {!compactRow && row.model !== '?' && row.model !== '' && <Box flexShrink={0}><Text dimColor>{`[${chip}]`}</Text></Box>}
-                                {showStatusWord && <Box flexShrink={0}><Text color={view.color}>{statusWord}</Text></Box>}
-                                {inlineProgress}
-                              </Box>
-                              {rightMetric !== '' && (
-                                <Box flexShrink={0}><Text dimColor tabular wrap="truncate-end">{rightMetric}</Text></Box>
-                              )}
-                            </Box>
-                            {line2 !== '' && (
-                              <Box paddingLeft={2}>
-                                <Text dimColor={title === ''} wrap="truncate-end">{clip(line2, Math.max(10, cardW - 2))}</Text>
-                              </Box>
+              ? shellPalette !== undefined
+                ? (
+                  <Box
+                    key="empty-card"
+                    flexDirection="column"
+                    borderStyle="round"
+                    borderColor={shellPalette.borderSubtle}
+                    backgroundColor={shellPalette.surface2}
+                    paddingX={1}
+                    width={innerW}
+                  >
+                    <Text key="work-0" color={shellPalette.textSecondary} wrap="truncate-end">
+                      ○ No active agents.
+                    </Text>
+                    <Text size="caption" color={shellPalette.textFaint} wrap="truncate-end">
+                      Delegated tasks and subagents stream live here.
+                    </Text>
+                  </Box>
+                )
+                : empty('work-0', 'No active agents.')
+              : useHeroArcCards
+                ? activeModel.pageRows.map(renderHeroArcCard)
+                : useCompactArcCards
+                  ? activeModel.pageRows.map(renderCompactArcCard)
+                  : activeModel.pageRows.map(view => {
+                      const row = byId.get(view.id) as AgentRow
+                      const name = view.name
+                      const color = CLI_THEME[row.kind]
+                      const chip = row.effort === null || row.effort === '' ? row.model : `${row.model}·${row.effort}`
+                      const act = row.act
+                      const isOpen = expanded[row.id] === true
+                      const elapsed = act === null ? '' : elapsedWord((act.endedAt ?? now) - act.startedAt)
+                      const rightMetric = [elapsed, act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''].filter(Boolean).join(' · ')
+                      const toggle = () => update($, expandedAtom, cur => ({ ...cur, [row.id]: !cur[row.id] }))
+                      const steps = act === null ? 0 : act.steps
+                      const pct = realPercent(row.percent)
+                      const indent = view.depth * 2
+                      const cardW = Math.max(18, innerW - indent - 1)
+                      const compactRow = cardW < 58
+                      const inlineProgress =
+                        pct !== null && pct > 0 ? (
+                          <Box key={`pr-${row.id}`} flexDirection="row" columnGap={1} flexShrink={0}>
+                            {sleekBar(kit, `pb-${row.id}`, pct, color, Math.min(barW, 10))}
+                            {!compactRow && act?.stepTotal != null && (
+                              <Box flexShrink={0}><Text dimColor tabular>{`step ${act.stepDone ?? 0}/${act.stepTotal}`}</Text></Box>
                             )}
                           </Box>
-                        </Button>
-                        {canKill && (
-                          <Box paddingLeft={2}>
-                            <Button
-                              key={`kill-${row.id}`}
-                              plain
-                              dimColor
-                              label="× Stop"
-                              onPress={() => void terminateRow($, options, row, `stopped (${view.signal})`)}
-                            />
+                        ) : row.state === 'queued' ? null : (
+                          <Box key={`pr-${row.id}`} flexShrink={0}>
+                            <Text dimColor tabular>{`· ${steps > 0 ? `${steps} ${steps === 1 ? 'step' : 'steps'}` : 'starting'}`}</Text>
                           </Box>
-                        )}
-                        {isOpen && renderDetailDrawer(row, true, view)}
-                      </Box>
-                    )
-                  }
+                        )
+                      const title = row.title ? cleanSnippet(row.title) : ''
+                      const rawDoing = cleanSnippet(act !== null && act.line !== '' ? act.line : row.detail)
+                      const doing = isGenericHeartbeat(rawDoing) && title !== '' ? '' : rawDoing
+                      const snippet = act !== null && act.snippet !== '' ? cleanSnippet(act.snippet) : ''
+                      const showDoing = doing !== '' && doing !== title
+                      const statusWord = row.state === 'queued' ? STATE_WORD.queued : view.word
+                      const showStatusWord = row.state === 'queued' || view.signal !== 'running'
+                      const canKill = view.signal === 'gone' || view.signal === 'quiet' || view.signal === 'slow'
+                      const line2 = title !== '' && showDoing ? `${title} · ${doing}` : title !== '' ? title : doing !== '' ? doing : snippet
 
-                  return (
-                    <Box key={row.id} flexDirection="row" columnGap={1} marginTop={1} paddingLeft={indent}>
-                      {Art(artKit, {
-                        key: `av-${row.id}`,
-                        kind: row.kind,
-                        variant: variantOf(row.id),
-                        state: view.artState,
-                        role: row.role,
-                        lead: view.isLead,
-                        ageMs: view.ageMs,
-                        animate: view.signal === 'running' && row.state !== 'queued',
-                        tick: currentTick(),
-                        reducedMotion: reducedMotion(options),
-                        fallback: avatar(row.kind, row.id),
-                      })}
-                      <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-                        <Button key={`tg-${row.id}`} plain label={`${name} ${statusWord}`} onPress={toggle}>
-                          <Box flexDirection="column">
-                            <Box flexDirection="row" columnGap={1}>
-                              <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
-                                <Text color={view.color}>{view.glyph}</Text>
-                                <Text weight="semibold" color={color}>{name}</Text>
-                                {row.cli !== 'claude' && <Text dimColor>{row.cli}</Text>}
-                                {row.model !== '?' && row.model !== '' && <Text dimColor>{`[${chip}]`}</Text>}
-                                {showStatusWord && <Text color={view.color}>{statusWord}</Text>}
+                      if (!withFace) {
+                        return (
+                          <Box key={row.id} flexDirection="column" paddingLeft={indent} width={innerW}>
+                            <Button
+                              key={`tg-${row.id}`}
+                              plain
+                              label={`${name} ${statusWord}`}
+                              hover={{ color: 'text' }}
+                              onPress={toggle}
+                            >
+                              <Box flexDirection="column" width={cardW}>
+                                <Box flexDirection="row" columnGap={1} width={cardW}>
+                                  <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
+                                    <Box flexShrink={0}><Text color={view.color}>{view.glyph}</Text></Box>
+                                    <Box flexShrink={0}><Text weight="semibold" color={color}>{name}</Text></Box>
+                                    {row.cli !== 'claude' && <Box flexShrink={0}><Text dimColor>{row.cli}</Text></Box>}
+                                    {!compactRow && row.model !== '?' && row.model !== '' && <Box flexShrink={0}><Text dimColor>{`[${chip}]`}</Text></Box>}
+                                    {showStatusWord && <Box flexShrink={0}><Text color={view.color}>{statusWord}</Text></Box>}
+                                    {inlineProgress}
+                                  </Box>
+                                  {rightMetric !== '' && (
+                                    <Box flexShrink={0}><Text dimColor tabular wrap="truncate-end">{rightMetric}</Text></Box>
+                                  )}
+                                </Box>
+                                {line2 !== '' && (
+                                  <Box paddingLeft={2}>
+                                    <Text dimColor={title === ''} wrap="truncate-end">{clip(line2, Math.max(10, cardW - 2))}</Text>
+                                  </Box>
+                                )}
                               </Box>
-                              {rightMetric !== '' && (
-                                <Box flexShrink={0}><Text dimColor tabular wrap="truncate-end">{rightMetric}</Text></Box>
-                              )}
-                            </Box>
-                            <Box flexDirection="row" columnGap={1}>
-                              <Text dimColor>{act?.phase ?? row.phase}</Text>
-                              {act?.attempt != null && act.attempt > 1 && <Text dimColor tabular>{`attempt ${act.attempt}`}</Text>}
-                              {inlineProgress}
-                            </Box>
-                            {line2 !== '' && <Text dimColor={title === ''} wrap="truncate-end">{clip(line2, Math.max(10, innerW - 12))}</Text>}
+                            </Button>
+                            {canKill && (
+                              <Box paddingLeft={2}>
+                                <Button
+                                  key={`kill-${row.id}`}
+                                  plain
+                                  dimColor
+                                  label="× Stop"
+                                  onPress={() => void terminateRow($, options, row, `stopped (${view.signal})`)}
+                                />
+                              </Box>
+                            )}
+                            {isOpen && renderDetailDrawer(row, true, view)}
                           </Box>
-                        </Button>
-                        {canKill && (
-                          <Button
-                            key={`kill-${row.id}`}
-                            plain
-                            dimColor
-                            label="× Stop"
-                            onPress={() => void terminateRow($, options, row, `stopped (${view.signal})`)}
-                          />
-                        )}
-                        {isOpen && renderDetailDrawer(row, true, view)}
-                      </Box>
-                    </Box>
-                  )
-                })}
+                        )
+                      }
+
+                      return (
+                        <Box key={row.id} flexDirection="row" columnGap={1} marginTop={1} paddingLeft={indent}>
+                          {Art(artKit, {
+                            key: `av-${row.id}`,
+                            kind: row.kind,
+                            variant: variantOf(row.id),
+                            state: view.artState,
+                            role: row.role,
+                            lead: view.isLead,
+                            ageMs: view.ageMs,
+                            animate: view.signal === 'running' && row.state !== 'queued',
+                            tick: currentTick(),
+                            reducedMotion: reducedMotion(options),
+                            fallback: avatar(row.kind, row.id),
+                          })}
+                          <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+                            <Button key={`tg-${row.id}`} plain label={`${name} ${statusWord}`} onPress={toggle}>
+                              <Box flexDirection="column">
+                                <Box flexDirection="row" columnGap={1}>
+                                  <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
+                                    <Text color={view.color}>{view.glyph}</Text>
+                                    <Text weight="semibold" color={color}>{name}</Text>
+                                    {row.cli !== 'claude' && <Text dimColor>{row.cli}</Text>}
+                                    {row.model !== '?' && row.model !== '' && <Text dimColor>{`[${chip}]`}</Text>}
+                                    {showStatusWord && <Text color={view.color}>{statusWord}</Text>}
+                                  </Box>
+                                  {rightMetric !== '' && (
+                                    <Box flexShrink={0}><Text dimColor tabular wrap="truncate-end">{rightMetric}</Text></Box>
+                                  )}
+                                </Box>
+                                <Box flexDirection="row" columnGap={1}>
+                                  <Text dimColor>{act?.phase ?? row.phase}</Text>
+                                  {act?.attempt != null && act.attempt > 1 && <Text dimColor tabular>{`attempt ${act.attempt}`}</Text>}
+                                  {inlineProgress}
+                                </Box>
+                                {line2 !== '' && <Text dimColor={title === ''} wrap="truncate-end">{clip(line2, Math.max(10, innerW - 12))}</Text>}
+                              </Box>
+                            </Button>
+                            {canKill && (
+                              <Button
+                                key={`kill-${row.id}`}
+                                plain
+                                dimColor
+                                label="× Stop"
+                                onPress={() => void terminateRow($, options, row, `stopped (${view.signal})`)}
+                              />
+                            )}
+                            {isOpen && renderDetailDrawer(row, true, view)}
+                          </Box>
+                        </Box>
+                      )
+                    })}
             {unknownIds.length > 0 && (
               <Text key="unknown" dimColor wrap="truncate-end">
                 {`? ${unknownIds.length} unknown ${unknownIds.length === 1 ? 'agent' : 'agents'}`}

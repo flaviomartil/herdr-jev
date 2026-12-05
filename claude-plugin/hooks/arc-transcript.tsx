@@ -18,6 +18,15 @@ import type {
 } from '../types'
 import { ArcDiffCard, baseFileName, buildDiffFromStructuredPatch } from './arc-diff-card'
 import type { ArcDiffFile } from './arc-diff-card'
+import {
+  createCopyHandler,
+  createFoldToggleHandler,
+  isDiffLanguage,
+  registerArcMessages,
+  renderArcCodeCard,
+  resetArcMessages,
+} from './arc-messages'
+import type { ArcMessageKit } from './arc-messages'
 import { renderArcShimmerFallback } from './arc-shimmer-client'
 import type { ArcShimmerProps } from './arc-shimmer-client'
 import {
@@ -94,6 +103,7 @@ export function resetArcTranscript(): void {
   diffCardSeq = 0
   cachedTranscriptActive = true
   useWallClock = false
+  resetArcMessages()
 }
 
 const BIDI_INVISIBLE_RE = /[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g
@@ -1013,12 +1023,14 @@ export async function arcSessionEnd(
   if (e.reason === 'clear') {
     toolTimings.clear()
     seenToolUses.clear()
+    resetArcMessages()
     await update($, arcToolDisclosureAtom, () => ({})).catch(() => undefined)
     await update($, arcDiffCardsAtom, () => ({})).catch(() => undefined)
   }
 }
 
 export function registerArcTranscript(on: On, options: PluginOptions): void {
+  registerArcMessages(on, options)
 
   on('ui.render', { component: 'Spinner' }, async ($, e, next) => {
     const check = await shouldRenderArcTranscript($, options)
@@ -1276,29 +1288,28 @@ export function registerArcTranscript(on: On, options: PluginOptions): void {
     const check = await shouldRenderArcTranscript($, options)
     if (!check.active || !e.props.isClosed) return next(e)
 
-    const table = $.ui.resolve(e) as unknown as { Box: any; Text: any; Code?: any }
-    const { Box, Text, Code } = table
-    if (Code === undefined) return next(e)
+    const table = $.ui.resolve(e) as unknown as ArcMessageKit
+    if (table.Code === undefined) return next(e)
     const palette = arcColors(check.palette)
-    const lang = sanitizeInline(e.props.language)
+    const uiState = await read($, arcToolDisclosureAtom).catch(() => ({} as Record<string, boolean>))
+    const blockKey = sanitizeInline(e.requestId).replace(/[^a-zA-Z0-9:_-]/g, '_').slice(0, 48) || 'cb'
+    const copyStateKey = `msgcopy:cb:${blockKey}`
+    const foldStateKey = `msgfold:cb:${blockKey}`
 
-    return (
-      <Box
-        key="arc-codeblock"
-        flexDirection="column"
-        borderStyle="round"
-        borderColor={palette.borderSubtle}
-        backgroundColor={palette.surface1}
-        paddingX={1}
-      >
-        {lang !== '' && (
-          <Box flexDirection="row">
-            <Text color={palette.textMuted}>{lang}</Text>
-          </Box>
-        )}
-        <Code source={e.props.source} language={lang !== '' ? lang : undefined} wrap="wrap" />
-      </Box>
-    )
+    return renderArcCodeCard({
+      ui: table,
+      palette,
+      cardKey: 'arc-codeblock',
+      copyButtonKey: 'arc-codeblock-copy',
+      foldButtonKey: 'arc-codeblock-fold',
+      language: e.props.language,
+      source: e.props.source,
+      isDiff: isDiffLanguage(e.props.language),
+      isCopied: uiState[copyStateKey] === true,
+      isExpanded: uiState[foldStateKey] === true,
+      onCopy: createCopyHandler($, copyStateKey, e.props.source),
+      onToggleFold: createFoldToggleHandler($, foldStateKey),
+    })
   }).catch(($, e, next) => next(e))
 
   on('ui.render', { component: 'Ask' }, async ($, e, next) => {

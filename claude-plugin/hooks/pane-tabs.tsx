@@ -16,6 +16,7 @@ import type {
   ScopeState,
 } from '../types'
 import { elapsedWord } from './activity'
+import type { ArcPalette } from './arc-theme'
 import { formatDoctorSummary, visibleDoctorChecks } from './doctor'
 import {
   ROW_MARK,
@@ -71,8 +72,10 @@ export const EVIDENCE_FILTER_OPTIONS: readonly { value: EvidenceFilter; label: s
   { value: 'ci', label: 'CI' },
 ]
 
+const BIDI_INVISIBLE_RE = /[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g
+
 export function sanitizeCode(text: string): string {
-  return redactSecrets(text.replace(/\r\n?/g, '\n'))
+  return redactSecrets(text.replace(/\r\n?/g, '\n')).replace(BIDI_INVISIBLE_RE, '')
 }
 
 function hueProps(hue: Hue): { color?: string; dimColor?: boolean } {
@@ -234,12 +237,14 @@ export function TabBar(
   onSelectTab: (tab: JevTab) => void,
   badges?: TabBadges,
   width?: number,
+  palette?: ArcPalette,
 ) {
   const { Box, Button, Text } = kit
   const ruleWidth = Math.max(12, width ?? 40)
+  const tabGap = width !== undefined && width < 52 ? 1 : 2
   return (
     <Box key="tab-bar-wrap" flexDirection="column" width={width}>
-      <Box key="tab-bar" flexDirection="row" columnGap={2}>
+      <Box key="tab-bar" flexDirection="row" columnGap={tabGap}>
         {JEV_TABS.map(tab => {
           const isActive = activeTab === tab.id
           let badgeNode: unknown = null
@@ -253,7 +258,15 @@ export function TabBar(
                 </Text>
               )
             } else if (tab.id === 'tasks' && badges.tasksTotal > 0) {
-              badgeNode = <Text dimColor={!isActive} color={isActive ? 'claude' : undefined} tabular>{` ${badges.tasksDone}/${badges.tasksTotal}`}</Text>
+              badgeNode = (
+                <Text
+                  dimColor={!isActive && palette === undefined}
+                  color={isActive ? 'claude' : palette?.textMuted}
+                  tabular
+                >
+                  {` ${badges.tasksDone}/${badges.tasksTotal}`}
+                </Text>
+              )
             } else if (tab.id === 'doctor' && badges.doctorFailing > 0) {
               badgeNode = <Text color="error" tabular>{` !${badges.doctorFailing}`}</Text>
             }
@@ -267,21 +280,30 @@ export function TabBar(
               label={tab.label}
               onPress={() => onSelectTab(tab.id)}
             >
-              <Text
-                color={isActive ? 'claude' : undefined}
-                dimColor={!isActive}
-                weight={isActive ? 'medium' : 'regular'}
-                underline={isActive}
-              >
-                {tab.label}
-              </Text>
-              {badgeNode}
+              <Box flexDirection="row" flexShrink={0}>
+                <Text
+                  color={isActive ? 'claude' : palette?.textMuted}
+                  dimColor={!isActive && palette === undefined}
+                  weight={isActive ? 'medium' : 'regular'}
+                  underline={isActive}
+                >
+                  {tab.label}
+                </Text>
+                {badgeNode}
+              </Box>
             </Button>
           )
         })}
         <Box flexGrow={1} />
       </Box>
-      <Text key="tab-divider" dimColor wrap="truncate-end">{'─'.repeat(ruleWidth)}</Text>
+      <Text
+        key="tab-divider"
+        color={palette?.borderSubtle}
+        dimColor={palette === undefined}
+        wrap="truncate-end"
+      >
+        {'─'.repeat(ruleWidth)}
+      </Text>
     </Box>
   )
 }
@@ -295,6 +317,7 @@ export function PaneShell(
     badges: TabBadges
     headerLine?: string | null
     isFocused: boolean
+    palette?: ArcPalette
     onSelectTab: (tab: JevTab) => void | Promise<unknown>
     /** @deprecated Native Pane frame already renders the close button and fires ui.close. */
     onClose?: () => void | Promise<unknown>
@@ -302,13 +325,13 @@ export function PaneShell(
   },
 ) {
   const { Box, Text } = kit
-  const { activeTab, columns, innerW, badges, headerLine, isFocused, onSelectTab, body } = props
+  const { activeTab, columns, innerW, badges, headerLine, isFocused, palette, onSelectTab, body } = props
   return (
     <Box flexDirection="column" paddingX={1} width={columns}>
       <Box key="pane-header" flexDirection="column" width={innerW}>
-        {TabBar(kit, activeTab, tab => void onSelectTab(tab), badges, innerW)}
+        {TabBar(kit, activeTab, tab => void onSelectTab(tab), badges, innerW, palette)}
         {headerLine != null && (
-          <Text key="flow-header" size="caption" dimColor wrap="truncate-end">
+          <Text key="flow-header" size="caption" color={palette?.textMuted} dimColor={palette === undefined} wrap="truncate-end">
             {headerLine}
           </Text>
         )}
@@ -318,8 +341,10 @@ export function PaneShell(
       </Box>
       {isFocused && (
         <Box key="pane-footer" flexDirection="column" width={innerW}>
-          <Text dimColor wrap="truncate-end">{'─'.repeat(innerW)}</Text>
-          <Text size="caption" dimColor wrap="truncate-end">
+          <Text color={palette?.borderSubtle} dimColor={palette === undefined} wrap="truncate-end">
+            {'─'.repeat(innerW)}
+          </Text>
+          <Text size="caption" color={palette?.textFaint} dimColor={palette === undefined} wrap="truncate-end">
             {focusFooterText(activeTab)}
           </Text>
         </Box>
@@ -342,80 +367,117 @@ export function EvidenceTab(
     filter: EvidenceFilter
     columns: number
     copied?: boolean
+    palette?: ArcPalette
     onSelect: (id: string | null) => void
     onFilter: (filter: EvidenceFilter) => void
     onCopy?: (text: string, surface: string) => void | Promise<unknown>
   },
 ) {
   const { Box, Button, Text, Select, Code } = kit
-  const { evidence, selectedId, filter, columns, copied, onSelect, onFilter, onCopy } = props
+  const { evidence, selectedId, filter, columns, copied, palette, onSelect, onFilter, onCopy } = props
   const latest = latestByKind(evidence)
   const filtered = filterEvidence(evidence, filter)
   const shown = filtered.slice(-14)
   const hidden = filtered.length - shown.length
   const selected = selectedId === null ? undefined : evidence.find(e => e.id === selectedId)
-  const cmdRoom = Math.max(16, columns - 22)
+  const cmdRoom = Math.max(14, columns - 22)
+  const summaryGap = columns < 52 ? 1 : 2
+  const detailRuleW = Math.max(12, columns - 4)
 
   return (
-    <Box key="tab-evidence-body" flexDirection="column" rowGap={1}>
-      <Box key="ev-summary" flexDirection="row" alignItems="center" columnGap={2}>
-        {EVIDENCE_KINDS.map(kind => {
-          const item = latest[kind]
-          if (item === undefined) {
-            return <Text key={`sum-${kind}`} dimColor>{`${kind} -`}</Text>
-          }
-          return (
-            <Text key={`sum-${kind}`} color={item.ok ? 'success' : 'error'}>
-              {`${kind} ${item.ok ? '✓' : '✗'}`}
-            </Text>
-          )
-        })}
-        <Text dimColor tabular>{`${filtered.length}/${evidence.length}`}</Text>
-        <Box flexGrow={1} />
-        {Select !== undefined && (
-          <Select
-            key="ev-filter"
-            label="Filter"
-            value={filter}
-            options={EVIDENCE_FILTER_OPTIONS}
-            onSelect={(value: string) => onFilter(value as EvidenceFilter)}
-          />
-        )}
+    <Box key="tab-evidence-body" flexDirection="column" rowGap={1} width={columns}>
+      <Box
+        key="ev-summary-card"
+        flexDirection="column"
+        borderStyle="round"
+        borderColor={palette?.border}
+        borderDimColor={palette === undefined}
+        backgroundColor={palette?.surface2}
+        paddingX={1}
+        width={columns}
+      >
+        <Box key="ev-summary" flexDirection="row" alignItems="center" columnGap={summaryGap}>
+          {EVIDENCE_KINDS.map(kind => {
+            const item = latest[kind]
+            if (item === undefined) {
+              return <Text key={`sum-${kind}`} color={palette?.textFaint} dimColor={palette === undefined}>{`${kind} -`}</Text>
+            }
+            return (
+              <Text key={`sum-${kind}`} color={item.ok ? 'success' : 'error'}>
+                {`${kind} ${item.ok ? '✓' : '✗'}`}
+              </Text>
+            )
+          })}
+          <Text color={palette?.textMuted} dimColor={palette === undefined} tabular>{`${filtered.length}/${evidence.length}`}</Text>
+          <Box flexGrow={1} />
+          {Select !== undefined && (
+            <Select
+              key="ev-filter"
+              label="Filter"
+              value={filter}
+              options={EVIDENCE_FILTER_OPTIONS}
+              onSelect={(value: string) => onFilter(value as EvidenceFilter)}
+            />
+          )}
+        </Box>
       </Box>
-      {hidden > 0 && <Text dimColor>{`+${hidden} earlier`}</Text>}
+      {hidden > 0 && <Text size="caption" color={palette?.textFaint} dimColor={palette === undefined}>{`+${hidden} earlier`}</Text>}
       {shown.length === 0 ? (
-        <Text dimColor>
-          {evidence.length === 0
-            ? 'No verification evidence recorded in this session.'
-            : `No evidence matches filter "${filter}".`}
-        </Text>
+        <Box
+          key="ev-empty"
+          flexDirection="column"
+          borderStyle="round"
+          borderColor={palette?.borderSubtle}
+          borderDimColor={palette === undefined}
+          backgroundColor={palette?.surface2}
+          paddingX={1}
+          width={columns}
+        >
+          <Text color={palette?.textMuted} dimColor={palette === undefined}>
+            {evidence.length === 0
+              ? 'No verification evidence recorded in this session.'
+              : `No evidence matches filter "${filter}".`}
+          </Text>
+        </Box>
       ) : (
-        <Box key="ev-list" flexDirection="column">
+        <Box key="ev-list" flexDirection="column" width={columns}>
           {shown.map(entry => {
             const mark = entry.ok ? '✓' : '✗'
             const color = entry.ok ? 'success' : 'error'
             const isSelected = selected?.id === entry.id
             const dur = entry.durationMs !== undefined ? elapsedWord(entry.durationMs) : ''
-            const label = `${isSelected ? '▾' : '▸'} [${entry.kind}] ${fit(entry.command, cmdRoom)}`
+            const safeCmd = sanitizeCode(entry.command).replace(/\s+/g, ' ').trim()
+            const label = `${isSelected ? '▾' : '▸'} [${entry.kind}] ${fit(safeCmd, cmdRoom)}`
             return (
-              <Box key={`ev-${entry.id}`} flexDirection="row" columnGap={1}>
-                <Text color={color}>{mark}</Text>
-                <Button
-                  key={`ev-btn-${entry.id}`}
-                  plain
-                  dimColor={!isSelected}
-                  label={label}
-                  onPress={() => onSelect(isSelected ? null : entry.id)}
-                />
-                <Box flexGrow={1} />
-                {dur !== '' && <Text dimColor tabular>{dur}</Text>}
+              <Box key={`ev-${entry.id}`} flexDirection="row" columnGap={1} width={columns}>
+                <Box flexShrink={0}><Text color={color}>{mark}</Text></Box>
+                <Box flexGrow={1} flexShrink={1} overflow="hidden">
+                  <Button
+                    key={`ev-btn-${entry.id}`}
+                    plain
+                    dimColor={!isSelected}
+                    label={label}
+                    onPress={() => onSelect(isSelected ? null : entry.id)}
+                  />
+                </Box>
+                {dur !== '' && <Box flexShrink={0}><Text color={palette?.textMuted} dimColor={palette === undefined} tabular>{dur}</Text></Box>}
               </Box>
             )
           })}
         </Box>
       )}
       {selected !== undefined && (
-        <Box key="ev-detail" flexDirection="column" borderStyle="round" borderDimColor paddingX={1} rowGap={0}>
+        <Box
+          key="ev-detail"
+          flexDirection="column"
+          borderStyle="round"
+          borderColor={selected.ok ? palette?.border : 'error'}
+          borderDimColor={selected.ok && palette === undefined}
+          backgroundColor={palette?.surface1}
+          paddingX={1}
+          rowGap={0}
+          width={columns}
+        >
           <Box flexDirection="row" columnGap={2}>
             <Text weight="semibold" color={selected.ok ? 'success' : 'error'}>
               {`${selected.ok ? '✓ Passed' : selected.isInterrupted ? '✗ Interrupted' : '✗ Failed'} · ${selected.kind}`}
@@ -435,18 +497,21 @@ export function EvidenceTab(
             )}
             <Button key="ev-close" plain dimColor label="Close" onPress={() => onSelect(null)} />
           </Box>
-          <Text wrap="truncate-end">{`command: ${selected.command}`}</Text>
+          <Text color={palette?.textPrimary} wrap="truncate-end">{`command: ${sanitizeCode(selected.command).replace(/\s+/g, ' ').trim()}`}</Text>
           <Box flexDirection="row" columnGap={2}>
             {selected.exitCode !== undefined && selected.exitCode !== null && (
-              <Text dimColor tabular>{`exit: ${selected.exitCode}`}</Text>
+              <Text color={palette?.textMuted} dimColor={palette === undefined} tabular>{`exit: ${selected.exitCode}`}</Text>
             )}
             {selected.durationMs !== undefined && (
-              <Text dimColor tabular>{`duration: ${elapsedWord(selected.durationMs)}`}</Text>
+              <Text color={palette?.textMuted} dimColor={palette === undefined} tabular>{`duration: ${elapsedWord(selected.durationMs)}`}</Text>
             )}
-            <Text dimColor>{`source: ${selected.agentId ?? 'main'}`}</Text>
+            <Text color={palette?.textMuted} dimColor={palette === undefined}>{`source: ${selected.agentId ?? 'main'}`}</Text>
           </Box>
           {selected.output !== undefined && selected.output !== '' && (
-            <Box key="ev-output" flexDirection="column" marginTop={1}>
+            <Box key="ev-output" flexDirection="column">
+              <Text color={palette?.borderSubtle} dimColor={palette === undefined} wrap="truncate-end">
+                {'─'.repeat(detailRuleW)}
+              </Text>
               {Code !== undefined ? (
                 <Code
                   source={sanitizeCode(selected.output).split('\n').slice(0, 12).join('\n')}
@@ -594,13 +659,15 @@ export function TasksTab(kit: TabKit, props: TasksTabProps) {
 
     return (
       <Box key="tab-tasks-body" flexDirection="column" rowGap={1}>
-        <Text dimColor wrap="truncate-end">No plan yet. Ask the advisor for one.</Text>
-        {(runButton !== null || refreshButton !== null) && (
-          <Box flexDirection="row" columnGap={1}>
-            {runButton}
-            {refreshButton}
-          </Box>
-        )}
+        <Box key="plan-empty-card" flexDirection="column" borderStyle="round" borderDimColor paddingX={1} rowGap={1}>
+          <Text dimColor wrap="truncate-end">No plan yet. Ask the advisor for one.</Text>
+          {(runButton !== null || refreshButton !== null) && (
+            <Box flexDirection="row" columnGap={1}>
+              {runButton}
+              {refreshButton}
+            </Box>
+          )}
+        </Box>
         {externalBlock}
         {automaticBlock}
         {usageBlock !== null && <Box marginTop={1}>{usageBlock}</Box>}
@@ -775,18 +842,20 @@ export function TasksTab(kit: TabKit, props: TasksTabProps) {
   return (
     <Box key="tab-tasks-body" flexDirection="column">
       {automaticBlock}
-      <Box flexDirection="row" columnGap={2} alignItems="center">
-        <Text {...hueProps(state.hue)}>{state.isWorking ? '●' : state.word === 'all verified' ? '✓' : '○'}</Text>
-        <Text weight="semibold" wrap="truncate-end">{plan.objective}</Text>
-        {plan.at !== undefined && <Text dimColor>{`planned ${ageText(now - plan.at)}`}</Text>}
-        <Box flexGrow={1} />
-        {runButton}
-        {refreshButton}
-      </Box>
-      <Box flexDirection="row" columnGap={1} alignItems="center">
-        {fillBar({ Box, Text }, 'bar', share, state.hue)}
-        <Text dimColor tabular>{`${counts.settled}/${counts.total}`}</Text>
-        <Text weight="semibold" tabular {...hueProps(pctHue(state.word))}>{pct}</Text>
+      <Box key="plan-header-card" flexDirection="column" borderStyle="round" borderDimColor paddingX={1}>
+        <Box flexDirection="row" columnGap={2} alignItems="center">
+          <Text {...hueProps(state.hue)}>{state.isWorking ? '●' : state.word === 'all verified' ? '✓' : '○'}</Text>
+          <Text weight="semibold" wrap="truncate-end">{plan.objective}</Text>
+          {plan.at !== undefined && <Text dimColor>{`planned ${ageText(now - plan.at)}`}</Text>}
+          <Box flexGrow={1} />
+          {runButton}
+          {refreshButton}
+        </Box>
+        <Box flexDirection="row" columnGap={1} alignItems="center">
+          {fillBar({ Box, Text }, 'bar', share, state.hue)}
+          <Text dimColor tabular>{`${counts.settled}/${counts.total}`}</Text>
+          <Text weight="semibold" tabular {...hueProps(pctHue(state.word))}>{pct}</Text>
+        </Box>
       </Box>
 
       {asks.length > 0 && (
@@ -849,6 +918,7 @@ export function TasksTab(kit: TabKit, props: TasksTabProps) {
       )}
 
       <Box key="plan-footer" flexDirection="column" marginTop={1}>
+        <Text dimColor wrap="truncate-end">{'─'.repeat(Math.max(12, columns))}</Text>
         {warnings.length > 0 && <Text color="warning" wrap="truncate-end">{fit(warnings.join(' · '), columns)}</Text>}
         {counts.approved > 0 && (
           <Text color="warning" wrap="truncate-end">
@@ -869,35 +939,69 @@ export function DoctorTab(
     checks: readonly DoctorCheck[]
     showPassing: boolean
     columns: number
+    palette?: ArcPalette
     onRun: () => void
     onTogglePassing: () => void
   },
 ) {
   const { Box, Button, Text } = kit
-  const { checks, showPassing, columns, onRun, onTogglePassing } = props
-  const { shown, passingCount } = visibleDoctorChecks(checks, showPassing)
+  const { checks, showPassing, columns, palette, onRun, onTogglePassing } = props
+  const { shown, passingCount, failingCount } = visibleDoctorChecks(checks, showPassing)
   const toggleLabel = showPassing ? `Hide passing (${passingCount})` : `Show passing (${passingCount})`
 
   return (
-    <Box key="tab-doctor-body" flexDirection="column" rowGap={1}>
-      <Box key="doc-actions" flexDirection="row" columnGap={2}>
-        <Button key="doc-run" label="Run checks" variant="primary" hotkey="r" onPress={onRun} />
-        <Button key="doc-toggle-ok" plain hotkey="o" label={toggleLabel} onPress={onTogglePassing} />
+    <Box key="tab-doctor-body" flexDirection="column" rowGap={1} width={columns}>
+      <Box
+        key="doc-header-card"
+        flexDirection="column"
+        borderStyle="round"
+        borderColor={failingCount > 0 ? 'warning' : palette?.border}
+        borderDimColor={failingCount === 0 && palette === undefined}
+        backgroundColor={palette?.surface2}
+        paddingX={1}
+        width={columns}
+      >
+        <Box key="doc-actions" flexDirection="row" columnGap={2} alignItems="center">
+          <Button key="doc-run" label="Run checks" variant="primary" hotkey="r" onPress={onRun} />
+          <Button key="doc-toggle-ok" plain hotkey="o" label={toggleLabel} onPress={onTogglePassing} />
+          <Box flexGrow={1} />
+        </Box>
+        {checks.length > 0 && (
+          <Text color={palette?.textMuted} dimColor={palette === undefined} tabular wrap="truncate-end">
+            {formatDoctorSummary(checks)}
+          </Text>
+        )}
       </Box>
       {checks.length === 0 ? (
-        <Text dimColor>No checks run yet. Press r or run /jev doctor.</Text>
+        <Box
+          key="doc-empty"
+          flexDirection="column"
+          borderStyle="round"
+          borderColor={palette?.borderSubtle}
+          borderDimColor={palette === undefined}
+          backgroundColor={palette?.surface2}
+          paddingX={1}
+          width={columns}
+        >
+          <Text color={palette?.textMuted} dimColor={palette === undefined}>
+            No checks run yet. Press r or run /jev doctor.
+          </Text>
+        </Box>
       ) : (
-        <Box flexDirection="column" rowGap={1}>
-          <Text dimColor tabular>{formatDoctorSummary(checks)}</Text>
+        <Box flexDirection="column" rowGap={1} width={columns}>
           {shown.length === 0 ? (
             <Text color="success">{`✓ All ${passingCount} checks passed.`}</Text>
           ) : (
             shown.map(check => (
               <Box key={`doc-${check.id}`} flexDirection="column">
                 <Box flexDirection="row" columnGap={1}>
-                  <Text color={check.ok ? 'success' : 'error'}>{check.ok ? '✓' : '✗'}</Text>
-                  <Text weight="semibold">{check.label}</Text>
-                  <Text dimColor wrap="truncate-end">{fit(check.detail, Math.max(16, columns - check.label.length - 6))}</Text>
+                  <Box flexShrink={0}><Text color={check.ok ? 'success' : 'error'}>{check.ok ? '✓' : '✗'}</Text></Box>
+                  <Box flexShrink={0}><Text weight="semibold" color={palette?.textPrimary}>{check.label}</Text></Box>
+                  <Box flexGrow={1} flexShrink={1} overflow="hidden">
+                    <Text color={palette?.textMuted} dimColor={palette === undefined} wrap="truncate-end">
+                      {fit(check.detail, Math.max(16, columns - check.label.length - 6))}
+                    </Text>
+                  </Box>
                 </Box>
                 {!check.ok && check.fix !== undefined && (
                   <Box paddingLeft={2}>

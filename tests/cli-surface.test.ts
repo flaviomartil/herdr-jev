@@ -28,6 +28,15 @@ function runCli(args: string[], env: NodeJS.ProcessEnv, input?: string) {
   });
 }
 
+function runBin(args: string[], env: NodeJS.ProcessEnv, input?: string) {
+  return spawnSync("bun", ["run", "bin/herdr-jev.js", ...args], {
+    cwd: REPO_DIR,
+    env,
+    input,
+    encoding: "utf8",
+  });
+}
+
 describe("simplified human CLI surface and herdr-plugin.toml", () => {
   test("herdr-jev --help shows only the 8 everyday commands while hidden plumbing commands still run", () => {
     const root = mkdtempSync(join(tmpdir(), "jev-cli-surface-"));
@@ -188,6 +197,143 @@ describe("simplified human CLI surface and herdr-plugin.toml", () => {
     }
     for (const removed of ["routines-status", "routines-list", "remote-status", "remote-doctor", "remote-setup", "triad"]) {
       expect(actionIds).not.toContain(removed);
+    }
+  });
+
+  test("bin/herdr-jev.js route-turn fast-path handles flags, JSON output, --skills, --cold/--prewarm, and errors cleanly", () => {
+    const root = mkdtempSync(join(tmpdir(), "jev-route-turn-fast-"));
+    try {
+      const env = makeIsolatedEnv(root);
+
+      const help = runBin(["route-turn", "--help"], env);
+      expect(help.status).toBe(0);
+      expect(help.stdout).toContain("Usage: herdr-jev route-turn");
+      expect(help.stdout).toContain("--prewarm");
+      expect(help.stdout).toContain("--skills");
+
+      // Offline deterministic mode via fast-path (avoids importing full src/cli.ts)
+      const offRes = runBin(
+        [
+          "route-turn",
+          "--client",
+          "claude",
+          "--mode",
+          "off",
+          "--cold",
+          "--skills",
+          "auth-guide,sql-audit",
+          "implement a new auth endpoint across 4 files",
+          "--json",
+        ],
+        env,
+      );
+      expect(offRes.status).toBe(0);
+      const offJson = JSON.parse(offRes.stdout) as {
+        decision: { delegation?: { mode: string; tier: string; target?: { client: string; model: string } } };
+        telemetry: { source: string };
+        observation: { mode: string };
+      };
+      expect(offJson.observation.mode).toBe("off");
+      expect(offJson.telemetry.source).toBe("fallback");
+      expect(offJson.decision.delegation?.mode).toBe("delegate");
+      expect(offJson.decision.delegation?.tier).toBe("implementer");
+      expect(offJson.decision.delegation?.target?.model).toBeTruthy();
+
+      // Supports -- separator for prompts beginning with '-'
+      const dashRes = runBin(["route-turn", "--client=claude", "--mode=off", "--json", "--", "- fix auth validation"], env);
+      expect(dashRes.status).toBe(0);
+      const dashJson = JSON.parse(dashRes.stdout) as { decision: { delegation?: { mode: string } } };
+      expect(dashJson.decision.delegation?.mode).toBe("delegate");
+
+      // Invalid --mode and missing <turn> return non-zero cleanly
+      const badMode = runBin(["route-turn", "--mode", "bogus", "hello"], env);
+      expect(badMode.status).toBe(1);
+      expect(badMode.stderr).toContain("--mode");
+
+      const missingTurn = runBin(["route-turn", "--client", "claude", "--json"], env);
+      expect(missingTurn.status).toBe(1);
+      expect(missingTurn.stderr).toContain("missing required argument");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("bin/herdr-jev.js statusline fast-path handles style/theme/caps/hud/ascii/plain/width, --help, and install", () => {
+    const root = mkdtempSync(join(tmpdir(), "jev-statusline-fast-"));
+    try {
+      const env = makeIsolatedEnv(root);
+      const colorEnv: NodeJS.ProcessEnv = { ...env };
+      delete colorEnv.NO_COLOR;
+
+      const sampleStdin = JSON.stringify({
+        model: { display_name: "Opus 5.5", effort: "high" },
+        workspace: { current_dir: "/tmp/demo-app" },
+        vcs: { branch: "main", dirty: 2 },
+        context_window: { used_percentage: 33, total_input_tokens: 133000 },
+        cost: { total_cost_usd: 1.72, total_duration_ms: 246000 },
+      });
+
+      const plainRes = runBin(
+        ["statusline", "--style", "powerline", "--theme", "arc", "--plain", "--width", "120"],
+        colorEnv,
+        sampleStdin,
+      );
+      expect(plainRes.status).toBe(0);
+      expect(plainRes.stdout).not.toContain("\x1b[");
+      expect(plainRes.stdout).toContain("Opus 5.5");
+      expect(plainRes.stdout).toContain("demo-app");
+      expect(plainRes.stdout).toContain("33%");
+
+      const colorRes = runBin(
+        ["statusline", "--style=powerline", "--theme=tokyo-night", "--caps=round", "--hud=off", "--width=120"],
+        colorEnv,
+        sampleStdin,
+      );
+      expect(colorRes.status).toBe(0);
+      expect(colorRes.stdout).toContain("\x1b[");
+
+      const asciiRes = runBin(
+        ["statusline", "--style", "arc", "--ascii", "--plain", "--width", "100"],
+        colorEnv,
+        sampleStdin,
+      );
+      expect(asciiRes.status).toBe(0);
+      expect(asciiRes.stdout).not.toContain("\x1b[");
+      expect(asciiRes.stdout).toMatch(/^[\x20-\x7e\r\n]+$/);
+
+      const help = runBin(["statusline", "--help"], env);
+      expect(help.status).toBe(0);
+      for (const flag of ["--width", "--style", "--theme", "--caps", "--hud", "--ascii", "--plain"]) {
+        expect(help.stdout).toContain(flag);
+      }
+
+      const installDryRun = runBin(
+        [
+          "statusline",
+          "install",
+          "--dry-run",
+          "--target",
+          "claude",
+          "--style",
+          "powerline",
+          "--theme",
+          "catppuccin",
+          "--caps",
+          "round",
+          "--hud",
+          "auto",
+          "--ascii",
+        ],
+        env,
+      );
+      expect(installDryRun.status).toBe(0);
+      expect(installDryRun.stdout).toContain("HERDR_JEV_STATUSLINE_STYLE=powerline");
+      expect(installDryRun.stdout).toContain("HERDR_JEV_STATUSLINE_THEME=catppuccin");
+      expect(installDryRun.stdout).toContain("HERDR_JEV_STATUSLINE_CAPS=round");
+      expect(installDryRun.stdout).toContain("HERDR_JEV_STATUSLINE_HUD=auto");
+      expect(installDryRun.stdout).toContain("HERDR_JEV_STATUSLINE_ASCII=1");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

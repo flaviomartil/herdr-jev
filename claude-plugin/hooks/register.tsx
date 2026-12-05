@@ -75,7 +75,7 @@ import { persistClaudeUsage } from './routing-config'
 import { MOD_PANE_ID, crewModelNow, readModData, readPaneHeaderData, registerModPane } from './mod-pane'
 import { PaneShell, TasksTab, tasksFallbackText } from './pane-tabs'
 import { attentionLines, bandText, isReapedLine } from './pane-rows'
-import { paneSpawned, paneToolCall, registerPaneVisual, registerProgressTool } from './pane-hooks'
+import { paneSessionStart, paneSpawned, paneToolCall, registerPaneVisual, registerProgressTool } from './pane-hooks'
 import { bindTerminateContext, buildExternalPorts } from './terminate'
 import {
   hideTurnCard,
@@ -1848,6 +1848,7 @@ export const register: Register = (on, options) => {
       $.command.register({ name: 'jev', description: 'Open the Jev pane (/jev [open|close|clean|kill|pin|pins|unpin|skin|agents|evidence|tasks|doctor])' }),
     )
     await attempt('arc theme', $, () => arcSessionStart($, options))
+    await attempt('auto open jev pane', $, () => paneSessionStart($, options, e.isInteractive === true))
     await attempt('register harness_plan', $, () =>
       $.tool.register({
         name: 'harness_plan',
