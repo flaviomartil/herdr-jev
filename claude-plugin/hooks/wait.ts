@@ -25,6 +25,7 @@ type Current = {
 
 let current: Current | null = null
 let lastWaitView: WaitView | null = null
+const preservedLockouts = new Set<string>()
 
 export const waitEnabled = (options: PluginOptions): boolean => options.failover === true
 export const autoResume = (options: PluginOptions): boolean => options.autoResume === true
@@ -62,14 +63,16 @@ export function resetWait(): void {
   current?.tick?.cancel()
   current = null
   lastWaitView = null
+  preservedLockouts.clear()
 }
 
-async function health($: EngineInterface, options: PluginOptions, argv: string[]): Promise<void> {
+async function health($: EngineInterface, options: PluginOptions, argv: string[]): Promise<boolean> {
   try {
     const cwd = await $.session.cwd()
-    await runJson((a, init) => $.process.run(a, init), cliConfig(options, cwd), ['health', ...argv], HEALTH_TIMEOUT_MS)
+    const out = await runJson((a, init) => $.process.run(a, init), cliConfig(options, cwd), ['health', ...argv], HEALTH_TIMEOUT_MS)
+    return out.ok
   } catch {
-    return
+    return false
   }
 }
 
@@ -88,8 +91,9 @@ async function clear($: EngineInterface): Promise<void> {
 
 async function release($: EngineInterface, options: PluginOptions, info: WaitInfo): Promise<void> {
   await clear($)
-  await health($, options, ['clear', '--key', `claude/${family(info.model)}`])
   const name = family(info.model)
+  preservedLockouts.delete(name)
+  await health($, options, ['clear', '--key', `claude/${name}`])
   if (autoResume(options)) {
     $.ui.toast(`${name} is back, resuming`, { timeoutMs: 8000 })
     void $.prompt.submit({ text: RESUME_TEXT }).catch(() => {})
@@ -153,12 +157,25 @@ export async function startWait($: EngineInterface, options: PluginOptions, info
   $.ui.toast(`Waiting for ${family(info.model)} (${info.reason}). Any message cancels the wait.`, { timeoutMs: 10000 })
 }
 
-export async function cancelWait($: EngineInterface, options?: PluginOptions): Promise<boolean> {
+export async function clearPreservedLockout($: EngineInterface, options: PluginOptions, model: string): Promise<boolean> {
+  const name = family(model)
+  if (!preservedLockouts.has(name)) return false
+  const cleared = await health($, options, ['clear', '--key', `claude/${name}`])
+  if (cleared) preservedLockouts.delete(name)
+  return cleared
+}
+
+export async function cancelWait($: EngineInterface, options?: PluginOptions, resumedBy?: string): Promise<boolean> {
   if (current === null) return false
   const info = current.info
   const name = family(info.model)
   await clear($)
-  if (options !== undefined) await health($, options, ['clear', '--key', `claude/${name}`])
-  $.ui.toast(`Wait for ${name} cancelled`, { timeoutMs: 5000 })
+  if (options !== undefined) {
+    preservedLockouts.delete(name)
+    await health($, options, ['clear', '--key', `claude/${name}`])
+  } else {
+    preservedLockouts.add(name)
+  }
+  $.ui.toast(resumedBy === undefined ? `Wait for ${name} cancelled` : `Wait for ${name} ended: ${resumedBy} resumed the conversation`, { timeoutMs: 5000 })
   return true
 }
