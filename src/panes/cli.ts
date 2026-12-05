@@ -36,7 +36,7 @@ const num = (v: string | true | undefined): number | undefined => {
   const n = Number(str(v));
   return Number.isFinite(n) && n > 0 ? n : undefined;
 };
-const CLIS = ["codex", "agy", "claude"];
+const CLIS = ["codex", "agy", "claude", "kimi", "opencode"];
 const out = (value: unknown) => process.stdout.write(`${typeof value === "string" ? value : JSON.stringify(value)}\n`);
 
 export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
@@ -46,7 +46,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     const cli = str(opts.cli);
     const required = ["model", "prompt-file", "run-id"].filter((k) => !str(opts[k]));
     if (!cli || !CLIS.includes(cli) || required.length > 0) {
-      process.stderr.write(`worker-run: --cli codex|agy|claude ${required.map((k) => `--${k}`).join(" ")} required\n`);
+      process.stderr.write(`worker-run: --cli codex|agy|claude|kimi|opencode ${required.map((k) => `--${k}`).join(" ")} required\n`);
       return 2;
     }
     const timeout = num(opts.timeout);

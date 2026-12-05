@@ -49,7 +49,7 @@ test("worker-run with a missing codex profile records a failed exit and never st
 
 test("agy attaches the prompt with -p=, folds effort into the model, and skips permissions; claude uses -p with stdin", () => {
   const agy = buildInvocation({ cli: "agy", model: "gemini-flash", effort: "low", prompt: "-dash prompt" });
-  expect(agy.argv).toEqual(["agy", "--model", "gemini-3.8-flash-low", "--dangerously-skip-permissions", "-p=-dash prompt"]);
+  expect(agy.argv).toEqual(["agy", "--model", "gemini-4-hydrogen-low", "--dangerously-skip-permissions", "-p=-dash prompt"]);
   expect(agy.argv).not.toContain("--effort");
   expect(agy.stdin).toBeUndefined();
   const xhigh = buildInvocation({ cli: "agy", model: "gemini-4-hydrogen", effort: "xhigh", prompt: "p" });
@@ -58,6 +58,10 @@ test("agy attaches the prompt with -p=, folds effort into the model, and skips p
   const claude = buildInvocation({ cli: "claude", model: "claude-haiku-5-5", effort: "low", prompt: "p" });
   expect(claude.argv).toEqual(["claude", "-p", "--model", "claude-haiku-5-5", "--effort", "low"]);
   expect(claude.stdin).toBe("p");
+  const kimi = buildInvocation({ cli: "kimi", model: "kimi-code/kimi-for-coding", prompt: "p" });
+  expect(kimi.argv).toEqual(["kimi", "-m", "kimi-code/kimi-for-coding", "--yolo", "-p", "p"]);
+  const opencode = buildInvocation({ cli: "opencode", model: "opencode-go/gpt-6-luna", prompt: "p" });
+  expect(opencode.argv).toEqual(["opencode", "run", "--model", "opencode-go/gpt-6-luna", "p"]);
 });
 
 test("invalid model or effort is refused", () => {
@@ -78,7 +82,7 @@ test("worker-run records start with pid and pgid, output and exit, and passes ar
   expect(lines).toContain("out from agy");
   const sum = summarize("r-ok", events);
   expect([sum.state, sum.exitCode, sum.tail]).toEqual(["done", 0, "out from agy"]);
-  expect(readFileSync(fakes.log, "utf8")).toContain("agy --model gemini-3.8-flash-low --dangerously-skip-permissions -p=do the thing");
+  expect(readFileSync(fakes.log, "utf8")).toContain("agy --model gemini-4-hydrogen-low --dangerously-skip-permissions -p=do the thing");
 });
 
 test("a failing worker ends failed with its exit code", async () => {

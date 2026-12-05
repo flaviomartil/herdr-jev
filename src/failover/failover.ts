@@ -3,7 +3,7 @@ import type { Outcome } from "./outcome/index.js";
 import type { Health } from "./health.js";
 
 export interface Target {
-  cli: "codex" | "agy" | "claude";
+  cli: "codex" | "agy" | "claude" | "kimi" | "opencode";
   model: string;
   effort?: string;
 }
@@ -35,7 +35,7 @@ const LONG_RETRY_AFTER_MS = 120_000;
 const DEFAULT_QUOTA_LOCK_MS = 1_800_000;
 const COUNTDOWN_SLICE_MS = 30_000;
 const MAX_WAIT_MS = 21_600_000;
-const CLIS = ["codex", "agy", "claude"];
+const CLIS = ["codex", "agy", "claude", "kimi", "opencode"];
 
 export const targetKey = (t: Target): string => `${t.cli}/${t.model}`;
 

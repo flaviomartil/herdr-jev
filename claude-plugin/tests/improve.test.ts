@@ -92,7 +92,7 @@ test('improve: reject quarantines', { options: { improve: true } }, async ($, on
   expect(pending(w.fs)).toEqual([])
 })
 
-test('router: default external records a shadow decision with why; harness mode does not', { options: {} }, async ($, on) => {
+test('router: external mode records a shadow decision with why; default harness mode does not', { options: { router: 'external' } }, async ($, on) => {
   reset()
   const w = world(on, {})
   await start($)
@@ -108,7 +108,7 @@ test('router: default external records a shadow decision with why; harness mode 
   expect(shadowWrite![2]).toContain('chmod 600 "$2"')
 })
 
-test('router: harness mode keeps the shadow off', { options: { router: 'harness' } }, async ($, on) => {
+test('router: default harness mode keeps the shadow off', { options: {} }, async ($, on) => {
   reset()
   const w = world(on, {})
   await start($)
@@ -116,7 +116,7 @@ test('router: harness mode keeps the shadow off', { options: { router: 'harness'
   expect(w.fs.has(`${STATE}/route-shadow.jsonl`)).toBe(false)
 })
 
-test('router: shadow log redacts secrets before writing to route-shadow.jsonl', { options: {} }, async ($, on) => {
+test('router: shadow log redacts secrets before writing to route-shadow.jsonl', { options: { router: 'external' } }, async ($, on) => {
   reset()
   const w = world(on, {})
   await start($)

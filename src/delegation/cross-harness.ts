@@ -1,6 +1,8 @@
 import type { BaseClientKind, ClientKind, RoleKind, TriageDecision } from "../types/index.js";
 import { isClientExhausted } from "../config/catalog.js";
 import { BASE_CLIENTS, resolveBaseClientKind, areAliasesEnabled } from "../config/aliases.js";
+import { getPinFor, loadRoutingConfig } from "../config/pins.js";
+import { clientTierHealth } from "../config/quota-health.js";
 
 export type CrossHarnessMode = "disabled" | "auto" | "mapped";
 
@@ -48,11 +50,47 @@ function createAllInclusivePeers(extraClients: string[] = []): Record<string, Cl
  * (5) Mapped JSON array: '["codex","antigravity"]'
  * (6) Allowed array / list: "codex,antigravity"
  */
-export function parseCrossHarnessConfig(envValue?: string): CrossHarnessConfig {
-  const val = (envValue ?? process.env.HERDR_JEV_CROSS_HARNESS ?? "").trim();
+export function parseCrossHarnessConfig(
+  envValue?: string,
+  options?: { configDir?: string; healthyClients?: readonly ClientKind[] },
+): CrossHarnessConfig {
+  const hasExplicitArg = envValue !== undefined;
+  const rawFromEnv = process.env.HERDR_JEV_CROSS_HARNESS;
+  const hasEnvVar = rawFromEnv !== undefined;
+  const val = (hasExplicitArg ? envValue : (rawFromEnv ?? "")).trim();
 
-  // If unset, default is disabled (self-delegation only)
+  // Explicit empty string argument preserves strict disabled semantics
   if (val === "") {
+    if (!hasExplicitArg && !hasEnvVar) {
+      try {
+        const routing = loadRoutingConfig(options?.configDir);
+        if (routing.crossHarness) {
+          if (routing.crossHarness.mode === "disabled") {
+            return { mode: "disabled", allowedPeers: createSelfOnlyPeers(), rawEnv: "disabled" };
+          }
+          if (routing.crossHarness.mode === "auto") {
+            return { mode: "auto", allowedPeers: createAllInclusivePeers(), rawEnv: "auto" };
+          }
+          if (routing.crossHarness.mode === "mapped" && routing.crossHarness.peers?.length) {
+            const peers = routing.crossHarness.peers;
+            const allowedPeers = createSelfOnlyPeers(peers);
+            const all = Array.from(new Set([...BASE_CLIENTS, ...peers]));
+            for (const c of all) {
+              allowedPeers[c] = Array.from(new Set([c, ...peers]));
+            }
+            return { mode: "mapped", allowedPeers };
+          }
+        }
+        if (Object.keys(routing.pins).length > 0) {
+          return { mode: "auto", allowedPeers: createAllInclusivePeers(), rawEnv: "auto" };
+        }
+      } catch {
+        // Ignore if config dir unavailable under test guard
+      }
+      if (options?.healthyClients && options.healthyClients.length >= 2) {
+        return { mode: "auto", allowedPeers: createAllInclusivePeers(), rawEnv: "auto" };
+      }
+    }
     return {
       mode: "disabled",
       allowedPeers: createSelfOnlyPeers(),
@@ -203,6 +241,7 @@ export function getJevRecommendedClientForRole(role: RoleKind, triage?: TriageDe
     case "researcher":
       return "antigravity";
     case "reader":
+    case "bulk":
       return "claude";
   }
 }
@@ -219,9 +258,31 @@ export function resolveDelegatedClient(
     explicitTarget?: ClientKind;
     config?: CrossHarnessConfig;
     triage?: TriageDecision;
+    configDir?: string;
   },
 ): { client: ClientKind; delegated: boolean; reason: string; allExhausted?: boolean } {
-  const config = options?.config ?? parseCrossHarnessConfig();
+  const config = options?.config ?? parseCrossHarnessConfig(undefined, { configDir: options?.configDir });
+
+  // Honor explicit persistent cross-harness pin unless explicitly disabled by caller config
+  if (!options?.explicitTarget && config.mode !== "disabled") {
+    try {
+      const pinHit = getPinFor(sourceClient, targetRole, options?.configDir);
+      if (pinHit) {
+        const pinnedClient = pinHit.pin.client;
+        const pinnedExhausted = isClientExhausted(pinnedClient, targetRole) || clientTierHealth(pinnedClient, targetRole, { configDir: options?.configDir }) === "exhausted";
+        if (!pinnedExhausted || pinHit.pin.fallback === "strict") {
+          return {
+            client: pinnedClient,
+            delegated: resolveBaseClientKind(pinnedClient) !== resolveBaseClientKind(sourceClient),
+            reason: `Pinned route ${pinHit.key}: ${sourceClient} -> ${pinnedClient}/${pinHit.pin.model}`,
+            ...(pinnedExhausted ? { allExhausted: true } : {}),
+          };
+        }
+      }
+    } catch {
+      // Ignore if test guard requires explicit configDir
+    }
+  }
 
   // Mode 1: Disabled (strictly self-delegation)
   if (config.mode === "disabled") {
@@ -371,12 +432,20 @@ export function resolveDelegatedClient(
 
 const HARNESS_ROUTE_CLIENTS: readonly string[] = ["codex", "claude", "kimi", "opencode", "antigravity", "kiro"];
 
-export function availableDelegationClients(sourceClient: ClientKind, config: CrossHarnessConfig = parseCrossHarnessConfig()): ClientKind[] {
+export function availableDelegationClients(
+  sourceClient: ClientKind,
+  config: CrossHarnessConfig = parseCrossHarnessConfig(),
+  role?: RoleKind,
+): ClientKind[] {
   if (config.mode === "disabled") return [];
-  if (config.mode === "auto" && !["1", "true", "on", "auto"].includes((config.rawEnv ?? "").trim().toLowerCase())) return [];
+  if (config.mode === "auto" && config.rawEnv !== undefined && !["1", "true", "on", "auto"].includes(config.rawEnv.trim().toLowerCase())) return [];
   const excluded = (process.env.HERDR_JEV_EXCLUDE_CLIENTS ?? "").toLowerCase().split(",").map((entry) => entry.trim()).filter(Boolean);
+  const checkRole: RoleKind = role ?? "implementer";
   return (config.allowedPeers[sourceClient] ?? [])
     .filter((peer) => peer !== sourceClient && HARNESS_ROUTE_CLIENTS.includes(peer) && !excluded.includes(peer))
     .filter((peer) => peer !== "opencode" || process.env.HERDR_JEV_ENABLE_OPENCODE === "1")
-    .filter((peer) => !isClientExhausted(peer, "implementer") && !isClientExhausted(peer, "reviewer"));
+    .filter((peer) => {
+      if (isClientExhausted(peer, checkRole)) return false;
+      return clientTierHealth(peer, checkRole) !== "exhausted";
+    });
 }

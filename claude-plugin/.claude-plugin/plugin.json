@@ -23,7 +23,7 @@
     "autoDelegate": {
       "type": "boolean",
       "title": "Automatic shared delegation",
-      "description": "Triages user turns and starts the shared Herdr-Jev execution plan, including external CLIs. Keeps tools observational; unknown dispatches are retained for reconciliation.",
+      "description": "Full background orchestrator mode that starts shared Herdr-Jev execution plans on eligible turns. Even when off, natural Jev tiered routing runs on prompt.submit whenever delegation is enabled.",
       "default": false
     },
     "herdrJevBin": {
@@ -94,9 +94,9 @@
     },
     "delegation": {
       "type": "boolean",
-      "title": "Judge delegation",
-      "description": "Registers the judge agent types, batch harness_delegate with harness_wait, and enforces tiers on Agent tool spawns: Haiku at xhigh implements, Opus reviews, Haiku explores, and every brief gets the skills step.",
-      "default": false
+      "title": "Natural Jev tiered delegation",
+      "description": "Enables natural Jev turn routing on prompt.submit, 4-tier delegation (Advisor Fable max, Reviewer Opus high, Implementer Sonnet xhigh, Bulk Haiku xhigh), cross-harness pins in routing.json, batch harness_delegate/harness_wait, and Agent tier enforcement.",
+      "default": true
     },
     "autoOpenPane": {
       "type": "boolean",
@@ -113,8 +113,8 @@
     "failover": {
       "type": "boolean",
       "title": "Failover and wait",
-      "description": "Swaps the main turn to the next Claude tier when a step gets no answer, diagnoses quota and overload outside the hook, and waits with a countdown before offering to continue. Workers retry and fall back through their chain.",
-      "default": false
+      "description": "Swaps the main turn down the Claude tier chain (fable -> opus -> sonnet -> haiku) when a step gets no answer, diagnoses quota and overload outside the hook, and falls back across healthy harnesses or waits with a countdown.",
+      "default": true
     },
     "autoResume": {
       "type": "boolean",
@@ -142,9 +142,9 @@
     },
     "router": {
       "type": "string",
-      "title": "Router (external or harness)",
-      "description": "external keeps routing in an external router and records what the harness judge would route to ~/.local/state/herdr-jev/route-shadow.jsonl (herdr-jev router compare compares against EXTERNAL_ROUTE_LOG or ~/.config/herdr-jev/external-route-log.jsonl). harness turns the shadow off.",
-      "default": "external"
+      "title": "Router (harness or external)",
+      "description": "harness uses the built-in Jev router cleanly with shadow logging off. external keeps routing in an external router and records shadow decisions to ~/.local/state/herdr-jev/route-shadow.jsonl.",
+      "default": "harness"
     },
     "rules": {
       "type": "boolean",

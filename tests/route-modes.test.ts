@@ -10,7 +10,12 @@ function router(mode: "off" | "shadow" | "active", mutate?: (answers: Record<str
     for (const [id, question] of Object.entries(questions) as Array<[string, any]>) {
       answers[id] = question.type === "noul" ? { type: "noul", noul: id === "tool::Read" ? 1 : 0.1 }
         : question.type === "score" ? { type: "score", score: 2, probabilities: { "2": 1 } }
-        : { type: "choice", choice: id === "turn::intent" ? "modify" : "none", probabilities: { [id === "turn::intent" ? "modify" : "none"]: 1 }, confidence: 1 };
+        : {
+          type: "choice",
+          choice: id === "turn::intent" ? "modify" : id === "turn::work_shape" ? "implement" : "none",
+          probabilities: { [id === "turn::intent" ? "modify" : id === "turn::work_shape" ? "implement" : "none"]: 1 },
+          confidence: 1,
+        };
     }
     mutate?.(answers);
     return new Response(JSON.stringify({ answers, usage: { input_tokens: 100, output_tokens: 4 } }), { headers: { "Content-Type": "application/json" } });
@@ -82,7 +87,7 @@ test("deadline fallback stays applied in shadow after the late answer arrives", 
   const instance = new TurnRouter({ mode: "shadow", jevOptions: { apiKey: "test-key", deadlineMs: 2, fetch: (async (_url, options) => {
     await Bun.sleep(20);
     const { questions } = JSON.parse(String(options?.body));
-    const answers = Object.fromEntries(Object.entries(questions).map(([id, question]: [string, any]) => [id, question.type === "noul" ? { type: "noul", noul: 0.1 } : question.type === "score" ? { type: "score", score: 2, probabilities: { "2": 1 } } : { type: "choice", choice: id === "turn::intent" ? "modify" : "none" }]));
+    const answers = Object.fromEntries(Object.entries(questions).map(([id, question]: [string, any]) => [id, question.type === "noul" ? { type: "noul", noul: 0.1 } : question.type === "score" ? { type: "score", score: 2, probabilities: { "2": 1 } } : { type: "choice", choice: id === "turn::intent" ? "modify" : id === "turn::work_shape" ? "implement" : "none" }]));
     return new Response(JSON.stringify({ answers }), { headers: { "Content-Type": "application/json" } });
   }) as typeof fetch } });
   const input = { message: "change the value" };

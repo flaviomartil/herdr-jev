@@ -75,7 +75,7 @@ test('failover: one swap per turn, a second empty step is returned as is', on_, 
   expect(models).toEqual([OPUS, 'sonnet', OPUS])
 })
 
-test('failover: flag off never swaps', { timeoutMs: 30_000 }, async ($, on) => {
+test('failover: flag off never swaps', { options: { failover: false }, timeoutMs: 30_000 }, async ($, on) => {
   resetWait()
   resetFailover()
   const { models } = arrange(on, () => empty)

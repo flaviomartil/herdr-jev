@@ -1,0 +1,209 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setPin } from "../src/config/pins.js";
+import {
+  clientTierHealth,
+  clientTierHealthDetail,
+  readClaudeUsageQuota,
+  readCodexUsageHealth,
+  resolveTierTarget,
+} from "../src/config/quota-health.js";
+import { availableDelegationClients, parseCrossHarnessConfig } from "../src/delegation/cross-harness.js";
+import { Health } from "../src/failover/health.js";
+import { parseChain } from "../src/failover/failover.js";
+import { classify } from "../src/failover/outcome/index.js";
+
+let configDir: string;
+let stateDir: string;
+const savedEnv: Record<string, string | undefined> = {};
+
+function setEnv(key: string, value: string | undefined): void {
+  if (!(key in savedEnv)) savedEnv[key] = process.env[key];
+  if (value === undefined) delete process.env[key];
+  else process.env[key] = value;
+}
+
+beforeEach(() => {
+  configDir = mkdtempSync(join(tmpdir(), "herdr-jev-qh-cfg-"));
+  stateDir = mkdtempSync(join(tmpdir(), "herdr-jev-qh-state-"));
+  setEnv("HERDR_JEV_CONFIG_DIR", configDir);
+  setEnv("HERDR_JEV_STATE_DIR", stateDir);
+  setEnv("HERDR_JEV_HEALTH_DIR", stateDir);
+  setEnv("HERDR_JEV_CROSS_HARNESS", undefined);
+  setEnv("HERDR_JEV_EXCLUDE_CLIENTS", undefined);
+  setEnv("HERDR_JEV_ENABLE_OPENCODE", undefined);
+});
+
+afterEach(() => {
+  for (const [k, v] of Object.entries(savedEnv)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+    delete savedEnv[k];
+  }
+  rmSync(configDir, { recursive: true, force: true });
+  rmSync(stateDir, { recursive: true, force: true });
+});
+
+describe("unified quota-health & equivalent-tier cross-harness failover", () => {
+  it("reads live Claude usage-claude.json as healthy, tight (>=90%), exhausted (100%), and ignores stale data", () => {
+    const now = 1_760_000_000_000;
+    const claudeFile = join(stateDir, "usage-claude.json");
+
+    writeFileSync(
+      claudeFile,
+      JSON.stringify({ updatedAt: now - 10_000, limits: [{ kind: "five_hour", percentUsed: 45 }] }),
+    );
+    expect(readClaudeUsageQuota({ claudeUsagePath: claudeFile, now: () => now }).status).toBe("healthy");
+
+    writeFileSync(
+      claudeFile,
+      JSON.stringify({ updatedAt: now - 10_000, limits: [{ kind: "five_hour", percentUsed: 92 }] }),
+    );
+    expect(readClaudeUsageQuota({ claudeUsagePath: claudeFile, now: () => now }).status).toBe("tight");
+
+    writeFileSync(
+      claudeFile,
+      JSON.stringify({ updatedAt: now - 10_000, limits: [{ kind: "five_hour", percentUsed: 100 }] }),
+    );
+    expect(readClaudeUsageQuota({ claudeUsagePath: claudeFile, now: () => now }).status).toBe("exhausted");
+
+    // Stale (>15m old) resets to healthy
+    writeFileSync(
+      claudeFile,
+      JSON.stringify({ updatedAt: now - 20 * 60_000, limits: [{ kind: "five_hour", percentUsed: 100 }] }),
+    );
+    expect(readClaudeUsageQuota({ claudeUsagePath: claudeFile, now: () => now }).status).toBe("healthy");
+  });
+
+  it("reads live Codex codex-app-server.json for tight and exhausted account windows", () => {
+    const now = 1_760_000_000_000;
+    const codexFile = join(stateDir, "codex-app-server.json");
+
+    writeFileSync(
+      codexFile,
+      JSON.stringify({
+        account_id: "acct-1",
+        fetched_at_unix: Math.floor((now - 5_000) / 1000),
+        windows: [{ remaining_percent: 8, resets_at: Math.floor((now + 3_600_000) / 1000) }],
+      }),
+    );
+    expect(readCodexUsageHealth({ codexUsagePath: codexFile, now: () => now }).status).toBe("tight");
+
+    writeFileSync(
+      codexFile,
+      JSON.stringify({
+        account_id: "acct-1",
+        fetched_at_unix: Math.floor((now - 5_000) / 1000),
+        windows: [{ remaining_percent: 0, resets_at: Math.floor((now + 3_600_000) / 1000) }],
+      }),
+    );
+    expect(readCodexUsageHealth({ codexUsagePath: codexFile, now: () => now }).status).toBe("exhausted");
+  });
+
+  it("fails over claude implementer to equivalent codex implementer when Claude quota is exhausted", () => {
+    const now = 1_760_000_000_000;
+    const claudeFile = join(stateDir, "usage-claude.json");
+    writeFileSync(
+      claudeFile,
+      JSON.stringify({ updatedAt: now - 5_000, limits: [{ kind: "five_hour", percentUsed: 100 }] }),
+    );
+
+    const target = resolveTierTarget("claude", "implementer", {
+      configDir,
+      stateDir,
+      claudeUsagePath: claudeFile,
+      now: () => now,
+      installedClients: ["claude", "codex", "antigravity"],
+    });
+    expect(target.client).toBe("codex");
+    expect(target.model).toBe("gpt-6.1-terra");
+    expect(target.effort).toBe("xhigh");
+    expect(target.delegated).toBe(true);
+    expect(target.fallbackReason).toContain("claude_exhausted");
+  });
+
+  it("overflows tight Claude bulk tier (>=90%) to healthy Codex bulk tier (gpt-6-luna xhigh)", () => {
+    const now = 1_760_000_000_000;
+    const claudeFile = join(stateDir, "usage-claude.json");
+    writeFileSync(
+      claudeFile,
+      JSON.stringify({ updatedAt: now - 5_000, limits: [{ kind: "seven_day", percentUsed: 94 }] }),
+    );
+
+    const target = resolveTierTarget("claude", "bulk", {
+      configDir,
+      stateDir,
+      claudeUsagePath: claudeFile,
+      now: () => now,
+      installedClients: ["claude", "codex", "antigravity"],
+    });
+    expect(target.client).toBe("codex");
+    expect(target.model).toBe("gpt-6-luna");
+    expect(target.effort).toBe("xhigh");
+    expect(target.fallbackReason).toContain("claude_tight");
+  });
+
+  it("respects health.json lockouts per tier without blocking healthy tiers on the same harness", () => {
+    const now = Date.now();
+    const health = new Health({ env: { ...process.env, HERDR_JEV_HEALTH_DIR: stateDir }, now: () => now });
+    // Lock all codex reviewer models only
+    health.lock("codex/gpt-6.2-sol", "quota", now + 3_600_000);
+    health.lock("codex/gpt-6.1-sol", "quota", now + 3_600_000);
+
+    expect(clientTierHealth("codex", "reviewer", { configDir, stateDir, health, now: () => now })).toBe("exhausted");
+    expect(clientTierHealth("codex", "implementer", { configDir, stateDir, health, now: () => now })).toBe("healthy");
+
+    // Per-tier availableDelegationClients keeps codex for implementer even when reviewer is locked
+    const cfg = parseCrossHarnessConfig("claude:codex,antigravity");
+    expect(availableDelegationClients("claude", cfg, "implementer")).toContain("codex");
+    expect(availableDelegationClients("claude", cfg, "reviewer")).not.toContain("codex");
+  });
+
+  it("cascades auto-fallback pin when pinned model is locked in health.json, and holds strict pin", () => {
+    const now = 1_760_000_000_000;
+    const health = new Health({ env: { ...process.env, HERDR_JEV_HEALTH_DIR: stateDir }, now: () => now });
+    health.lock("codex/*", "quota", now + 3_600_000);
+
+    setPin("claude.implementer", { client: "codex", model: "luna", effort: "xhigh", fallback: "auto" }, configDir);
+    const autoTarget = resolveTierTarget("claude", "implementer", {
+      configDir,
+      stateDir,
+      health,
+      now: () => now,
+      installedClients: ["claude", "codex", "antigravity"],
+    });
+    expect(autoTarget.client).toBe("claude");
+    expect(autoTarget.model).toBe("claude-sonnet-5-5");
+    expect(autoTarget.fallbackReason).toContain("pin_exhausted");
+
+    setPin("claude.implementer", { client: "codex", model: "luna", effort: "xhigh", fallback: "strict" }, configDir);
+    const strictTarget = resolveTierTarget("claude", "implementer", {
+      configDir,
+      stateDir,
+      health,
+      now: () => now,
+      installedClients: ["claude", "codex", "antigravity"],
+    });
+    expect(strictTarget.client).toBe("codex");
+    expect(strictTarget.model).toBe("gpt-6-luna");
+    expect(strictTarget.allExhausted).toBe(true);
+    expect(strictTarget.fallbackReason).toContain("strict_pin_exhausted");
+  });
+
+  it("supports kimi and opencode in failover parseChain and outcome classifiers", () => {
+    const chain = parseChain("codex/gpt-6-luna,kimi/kimi-code/kimi-for-coding,opencode/opencode-go/gpt-6-luna");
+    expect(chain).toEqual([
+      { cli: "codex", model: "gpt-6-luna" },
+      { cli: "kimi", model: "kimi-code/kimi-for-coding" },
+      { cli: "opencode", model: "opencode-go/gpt-6-luna" },
+    ]);
+
+    expect(classify("kimi", { code: 1, output: "HTTP 429 rate limit exceeded", now: 1000 }).kind).toBe("Transient");
+    expect(classify("kimi", { code: 1, output: "insufficient_quota on account", now: 1000 }).kind).toBe("Quota");
+    expect(classify("opencode", { code: 1, output: "401 unauthorized invalid api key", now: 1000 }).kind).toBe("Auth");
+    expect(classify("opencode", { code: 0, output: "ok", now: 1000 }).kind).toBe("Success");
+    expect(clientTierHealthDetail("kimi", "implementer", { configDir, stateDir }).status).toBe("healthy");
+  });
+});

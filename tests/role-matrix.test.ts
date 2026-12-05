@@ -23,11 +23,12 @@ describe("role matrix", () => {
     expect(matrix).toEqual({
       client: "claude",
       roles: {
-        advisor: { model: "fable-5", cliModel: "claude-fable-5-2", effort: "high", readonly: false, fallbackActive: false },
-        implementer: { model: "haiku-5", cliModel: "claude-haiku-5-5", effort: "xhigh", readonly: false, fallbackActive: false },
-        reviewer: { model: "opus-5", cliModel: "claude-opus-5-5", effort: "high", readonly: true, fallbackActive: false },
-        researcher: { model: "sonnet-5", cliModel: "claude-sonnet-5-5", effort: "standard", readonly: true, fallbackActive: false },
-        reader: { model: "claude-haiku-5-5", cliModel: "claude-haiku-5-5", effort: "standard", readonly: true, fallbackActive: false },
+        advisor: { model: "claude-fable-5-2", cliModel: "claude-fable-5-2", effort: "max", readonly: false, fallbackActive: false },
+        implementer: { model: "claude-sonnet-5-5", cliModel: "claude-sonnet-5-5", effort: "xhigh", readonly: false, fallbackActive: false },
+        reviewer: { model: "claude-opus-5-5", cliModel: "claude-opus-5-5", effort: "high", readonly: true, fallbackActive: false },
+        researcher: { model: "claude-haiku-5-5", cliModel: "claude-haiku-5-5", effort: "xhigh", readonly: true, fallbackActive: false },
+        reader: { model: "claude-haiku-5-5", cliModel: "claude-haiku-5-5", effort: "xhigh", readonly: true, fallbackActive: false },
+        bulk: { model: "claude-haiku-5-5", cliModel: "claude-haiku-5-5", effort: "xhigh", readonly: false, fallbackActive: false },
       },
     });
     const readerCall = harness.callsFor("model-resolve").find((argv) => argv.includes("claude-haiku-5-5"))!;
@@ -53,7 +54,7 @@ describe("role matrix", () => {
     expect(await proc.exited).toBe(0);
     const parsed = JSON.parse(stdout);
     expect(parsed.client).toBe("claude");
-    expect(Object.keys(parsed.roles)).toEqual(["advisor", "implementer", "reviewer", "researcher", "reader"]);
+    expect(Object.keys(parsed.roles)).toEqual(["advisor", "implementer", "reviewer", "researcher", "reader", "bulk"]);
     expect(parsed.roles.reader.cliModel).toBe("claude-haiku-5-5");
   });
 });

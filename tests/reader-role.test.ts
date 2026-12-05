@@ -27,12 +27,12 @@ afterEach(() => {
 });
 
 describe("reader role", () => {
-  it("resolves for claude with Haiku 5.5 at standard effort", () => {
+  it("resolves for claude with Haiku 5.5 at xhigh effort", () => {
     const spec = resolveStageSpec("claude", "reader");
     expect(spec.role).toBe("reader");
     expect(spec.model).toBe(HAIKU);
-    expect(spec.effort).toBe("standard");
-    expect(loadBaseCatalog().clients.claude!.reader.fallbackChain).toEqual([HAIKU, "sonnet-5"]);
+    expect(spec.effort).toBe("xhigh");
+    expect(loadBaseCatalog().clients.claude!.reader.fallbackChain).toEqual([HAIKU, "claude-sonnet-5-5"]);
   });
 
   it("resolves for every catalog client", () => {
@@ -77,7 +77,7 @@ describe("reader peer", () => {
     expect(researcher.stage.effort).toBe(researcher.triage.effort);
     const reader = await resolvePeerStage({ source: "claude", target: "claude", role: "reader", prompt });
     expect(reader.stage.role).toBe("reader");
-    expect(reader.stage.effort).toBe("standard");
+    expect(reader.stage.effort).toBe("xhigh");
     const explicit = await resolvePeerStage({ source: "claude", target: "claude", role: "reader", prompt, effort: "high" });
     expect(explicit.stage.effort).toBe("high");
   });
@@ -104,7 +104,7 @@ describe("catalog validation", () => {
     (noChain.clients.kimi!.reviewer as { fallbackChain?: unknown }).fallbackChain = undefined;
     expect(() => validateCatalog(noChain)).toThrow("kimi/reviewer requires a nonempty fallbackChain");
     const badEffort = structuredClone(loadBaseCatalog());
-    (badEffort.clients.cursor!.advisor as { defaultEffort?: string }).defaultEffort = "max";
+    (badEffort.clients.cursor!.advisor as { defaultEffort?: string }).defaultEffort = "ultra";
     expect(() => validateCatalog(badEffort)).toThrow("cursor/advisor requires defaultEffort");
   });
 

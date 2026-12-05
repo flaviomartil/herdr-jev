@@ -3,8 +3,17 @@ import { chmodSync, existsSync, readFileSync, writeFileSync, mkdirSync, renameSy
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hasExhaustedUsageQuota } from "../harness/bridge.js";
-import { resolveConfigDir, resolveConfigDirs } from "../herdr/state-dir.js";
-import { ROLE_KINDS, type ClientKind, type RoleKind, type ReasoningEffort } from "../types/index.js";
+import { Health } from "../failover/health.js";
+import { isTestGuardActive, resolveConfigDir, resolveConfigDirs } from "../herdr/state-dir.js";
+import {
+  ROLE_KINDS,
+  normalizeRoleToTier,
+  type ClientKind,
+  type RoleKind,
+  type ReasoningEffort,
+} from "../types/index.js";
+import { resolveBaseClientKind } from "./aliases.js";
+import { getPinFor, loadModelsLocal, loadRoutingConfig, resolveModelAlias } from "./pins.js";
 
 export interface ModelCatalogEntry {
   model: string;
@@ -51,25 +60,28 @@ function userQuotasFile(): string {
   return join(userConfigDir(), "herdr-jev-quotas.json");
 }
 
-const VALID_EFFORTS: readonly string[] = ["standard", "high", "xhigh"];
+const VALID_EFFORTS: readonly string[] = ["standard", "high", "xhigh", "max"];
+
+function validateRoleEntry(client: string, role: string, entry: Partial<ModelCatalogEntry> | undefined): void {
+  if (!entry || typeof entry !== "object") throw new Error(`Invalid models catalog: ${client}/${role} entry is missing`);
+  if (typeof entry.model !== "string" || entry.model.trim() === "") throw new Error(`Invalid models catalog: ${client}/${role} requires a model`);
+  if (!Array.isArray(entry.fallbackChain) || entry.fallbackChain.length === 0 || entry.fallbackChain.some((m) => typeof m !== "string")) {
+    throw new Error(`Invalid models catalog: ${client}/${role} requires a nonempty fallbackChain`);
+  }
+  if (!Array.isArray(entry.extraFlags) || entry.extraFlags.some((flag) => typeof flag !== "string")) {
+    throw new Error(`Invalid models catalog: ${client}/${role} requires extraFlags as an array of strings`);
+  }
+  if (typeof entry.defaultEffort !== "string" || !VALID_EFFORTS.includes(entry.defaultEffort)) {
+    throw new Error(`Invalid models catalog: ${client}/${role} requires defaultEffort standard, high, xhigh or max`);
+  }
+}
 
 export function validateCatalog(catalog: unknown): CatalogSchema {
   const clients = (catalog as { clients?: Record<string, Record<string, Partial<ModelCatalogEntry>> | undefined> } | null)?.clients;
   if (!clients || typeof clients !== "object") throw new Error("Invalid models catalog: missing clients");
   for (const [client, roles] of Object.entries(clients)) {
     for (const role of ROLE_KINDS) {
-      const entry = roles?.[role];
-      if (!entry || typeof entry !== "object") throw new Error(`Invalid models catalog: ${client}/${role} entry is missing`);
-      if (typeof entry.model !== "string" || entry.model.trim() === "") throw new Error(`Invalid models catalog: ${client}/${role} requires a model`);
-      if (!Array.isArray(entry.fallbackChain) || entry.fallbackChain.length === 0 || entry.fallbackChain.some((m) => typeof m !== "string")) {
-        throw new Error(`Invalid models catalog: ${client}/${role} requires a nonempty fallbackChain`);
-      }
-      if (!Array.isArray(entry.extraFlags) || entry.extraFlags.some((flag) => typeof flag !== "string")) {
-        throw new Error(`Invalid models catalog: ${client}/${role} requires extraFlags as an array of strings`);
-      }
-      if (typeof entry.defaultEffort !== "string" || !VALID_EFFORTS.includes(entry.defaultEffort)) {
-        throw new Error(`Invalid models catalog: ${client}/${role} requires defaultEffort standard, high or xhigh`);
-      }
+      validateRoleEntry(client, role, roles?.[role]);
     }
   }
   return catalog as CatalogSchema;
@@ -83,16 +95,21 @@ export function loadBaseCatalog(): CatalogSchema {
   throw new Error(`Base models configuration not found at ${DEFAULT_CONFIG_PATH}`);
 }
 
-export function loadUserOverrides(): Record<string, string> {
+export function loadUserOverrides(configDir?: string): Record<string, string> {
+  const routing = loadRoutingConfig(configDir);
+  if (configDir) {
+    return routing.overrides;
+  }
   const file = readableUserFile("herdr-jev-models.json");
+  let legacy: Record<string, string> = {};
   if (existsSync(file)) {
     try {
-      return JSON.parse(readFileSync(file, "utf-8"));
+      legacy = JSON.parse(readFileSync(file, "utf-8"));
     } catch {
-      return {};
+      legacy = {};
     }
   }
-  return {};
+  return { ...legacy, ...routing.overrides };
 }
 
 function writeAtomicJson(target: string, data: unknown): void {
@@ -132,13 +149,38 @@ export function loadQuotaRecords(): QuotaEntry[] {
   return [];
 }
 
+function healthCliNames(client: string): string[] {
+  const norm = client.trim().toLowerCase();
+  const base = resolveBaseClientKind(norm);
+  const names = new Set<string>([norm, base]);
+  if (base === "antigravity") names.add("agy");
+  return [...names];
+}
+
+function isLockedInHealthStore(client: string, model: string): boolean {
+  if (isTestGuardActive() && !process.env.HERDR_JEV_HEALTH_DIR && !process.env.XDG_STATE_HOME) {
+    return false;
+  }
+  try {
+    const health = new Health();
+    for (const cli of healthCliNames(client)) {
+      if (health.lockoutFor(cli, model)) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 export function isModelExhausted(client: string, model: string): boolean {
   const activeQuotas = loadQuotaRecords();
-  return activeQuotas.some(
+  const quotaHit = activeQuotas.some(
     (q) =>
       q.client.toLowerCase() === client.toLowerCase() &&
       (q.model === "*" || q.model.toLowerCase() === model.toLowerCase()),
   );
+  if (quotaHit) return true;
+  return isLockedInHealthStore(client, model);
 }
 
 export function parseResetUntil(input?: string): Date | null {
@@ -189,8 +231,6 @@ export function resetQuotas(filterClient?: string, filterModel?: string): void {
   writeAtomicJson(userQuotasFile(), filtered);
 }
 
-import { resolveBaseClientKind } from "./aliases.js";
-
 export interface ActiveModelResolution {
   model: string;
   entry: ModelCatalogEntry;
@@ -202,41 +242,88 @@ export interface ActiveModelResolution {
 export function resolveActiveModel(
   client: ClientKind,
   role: RoleKind,
+  configDir?: string,
 ): ActiveModelResolution {
   const base = resolveBaseClientKind(client);
+  const tier = normalizeRoleToTier(role);
   const catalog = loadBaseCatalog();
-  const entry =
-    (catalog.clients as Record<string, Record<RoleKind, ModelCatalogEntry>>)[client]?.[role] ??
-    catalog.clients[base]?.[role] ??
-    (base === "kiro" ? undefined : catalog.clients.claude[role]);
-  if (!entry) throw new Error(`No configured model for ${client}/${role}; use an explicit verified peer model`);
+  const rawCatalogRoles =
+    (catalog.clients as Record<string, Record<RoleKind, ModelCatalogEntry>>)[client] ??
+    catalog.clients[base] ??
+    (base === "kiro" ? undefined : catalog.clients.claude);
+  const baseEntry =
+    rawCatalogRoles?.[role] ??
+    rawCatalogRoles?.[tier] ??
+    (tier === "bulk" ? rawCatalogRoles?.reader : undefined);
+  if (!baseEntry) throw new Error(`No configured model for ${client}/${role}; use an explicit verified peer model`);
 
-  // 1. Check environment variable override: HERDR_JEV_<CLIENT>_<ROLE>, then HERDR_JEV_<BASE>_<ROLE>
+  // Layer 4 (above config/models.json): synced live models.local.json
+  const localCatalog = loadModelsLocal(configDir);
+  const localRoles = localCatalog?.clients?.[client] ?? localCatalog?.clients?.[base];
+  const localEntry =
+    localRoles?.[role] ??
+    localRoles?.[tier] ??
+    (tier === "bulk" ? localRoles?.reader : undefined);
+
+  const entry: ModelCatalogEntry = localEntry
+    ? {
+        model: localEntry.model || baseEntry.model,
+        fallbackChain:
+          Array.isArray(localEntry.fallbackChain) && localEntry.fallbackChain.length > 0
+            ? localEntry.fallbackChain
+            : baseEntry.fallbackChain,
+        defaultEffort:
+          localEntry.defaultEffort && VALID_EFFORTS.includes(localEntry.defaultEffort)
+            ? localEntry.defaultEffort
+            : baseEntry.defaultEffort,
+        extraFlags: Array.isArray(localEntry.extraFlags) ? localEntry.extraFlags : baseEntry.extraFlags,
+        description: localEntry.description || baseEntry.description,
+      }
+    : baseEntry;
+
+  // Layer 1 (highest): environment variable override HERDR_JEV_<CLIENT>_<ROLE> / HERDR_JEV_<BASE>_<ROLE>
   const clientKey = client.toUpperCase().replace(/[^A-Z0-9]/g, "_");
   const baseKey = base.toUpperCase();
-  const envVar = process.env[`HERDR_JEV_${clientKey}_${role.toUpperCase()}`]
-    ? `HERDR_JEV_${clientKey}_${role.toUpperCase()}`
-    : `HERDR_JEV_${baseKey}_${role.toUpperCase()}`;
+  const roleKey = role.toUpperCase();
+  const tierKey = tier.toUpperCase();
+  const envCandidates = [
+    `HERDR_JEV_${clientKey}_${roleKey}`,
+    `HERDR_JEV_${baseKey}_${roleKey}`,
+    ...(tierKey !== roleKey ? [`HERDR_JEV_${clientKey}_${tierKey}`, `HERDR_JEV_${baseKey}_${tierKey}`] : []),
+  ];
+  const envVal = envCandidates.map((k) => process.env[k]?.trim()).find((v) => v && v.length > 0);
 
-  // 2. Check user config overrides (~/.config/herdr/herdr-jev-models.json)
-  const userOverrides = loadUserOverrides();
-  const overrideKey = userOverrides[`${client}.${role}`]
-    ? `${client}.${role}`
-    : `${base}.${role}`;
-  let primaryModel = (process.env[envVar] && process.env[envVar]!.trim().length > 0)
-    ? process.env[envVar]!.trim()
-    : (userOverrides[overrideKey] ?? entry.model);
+  // Layer 2: same-client pin in routing.json
+  const routing = loadRoutingConfig(configDir);
+  const pinHit = getPinFor(client, role, configDir, routing);
+  const sameClientPin =
+    pinHit && resolveBaseClientKind(pinHit.pin.client) === base ? pinHit.pin : undefined;
+
+  // Layer 3: user overrides (routing.json overrides + legacy herdr-jev-models.json)
+  const userOverrides = loadUserOverrides(configDir);
+  const overrideCandidates = [
+    `${client}.${role}`,
+    `${base}.${role}`,
+    ...(tier !== role ? [`${client}.${tier}`, `${base}.${tier}`] : []),
+  ];
+  const overrideModel = overrideCandidates.map((k) => userOverrides[k]?.trim()).find((v) => v && v.length > 0);
+
+  const rawPrimary = envVal ?? sameClientPin?.model ?? overrideModel ?? entry.model;
+  const primaryModel = resolveModelAlias(client, rawPrimary, configDir);
+  const effectiveEffort: ReasoningEffort = sameClientPin?.effort ?? entry.defaultEffort;
 
   // Build candidate chain: primary model first, then fallbackChain
-  const candidateChain = Array.from(new Set([primaryModel, ...(entry.fallbackChain ?? [primaryModel])]));
+  const candidateChain = Array.from(
+    new Set([primaryModel, ...(entry.fallbackChain ?? [primaryModel]).map((m) => resolveModelAlias(client, m, configDir))]),
+  );
 
-  // 3. Find first candidate in chain that has active quota
+  // Find first candidate in chain that has active quota / is not locked in health.json
   for (const candidate of candidateChain) {
     if (!isModelExhausted(client, candidate) && !isModelExhausted(base, candidate)) {
       const isFallback = candidate !== primaryModel;
       return {
         model: candidate,
-        entry: { ...entry, model: candidate },
+        entry: { ...entry, model: candidate, defaultEffort: effectiveEffort },
         usedFallback: isFallback,
         originalRequested: isFallback ? primaryModel : undefined,
         allExhausted: false,
@@ -248,7 +335,7 @@ export function resolveActiveModel(
   const lastResort = candidateChain[candidateChain.length - 1];
   return {
     model: lastResort,
-    entry: { ...entry, model: lastResort },
+    entry: { ...entry, model: lastResort, defaultEffort: effectiveEffort },
     usedFallback: true,
     originalRequested: primaryModel,
     allExhausted: true,

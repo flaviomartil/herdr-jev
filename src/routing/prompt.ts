@@ -10,6 +10,8 @@
  * 2. `suffix`: The dynamic `<skill_relevance>` block appended AFTER the cache breakpoint
  */
 
+import type { RouteDelegationDecision } from "./policy.js";
+
 export interface PromptOptions {
   readonly tag?: string;
   readonly suggest?: (skill: string) => string;
@@ -32,13 +34,33 @@ export function renderSkillBlock(
   return `\n\n<${tag}>\n${body}\n</${tag}>`;
 }
 
+export function renderDelegationBlock(
+  delegation: RouteDelegationDecision | undefined,
+): string {
+  if (!delegation || delegation.mode !== "delegate") return "";
+  const lines = [
+    `Mode: delegate (${delegation.workShape})`,
+    `Tier: ${delegation.tier}`,
+    `Target: ${delegation.target.client}/${delegation.target.cliModel} (effort: ${delegation.target.effort})${delegation.pinned ? " [pinned]" : ""}`,
+  ];
+  if (delegation.reviewer) {
+    lines.push(`Reviewer: ${delegation.reviewer.client}/${delegation.reviewer.cliModel} (effort: ${delegation.reviewer.effort})`);
+  }
+  if (delegation.fallbackReason) {
+    lines.push(`Fallback: ${delegation.fallbackReason}`);
+  }
+  lines.push("Delegate this work via harness_delegate (or the routed tier subagent) rather than executing the full implementation inline.");
+  return `\n\n<delegation_route>\n${lines.join("\n")}\n</delegation_route>`;
+}
+
 export function systemPromptParts(
   staticRoster: string,
   skill: string | null,
   options: PromptOptions = {},
+  delegation?: RouteDelegationDecision,
 ): { cached: string; suffix: string } {
   return {
     cached: staticRoster,
-    suffix: renderSkillBlock(skill, options),
+    suffix: `${renderSkillBlock(skill, options)}${renderDelegationBlock(delegation)}`,
   };
 }

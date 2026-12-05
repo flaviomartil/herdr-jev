@@ -78,7 +78,7 @@ test('a failing models list marks the plan stale, shows unknown models and refus
   const out = await runTask($)
   expect(out).toContain('models list')
   expect(seen.spawns).toHaveLength(0)
-  expect(seen.specs).toHaveLength(0)
+  expect(seen.specs.filter(spec => !/^(haiku|sonnet|opus|fable)-/.test(spec.name))).toHaveLength(0)
   expect(planState(seen)?.tasks[0]?.state).toBe('proposed')
 
   const single = await runTask($, planState(seen)?.tasks[0]?.id)
@@ -236,7 +236,11 @@ test('harness_run preserves the exact CLI ids for reader and implementer', { opt
   expect(byType.get('harness:reader')).toBe('claude-haiku-4-5-20251001')
   expect(byType.get('harness:implementer')).toBe('claude-sonnet-5-5')
   expect(seen.spawns.every(spawn => spawn.model === 'claude-haiku-4-5-20251001' || spawn.model === 'claude-sonnet-5-5')).toBe(true)
-  expect(seen.specs.every(spec => spec.model === 'claude-haiku-4-5-20251001' || spec.model === 'claude-sonnet-5-5' || spec.model === 'claude-opus-5-5')).toBe(true)
+  expect(
+    seen.specs
+      .filter(spec => !/^(haiku|sonnet|opus|fable)-/.test(spec.name))
+      .every(spec => spec.model === 'claude-haiku-4-5-20251001' || spec.model === 'claude-sonnet-5-5' || spec.model === 'claude-opus-5-5'),
+  ).toBe(true)
   expect(planState(seen)?.tasks[0]?.model).toBe('claude-haiku-4-5-20251001')
 })
 
@@ -619,7 +623,8 @@ test('the four agent types are registered at session start from one models list 
   await settle()
 
   expect(seen.runs).toContainEqual(['herdr-jev', 'models', 'list', '--json', '--client', 'claude'])
-  expect(seen.specs.map(spec => spec.name).sort()).toEqual(['implementer', 'mechanic', 'reader', 'reviewer'])
+  const planSpecs = seen.specs.filter(spec => !/^(haiku|sonnet|opus|fable)-/.test(spec.name))
+  expect(planSpecs.map(spec => spec.name).sort()).toEqual(['implementer', 'mechanic', 'reader', 'reviewer'])
   expect(lastSpec(seen.specs, 'implementer')).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'high' })
   expect(lastSpec(seen.specs, 'reviewer')).toMatchObject({ model: 'claude-opus-5-5', effort: 'xhigh' })
   expect(lastSpec(seen.specs, 'mechanic')).toMatchObject({ model: 'claude-haiku-4-5-20251001', effort: 'medium' })
@@ -637,7 +642,7 @@ test('a failing models list at session start registers nothing, tolerates it, an
   await start($)
   await settle()
 
-  expect(seen.specs).toHaveLength(0)
+  expect(seen.specs.filter(spec => !/^(haiku|sonnet|opus|fable)-/.test(spec.name))).toHaveLength(0)
   expect(seen.registered).toContain('tool:harness_plan')
   expect(seen.logs.some(line => line.includes('not registered at start'))).toBe(true)
 

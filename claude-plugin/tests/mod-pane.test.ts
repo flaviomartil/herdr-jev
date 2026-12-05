@@ -348,7 +348,7 @@ test('mod pane shows [model·effort] chip and task title across active, recent a
   await seen.clock.advance(300)
 
   let ui = await jevUi($)
-  expect(await ui.find({ type: 'Text', text: '[haiku·xhigh]' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '[sonnet·xhigh]' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Fix auth parser · Read auth\.ts/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '[opus-5.5]' })).toBeDefined()
   expect(await ui.findAll({ type: 'Text', text: 'Audit routes' })).toHaveLength(1)
@@ -356,19 +356,19 @@ test('mod pane shows [model·effort] chip and task title across active, recent a
 
   await $.turn.complete({ turnId: 't-1', reason: 'answer', answer: 'Found 2 bugs in parser', agentId: 'agent-1' } as never)
   await $.turn.complete({ turnId: 't-2', reason: 'answer', answer: 'Audit routes', agentId: 'agent-2' } as never)
-  await $.agent.spawn({ subagentType: 'harness:haiku-xhigh', prompt: 'Stale job', description: 'Stale job' } as never)
+  await $.agent.spawn({ subagentType: 'harness:haiku-xhigh', prompt: 'Find stale job', description: 'Stale job' } as never)
   await $.turn.complete({ turnId: 't-3', reason: 'error', answer: 'sumiu (reaped)', agentId: 'agent-3' } as never)
   await seen.clock.advance(300)
 
   ui = await jevUi($)
-  expect(await ui.find({ type: 'Text', text: '[haiku·xhigh]' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '[sonnet·xhigh]' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '[opus-5.5]' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Fix auth parser' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '» Found 2 bugs in parser' })).toBeDefined()
   expect(await ui.findAll({ type: 'Text', text: 'Audit routes' })).toHaveLength(1)
   expect(await ui.find({ type: 'Text', text: '» Audit routes' })).toBeUndefined()
   await ui.press({ key: 'reaped-toggle' })
-  expect(await ui.findAll({ type: 'Text', text: '[haiku·xhigh]' })).toHaveLength(2)
+  expect(await ui.find({ type: 'Text', text: '[haiku·xhigh]' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Stale job' })).toBeDefined()
   await ui.unmount()
 

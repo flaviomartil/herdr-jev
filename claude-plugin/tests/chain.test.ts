@@ -36,46 +36,53 @@ const delegate = async ($: Engine, task: string) => {
   return (JSON.parse(String(out.result)) as { runs: { runId: string }[] }).runs[0]!.runId
 }
 
-test('chain: a cheap task starts on codex luna with agy as the fallback inside worker-run', opts, async ($, on) => {
-  const { starts } = arrange(on)
+const EXT_FIRST_CHAIN = { '/home/user/.config/jev/models.local.yml': 'chains:\n  search: codex/luna, agy/hydrogen, claude/haiku-xhigh\n' }
+
+test('chain: a cheap task starts on claude haiku xhigh and falls to codex luna with agy and kimi in chain when it fails', opts, async ($, on) => {
+  const { seen, starts } = arrange(on)
   await start($)
   await delegate($, 'Find where routes live')
+  expect(seen.spawns[0]!.subagentType).toBe('harness:haiku-xhigh')
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 'x', reason: 'error', agentId: 'agent-1' } as never)
+  await seen.clock.advance(5)
   expect(flag(starts[0]!, '--cli')).toBe('codex')
+  expect(flag(starts[0]!, '--model')).toBe('gpt-6-luna')
   expect(starts[0]).toContain('--failover')
-  expect(flag(starts[0]!, '--chain')).toBe('agy/gemini-flash')
+  expect(flag(starts[0]!, '--chain')).toBe('agy/gemini-4-hydrogen,kimi/kimi-code/kimi-for-coding-highspeed')
 })
 
-test('chain: a locked codex is skipped and agy leads', opts, async ($, on) => {
-  const { starts } = arrange(on, {}, ['codex/luna'])
+test('chain: a locked claude and codex are skipped and agy leads', opts, async ($, on) => {
+  const { starts } = arrange(on, {}, ['claude/haiku', 'codex/gpt-6-luna'])
   await start($)
   await delegate($, 'Find where routes live')
   expect(flag(starts[0]!, '--cli')).toBe('agy')
-  expect(starts[0]).not.toContain('--chain')
+  expect(flag(starts[0]!, '--chain')).toBe('kimi/kimi-code/kimi-for-coding-highspeed')
 })
 
-test('chain: with every target locked the chain still goes to worker-run, which counts down', opts, async ($, on) => {
-  const { starts } = arrange(on, {}, ['codex/luna', 'agy/gemini-flash', 'claude/haiku'])
+test('chain: with every target locked the external-first chain still goes to worker-run, which counts down', opts, async ($, on) => {
+  const { starts } = arrange(on, EXT_FIRST_CHAIN, ['codex/gpt-6-luna', 'agy/gemini-4-hydrogen', 'claude/haiku'])
   await start($)
   await delegate($, 'Find where routes live')
   expect(flag(starts[0]!, '--cli')).toBe('codex')
-  expect(flag(starts[0]!, '--chain')).toBe('agy/gemini-flash')
+  expect(flag(starts[0]!, '--chain')).toBe('agy/gemini-4-hydrogen')
 })
 
 test('chain: all external targets exhausted falls to the claude haiku subagent', opts, async ($, on) => {
-  const { seen, store } = arrange(on)
+  const { seen, store } = arrange(on, EXT_FIRST_CHAIN)
   await start($)
   const id = await delegate($, 'Find where routes live')
   store.set('/ev/run.jsonl', `${JSON.stringify({ type: 'failover-end', code: 1, attempts: 3 })}\n${JSON.stringify({ type: 'exit', code: 1, outcome: 'failed', tail: 'quota' })}\n`)
   const waiting = call($, 'harness_wait', { runIds: [id] })
   for (let i = 0; i < 200 && seen.spawns.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 20))
   expect(seen.spawns).toHaveLength(1)
-  expect(seen.spawns[0]!.subagentType).toBe('harness:haiku-low')
+  expect(seen.spawns[0]!.subagentType).toBe('harness:haiku-xhigh')
   await finish($, 'agent-1', 'found by haiku')
   const done = JSON.parse(String((await waiting).result)) as { results: { state: string; result: string }[] }
   expect(done.results[0]).toMatchObject({ state: 'done', result: 'found by haiku' })
 })
+
 test('chain: a request error never falls back', opts, async ($, on) => {
-  const { seen, store } = arrange(on)
+  const { seen, store } = arrange(on, EXT_FIRST_CHAIN)
   await start($)
   const id = await delegate($, 'Find where routes live')
   store.set('/ev/run.jsonl', `${JSON.stringify({ type: 'failover-end', code: 1, request: true })}\n${JSON.stringify({ type: 'exit', code: 1, outcome: 'failed', tail: 'invalid_request_error' })}\n`)
@@ -90,11 +97,11 @@ test('chain: a claude first step falls to codex when its turn fails', opts, asyn
   const { seen, starts } = arrange(on)
   await start($)
   await delegate($, 'Fix the parser bug')
-  expect(seen.spawns[0]!.subagentType).toBe('harness:haiku-xhigh')
+  expect(seen.spawns[0]!.subagentType).toBe('harness:sonnet-xhigh')
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 'x', reason: 'error', agentId: 'agent-1' } as never)
   await seen.clock.advance(5)
   expect(flag(starts[0]!, '--cli')).toBe('codex')
-  expect(flag(starts[0]!, '--model')).toBe('terra')
+  expect(flag(starts[0]!, '--model')).toBe('gpt-6.1-terra')
 })
 
 test('chain: models.local.yml chains override the defaults per class', opts, async ($, on) => {
@@ -115,7 +122,7 @@ test('chain: a refusal from a claude subagent does not fall back', opts, async (
 })
 
 test('chain: the 6 attempt cap is tracked across external and claude steps', opts, async ($, on) => {
-  const { seen, starts, store } = arrange(on)
+  const { seen, starts, store } = arrange(on, EXT_FIRST_CHAIN)
   await start($)
   const id = await delegate($, 'Find where routes live')
   expect(flag(starts[0]!, '--attempts-left')).toBe('6')

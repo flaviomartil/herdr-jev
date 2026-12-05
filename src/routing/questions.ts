@@ -34,6 +34,16 @@ export const INTENT_CRITERIA = {
   unclear: "The message does not provide enough information to determine the user's intent.",
 } as const;
 
+export const WORK_SHAPE_CRITERIA = {
+  direct: "Quick question, explanation, status check, single-line tweak, or short continuation that should be answered directly inline without delegating.",
+  bulk_parallel: "Broad codebase exploration, parallel multi-file reads/searches, mechanical renames, formatting, or repetitive mass operations.",
+  implement: "Building a feature, fixing a bug, writing tests, or refactoring code across one or more files.",
+  review: "Independent code review, diff audit, security check, or verifying whether changes are safe and correct.",
+  architecture: "High-level design decision, cross-system migration, multi-step planning with real trade-offs, or complex orchestration.",
+} as const;
+
+export type WorkShape = keyof typeof WORK_SHAPE_CRITERIA;
+
 export const NO_SKILL = "none";
 
 export function buildRoutingQuestions(
@@ -53,6 +63,10 @@ export function buildRoutingQuestions(
     "turn::intent": choice(
       "What is the user trying to accomplish with `latest_user_message`?",
       INTENT_CRITERIA,
+    ),
+    "turn::work_shape": choice(
+      "Which execution shape best matches how `latest_user_message` should be handled?",
+      WORK_SHAPE_CRITERIA,
     ),
 
     // 2. The 4 Request-Shape Gates

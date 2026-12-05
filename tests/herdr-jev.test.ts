@@ -33,27 +33,32 @@ import { join } from "node:path";
 
 
 describe("Model Matrix", () => {
-  it("defines Claude models: Fable 5 advisor, Haiku 5 implementer at xhigh, Opus 5 reviewer", () => {
-    expect(CLIENT_MODEL_MATRIX.claude.advisor.model).toBe("fable-5");
-    expect(CLIENT_MODEL_MATRIX.claude.implementer.model).toBe("haiku-5");
+  it("defines Claude 4-tier models: Fable 5.2 advisor (max), Sonnet 5.5 implementer (xhigh), Opus 5.5 reviewer (high), Haiku 5.5 bulk (xhigh)", () => {
+    expect(CLIENT_MODEL_MATRIX.claude.advisor.model).toBe("claude-fable-5-2");
+    expect(CLIENT_MODEL_MATRIX.claude.advisor.defaultEffort).toBe("max");
+    expect(CLIENT_MODEL_MATRIX.claude.implementer.model).toBe("claude-sonnet-5-5");
     expect(CLIENT_MODEL_MATRIX.claude.implementer.defaultEffort).toBe("xhigh");
-    expect(CLIENT_MODEL_MATRIX.claude.reviewer.model).toBe("opus-5");
+    expect(CLIENT_MODEL_MATRIX.claude.reviewer.model).toBe("claude-opus-5-5");
     expect(CLIENT_MODEL_MATRIX.claude.reviewer.defaultEffort).toBe("high");
+    expect(CLIENT_MODEL_MATRIX.claude.bulk.model).toBe("claude-haiku-5-5");
+    expect(CLIENT_MODEL_MATRIX.claude.bulk.defaultEffort).toBe("xhigh");
   });
 
-  it("defines Codex models: Astra 6.2 advisor, Terra 6.1 implementer with XHIGH, Sol 6.2 reviewer with HIGH", () => {
+  it("defines Codex models: Astra 6.2 advisor, Terra 6.1 implementer with XHIGH, Sol 6.2 reviewer with HIGH, Luna 6 bulk", () => {
     expect(CLIENT_MODEL_MATRIX.codex.advisor.model).toBe("gpt-6.2-astra");
     expect(CLIENT_MODEL_MATRIX.codex.implementer.model).toBe("gpt-6.1-terra");
     expect(CLIENT_MODEL_MATRIX.codex.implementer.extraFlags).toContain("-c");
     expect(CLIENT_MODEL_MATRIX.codex.reviewer.model).toBe("gpt-6.2-sol");
     expect(CLIENT_MODEL_MATRIX.codex.reviewer.defaultEffort).toBe("high");
+    expect(CLIENT_MODEL_MATRIX.codex.bulk.model).toBe("gpt-6-luna");
   });
 
-  it("defines AntiGravity models: Gemini Pro Orchestrator advisor, Gemini 4 Hydrogen implementer, Gemini 4 Carbon reviewer", () => {
+  it("defines AntiGravity models: Gemini Pro Orchestrator advisor, Gemini 4 Neon implementer, Gemini 4 Carbon reviewer, Gemini 4 Hydrogen bulk", () => {
     expect(CLIENT_MODEL_MATRIX.antigravity.advisor.model).toBe("gemini-pro-orchestrator");
-    expect(CLIENT_MODEL_MATRIX.antigravity.implementer.model).toBe("gemini-4-hydrogen");
+    expect(CLIENT_MODEL_MATRIX.antigravity.implementer.model).toBe("gemini-4-neon");
     expect(CLIENT_MODEL_MATRIX.antigravity.reviewer.model).toBe("gemini-4-carbon");
     expect(CLIENT_MODEL_MATRIX.antigravity.reviewer.defaultEffort).toBe("high");
+    expect(CLIENT_MODEL_MATRIX.antigravity.bulk.model).toBe("gemini-4-hydrogen");
   });
 });
 
@@ -120,7 +125,7 @@ describe("Pipeline Planner", () => {
     const plan = planExecution("Fix typo in doc", "claude", trivialTriage);
     expect(plan.stages.length).toBe(1);
     expect(plan.stages[0].role).toBe("implementer");
-    expect(plan.stages[0].model).toBe("haiku-5");
+    expect(plan.stages[0].model).toBe("claude-sonnet-5-5");
     expect(plan.spawnResearchSubagent).toBe(false);
   });
 
@@ -128,11 +133,11 @@ describe("Pipeline Planner", () => {
     const plan = planExecution("Design multi-tenant router", "claude", architecturalTriage);
     expect(plan.stages.length).toBe(3);
     expect(plan.stages[0].role).toBe("advisor");
-    expect(plan.stages[0].model).toBe("fable-5");
+    expect(plan.stages[0].model).toBe("claude-fable-5-2");
     expect(plan.stages[1].role).toBe("implementer");
-    expect(plan.stages[1].model).toBe("haiku-5");
+    expect(plan.stages[1].model).toBe("claude-sonnet-5-5");
     expect(plan.stages[2].role).toBe("reviewer");
-    expect(plan.stages[2].model).toBe("opus-5");
+    expect(plan.stages[2].model).toBe("claude-opus-5-5");
     expect(plan.spawnResearchSubagent).toBe(true);
   });
 
@@ -246,7 +251,7 @@ describe("Dynamic Model Matrix & Quota Cascade", () => {
   it("cascades to next fallback model when primary is quota exhausted", () => {
     markModelExhausted("antigravity", "gemini-pro-orchestrator", 60);
     const active = resolveActiveModel("antigravity", "advisor");
-    expect(active.model).toBe("gemini-4-carbon");
+    expect(active.model).toBe("gemini-4-neon");
     expect(active.usedFallback).toBe(true);
     expect(active.originalRequested).toBe("gemini-pro-orchestrator");
     resetQuotas("antigravity");
@@ -264,9 +269,10 @@ describe("Model Discovery & Auto-Classification", () => {
   useIsolatedConfig();
   it("detects known registered models for clients", () => {
     const knownClaude = getKnownModels("claude");
-    expect(knownClaude.has("fable-5")).toBe(true);
-    expect(knownClaude.has("sonnet-5")).toBe(true);
-    expect(knownClaude.has("opus-5")).toBe(true);
+    expect(knownClaude.has("claude-fable-5-2")).toBe(true);
+    expect(knownClaude.has("claude-sonnet-5-5")).toBe(true);
+    expect(knownClaude.has("claude-opus-5-5")).toBe(true);
+    expect(knownClaude.has("claude-haiku-5-5")).toBe(true);
   });
 
   it("classifies newly discovered model and reports integration details", async () => {
@@ -529,8 +535,8 @@ describe("Cross-Harness Delegation & Peering Matrix", () => {
 
     // Exhaust all models in codex implementer chain
     markModelExhausted("codex", "gpt-6.1-terra", 60);
+    markModelExhausted("codex", "gpt-6-luna", 60);
     markModelExhausted("codex", "gpt-6.2-sol", 60);
-    markModelExhausted("codex", "gpt-5.6-luna", 60);
     expect(isClientExhausted("codex", "implementer")).toBe(true);
 
     // System must cascade to next healthy peer in mapped array (antigravity)
@@ -629,7 +635,7 @@ describe("Client Aliases & Executable Resolution", () => {
     delete process.env.HERDR_JEV_ALLOW_ALIASES;
   });
 
-  it("executes standard single-client pipeline (Fable 5 -> Haiku 5 -> Opus 5) when no env is configured", () => {
+  it("executes standard single-client pipeline (Fable 5.2 -> Sonnet 5.5 -> Opus 5.5) when no env is configured", () => {
     delete process.env.HERDR_JEV_CROSS_HARNESS;
     delete process.env.HERDR_JEV_ALLOW_ALIASES;
 
@@ -647,23 +653,23 @@ describe("Client Aliases & Executable Resolution", () => {
     const plan = planExecution("Design notification worker", "claude", triage);
 
     expect(plan.stages.length).toBe(3);
-    // Stage 0: Advisor is Claude with Fable 5
+    // Stage 0: Advisor is Claude with Fable 5.2
     expect(plan.stages[0].role).toBe("advisor");
     expect(plan.stages[0].client).toBe("claude");
-    expect(plan.stages[0].model).toBe("fable-5");
+    expect(plan.stages[0].model).toBe("claude-fable-5-2");
 
-    // Stage 1: Implementer is Claude with Sonnet 5 (1M tokens context)
+    // Stage 1: Implementer is Claude with Sonnet 5.5
     expect(plan.stages[1].role).toBe("implementer");
     expect(plan.stages[1].client).toBe("claude");
-    expect(plan.stages[1].model).toBe("haiku-5");
+    expect(plan.stages[1].model).toBe("claude-sonnet-5-5");
 
-    // Stage 2: Reviewer is Claude with Opus 5
+    // Stage 2: Reviewer is Claude with Opus 5.5
     expect(plan.stages[2].role).toBe("reviewer");
     expect(plan.stages[2].client).toBe("claude");
-    expect(plan.stages[2].model).toBe("opus-5");
+    expect(plan.stages[2].model).toBe("claude-opus-5-5");
   });
 
-  it("orchestrates Claude (Fable 5) to AntiGravity (Gemini 3.8 Flash High) with fallback cascade", () => {
+  it("orchestrates Claude (Fable 5.2) to AntiGravity (Gemini 4 Neon) with fallback cascade", () => {
     resetQuotas();
     const config = parseCrossHarnessConfig("antigravity");
     const triage = {
@@ -679,33 +685,33 @@ describe("Client Aliases & Executable Resolution", () => {
     // Step 1: Plan execution with Claude as host and AntiGravity as delegated peer
     const plan = planExecution("Implement payment gateway", "claude", triage, { crossHarness: config });
 
-    // Advisor is Claude with Fable 5
+    // Advisor is Claude with Fable 5.2
     expect(plan.stages[0].role).toBe("advisor");
     expect(plan.stages[0].client).toBe("claude");
-    expect(plan.stages[0].model).toBe("fable-5");
+    expect(plan.stages[0].model).toBe("claude-fable-5-2");
 
-    // Implementer is auto-orchestrated to AntiGravity with Gemini 4 Hydrogen
+    // Implementer is auto-orchestrated to AntiGravity with Gemini 4 Neon
     expect(plan.stages[1].role).toBe("implementer");
     expect(plan.stages[1].client).toBe("antigravity");
-    expect(plan.stages[1].model).toBe("gemini-4-hydrogen");
+    expect(plan.stages[1].model).toBe("gemini-4-neon");
 
-    // Step 2: Test Level 1 Fallback (Gemini 4 Hydrogen exhausted -> cascades to Gemini 4 Carbon)
-    markModelExhausted("antigravity", "gemini-4-hydrogen", 60);
+    // Step 2: Test Level 1 Fallback (Gemini 4 Neon exhausted -> cascades to Gemini 4 Hydrogen)
+    markModelExhausted("antigravity", "gemini-4-neon", 60);
     const planFallback1 = planExecution("Implement payment gateway", "claude", triage, { crossHarness: config });
     expect(planFallback1.stages[1].client).toBe("antigravity");
-    expect(planFallback1.stages[1].model).toBe("gemini-4-carbon");
+    expect(planFallback1.stages[1].model).toBe("gemini-4-hydrogen");
 
-    // Step 3: Test Level 1 Fallback step 2 (Gemini 4 Carbon exhausted -> cascades to Gemini 3.8 Flash)
-    markModelExhausted("antigravity", "gemini-4-carbon", 60);
+    // Step 3: Test Level 1 Fallback step 2 (Gemini 4 Hydrogen exhausted -> cascades to Gemini 4 Carbon)
+    markModelExhausted("antigravity", "gemini-4-hydrogen", 60);
     const planFallback2 = planExecution("Implement payment gateway", "claude", triage, { crossHarness: config });
     expect(planFallback2.stages[1].client).toBe("antigravity");
-    expect(planFallback2.stages[1].model).toBe("gemini-3-8-flash");
+    expect(planFallback2.stages[1].model).toBe("gemini-4-carbon");
 
-    // Step 4: Test Level 2 Cross-Harness Fallback (All AntiGravity models exhausted -> safely falls back to Claude Haiku 5)
-    markModelExhausted("antigravity", "gemini-3-8-flash", 60);
+    // Step 4: Test Level 2 Cross-Harness Fallback (All AntiGravity models exhausted -> safely falls back to Claude Sonnet 5.5)
+    markModelExhausted("antigravity", "gemini-4-carbon", 60);
     const planFallbackFinal = planExecution("Implement payment gateway", "claude", triage, { crossHarness: config });
     expect(planFallbackFinal.stages[1].client).toBe("claude");
-    expect(planFallbackFinal.stages[1].model).toBe("haiku-5");
+    expect(planFallbackFinal.stages[1].model).toBe("claude-sonnet-5-5");
 
     resetQuotas();
   });

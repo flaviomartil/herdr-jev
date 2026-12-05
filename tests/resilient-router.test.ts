@@ -89,9 +89,9 @@ describe("Resilient Router & Jev Enhancements", () => {
         DEFAULT_MODELS,
       );
 
-      // Even though difficulty is fast/0, broad scope floors tier at balanced (sonnet-5)
+      // Even though difficulty is fast/0, broad scope floors tier at balanced (claude-sonnet-5-5)
       expect(route.tier).toBe("balanced");
-      expect(route.model).toBe("sonnet-5");
+      expect(route.model).toBe("claude-sonnet-5-5");
     });
 
     test("admits read tool from tail but strictly holds back write/execute tools", () => {

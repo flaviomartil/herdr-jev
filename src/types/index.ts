@@ -3,10 +3,28 @@ export type ClientKind = BaseClientKind | (string & {});
 
 export type TaskComplexity = "trivial" | "routine" | "moderate" | "architectural";
 
-export type ReasoningEffort = "standard" | "high" | "xhigh";
+export type ReasoningEffort = "standard" | "high" | "xhigh" | "max";
 
-export const ROLE_KINDS = ["advisor", "implementer", "reviewer", "researcher", "reader"] as const;
+export const CANONICAL_TIERS = ["advisor", "reviewer", "implementer", "bulk"] as const;
+export type CanonicalTier = (typeof CANONICAL_TIERS)[number];
+
+export const CORE_ROLE_KINDS = ["advisor", "implementer", "reviewer", "researcher", "reader"] as const;
+export const ROLE_KINDS = ["advisor", "implementer", "reviewer", "researcher", "reader", "bulk"] as const;
 export type RoleKind = (typeof ROLE_KINDS)[number];
+
+export function normalizeRoleToTier(role: RoleKind | string): CanonicalTier {
+  const normalized = role.trim().toLowerCase();
+  if (normalized === "advisor" || normalized === "architect" || normalized === "consult" || normalized === "architecture") {
+    return "advisor";
+  }
+  if (normalized === "reviewer" || normalized === "review") {
+    return "reviewer";
+  }
+  if (normalized === "implementer" || normalized === "executor" || normalized === "feature" || normalized === "fix") {
+    return "implementer";
+  }
+  return "bulk";
+}
 
 export interface TriageDecision {
   complexity: TaskComplexity;

@@ -5,8 +5,9 @@ export function resolveStageSpec(
   client: ClientKind,
   role: RoleKind,
   overrideEffort?: ReasoningEffort,
+  configDir?: string,
 ): StageSpec {
-  const resolved = resolveActiveModel(client, role);
+  const resolved = resolveActiveModel(client, role, configDir);
   const description = resolved.allExhausted
     ? `${resolved.entry.description} (ALL MODELS EXHAUSTED for ${client}/${role}; last-resort ${resolved.model})`
     : resolved.usedFallback

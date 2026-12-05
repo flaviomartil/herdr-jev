@@ -890,8 +890,8 @@ export function resolveAntigravityModel(
 
   let normalized = trimmed.replace(/^gemini-3[-.]8-pro/, "gemini-3.1-pro");
   normalized = normalized.replace(/^gemini-(\d+)-(\d+)/, "gemini-$1.$2");
-  if (normalized === "gemini-pro") normalized = "gemini-3.1-pro";
-  if (normalized === "gemini-flash") normalized = "gemini-3.8-flash";
+  if (normalized === "gemini-pro") normalized = "gemini-4-neon";
+  if (normalized === "gemini-flash") normalized = "gemini-4-hydrogen";
 
   if (
     normalized.endsWith("-high") ||
@@ -904,15 +904,15 @@ export function resolveAntigravityModel(
 
   if (normalized.includes("-orchestrator")) return normalized;
   if (normalized === "gemini-4-hydrogen" || normalized === "gemini-4-neon") {
-    const suffix = effort === "xhigh" ? "xhigh" : effort === "high" ? "high" : effort === "low" ? "low" : "medium";
+    const suffix = effort === "xhigh" || effort === "max" ? "xhigh" : effort === "high" ? "high" : effort === "low" ? "low" : "medium";
     return `${normalized}-${suffix}`;
   }
   if (normalized === "gemini-4-carbon") {
-    const suffix = effort === "high" || effort === "xhigh" ? "high" : effort === "low" ? "low" : "medium";
+    const suffix = effort === "high" || effort === "xhigh" || effort === "max" ? "high" : effort === "low" ? "low" : "medium";
     return `gemini-4-carbon-${suffix}`;
   }
   if (normalized.includes("-pro")) {
-    const suffix = effort === "high" || effort === "xhigh" ? "-high" : "-low";
+    const suffix = effort === "high" || effort === "xhigh" || effort === "max" ? "-high" : "-low";
     return `${normalized}${suffix}`;
   }
 
@@ -920,7 +920,7 @@ export function resolveAntigravityModel(
     const isLite = normalized.endsWith("-lite");
     const base = isLite ? normalized.replace(/-lite$/, "") : normalized;
     const suffix =
-      effort === "high" || effort === "xhigh"
+      effort === "high" || effort === "xhigh" || effort === "max"
         ? "-high"
         : effort === "low" || isLite
           ? "-low"
@@ -973,7 +973,7 @@ function localEffortArgs(client: ClientKind, stage: StageSpec): string[] {
 function resolveLaunchProfile(client: ClientKind, stage: StageSpec): LaunchProfile {
   const base = resolveBaseClientKind(client);
   const resolution = CATALOG_CLIENTS.has(base)
-    ? harnessModelResolve({ client: base, model: stage.model, effort: stage.effort, role: stage.role === "reader" ? "researcher" : stage.role }) : null;
+    ? harnessModelResolve({ client: base, model: stage.model, effort: stage.effort, role: stage.role === "reader" || stage.role === "bulk" ? "researcher" : stage.role }) : null;
   const known = resolution?.known === true;
   const fallbackModel = base === "claude" ? resolveClaudeModel(stage.model)
     : base === "antigravity" ? resolveAntigravityModel(stage.model, stage.effort) : stage.model;
@@ -1747,6 +1747,7 @@ export function buildInlineCommand(
       return [bin, "--model", stage.model, prompt];
     }
     case "opencode": {
+      if (nonInteractive) return [bin, "run", "--model", stage.model, prompt];
       return [bin, "--model", stage.model, prompt];
     }
     case "kimi": {

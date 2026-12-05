@@ -1,5 +1,12 @@
 import type { EngineInterface, PluginOptions, TurnStepChunk, TurnStepInput, TurnStepResult } from 'claude-code'
 import { cliConfig, runJson } from './cli'
+import {
+  PEER_TIER_DEFAULTS,
+  lookupPin,
+  readRoutingConfig,
+  roleForClaudeFamily,
+} from './routing-config'
+import type { RoutingClient, RoutingConfig, WorkerTarget } from './routing-config'
 import { family, isWaiting, startWait } from './wait'
 
 export const failoverEnabled = (options: PluginOptions): boolean => options.failover === true
@@ -7,7 +14,7 @@ export const failoverEnabled = (options: PluginOptions): boolean => options.fail
 const DIAGNOSE_EVERY_MS = 300_000
 const DIAGNOSE_TIMEOUT_MS = 15_000
 const HEALTH_TIMEOUT_MS = 10_000
-const TIER_BELOW: Record<string, string> = { opus: 'sonnet', sonnet: 'haiku' }
+const TIER_BELOW: Record<string, string> = { fable: 'opus', opus: 'sonnet', sonnet: 'haiku' }
 
 const swapped = new Set<string>()
 const turnModels = new Map<string, string>()
@@ -26,6 +33,76 @@ export function resetFailover(): void {
 
 export function tierBelow(model: string): string | null {
   return TIER_BELOW[family(model)] ?? null
+}
+
+export function crossHarnessFallbackFor(
+  cfg: RoutingConfig,
+  model: string,
+  available?: Partial<Record<RoutingClient, boolean>>,
+): WorkerTarget | null {
+  if (cfg.crossHarness?.mode === 'disabled') return null
+  const role = roleForClaudeFamily(family(model))
+  if (role === null) return null
+
+  const pinned = lookupPin(cfg, role, 'claude')
+  if (pinned !== null && pinned.pin.client !== 'claude') {
+    if (available?.[pinned.pin.client] !== false) {
+      const worker = pinned.pin.client === 'antigravity' ? 'agy' : pinned.pin.client
+      return {
+        client: pinned.pin.client,
+        worker,
+        model: pinned.pin.model,
+        effort: pinned.pin.effort ?? (role === 'advisor' ? 'max' : role === 'reviewer' ? 'high' : 'xhigh'),
+      }
+    }
+    if (pinned.pin.fallback === 'strict') return null
+  }
+
+  const allowedPeers = cfg.crossHarness?.peers
+  for (const candidate of PEER_TIER_DEFAULTS[role]) {
+    if (allowedPeers !== undefined && allowedPeers.length > 0 && !allowedPeers.includes(candidate.client)) continue
+    if (available?.[candidate.client] === false) continue
+    return candidate
+  }
+  return null
+}
+
+export async function crossHarnessFallback(
+  $: EngineInterface,
+  options: PluginOptions,
+  model: string,
+): Promise<WorkerTarget | null> {
+  const cfg = await readRoutingConfig($)
+  if (cfg.crossHarness?.mode === 'disabled') return null
+  const role = roleForClaudeFamily(family(model))
+  if (role === null) return null
+
+  const candidates: WorkerTarget[] = []
+  const pinned = lookupPin(cfg, role, 'claude')
+  if (pinned !== null && pinned.pin.client !== 'claude') {
+    const worker = pinned.pin.client === 'antigravity' ? 'agy' : pinned.pin.client
+    candidates.push({
+      client: pinned.pin.client,
+      worker,
+      model: pinned.pin.model,
+      effort: pinned.pin.effort ?? (role === 'advisor' ? 'max' : role === 'reviewer' ? 'high' : 'xhigh'),
+    })
+    if (pinned.pin.fallback === 'strict') {
+      const state = await lockState($, options, `${candidates[0]!.client}/${candidates[0]!.model}`)
+      return state.locked ? null : candidates[0]!
+    }
+  }
+  const allowedPeers = cfg.crossHarness?.peers
+  for (const peer of PEER_TIER_DEFAULTS[role]) {
+    if (allowedPeers !== undefined && allowedPeers.length > 0 && !allowedPeers.includes(peer.client)) continue
+    if (candidates.some(c => c.client === peer.client && c.model === peer.model)) continue
+    candidates.push(peer)
+  }
+  for (const candidate of candidates) {
+    const state = await lockState($, options, `${candidate.client}/${candidate.model}`)
+    if (!state.locked) return candidate
+  }
+  return null
 }
 
 export function isEmptyStep(result: TurnStepResult): boolean {
@@ -90,15 +167,30 @@ export async function onTurnComplete($: EngineInterface, options: PluginOptions,
   if (!failoverEnabled(options) || reason !== 'error' || model === undefined || isWaiting()) return
   try {
     const state = await lockState($, options, `claude/${family(model)}`)
-    if (state.locked) return await startWait($, options, { model, reason: state.reason === 'overload' ? 'overload' : 'quota', until: state.until })
+    if (state.locked) {
+      await maybeNotifyCrossHarness($, options, model)
+      return await startWait($, options, { model, reason: state.reason === 'overload' ? 'overload' : 'quota', until: state.until })
+    }
     const out = await diagnose($, options, model)
     if (out === 'skipped' || out.kind === 'ok') return
     if (out.kind === 'auth') {
       $.ui.toast(`Claude login failed for ${family(model)}. Run /login.`, { timeoutMs: 15000 })
       return
     }
+    await maybeNotifyCrossHarness($, options, model)
     await startWait($, options, { model, reason: out.kind, until: null })
   } catch {
     return
   }
+}
+
+async function maybeNotifyCrossHarness($: EngineInterface, options: PluginOptions, model: string): Promise<void> {
+  const cfg = await readRoutingConfig($)
+  const hasExplicitCross =
+    (cfg.crossHarness !== undefined && cfg.crossHarness.mode !== 'disabled') ||
+    Object.values(cfg.pins).some(pin => pin.client !== 'claude')
+  if (!hasExplicitCross) return
+  const peer = await crossHarnessFallback($, options, model)
+  if (peer === null) return
+  $.ui.toast(`Claude ${family(model)} exhausted. Cross-harness fallback ready: ${peer.client}/${peer.model} (${peer.effort}).`, { timeoutMs: 12000 })
 }

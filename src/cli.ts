@@ -56,7 +56,15 @@ import {
   formatHarnessTable,
   writeAutoConfigEnv,
 } from "./discovery/harness-detector.js";
-import type { ClientKind, RoleKind } from "./types/index.js";
+import {
+  listPins,
+  loadModelsLocal,
+  loadRoutingConfig,
+  resolveModelAlias,
+  setPin,
+  unsetPin,
+} from "./config/pins.js";
+import type { ClientKind, ReasoningEffort, RoleKind } from "./types/index.js";
 import { BASE_CLIENTS, loadClientAliases, resolveBaseClientKind } from "./config/aliases.js";
 import { calibrateJevLatency } from "./triage/calibrator.js";
 import { getGlobalJevClient } from "./triage/jev-client.js";
@@ -96,8 +104,9 @@ const program = new Command();
 
 program
   .name("herdr-jev")
-  .description("Jev-driven multi-model triage and triad orchestration plugin for Herdr")
-  .version("0.1.0");
+  .description("Jev-driven multi-model triage, cross-harness delegation, and Radar overview")
+  .version("0.1.0")
+  .addHelpText("after", '\nRun "herdr-jev commands" to list all internal and plumbing commands.\n');
 
 function isDoneWakeHint(hint: WakeEventHint): boolean {
   if (hint.type !== "pane.agent_status_changed") return false;
@@ -195,7 +204,7 @@ async function runStudioWakeWatcher(options: { pane?: string; debounceMs?: numbe
   }
 }
 
-program.command("studio")
+program.command("studio", { hidden: true })
   .description("Keep the current agent with shell/files and automatic review on reported completion")
   .option("--pane <id>", "Existing source agent pane")
   .option("--review", "Open or reuse the review pane")
@@ -221,7 +230,7 @@ program.command("studio")
     console.log(JSON.stringify(await studio({ pane, review: options.review, event: options.event, disable: options.off })));
   });
 
-program.command("watch-events")
+program.command("watch-events", { hidden: true })
   .description("Subscribe to Herdr wake-hint events and trigger debounced studio updates")
   .option("--pane <id>", "Filter events to a single source pane")
   .option("--debounce-ms <ms>", "Debounce window in milliseconds", "2000")
@@ -234,11 +243,11 @@ program.command("watch-events")
     })));
   });
 
-program.command("effort <pane> <level>")
+program.command("effort <pane> <level>", { hidden: true })
   .description("Change idle Codex effort in the same session, verifying the native footer")
   .action(async (pane: string, level: string) => { console.log(JSON.stringify(await changeEffort(pane, level))); });
 
-const sessions = program.command("sessions").description("Search existing Harness history and focus or resume its source session");
+const sessions = program.command("sessions", { hidden: true }).description("Search existing Harness history and focus or resume its source session");
 sessions.command("pick")
   .option("--project <path>", "Project directory")
   .option("--search <text>", "Search session content")
@@ -250,7 +259,7 @@ sessions.command("pick")
   });
 sessions.command("preview <key>").action(async (key: string) => { console.log(await previewSession(key)); });
 
-const pending = program.command("pending").description("Shared pending work with native source sessions in the Harness store");
+const pending = program.command("pending", { hidden: true }).description("Shared pending work with native source sessions in the Harness store");
 pending.command("add <text>").requiredOption("--session <id>", "Verified origin session")
   .action(async (text: string, options: { session: string }) => {
     console.log(JSON.stringify(await historyCommand(["work-create", "--session", options.session, "--title", text])));
@@ -264,7 +273,7 @@ pending.command("done <id>").action(async (id: string) => {
   console.log(JSON.stringify(await historyCommand(["work-state", "--work", id, "--status", "done"])));
 });
 
-program.command("report")
+program.command("report", { hidden: true })
   .description("Report activity from your own pane; attention events stay in the Harness inbox")
   .requiredOption("--activity <text>", "Current activity or question")
   .option("--pane <id>", "Caller pane; defaults to HERDR_PANE_ID")
@@ -275,7 +284,7 @@ program.command("report")
     console.log(JSON.stringify(await reportProgress({ ...options, pane: options.pane || process.env.HERDR_PANE_ID || "" })));
   });
 
-const inbox = program.command("inbox").description("Persistent attention events linked to their native source session");
+const inbox = program.command("inbox", { hidden: true }).description("Persistent attention events linked to their native source session");
 inbox.command("add <text>").requiredOption("--session <id>", "Indexed origin session")
   .requiredOption("--event <id>", "Stable id for this occurrence")
   .option("--kind <kind>", "question, approval, error or review", "question")
@@ -312,39 +321,196 @@ inbox.command("record-push")
     console.log(JSON.stringify(await recordPush({ ...options, repository: options.repo })));
   });
 
+async function runOverviewCommand(
+  options: { json?: boolean; attention?: boolean; watch?: boolean; interactive?: boolean },
+  defaultInteractive: boolean,
+): Promise<void> {
+  if (options.watch && options.json) throw new Error("Use --watch or --json, not both");
+  const wantInteractive = options.interactive ?? defaultInteractive;
+  if (wantInteractive && !options.json && !options.watch && !options.attention && process.stdin.isTTY && process.stdout.isTTY) {
+    await runRadar();
+    return;
+  }
+  do {
+    const agents = (await readOverview()).filter((agent) => !options.attention || agent.attention !== "none");
+    if (options.json) { console.log(JSON.stringify(agents)); return; }
+    if (options.watch) process.stdout.write("\x1b[H\x1b[J");
+    const marks: Record<string, string> = { working: "●", blocked: "?", done: "✓", idle: "○", unknown: "·" };
+    for (const project of new Set(agents.map((agent) => agent.project))) {
+      console.log(project);
+      for (const agent of agents.filter((item) => item.project === project)) {
+        console.log(`  ${marks[agent.state] ?? "·"} ${agent.state} · ${agent.pane} · ${agent.branch ?? "—"}${agent.run ? ` · ${agent.run}` : ""}`);
+        console.log(`    ${agent.model ?? agent.agent} · ${agent.weekly ?? "quota unknown"}${agent.context ? ` · ${agent.context}` : ""}${agent.parent ? ` · ${agent.role} ← ${agent.parent}` : ""}`);
+        if (agent.report) console.log(`    ${agent.report.percent === null ? "" : `~${agent.report.percent}% · `}${agent.report.activity} · reported${agent.attentionReason ? ` · ${agent.attentionReason}` : ""}`);
+      }
+    }
+    if (!agents.length) console.log("No matching agents.");
+    if (options.watch) await Bun.sleep(2000);
+  } while (options.watch);
+}
+
 program
-  .command("overview")
+  .command("setup")
+  .description("One-step setup: detect harnesses, install statusline, sync local models, and optionally schedule daily sync")
+  .option("--calibrate", "Measure TypeSafe Jev latency and calibrate local deadline")
+  .option("--schedule", "Install daily automatic model catalog sync schedule")
+  .option("--backend <backend>", "Scheduler backend override: systemd, launchd, or crontab")
+  .option("--dry-run", "Preview changes without modifying settings or local model files")
+  .option("--no-statusline", "Skip installing statusLine for Claude Code / Antigravity CLI")
+  .option("--no-sync", "Skip syncing local model catalog")
+  .option("--offline", "Use deterministic offline classifier during model sync")
+  .option("--json", "Output setup summary as JSON")
+  .action(async (options: {
+    calibrate?: boolean;
+    schedule?: boolean;
+    backend?: string;
+    dryRun?: boolean;
+    statusline?: boolean;
+    sync?: boolean;
+    offline?: boolean;
+    json?: boolean;
+  }) => {
+    const dryRun = Boolean(options.dryRun);
+    const harnesses = await detectInstalledHarnesses();
+    const recommendation = recommendConfiguration(harnesses);
+
+    let calibration: Awaited<ReturnType<typeof calibrateJevLatency>> | null = null;
+    if (options.calibrate) {
+      calibration = await calibrateJevLatency({ samples: 10, writeEnv: !dryRun });
+    }
+
+    const statusLineResults: Array<{ target: string; applied: boolean; changed: boolean; settingsPath: string; error?: string }> = [];
+    if (options.statusline !== false) {
+      const { installStatusLine } = await import("./statusline/install.js");
+      const targets: Array<"claude" | "agy"> = [];
+      if (harnesses.some((h) => h.client === "claude" && h.installed)) targets.push("claude");
+      if (harnesses.some((h) => h.client === "antigravity" && h.installed)) targets.push("agy");
+      for (const target of targets) {
+        try {
+          const res = installStatusLine({ target, dryRun });
+          statusLineResults.push({
+            target: res.target,
+            applied: res.applied,
+            changed: res.changed,
+            settingsPath: res.settingsPath,
+          });
+        } catch (err) {
+          statusLineResults.push({
+            target,
+            applied: false,
+            changed: false,
+            settingsPath: "",
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }
+
+    let syncReport: Awaited<ReturnType<typeof import("./discovery/model-sync.js").syncUserModels>> | null = null;
+    if (options.sync !== false) {
+      const { syncUserModels } = await import("./discovery/model-sync.js");
+      syncReport = await syncUserModels({
+        dryRun,
+        offline: Boolean(options.offline || !resolveTypeSafeApiKey()),
+      });
+    }
+
+    let scheduleResult: unknown = null;
+    if (options.schedule) {
+      const { detectSchedulerBackend, defaultSchedulerDeps, installModelsSyncSchedule } = await import("./scheduler/models-sync.js");
+      const backend = options.backend as "systemd" | "launchd" | "crontab" | undefined;
+      if (dryRun) {
+        const deps = defaultSchedulerDeps();
+        scheduleResult = {
+          dryRun: true,
+          backend: backend ?? detectSchedulerBackend(deps),
+          installed: false,
+          message: "Dry run: daily sync schedule was not modified.",
+        };
+      } else {
+        scheduleResult = installModelsSyncSchedule({ backend });
+      }
+    }
+
+    const pins = (() => {
+      try { return listPins(); } catch { return []; }
+    })();
+
+    const summary = {
+      dryRun,
+      harnesses: harnesses.map((h) => ({ client: h.client, installed: h.installed, healthy: h.healthy, quotaStatus: h.quotaStatus })),
+      recommendation: { crossHarness: recommendation.crossHarness, summary: recommendation.summary },
+      ...(calibration ? { calibration } : {}),
+      statusLine: statusLineResults,
+      ...(syncReport ? {
+        modelsSync: {
+          status: syncReport.status,
+          applied: syncReport.applied,
+          modelsLocalPath: syncReport.modelsLocalPath,
+          liveClients: syncReport.discoveries.filter((d) => d.ok).map((d) => ({ client: d.client, count: d.ids.length })),
+          newlyClassified: syncReport.newlyClassified.length,
+          stalePins: syncReport.stalePins,
+          staleCodexProfiles: syncReport.staleCodexProfiles,
+        },
+      } : {}),
+      ...(scheduleResult ? { schedule: scheduleResult } : {}),
+      pins,
+    };
+
+    if (options.json) {
+      console.log(JSON.stringify(summary, null, 2));
+      return;
+    }
+
+    const installedNames = harnesses.filter((h) => h.installed).map((h) => `${h.client}(${h.quotaStatus})`);
+    console.log(`=== Herdr-Jev Setup${dryRun ? " (dry run)" : ""} ===`);
+    console.log(`Harnesses: ${installedNames.length ? installedNames.join(", ") : "none detected"}`);
+    console.log(`Cross-Harness: ${recommendation.summary}`);
+    if (statusLineResults.length) {
+      const slSummary = statusLineResults
+        .map((r) => (r.error ? `${r.target}: error (${r.error})` : `${r.target}: ${r.applied ? "updated" : r.changed ? "would update" : "up to date"}`))
+        .join(", ");
+      console.log(`StatusLine: ${slSummary}`);
+    } else if (options.statusline !== false) {
+      console.log("StatusLine: skipped (no Claude Code or Antigravity CLI detected)");
+    }
+    if (syncReport) {
+      const synced = syncReport.discoveries.filter((d) => d.ok).map((d) => `${d.client}:${d.ids.length}`).join(", ");
+      console.log(`Local Models: ${synced || "none discovered"} -> ${syncReport.modelsLocalPath} (new: ${syncReport.newlyClassified.length})`);
+      if (syncReport.stalePins.length) {
+        console.log(`Stale Pins: ${syncReport.stalePins.map((p) => `${p.key}=${p.client}/${p.model}`).join(", ")}`);
+      }
+    }
+    if (scheduleResult && typeof scheduleResult === "object") {
+      console.log(`Daily Sync Schedule: ${(scheduleResult as { message?: string }).message ?? "configured"}`);
+    }
+    console.log(`Active Pins: ${pins.length ? pins.map((p) => `${p.key}->${p.pin.client}/${p.pin.model}`).join(", ") : "none"}`);
+  });
+
+program
+  .command("radar")
+  .description("Open interactive Jev Radar side pane (or overview snapshot when piped)")
+  .option("--json", "Output compact JSON")
+  .option("--attention", "Show agents waiting for input or review")
+  .option("--watch", "Refresh the dashboard every two seconds")
+  .option("--interactive", "Force interactive Radar mode when attached to a TTY")
+  .action(async (options: { json?: boolean; attention?: boolean; watch?: boolean; interactive?: boolean }) => {
+    await runOverviewCommand(options, true);
+  });
+
+program
+  .command("overview", { hidden: true })
   .description("Live project, branch, agent and quota overview without model calls")
   .option("--json", "Output compact JSON")
   .option("--attention", "Show agents waiting for input or review")
   .option("--watch", "Refresh the dashboard every two seconds")
   .option("--interactive", "Open the interactive Radar in a terminal")
   .action(async (options: { json?: boolean; attention?: boolean; watch?: boolean; interactive?: boolean }) => {
-    if (options.watch && options.json) throw new Error("Use --watch or --json, not both");
-    if (options.interactive && !options.json && !options.watch && !options.attention && process.stdin.isTTY && process.stdout.isTTY) {
-      await runRadar();
-      return;
-    }
-    do {
-      const agents = (await readOverview()).filter((agent) => !options.attention || agent.attention !== "none");
-      if (options.json) { console.log(JSON.stringify(agents)); return; }
-      if (options.watch) process.stdout.write("\x1b[H\x1b[J");
-      const marks: Record<string, string> = { working: "●", blocked: "?", done: "✓", idle: "○", unknown: "·" };
-      for (const project of new Set(agents.map((agent) => agent.project))) {
-        console.log(project);
-        for (const agent of agents.filter((item) => item.project === project)) {
-          console.log(`  ${marks[agent.state] ?? "·"} ${agent.state} · ${agent.pane} · ${agent.branch ?? "—"}${agent.run ? ` · ${agent.run}` : ""}`);
-          console.log(`    ${agent.model ?? agent.agent} · ${agent.weekly ?? "quota unknown"}${agent.context ? ` · ${agent.context}` : ""}${agent.parent ? ` · ${agent.role} ← ${agent.parent}` : ""}`);
-          if (agent.report) console.log(`    ${agent.report.percent === null ? "" : `~${agent.report.percent}% · `}${agent.report.activity} · reported${agent.attentionReason ? ` · ${agent.attentionReason}` : ""}`);
-        }
-      }
-      if (!agents.length) console.log("No matching agents.");
-      if (options.watch) await Bun.sleep(2000);
-    } while (options.watch);
+    await runOverviewCommand(options, false);
   });
 
 program
-  .command("agents")
+  .command("agents", { hidden: true })
   .description("Show tracked swarm agents grouped by project with live state, git change counts, and run history")
   .option("--caller <pane>", "Caller pane ID")
   .option("--all", "Show agents for all callers")
@@ -361,33 +527,166 @@ program
 
 program
   .command("status")
-  .description("Show status of TypeSafe Jev, Herdr environment, and AI-Harness connection")
-  .action(async () => {
-    console.log("=== Herdr-Jev Status ===");
+  .description("Unified daily overview: active crew, quota health, pinned routes, and daily model sync status")
+  .option("--json", "Output status summary as JSON")
+  .action(async (options: { json?: boolean }) => {
     const apiKey = resolveTypeSafeApiKey();
-    console.log(`TypeSafe API Key: ${apiKey ? "Active (resolved from Env/Vault)" : "Not found (using deterministic fallback)"}`);
-
     const isHerdr = process.env.HERDR_ENV === "1";
-    console.log(`Herdr Environment: ${isHerdr ? "Active (inside Herdr pane)" : "Standalone terminal (outside Herdr)"}`);
-
     const harness = checkHarnessStatus();
-    console.log(`AI-Harness Core: ${harness.available ? `Connected (${harness.harnessPath})` : "Not detected"}`);
-
     const splitSubagents = shouldSplitSubagents();
-    console.log(`Subagent Mode: ${splitSubagents ? "Split Pane (side-by-side in Herdr)" : "Inline Native Harness (live visible execution)"}`);
-
     const splitDir = (process.env.HERDR_JEV_SPLIT_DIRECTION || "auto").toLowerCase();
-    console.log(`Split Direction: ${splitDir === "auto" ? "Auto (Jev role-based layout)" : splitDir.toUpperCase()}`);
-
     const crossConfig = parseCrossHarnessConfig();
-    console.log(`Cross-Harness Delegation: ${crossConfig.mode === "disabled" ? "Disabled (self-only)" : crossConfig.mode === "auto" ? "Auto (Jev dynamic delegation)" : "Mapped (peering matrix)"}`);
-
     const activeQuotas = loadQuotaRecords();
+
+    let activeRuns = 0;
+    try {
+      const { loadHudState } = await import("./hud/state.js");
+      const hud = loadHudState();
+      activeRuns = hud.agents.runs.filter((r) => r.state === "running").length;
+    } catch {
+      activeRuns = 0;
+    }
+
+    const pins = (() => {
+      try { return listPins(); } catch { return []; }
+    })();
+    const localCatalog = (() => {
+      try { return loadModelsLocal(); } catch { return null; }
+    })();
+    const scheduleStatus = await (async () => {
+      if (isTestGuardActive()) {
+        return { backend: "crontab" as const, installed: false, active: false, schedule: "daily", paths: [] as string[], detail: "skipped under test guard" };
+      }
+      try {
+        const { getModelsSyncScheduleStatus } = await import("./scheduler/models-sync.js");
+        return getModelsSyncScheduleStatus();
+      } catch {
+        return { backend: "crontab" as const, installed: false, active: false, schedule: "daily", paths: [] as string[], detail: "unavailable" };
+      }
+    })();
+
+    if (options.json) {
+      console.log(JSON.stringify({
+        typeSafeApiKey: Boolean(apiKey),
+        herdrEnv: isHerdr,
+        harness,
+        subagentMode: splitSubagents ? "split" : "inline",
+        splitDirection: splitDir,
+        crossHarness: crossConfig,
+        activeRuns,
+        exhaustedQuotas: activeQuotas,
+        pins,
+        localModelsUpdatedAt: localCatalog?.updatedAt ?? null,
+        stalePins: localCatalog?.stalePins ?? [],
+        dailySyncSchedule: scheduleStatus,
+      }, null, 2));
+      return;
+    }
+
+    console.log("=== Herdr-Jev Status ===");
+    console.log(`TypeSafe API Key: ${apiKey ? "Active (resolved from Env/Vault)" : "Not found (using deterministic fallback)"}`);
+    console.log(`Herdr Environment: ${isHerdr ? "Active (inside Herdr pane)" : "Standalone terminal (outside Herdr)"}`);
+    console.log(`AI-Harness Core: ${harness.available ? `Connected (${harness.harnessPath})` : "Not detected"}`);
+    console.log(`Subagent Mode: ${splitSubagents ? "Split Pane (side-by-side in Herdr)" : "Inline Native Harness (live visible execution)"}`);
+    console.log(`Split Direction: ${splitDir === "auto" ? "Auto (Jev role-based layout)" : splitDir.toUpperCase()}`);
+    console.log(`Cross-Harness Delegation: ${crossConfig.mode === "disabled" ? "Disabled (self-only)" : crossConfig.mode === "auto" ? "Auto (Jev dynamic delegation)" : "Mapped (peering matrix)"}`);
+    console.log(`Active Crew Runs: ${activeRuns}`);
     console.log(`Exhausted Quotas: ${activeQuotas.length === 0 ? "None recorded (availability unknown)" : activeQuotas.map((q) => `${q.client}:${q.model}`).join(", ")}`);
+    console.log(`Pinned Routes: ${pins.length === 0 ? "None" : pins.map((p) => `${p.key} -> ${p.pin.client}/${p.pin.model}${p.pin.effort ? ` (${p.pin.effort})` : ""}`).join(", ")}`);
+    console.log(`Local Model Sync: ${localCatalog?.updatedAt ? `Updated ${localCatalog.updatedAt}` : "Not synced yet (run: herdr-jev models sync)"}`);
+    if (localCatalog?.stalePins?.length) {
+      console.log(`Stale Pin Warnings: ${localCatalog.stalePins.map((p) => `${p.key} (${p.client}/${p.model})`).join(", ")}`);
+    }
+    console.log(`Daily Sync Schedule: ${scheduleStatus.installed ? `${scheduleStatus.active ? "Active" : "Installed"} (${scheduleStatus.backend}, ${scheduleStatus.schedule})` : `Not scheduled (${scheduleStatus.backend})`}`);
+  });
+
+const pinCommand = program
+  .command("pin")
+  .description("Pin specific target client/model routes per source tier (stored in ~/.config/herdr-jev/routing.json)");
+
+pinCommand
+  .command("set <sourceTier> <targetModel>")
+  .description("Pin a source tier (e.g. claude.implementer) to a target client/model (e.g. codex/luna)")
+  .option("--effort <effort>", "Preferred effort: standard, high, xhigh, or max")
+  .option("--fallback <mode>", "Fallback policy when exhausted: auto or strict", "auto")
+  .option("--json", "Print updated pin as JSON")
+  .action((sourceTier: string, targetModel: string, options: { effort?: string; fallback?: string; json?: boolean }) => {
+    const slash = targetModel.indexOf("/");
+    if (slash <= 0 || slash === targetModel.length - 1) {
+      console.error('Invalid target format. Expected <client>/<model> (e.g. codex/luna or codex/gpt-6-luna).');
+      process.exitCode = 1;
+      return;
+    }
+    const targetClient = targetModel.slice(0, slash).trim().toLowerCase() as ClientKind;
+    const rawModel = targetModel.slice(slash + 1).trim();
+    const fallback = options.fallback === "strict" ? "strict" : options.fallback === "auto" || !options.fallback ? "auto" : null;
+    if (!fallback) {
+      console.error(`Invalid --fallback "${options.fallback}". Expected auto or strict.`);
+      process.exitCode = 1;
+      return;
+    }
+    try {
+      const updated = setPin(sourceTier, {
+        client: targetClient,
+        model: rawModel,
+        ...(options.effort ? { effort: options.effort as ReasoningEffort } : {}),
+        fallback,
+      });
+      const resolvedKey = Object.keys(updated.pins).find((k) => k === sourceTier.trim().toLowerCase().replace(":", "."))
+        ?? sourceTier.trim().toLowerCase();
+      const saved = updated.pins[resolvedKey];
+      if (options.json) {
+        console.log(JSON.stringify({ key: resolvedKey, pin: saved, config: updated }, null, 2));
+        return;
+      }
+      console.log(`Pinned ${resolvedKey} -> ${saved?.client}/${saved?.model}${saved?.effort ? ` (${saved.effort})` : ""} [fallback: ${saved?.fallback ?? "auto"}]`);
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = 1;
+    }
+  });
+
+pinCommand
+  .command("list")
+  .description("List all active cross-harness model pins")
+  .option("--json", "Output pins as JSON")
+  .action((options: { json?: boolean }) => {
+    const pins = listPins();
+    if (options.json) {
+      console.log(JSON.stringify({ pins, config: loadRoutingConfig() }, null, 2));
+      return;
+    }
+    if (!pins.length) {
+      console.log("No active model pins. Set one with: herdr-jev pin set claude.implementer codex/luna --effort xhigh");
+      return;
+    }
+    for (const { key, pin } of pins) {
+      const resolved = resolveModelAlias(pin.client, pin.model);
+      const aliasNote = resolved !== pin.model ? ` (resolves to ${resolved})` : "";
+      console.log(`${key.padEnd(22)} -> ${pin.client}/${pin.model}${aliasNote}${pin.effort ? ` · ${pin.effort}` : ""} · fallback:${pin.fallback ?? "auto"}`);
+    }
+  });
+
+pinCommand
+  .command("unset <sourceTier>")
+  .description("Remove a pinned route for a source tier")
+  .option("--json", "Output updated routing config as JSON")
+  .action((sourceTier: string, options: { json?: boolean }) => {
+    try {
+      const updated = unsetPin(sourceTier);
+      if (options.json) {
+        console.log(JSON.stringify({ removed: sourceTier, config: updated }, null, 2));
+        return;
+      }
+      console.log(`Removed pin for ${sourceTier}.`);
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = 1;
+    }
   });
 
 program
-  .command("detect")
+  .command("detect", { hidden: true })
   .description("Detect installed agent harnesses, probe model quotas, and optionally auto-configure environment")
   .option("-j, --json", "Output raw JSON")
   .option("-w, --write-env [path]", "Write or update .env file with recommended configuration (default: ./.env)")
@@ -417,7 +716,7 @@ program
   });
 
 program
-  .command("triage <task>")
+  .command("triage <task>", { hidden: true })
   .description("Classify task complexity, research requirement, and effort via TypeSafe Jev System One")
   .option("-j, --json", "Output raw JSON")
   .action(async (task: string, options: { json?: boolean }) => {
@@ -437,7 +736,7 @@ program
   });
 
 program
-  .command("mcp-profile")
+  .command("mcp-profile", { hidden: true })
   .description("Derive abstract MCP capability tags from a task and working directory; Jev triage unless --offline")
   .option("--task <text>", "Task text classified by Jev triage and keyword rules")
   .option("--cwd <dir>", "Working directory whose top-level markers add tags", process.cwd())
@@ -458,7 +757,7 @@ program
   });
 
 program
-  .command("plan <task>")
+  .command("plan <task>", { hidden: true })
   .description("Generate multi-model execution plan for target client")
   .option("-c, --client <client>", "Target client; defaults to the source pane's agent")
   .option("--source-pane <id>", "Advisor pane supplying exact session context")
@@ -497,7 +796,7 @@ program
   });
 
 program
-  .command("delegation-plan")
+  .command("delegation-plan", { hidden: true })
   .description("Print the AI Harness delegation decision, including any read-only consult stage, without triage or launch")
   .requiredOption("-c, --client <client>", "Advisor client")
   .option("--model <id>", "Exact current advisor model ID")
@@ -569,12 +868,12 @@ program
   });
 
 program
-  .command("context")
+  .command("context", { hidden: true })
   .description("Resolve the source pane and repository without launching agents")
   .option("--json", "Output JSON context")
   .action(async () => console.log(JSON.stringify(await resolveHerdrContext({}))));
 
-program.command("mod-route")
+program.command("mod-route", { hidden: true })
   .description("Dispatch a Claude mod turn through the shared plan; bounded task arrives on stdin")
   .requiredOption("--session <id>", "Claude session identity")
   .requiredOption("--turn <id>", "Stable turn identity")
@@ -597,7 +896,7 @@ program.command("mod-route")
     console.log(JSON.stringify(result));
   });
 
-program.command("mod-collect <id>")
+program.command("mod-collect <id>", { hidden: true })
   .description("Collect an existing mod run and continue its deterministic checks and independent review")
   .option("--cwd <path>", "Original repository", process.cwd())
   .option("--wait", "Run checks and independent review after collection")
@@ -632,7 +931,7 @@ program.command("mod-collect <id>")
     console.log(JSON.stringify({ ...result, ...(report && report.digest === implementation?.handoffDigest ? { handoff: report.text } : {}) }));
   });
 
-program.command("mod-status")
+program.command("mod-status", { hidden: true })
   .description("Recover a mod turn without repeating its dispatch")
   .requiredOption("--session <id>", "Claude session identity")
   .requiredOption("--turn <id>", "Stable turn identity")
@@ -657,12 +956,12 @@ program.command("mod-status")
   });
 
 program
-  .command("run-status <id>")
+  .command("run-status <id>", { hidden: true })
   .description("Reconcile deadlines and refresh the sanitized Dagr projection without redispatch")
   .action((id: string) => console.log(JSON.stringify({ run: externalRun("status", { id }), projection: projectRun(id) }, null, 2)));
 
 program
-  .command("run-resume <id>")
+  .command("run-resume <id>", { hidden: true })
   .description("Observe the existing attempt and continue verified dependencies without redispatching uncertain work")
   .option("--timeout-ms <ms>", "Deadline for a newly claimed stage", "900000")
   .option("--verify-command-json <path>", "Deterministic check argv file")
@@ -677,7 +976,7 @@ program
     if ("error" in result || result.run.stages.some((stage: any) => ["failed", "unknown", "blocked"].includes(stage.state))) process.exitCode = 1;
   });
 
-const runsCommand = program.command("runs").description("Inspect and retry recorded runs");
+const runsCommand = program.command("runs", { hidden: true }).description("Inspect and retry recorded runs");
 
 runsCommand
   .command("list")
@@ -747,7 +1046,7 @@ program
   });
 
 program
-  .command("subagent <prompt>")
+  .command("subagent <prompt>", { hidden: true })
   .description("Spawn an autonomous subagent in a split pane or inline native harness")
   .option("-c, --client <client>", "Source harness; defaults to the caller agent")
   .option("-t, --target <target>", "Explicit target peer client to delegate to")
@@ -915,7 +1214,7 @@ program
   });
 
 program
-  .command("council")
+  .command("council", { hidden: true })
   .description("Ask codex, kimi and antigravity to review the current diff in isolated directories and summarize where they agree; advisory only. The diff is sent to the provider of each selected CLI and the finding text to TypeSafe")
   .option("--client <client>", "Client of the current session, which is never a member of its own council; defaults to the caller agent")
   .option("--council-members <list>", "Members, comma-separated from codex,kimi,antigravity; cannot add a client the cross-harness configuration excludes")
@@ -944,7 +1243,7 @@ program
   });
 
 program
-  .command("prove")
+  .command("prove", { hidden: true })
   .description("Show that the tests changed by the diff fail without the source change and pass with it, in a throwaway copy")
   .option("--base <ref>", "Compare against the merge base of this ref and HEAD; defaults to HEAD plus the working tree")
   .option("--test-command-json <path>", "JSON argv file for the test command; defaults to the repository test script")
@@ -977,7 +1276,7 @@ program
     }
   });
 
-program.command("peer-message [agent] [text]")
+program.command("peer-message [agent] [text]", { hidden: true })
   .description("Send the next turn to an existing peer without spawning another agent")
   .option("--all", "Broadcast to all tracked grid workers")
   .option("--exclude <handles>", "Comma-separated list of peer handles to exclude")
@@ -1015,14 +1314,14 @@ program.command("peer-message [agent] [text]")
     }
   });
 
-program.command("peer-read <agent>")
+program.command("peer-read <agent>", { hidden: true })
   .description("Read the existing peer conversation")
   .option("--wait", "Wait for completion before reading")
   .option("--lines <n>", "Terminal snapshot line limit", "2000")
   .option("--timeout-ms <ms>", "Peer wait deadline", "900000")
   .action(async (agent: string, options: { wait?: boolean; lines: string; timeoutMs: string }) => console.log(await converseWithPeer({ target: agent, wait: options.wait, lines: Number(options.lines), timeoutMs: Number(options.timeoutMs) })));
 
-program.command("standup")
+program.command("standup", { hidden: true })
   .description("Send the instruction of the day to eligible idle agents")
   .option("--file <path>", "Path to standup markdown file")
   .option("--auto", "Run unattended with skip guards and idempotency")
@@ -1100,7 +1399,7 @@ modelsCommand
   });
 
 modelsCommand
-  .command("classify <client> <modelName>")
+  .command("classify <client> <modelName>", { hidden: true })
   .description("Evaluate and auto-classify a newly discovered model via TypeSafe Jev System One")
   .action(async (client: string, modelName: string) => {
     console.log(`\n[herdr-jev] Evaluating model "${modelName}" for client "${client}" with TypeSafe Jev...`);
@@ -1119,7 +1418,7 @@ modelsCommand
   });
 
 modelsCommand
-  .command("catalog [client]")
+  .command("catalog [client]", { hidden: true })
   .description("Print the model catalog answered by the AI Harness: CLI ids, efforts, bypass and read-only arguments")
   .action((client?: string) => {
     if (client && !recognisedClient(client)) {
@@ -1137,7 +1436,7 @@ modelsCommand
   });
 
 modelsCommand
-  .command("scan [client]")
+  .command("scan [client]", { hidden: true })
   .description("Scan known vs new models and list registered cascade chains")
   .action((client?: string) => {
     const targetClients: ClientKind[] = client ? [client as ClientKind] : ["claude", "codex", "antigravity"];
@@ -1153,25 +1452,101 @@ modelsCommand
 
 modelsCommand
   .command("sync")
-  .description("Discover live models from every installed CLI, add missing ids to the AI Harness catalog and repair role assignments that are no longer live")
-  .option("--apply", "Write harness.yml and config/models.json; without it only report drift")
-  .option("--probe-claude", "Probe each cataloged Claude id with a one-word request, since Claude has no list command")
-  .option("--json", "Print the report as JSON")
-  .action(async (options: { apply?: boolean; probeClaude?: boolean; json?: boolean }) => {
-    const { syncModels, formatSyncReport } = await import("./discovery/model-sync.js");
+  .description("Discover live models from installed CLIs and update user-scoped ~/.config/herdr-jev/models.local.json")
+  .option("--quiet", "Suppress routine output (for scheduled runs; warnings still print)")
+  .option("--dry-run", "Discover and classify without writing models.local.json")
+  .option("--offline", "Use deterministic offline 4-tier classifier instead of TypeSafe Jev API")
+  .option("--probe-claude", "Opt-in: probe cataloged Claude IDs with a one-word request")
+  .option("--update-repo", "Maintainer flag: also patch ai-harness-core/harness.yml and config/models.json")
+  .addOption(new Option("--apply", "Alias for --update-repo").hideHelp())
+  .option("--json", "Print the sync report as JSON")
+  .action(async (options: {
+    quiet?: boolean;
+    dryRun?: boolean;
+    offline?: boolean;
+    probeClaude?: boolean;
+    updateRepo?: boolean;
+    apply?: boolean;
+    json?: boolean;
+  }) => {
+    const { syncUserModels, formatUserSyncReport } = await import("./discovery/model-sync.js");
     try {
-      const report = syncModels({ apply: options.apply, probeClaude: options.probeClaude });
-      console.log(options.json ? JSON.stringify(report, null, 2) : formatSyncReport(report));
-      if (report.validation && !report.validation.ok) process.exitCode = 1;
+      const report = await syncUserModels({
+        dryRun: Boolean(options.dryRun),
+        offline: Boolean(options.offline),
+        probeClaude: Boolean(options.probeClaude),
+        updateRepo: Boolean(options.updateRepo || options.apply),
+      });
+      if (options.json) {
+        console.log(JSON.stringify(report, null, 2));
+      } else if (!options.quiet) {
+        console.log(formatUserSyncReport(report));
+      } else if (report.stalePins.length || report.staleCodexProfiles.length) {
+        for (const pin of report.stalePins) {
+          console.error(`warning: stale pin ${pin.key} -> ${pin.client}/${pin.model}`);
+        }
+        for (const prof of report.staleCodexProfiles) {
+          console.error(`warning: stale Codex profile ${prof.file} references ${prof.model}`);
+        }
+      }
+      if (report.status === "validation_failed") process.exitCode = 1;
     } catch (error) {
       console.error(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
       process.exitCode = 1;
     }
   });
 
+modelsCommand
+  .command("sync-schedule <action>")
+  .description("Manage daily automatic model catalog sync schedule (install | status | remove)")
+  .option("--backend <backend>", "Scheduler backend override: systemd, launchd, or crontab")
+  .option("--hour <hour>", "Daily run hour (0-23) for launchd/crontab", "9")
+  .option("--minute <minute>", "Daily run minute (0-59) for launchd/crontab", "17")
+  .option("--json", "Print schedule result as JSON")
+  .action(async (action: string, options: { backend?: string; hour?: string; minute?: string; json?: boolean }) => {
+    const {
+      installModelsSyncSchedule,
+      getModelsSyncScheduleStatus,
+      removeModelsSyncSchedule,
+    } = await import("./scheduler/models-sync.js");
+    const backend = options.backend === "systemd" || options.backend === "launchd" || options.backend === "crontab"
+      ? options.backend
+      : undefined;
+    if (options.backend && !backend) {
+      console.error(`Unsupported backend "${options.backend}". Expected systemd, launchd, or crontab.`);
+      process.exitCode = 1;
+      return;
+    }
+    const normalized = action.trim().toLowerCase();
+    if (normalized === "install") {
+      const hour = Number.parseInt(options.hour ?? "9", 10);
+      const minute = Number.parseInt(options.minute ?? "17", 10);
+      const res = installModelsSyncSchedule({ backend, hour, minute });
+      console.log(options.json ? JSON.stringify(res, null, 2) : res.message);
+      if (!res.ok) process.exitCode = 1;
+      return;
+    }
+    if (normalized === "status") {
+      const res = getModelsSyncScheduleStatus({ backend });
+      console.log(
+        options.json
+          ? JSON.stringify(res, null, 2)
+          : `Daily sync schedule (${res.backend}): ${res.installed ? (res.active ? "active" : "installed") : "not installed"} (${res.detail})`,
+      );
+      return;
+    }
+    if (normalized === "remove" || normalized === "uninstall") {
+      const res = removeModelsSyncSchedule({ backend });
+      console.log(options.json ? JSON.stringify(res, null, 2) : res.message);
+      if (!res.ok) process.exitCode = 1;
+      return;
+    }
+    console.error(`Unknown sync-schedule action "${action}". Expected install, status, or remove.`);
+    process.exitCode = 1;
+  });
 
 // Quota Subcommand
-const quotaCommand = program.command("quota").description("Manage model quota status and circuit breakers");
+const quotaCommand = program.command("quota", { hidden: true }).description("Manage model quota status and circuit breakers");
 
 quotaCommand
   .command("status")
@@ -1211,14 +1586,14 @@ quotaCommand
   });
 
 program
-  .command("mcp")
+  .command("mcp", { hidden: true })
   .description("Start the Herdr-Jev MCP stdio server for in-prompt subagent spawning and clink tool execution")
   .action(() => {
     startMcpServer();
   });
 
 program
-  .command("prewarm")
+  .command("prewarm", { hidden: true })
   .description("Prewarm TypeSafe Jev TLS connection and socket pool before real turns")
   .action(async () => {
     console.log("\n[herdr-jev] Prewarming connection pool to api.typesafe.ai (2 warmup queries)...");
@@ -1232,7 +1607,7 @@ program
   });
 
 program
-  .command("calibrate")
+  .command("calibrate", { hidden: true })
   .description("Measure network latency to api.typesafe.ai and calibrate deadline for this machine")
   .option("-s, --samples <samples>", "Number of latency probe samples", "25")
   .option("--spacing <ms>", "Spacing between samples in milliseconds", "150")
@@ -1286,26 +1661,29 @@ program
   });
 
 program
-  .command("route-turn <turn>")
+  .command("route-turn <turn>", { hidden: true })
   .description("Route turn in ~350ms: pick model tier, effort, safe tools, and gated skill preserving prefix cache")
+  .option("-c, --client <client>", "Source harness client", "claude")
   .option("-j, --json", "Output raw JSON")
   .option("--prompt", "Show generated system prompt suffix (<skill_relevance>)")
   .option("--cold", "Skip connection prewarming (fresh TLS handshake)")
   .option("--deadline <ms>", "Override deadline in milliseconds")
   .addOption(new Option("--mode <mode>", "Apply Jev, compare it with the heuristic, or skip it").choices(["off", "shadow", "active"]).default("active"))
   .option("--record", "Record value-free decision metadata in AI Harness")
-  .action(async (turn: string, options: { json?: boolean; prompt?: boolean; cold?: boolean; deadline?: string; mode: RouteMode; record?: boolean }) => {
+  .action(async (turn: string, options: { client?: string; json?: boolean; prompt?: boolean; cold?: boolean; deadline?: string; mode: RouteMode; record?: boolean }) => {
     const deadlineMs = options.deadline ? parseInt(options.deadline, 10) : undefined;
+    const client = (options.client?.trim().toLowerCase() || "claude") as ClientKind;
     const router = new TurnRouter({
       jevOptions: deadlineMs ? { deadlineMs } : undefined,
       mode: options.mode,
+      client,
     });
 
-    if (!options.cold && options.mode !== "off" && !isShortcut({ message: turn })) {
+    if (!options.cold && options.mode !== "off" && !isShortcut({ message: turn, client })) {
       await router.prewarm();
     }
 
-    const result = await router.route({ message: turn });
+    const result = await router.route({ message: turn, client });
     if (options.record || options.mode === "shadow") {
       try {
         result.telemetry.recorded = harnessCommand<{ recorded: boolean }>(["route-observation", "--input-json", JSON.stringify(result.observation)], 1000).recorded;
@@ -1338,7 +1716,7 @@ program
   });
 
 const workers = program
-  .command("workers")
+  .command("workers", { hidden: true })
   .description("Inspect and clean up tracked grid worker panes");
 
 workers
@@ -1432,7 +1810,7 @@ workers
     }
   });
 
-program.command("classify-pane")
+program.command("classify-pane", { hidden: true })
   .description("Classify pane text using Jev")
   .option("--json", "Output raw JSON")
   .action(async (options: { json?: boolean }) => {
@@ -1451,7 +1829,7 @@ program.command("classify-pane")
     }
   });
 
-program.command("notify")
+program.command("notify", { hidden: true })
   .description("Notify user about pane state (cooldown, escalation)")
   .option("--pane <id>", "Pane ID")
   .option("--name <text>", "Agent name")
@@ -1481,7 +1859,7 @@ program.command("notify")
     }
   });
 
-program.command("rules")
+program.command("rules", { hidden: true })
   .description("Rule engine: check a hook payload from stdin (exit 2 on deny)")
   .argument("<action>", "check")
   .option("--client <name>", "claude or codex (codex turns ask into exit 2)")
@@ -1490,7 +1868,7 @@ program.command("rules")
     process.exit(await main([action, ...(options.client ? ["--client", options.client] : [])]));
   });
 
-program.command("improve")
+program.command("improve", { hidden: true })
   .description("Mine failures into proposals; nothing changes until approve")
   .argument("<action>", "mine|list|show|approve|reject")
   .argument("[id]", "proposal id")
@@ -1503,7 +1881,7 @@ program.command("improve")
     process.exit(await improveMain(action, id, options));
   });
 
-program.command("router")
+program.command("router", { hidden: true })
   .description("Router shadow tools")
   .argument("<action>", "compare")
   .option("--shadow <file>", "route-shadow.jsonl")
@@ -1514,7 +1892,7 @@ program.command("router")
     process.exit(await routerMain(action, options));
   });
 
-program.command("diff-gate")
+program.command("diff-gate", { hidden: true })
   .description("Fast Jev metadata hygiene pre-filter over local git diff with secret blocking (not a code review; exit 0 pass, 1 blocked verdict, 2 invalid/error)")
   .option("--base <ref>", "Base git ref to diff against HEAD")
   .option("--staged", "Inspect staged diff instead of branch diff")
@@ -1546,7 +1924,7 @@ program.command("diff-gate")
   });
 
 const statuslineCommand = program
-  .command("statusline")
+  .command("statusline", { hidden: true })
   .description("Render compact status line for Claude Code and Antigravity CLI (agy) from stdin JSON and local Jev state")
   .option("--width <columns>", "Override terminal width in columns")
   .action(async (options: { width?: string }) => {
@@ -1585,7 +1963,7 @@ statuslineCommand
   });
 
 program
-  .command("hud")
+  .command("hud", { hidden: true })
   .description("Shared cross-harness terminal HUD for Agents, Evidence, and Health")
   .option("--once", "Render a single ANSI frame and exit")
   .option("--json", "Output aggregated HUD state as JSON")
@@ -1603,7 +1981,7 @@ program
   });
 
 const adapterCommand = program
-  .command("adapter")
+  .command("adapter", { hidden: true })
   .description("Manage native harness adapters");
 
 adapterCommand
@@ -1625,7 +2003,7 @@ adapterCommand
   });
 
 program
-  .command("filter-capabilities <query>")
+  .command("filter-capabilities <query>", { hidden: true })
   .description("Rank the most relevant Skills and MCP servers for a task using Jev System One (with fail-open lexical fallback)")
   .option("--cwd <dir>", "Project directory for project-local skill boost", process.cwd())
   .option("--kind <kind>", "Filter target: both, skills, or mcps", "both")
@@ -1660,6 +2038,28 @@ program
         console.log(`  - ${m.id} (score=${m.score}, jev=${m.jevScore ?? "n/a"}${m.tags.length ? `, tags=${m.tags.join(",")}` : ""}): ${m.description}`);
       }
     }
+  });
+
+program
+  .command("commands", { hidden: true })
+  .description("List all commands including internal and plumbing subcommands")
+  .option("--json", "Print command inventory as JSON")
+  .action((options: { json?: boolean }) => {
+    const visible: Array<{ name: string; description: string }> = [];
+    const internal: Array<{ name: string; description: string }> = [];
+    for (const cmd of program.commands) {
+      const entry = { name: cmd.name(), description: cmd.description() };
+      if ((cmd as unknown as { _hidden?: boolean })._hidden) internal.push(entry);
+      else visible.push(entry);
+    }
+    if (options.json) {
+      console.log(JSON.stringify({ everyday: visible, internal }, null, 2));
+      return;
+    }
+    console.log("Everyday commands:");
+    for (const c of visible) console.log(`  ${c.name.padEnd(22)} ${c.description}`);
+    console.log("\nInternal & plumbing commands:");
+    for (const c of internal) console.log(`  ${c.name.padEnd(22)} ${c.description}`);
   });
 
 program.parse(process.argv);

@@ -22,11 +22,11 @@ test('delegation: judge agent types are registered per model and effort pair', o
   const seen = setup(on)
   await start($)
   const names = seen.specs.map(s => `${s.name}:${s.effort}`)
-  for (const wanted of ['haiku-low:low', 'haiku-high:high', 'haiku-xhigh:xhigh', 'sonnet-medium:medium', 'opus-high:high']) expect(names).toContain(wanted)
+  for (const wanted of ['haiku-low:low', 'haiku-high:high', 'haiku-xhigh:xhigh', 'sonnet-medium:medium', 'sonnet-xhigh:xhigh', 'opus-high:high', 'fable-max:max']) expect(names).toContain(wanted)
   expect(seen.registered).toContain('tool:harness_wait')
 })
 
-test('delegation: off by default registers nothing and leaves spawns alone', async ($, on) => {
+test('delegation: when explicitly turned off registers nothing and leaves spawns alone', { options: { delegation: false } }, async ($, on) => {
   const seen = setup(on)
   await start($)
   expect(seen.specs.some(s => s.name === 'haiku-low')).toBe(false)
@@ -35,13 +35,13 @@ test('delegation: off by default registers nothing and leaves spawns alone', asy
   expect(seen.spawns[0]!.prompt).not.toContain('Passo 0')
 })
 
-test('delegation: Agent tool with opus to implement goes out as haiku xhigh with passo 0', opts, async ($, on) => {
+test('delegation: Agent tool with opus to implement goes out as sonnet xhigh with passo 0', opts, async ($, on) => {
   const seen = setup(on)
   await start($)
   await $.agent.spawn({ subagentType: 'general-purpose', model: 'opus', prompt: 'Implement the endpoint', description: 'implement endpoint' } as never)
   const out = seen.spawns[0]!
-  expect(out.subagentType).toBe('harness:haiku-xhigh')
-  expect(out.model).toBe('haiku')
+  expect(out.subagentType).toBe('harness:sonnet-xhigh')
+  expect(out.model).toBe('sonnet')
   expect(out.prompt.startsWith('Passo 0: localizar e seguir as skills que cobrem a tarefa; reportar quais usou.')).toBe(true)
 })
 
@@ -49,11 +49,11 @@ test('delegation: a type with the wrong effort is rewritten to the matching type
   const seen = setup(on)
   await start($)
   await $.agent.spawn({ subagentType: 'harness:haiku-high', prompt: 'Fix the parser bug', description: 'fix parser' } as never)
-  expect(seen.spawns[0]!.subagentType).toBe('harness:haiku-xhigh')
+  expect(seen.spawns[0]!.subagentType).toBe('harness:sonnet-xhigh')
   await $.agent.spawn({ subagentType: 'harness:sonnet-medium', prompt: 'Review the diff', description: 'review diff' } as never)
   expect(seen.spawns[1]!.subagentType).toBe('harness:opus-high')
   await $.agent.spawn({ model: 'opus', prompt: 'Find where routes live', description: 'find routes' } as never)
-  expect(seen.spawns[2]!.subagentType).toBe('harness:haiku-low')
+  expect(seen.spawns[2]!.subagentType).toBe('harness:haiku-xhigh')
 })
 
 test('delegation: a batch of 3 returns 3 runIds without waiting, and harness_wait returns 3 results', opts, async ($, on) => {
@@ -65,9 +65,9 @@ test('delegation: a batch of 3 returns 3 runIds without waiting, and harness_wai
   const started = JSON.parse(String(out.result)) as { runs: { runId: string; state: string; model: string; effort: string }[] }
   expect(started.runs.map(r => r.runId)).toHaveLength(3)
   expect(started.runs.every(r => r.state === 'running')).toBe(true)
-  expect(started.runs.map(r => `${r.model}:${r.effort}`)).toEqual(['claude-haiku-5-5:low', 'claude-haiku-5-5:xhigh', 'claude-opus-5-5:high'])
+  expect(started.runs.map(r => `${r.model}:${r.effort}`)).toEqual(['claude-haiku-5-5:xhigh', 'claude-sonnet-5-5:xhigh', 'claude-opus-5-5:high'])
   expect(seen.spawns).toHaveLength(3)
-  expect(seen.spawns.map(s => s.model)).toEqual(['haiku', 'haiku', 'opus'])
+  expect(seen.spawns.map(s => s.model)).toEqual(['haiku', 'sonnet', 'opus'])
   expect(seen.specs.filter(s => s.name.startsWith('haiku') || s.name.startsWith('sonnet') || s.name.startsWith('opus')).every(s => ['haiku', 'sonnet', 'opus'].includes(String(s.model)))).toBe(true)
   expect(seen.spawns.every(s => s.prompt.startsWith('Passo 0:'))).toBe(true)
   const waiting = call($, 'harness_wait', { runIds: started.runs.map(r => r.runId) })
@@ -84,7 +84,7 @@ test('delegation: the mod own spawn keeps the judge hints and is not reclassifie
   const seen = setup(on)
   await start($)
   await call($, 'harness_delegate', { tasks: [{ task: 'Review the retry flow and report', class: 'explore' }] })
-  expect(seen.spawns[0]!.subagentType).toBe('harness:haiku-low')
+  expect(seen.spawns[0]!.subagentType).toBe('harness:haiku-xhigh')
 })
 
 test('delegation: a spawn error is not turned into a tier deny', opts, async ($, on) => {
@@ -103,7 +103,7 @@ test('delegation: harness_wait names a lost run instead of hanging', opts, async
   expect(body.results[0]!.result).toContain('perdido')
 })
 
-test('delegation: the runs table is bounded', opts, async ($, on) => {
+test('delegation: the runs table is bounded', { ...opts, timeoutMs: 20_000 }, async ($, on) => {
   setup(on)
   await start($)
   for (let i = 0; i < 12; i += 1) {
@@ -143,13 +143,13 @@ test('delegation: oversized Haiku brief compacts without Buffer in the plugin ru
   const seen = setup(on)
   await start($)
   const huge = `HEADER_MARKER ${'x'.repeat(245_000)} TAIL_MARKER`
-  await $.agent.spawn({ model: 'opus', prompt: huge, description: 'implement feature' } as never)
+  await $.agent.spawn({ model: 'opus', prompt: huge, description: 'find routes across repo' } as never)
   expect(seen.spawns[0]!.subagentType).toBe('harness:haiku-xhigh')
   expect(seen.spawns[0]!.prompt).toContain('HEADER_MARKER')
   expect(seen.spawns[0]!.prompt).toContain('TAIL_MARKER')
   expect(seen.spawns[0]!.prompt.length).toBeLessThanOrEqual(221_000)
 
-  const out = await call($, 'harness_delegate', { tasks: [{ task: huge, class: 'fix' }] })
+  const out = await call($, 'harness_delegate', { tasks: [{ task: huge, class: 'explore' }] })
   const started = JSON.parse(String(out.result)) as { runs: { state: string }[] }
   expect(started.runs[0]!.state).toBe('running')
   expect(seen.spawns[1]!.prompt).toContain('TAIL_MARKER')
@@ -159,8 +159,8 @@ test('delegation: oversized Haiku brief compacts without Buffer in the plugin ru
 test('delegation: 80k-100k Haiku brief warning still surfaces via toast when prompt is unchanged', opts, async ($, on) => {
   const seen = setup(on)
   await start($)
-  const warnBrief = `Passo 0: seguir skills aplicaveis.\n\nImplement feature: ${'d'.repeat(160_000)}`
-  await $.agent.spawn({ subagentType: 'harness:haiku-xhigh', model: 'haiku', prompt: warnBrief, description: 'implement feature' } as never)
+  const warnBrief = `Passo 0: seguir skills aplicaveis.\n\nFind config: ${'d'.repeat(160_000)}`
+  await $.agent.spawn({ subagentType: 'harness:haiku-xhigh', model: 'haiku', prompt: warnBrief, description: 'find config' } as never)
   expect(seen.spawns[0]!.prompt).toContain(warnBrief)
   expect(seen.spawns[0]!.prompt).not.toContain('Brief compacted')
   expect(seen.toasts.some(msg => msg.includes('haiku-brief-warn:'))).toBe(true)

@@ -19,12 +19,12 @@ export interface RoleMatrix {
 
 const READONLY_ROLES: ReadonlySet<RoleKind> = new Set(["reviewer", "researcher", "reader"]);
 
-function entryFor(client: ClientKind, role: RoleKind): RoleMatrixEntry {
-  const active = resolveActiveModel(client, role);
+function entryFor(client: ClientKind, role: RoleKind, configDir?: string): RoleMatrixEntry {
+  const active = resolveActiveModel(client, role, configDir);
   const effort = active.entry.defaultEffort;
   const base: RoleMatrixEntry = { model: active.model, cliModel: null, effort, readonly: READONLY_ROLES.has(role), fallbackActive: active.usedFallback };
   try {
-    const harnessRole: HarnessRole = role === "reader" ? "researcher" : role;
+    const harnessRole: HarnessRole = role === "reader" || role === "bulk" ? "researcher" : role;
     const resolution = harnessModelResolve({ client: resolveBaseClientKind(client), model: active.model, effort, role: harnessRole });
     if (!resolution) return { ...base, error: "harness model-resolve unavailable" };
     if (!resolution.known) return { ...base, error: "harness does not know this model" };
@@ -34,8 +34,8 @@ function entryFor(client: ClientKind, role: RoleKind): RoleMatrixEntry {
   }
 }
 
-export async function resolveRoleMatrix(client: ClientKind): Promise<RoleMatrix> {
+export async function resolveRoleMatrix(client: ClientKind, configDir?: string): Promise<RoleMatrix> {
   const roles = {} as Record<RoleKind, RoleMatrixEntry>;
-  for (const role of ROLE_KINDS) roles[role] = entryFor(client, role);
+  for (const role of ROLE_KINDS) roles[role] = entryFor(client, role, configDir);
   return { client, roles };
 }

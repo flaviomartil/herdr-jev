@@ -10,6 +10,7 @@ import {
   REGISTERED_PAIRS,
   agentTypeFor,
   chainFor,
+  classify,
   enforceSpawn,
   isRegisteredType,
   judge,
@@ -19,10 +20,21 @@ import {
   withPasso0,
 } from './judge-core'
 import { publishDelegations } from './jev-state'
-import type { ChainOverrides, ChainStep, Decision, Hints, JudgeClass, Models, Worker } from './judge-core'
+import type { ChainOverrides, ChainStep, ClaudeTier, Decision, Effort, Hints, JudgeClass, Models, Worker } from './judge-core'
 import { guardHaikuBrief } from './judge-core'
 import { summarizeEvents } from './panes-core'
 import { formatAgentFinishReceipt, formatAgentStartReceipt, redactSecrets } from './receipts'
+import {
+  applyOverridesToLocalPatch,
+  claudeTierFromModel,
+  clientForWorker,
+  invalidateRoutingCache,
+  lookupPin,
+  readModelsLocalPatch,
+  readRoutingConfig,
+  workerForClient,
+} from './routing-config'
+import type { RoutingConfig, RoutingPin } from './routing-config'
 
 const TOOL_WAIT = /^mcp__harness__harness_wait$/
 const HARD_CAP = 20
@@ -38,7 +50,7 @@ const EXT_POLL_MS = 1000
 const WAIT_MARGIN_MS = 2500
 const MODELS_FILE = '.config/jev/models.local.yml'
 const CLASSES: readonly string[] = ['explore', 'search', 'summary', 'mechanical', 'feature', 'fix', 'review', 'architecture']
-const WORKERS: readonly string[] = ['claude-subagent', 'codex', 'agy']
+const WORKERS: readonly string[] = ['claude-subagent', 'codex', 'agy', 'kimi', 'opencode']
 const VALID_EFFORTS: readonly string[] = ['low', 'standard', 'medium', 'high', 'xhigh', 'max', 'none']
 const PROJECT_ORG_RE = /\/projects\/([a-z0-9][a-z0-9_-]*)(?:\/|$)/i
 
@@ -109,6 +121,12 @@ export const panesEnabled = (options: PluginOptions): boolean => options.panes =
 const herdrJevBin = (options: PluginOptions): string =>
   typeof options.herdrJevBin === 'string' && options.herdrJevBin.trim() !== '' ? options.herdrJevBin.trim() : 'herdr-jev'
 
+export function invalidateModelCache(): void {
+  modelsLoaded = null
+  chainsLoaded = null
+  invalidateRoutingCache()
+}
+
 export function resetDelegation(): void {
   tailTimer?.cancel()
   tailTimer = null
@@ -121,7 +139,9 @@ export function resetDelegation(): void {
   dirty = false
   flushing = null
   modelsLoaded = null
+  chainsLoaded = null
   availableLoaded = null
+  invalidateRoutingCache()
 }
 
 function maxWorkers(options: PluginOptions): number {
@@ -131,13 +151,26 @@ function maxWorkers(options: PluginOptions): number {
 
 function loadModels($: EngineInterface): Promise<Models> {
   modelsLoaded ??= (async () => {
+    let merged = DEFAULT_MODELS
     try {
       const home = await $.env.get('HOME')
-      if (home === undefined) return DEFAULT_MODELS
-      return mergeModels(DEFAULT_MODELS, parseModelOverrides(await $.fs.read(`${home}/${MODELS_FILE}`)))
+      if (home !== undefined) {
+        const legacy = await $.fs.read(`${home}/${MODELS_FILE}`).catch(() => '')
+        if (typeof legacy === 'string' && legacy !== '') {
+          merged = mergeModels(merged, parseModelOverrides(legacy))
+        }
+      }
     } catch {
-      return DEFAULT_MODELS
+      // Keep defaults on unreadable legacy YAML.
     }
+    try {
+      const [localPatch, routing] = await Promise.all([readModelsLocalPatch($), readRoutingConfig($)])
+      const combined = applyOverridesToLocalPatch(routing, localPatch)
+      merged = mergeModels(merged, combined)
+    } catch {
+      // Keep merged models on unreadable JSON configs.
+    }
+    return merged
   })()
   return modelsLoaded
 }
@@ -203,7 +236,7 @@ async function advanceRun($: EngineInterface, run: Run, options: PluginOptions, 
 function loadAvailable($: EngineInterface): Promise<Partial<Record<Worker, boolean>>> {
   availableLoaded ??= (async () => {
     const found: Partial<Record<Worker, boolean>> = { 'claude-subagent': true }
-    for (const bin of ['codex', 'agy'] as const) {
+    for (const bin of ['codex', 'agy', 'kimi', 'opencode'] as const) {
       try {
         const run = await $.process.run(['sh', '-c', `command -v ${bin}`], { timeoutMs: 2000 })
         found[bin] = run.exitCode === 0
@@ -307,7 +340,12 @@ async function emitDelegationTelemetry($: EngineInterface, run: Run, state: 'don
       cwd = ''
     }
   }
-  const client = run.decision.worker === 'claude-subagent' ? 'claude' : run.decision.worker === 'agy' ? 'antigravity' : 'codex'
+  const client =
+    run.decision.worker === 'claude-subagent'
+      ? 'claude'
+      : run.decision.worker === 'agy'
+        ? 'antigravity'
+        : run.decision.worker
   const role = run.decision.class === 'review' ? 'reviewer' : run.decision.class === 'architecture' ? 'consult' : 'executor'
   const effort = VALID_EFFORTS.includes(run.decision.effort) ? run.decision.effort : 'standard'
   const rawId = run.ext?.id ?? `delegate-${salt}-${run.id}`
@@ -657,6 +695,74 @@ function publish($: EngineInterface): Promise<void> {
   return flushing
 }
 
+function pinEffortToJudgeEffort(effort: RoutingPin['effort'], fallback: Effort): Effort {
+  if (effort === undefined) return fallback
+  if (effort === 'standard') return 'medium'
+  return effort
+}
+
+function applyPinToDecision(
+  decision: Decision,
+  pinEntry: { key: string; pin: RoutingPin },
+  available: Partial<Record<Worker, boolean>>,
+): { decision: Decision; applied: boolean } {
+  const { key, pin } = pinEntry
+  const worker = workerForClient(pin.client)
+  const isAvail = worker === 'claude-subagent' || available[worker] !== false
+  if (!isAvail && pin.fallback !== 'strict') {
+    return {
+      decision: { ...decision, reason: `${decision.reason}, pin ${key} (${pin.client}) unavailable` },
+      applied: false,
+    }
+  }
+  const effort = pinEffortToJudgeEffort(pin.effort, decision.effort)
+  if (worker === 'claude-subagent') {
+    const tier: ClaudeTier = claudeTierFromModel(pin.model) ?? (decision.tier as ClaudeTier)
+    const exactPair = REGISTERED_PAIRS.find(p => p.tier === tier && p.effort === effort)
+      ?? REGISTERED_PAIRS.find(p => p.tier === tier)
+    const finalEffort = exactPair?.effort ?? effort
+    return {
+      decision: {
+        ...decision,
+        worker: 'claude-subagent',
+        tier,
+        model: pin.model,
+        effort: finalEffort,
+        agentType: agentTypeFor(tier, finalEffort),
+        reason: `${decision.reason}, pinned ${key} -> claude/${pin.model}`,
+      },
+      applied: true,
+    }
+  }
+  const { agentType: _drop, ...rest } = decision
+  return {
+    decision: {
+      ...rest,
+      worker,
+      tier: pin.model,
+      model: pin.model,
+      effort,
+      reason: `${decision.reason}, pinned ${key} -> ${pin.client}/${pin.model}`,
+    },
+    applied: true,
+  }
+}
+
+function filterChainByCrossHarness(steps: ChainStep[], routing: RoutingConfig): ChainStep[] {
+  const ch = routing.crossHarness
+  if (ch === undefined) return steps
+  if (ch.mode === 'disabled') return steps.filter(step => step.worker === 'claude-subagent')
+  if (ch.peers !== undefined && ch.peers.length > 0) {
+    const allowed = new Set(ch.peers)
+    return steps.filter(step => {
+      if (step.worker === 'claude-subagent') return true
+      const client = clientForWorker(step.worker)
+      return client !== null && allowed.has(client)
+    })
+  }
+  return steps
+}
+
 export async function delegateBatch($: EngineInterface, input: Record<string, unknown>, options: PluginOptions): Promise<string> {
   if (!delegationEnabled(options)) return 'harness_delegate batch: delegation is off (userConfig delegation).'
   const tasks = parseTasks(input.tasks)
@@ -678,7 +784,12 @@ export async function delegateBatch($: EngineInterface, input: Record<string, un
     }
   }
   void maybeAutoOpen($, options)
-  const [models, available, chains] = await Promise.all([loadModels($), loadAvailable($), loadChains($)])
+  const [models, available, chains, routing] = await Promise.all([
+    loadModels($),
+    loadAvailable($),
+    loadChains($),
+    readRoutingConfig($),
+  ])
   const created: Run[] = []
   for (const task of tasks) {
     const hints: Hints = {
@@ -688,9 +799,20 @@ export async function delegateBatch($: EngineInterface, input: Record<string, un
       ...(WORKERS.includes(task.prefer ?? '') ? { prefer: task.prefer as Worker } : {}),
     }
     const judged = judge(task.task, hints, models)
-    const run = newRun(task, judged)
-    if (options.failover === true && hints.prefer === undefined) {
-      const steps = await usableChain($, options, chainFor(judged.class, judged.effort, models, chains, available))
+    const pinned = hints.prefer === undefined ? lookupPin(routing, judged.class, 'claude') : null
+    const pinResult = pinned !== null ? applyPinToDecision(judged, pinned, available) : { decision: judged, applied: false }
+    const run = newRun(task, pinResult.decision)
+    if (pinResult.applied) {
+      if (options.failover === true && pinned?.pin.fallback !== 'strict') {
+        const rawChain = filterChainByCrossHarness(chainFor(judged.class, judged.effort, models, chains, available), routing)
+        const fallbacks = rawChain.filter(step => !(step.worker === run.decision.worker && step.model === run.decision.model))
+        if (fallbacks.length > 0) {
+          run.rest = await usableChain($, options, fallbacks)
+        }
+      }
+    } else if (options.failover === true && hints.prefer === undefined) {
+      const rawChain = filterChainByCrossHarness(chainFor(judged.class, judged.effort, models, chains, available), routing)
+      const steps = await usableChain($, options, rawChain)
       if (steps.length > 0) {
         run.decision = applyStep(judged, steps[0] as ChainStep)
         run.rest = steps.slice(1)
@@ -764,6 +886,15 @@ export function registerDelegationHooks(on: On, options: PluginOptions): void {
 
 type SpawnE = { subagentType?: string; model?: string; prompt: string; description?: string }
 
+const INTERNAL_HARNESS_TYPES = new Set([
+  'harness:implementer',
+  'harness:reviewer',
+  'harness:reader',
+  'harness:mechanic',
+  'harness:consultant',
+  'harness:codex',
+])
+
 export async function spawnWithTier<E extends SpawnE, R>(
   $: EngineInterface,
   e: E,
@@ -772,12 +903,39 @@ export async function spawnWithTier<E extends SpawnE, R>(
 ): Promise<R> {
   if (!delegationEnabled(options)) return next(e)
   if (ownPrompts.has(e.prompt)) return next(e)
-  const models = await loadModels($)
-  const fix = enforceSpawn(e, models)
+  const rawType = (e as Record<string, unknown>).subagent_type
+  const effectiveType = e.subagentType ?? (typeof rawType === 'string' ? rawType : undefined)
+  if (effectiveType !== undefined && INTERNAL_HARNESS_TYPES.has(effectiveType)) return next(e)
+  const normalized = effectiveType !== undefined && e.subagentType === undefined ? { ...e, subagentType: effectiveType } : e
+  const [models, routing] = await Promise.all([loadModels($), readRoutingConfig($)])
+  if (Object.keys(routing.pins).length > 0) {
+    const byDescription = normalized.description === undefined ? null : classify(normalized.description)
+    const picked = byDescription !== null && byDescription.matched ? byDescription : classify(normalized.prompt)
+    const pinned = lookupPin(routing, picked.cls, 'claude')
+    if (pinned !== null) {
+      if (pinned.pin.client !== 'claude') {
+        const eff = pinned.pin.effort === undefined ? '' : ` (${pinned.pin.effort})`
+        return {
+          deny: `harness delegation: ${pinned.key} is pinned to ${pinned.pin.client}/${pinned.pin.model}${eff}. Use harness_delegate instead of Agent.`,
+        } as unknown as R
+      }
+      const tier = claudeTierFromModel(pinned.pin.model)
+      if (tier !== null) {
+        const effort = pinEffortToJudgeEffort(pinned.pin.effort, 'xhigh')
+        const exactPair = REGISTERED_PAIRS.find(p => p.tier === tier && p.effort === effort)
+          ?? REGISTERED_PAIRS.find(p => p.tier === tier)
+        if (exactPair !== undefined) {
+          const targetType = agentTypeFor(exactPair.tier, exactPair.effort)
+          return next({ ...e, prompt: withPasso0(e.prompt), subagentType: targetType, model: exactPair.tier })
+        }
+      }
+    }
+  }
+  const fix = enforceSpawn(normalized, models)
   const warnNote = fix.notes.find(n => n.startsWith('haiku-brief-warn:'))
   if (warnNote !== undefined) $.ui.toast(`harness: ${warnNote} (Haiku perto do cliff de 100k)`)
   if (!fix.changed) return next(e)
-  if (fix.subagentType !== e.subagentType && (!isRegisteredType(fix.subagentType) || fix.model === undefined)) {
+  if (fix.subagentType !== normalized.subagentType && (!isRegisteredType(fix.subagentType) || fix.model === undefined)) {
     return { deny: `harness delegation: ${fix.notes.join('; ') || 'tier rule'} has no registered type. Use harness_delegate.` } as unknown as R
   }
   return next({ ...e, prompt: fix.prompt, subagentType: fix.subagentType, model: fix.model })

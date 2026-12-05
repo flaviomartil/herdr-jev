@@ -1,12 +1,15 @@
 export type JudgeClass = "explore" | "search" | "summary" | "mechanical" | "feature" | "fix" | "review" | "architecture";
-export type Worker = "claude-subagent" | "codex" | "agy";
+export type WorkerCli = "claude" | "codex" | "agy" | "kimi" | "opencode";
+export type Worker = "claude-subagent" | "codex" | "agy" | "kimi" | "opencode";
 export type Level = "cheap" | "mid" | "high" | "top";
 export type Size = "small" | "large";
-export type Effort = "low" | "medium" | "high" | "xhigh";
+export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 export type Models = {
   claude: { haiku: string; sonnet: string; opus: string; fable: string };
   codex: { luna: string; terra: string; sol: string; astra: string };
-  agy: { flash: string; pro: string };
+  agy: { flash: string; pro: string; hydrogen?: string; neon?: string; carbon?: string; orchestrator?: string };
+  kimi?: { fast: string; coding: string; pro: string };
+  opencode?: { fast: string; coding: string; pro: string };
 };
 export type Hints = {
   class?: JudgeClass;
@@ -33,16 +36,35 @@ export const PASSO_0 = "Passo 0: localizar e seguir as skills que cobrem a taref
 export const AGENT_PREFIX = "harness:";
 export const DEFAULT_MODELS: Models = {
   claude: { haiku: "claude-haiku-5-5", sonnet: "claude-sonnet-5-5", opus: "claude-opus-5-5", fable: "claude-fable-5-2" },
-  codex: { luna: "luna", terra: "terra", sol: "sol", astra: "astra" },
-  agy: { flash: "gemini-flash", pro: "gemini-pro" },
+  codex: { luna: "gpt-6-luna", terra: "gpt-6.1-terra", sol: "gpt-6.2-sol", astra: "gpt-6.2-astra" },
+  agy: {
+    flash: "gemini-4-hydrogen",
+    pro: "gemini-4-neon",
+    hydrogen: "gemini-4-hydrogen",
+    neon: "gemini-4-neon",
+    carbon: "gemini-4-carbon",
+    orchestrator: "gemini-pro-orchestrator",
+  },
+  kimi: {
+    fast: "kimi-code/kimi-for-coding-highspeed",
+    coding: "kimi-code/kimi-for-coding",
+    pro: "kimi-code/k3.1-pro",
+  },
+  opencode: {
+    fast: "opencode-go/glm-5.3-flash",
+    coding: "opencode-go/gpt-6-luna",
+    pro: "opencode-go/gpt-6-luna",
+  },
 };
 export const REGISTERED_PAIRS: readonly { tier: ClaudeTier; effort: Effort }[] = [
   { tier: "haiku", effort: "low" },
   { tier: "haiku", effort: "high" },
   { tier: "haiku", effort: "xhigh" },
   { tier: "sonnet", effort: "medium" },
+  { tier: "sonnet", effort: "xhigh" },
   { tier: "opus", effort: "high" },
   { tier: "fable", effort: "high" },
+  { tier: "fable", effort: "max" },
 ];
 export type ClaudeTier = keyof Models["claude"];
 
@@ -56,11 +78,20 @@ const LEVEL_OF: Record<JudgeClass, Level> = {
   review: "high",
   architecture: "top",
 };
-const TIERS: Record<Level, { claude: ClaudeTier; codex: keyof Models["codex"]; agy: keyof Models["agy"] }> = {
-  cheap: { claude: "haiku", codex: "luna", agy: "flash" },
-  mid: { claude: "haiku", codex: "terra", agy: "pro" },
-  high: { claude: "opus", codex: "sol", agy: "pro" },
-  top: { claude: "fable", codex: "astra", agy: "pro" },
+const TIERS: Record<
+  Level,
+  {
+    claude: ClaudeTier;
+    codex: keyof Models["codex"];
+    agy: "hydrogen" | "neon" | "carbon" | "orchestrator";
+    kimi: "fast" | "coding" | "pro";
+    opencode: "fast" | "coding" | "pro";
+  }
+> = {
+  cheap: { claude: "haiku", codex: "luna", agy: "hydrogen", kimi: "fast", opencode: "fast" },
+  mid: { claude: "sonnet", codex: "terra", agy: "neon", kimi: "coding", opencode: "coding" },
+  high: { claude: "opus", codex: "sol", agy: "carbon", kimi: "pro", opencode: "pro" },
+  top: { claude: "fable", codex: "astra", agy: "orchestrator", kimi: "pro", opencode: "pro" },
 };
 const RULES: { cls: JudgeClass; re: RegExp }[] = [
   { cls: "review", re: /\b(?:review|revis|audit|code review)/i },
@@ -114,9 +145,10 @@ export function sizeOf(text: string, hints: Hints = {}): Size {
   return text.length > 800 || LARGE.test(text) ? "large" : "small";
 }
 
-export function effortOf(level: Level, size: Size): Effort {
-  if (level === "cheap") return size === "large" ? "high" : "low";
-  return level === "mid" ? "xhigh" : "high";
+export function effortOf(level: Level, _size: Size = "small"): Effort {
+  if (level === "top") return "max";
+  if (level === "high") return "high";
+  return "xhigh";
 }
 
 export function agentTypeFor(tier: ClaudeTier, effort: Effort): string {
@@ -124,9 +156,29 @@ export function agentTypeFor(tier: ClaudeTier, effort: Effort): string {
 }
 
 function candidates(hints: Hints): Worker[] {
-  const base: Worker[] = ["claude-subagent", "codex", "agy"];
+  const base: Worker[] = ["claude-subagent", "codex", "agy", "kimi", "opencode"];
   const order = hints.prefer === undefined ? base : [hints.prefer, ...base.filter(w => w !== hints.prefer)];
   return order.filter(w => hints.available?.[w] !== false);
+}
+
+function modelForWorker(worker: Worker, level: Level, models: Models): { tier: string; model: string } {
+  const tiers = TIERS[level];
+  if (worker === "claude-subagent") return { tier: tiers.claude, model: models.claude[tiers.claude] };
+  if (worker === "codex") return { tier: tiers.codex, model: models.codex[tiers.codex] };
+  if (worker === "agy") {
+    const agyTier = tiers.agy;
+    const fallback = agyTier === "hydrogen" ? models.agy.flash : models.agy.pro;
+    const model = models.agy[agyTier] ?? fallback ?? DEFAULT_MODELS.agy[agyTier]!;
+    return { tier: agyTier, model };
+  }
+  if (worker === "kimi") {
+    const kTier = tiers.kimi;
+    const model = models.kimi?.[kTier] ?? DEFAULT_MODELS.kimi![kTier];
+    return { tier: kTier, model };
+  }
+  const oTier = tiers.opencode;
+  const model = models.opencode?.[oTier] ?? DEFAULT_MODELS.opencode![oTier];
+  return { tier: oTier, model };
 }
 
 export function judge(text: string, hints: Hints = {}, models: Models = DEFAULT_MODELS): Decision {
@@ -135,20 +187,18 @@ export function judge(text: string, hints: Hints = {}, models: Models = DEFAULT_
   const size = sizeOf(text, hints);
   const effort = effortOf(level, size);
   const worker = candidates(hints)[0] ?? "claude-subagent";
-  const tiers = TIERS[level];
-  const tier = worker === "claude-subagent" ? tiers.claude : worker === "codex" ? tiers.codex : tiers.agy;
-  const model = worker === "claude-subagent" ? models.claude[tiers.claude] : worker === "codex" ? models.codex[tiers.codex] : models.agy[tiers.agy];
+  const { tier, model } = modelForWorker(worker, level, models);
   const why = `${cls}${matched ? "" : " (default)"}, ${level} tier, ${size}`;
   return {
     class: cls,
     worker,
     model,
-    effort: worker === "claude-subagent" ? effort : externalEffort(effort),
+    effort: worker === "claude-subagent" ? effort : externalEffort(effort, worker),
     tier,
     level,
     freshContext: cls === "review",
     reason: hints.prefer !== undefined && worker !== hints.prefer ? `${why}, ${hints.prefer} unavailable` : why,
-    ...(worker === "claude-subagent" ? { agentType: agentTypeFor(tiers.claude, effort) } : {}),
+    ...(worker === "claude-subagent" ? { agentType: agentTypeFor(TIERS[level].claude, effort) } : {}),
   };
 }
 
@@ -172,25 +222,34 @@ export function parseModelOverrides(text: string): Partial<{ [K in keyof Models]
 }
 
 export function mergeModels(base: Models, over: ReturnType<typeof parseModelOverrides>): Models {
-  const pick = <T extends Record<string, string>>(b: T, o: Partial<T> | undefined): T => {
-    const next: Record<string, string> = { ...b };
+  const pick = <T extends Record<string, string | undefined>>(b: T, o: Partial<T> | undefined): T => {
+    const next: Record<string, string | undefined> = { ...b };
     for (const key of Object.keys(b)) {
       const v = o?.[key];
       if (typeof v === "string" && /^[A-Za-z0-9._:/-]+$/.test(v)) next[key] = v;
     }
     return next as T;
   };
-  return { claude: pick(base.claude, over.claude), codex: pick(base.codex, over.codex), agy: pick(base.agy, over.agy) };
+  const agy = pick(base.agy, over.agy);
+  if (over.agy?.flash && !over.agy?.hydrogen) agy.hydrogen = agy.flash;
+  if (over.agy?.pro && !over.agy?.neon) agy.neon = agy.pro;
+  return {
+    claude: pick(base.claude, over.claude),
+    codex: pick(base.codex, over.codex),
+    agy,
+    ...(base.kimi ? { kimi: pick(base.kimi, over.kimi) } : {}),
+    ...(base.opencode ? { opencode: pick(base.opencode, over.opencode) } : {}),
+  };
 }
 
 export type ChainStep = { worker: Worker; model: string; effort: Effort; tier: string; agentType?: string };
 export type ChainOverrides = Partial<Record<JudgeClass, string>>;
 
 const DEFAULT_CHAINS: Record<Level, string> = {
-  cheap: "codex/luna, agy/flash, claude/haiku",
-  mid: "claude/haiku, codex/terra",
-  high: "claude/opus, codex/sol",
-  top: "claude/fable, codex/astra",
+  cheap: "claude/haiku-xhigh, codex/luna-xhigh, agy/hydrogen-xhigh, kimi/fast",
+  mid: "claude/sonnet-xhigh, codex/terra-xhigh, agy/neon-xhigh, kimi/coding",
+  high: "claude/opus-high, codex/sol-high, agy/carbon-high, kimi/pro",
+  top: "claude/fable-max, codex/astra-max, agy/orchestrator, kimi/pro",
 };
 const CHAIN_CLASSES: readonly JudgeClass[] = ["explore", "search", "summary", "mechanical", "feature", "fix", "review", "architecture"];
 
@@ -206,17 +265,19 @@ function claudePair(tier: ClaudeTier, wanted: Effort | undefined, fallback: Effo
   return exact ?? (REGISTERED_PAIRS.find(p => p.tier === tier) as { tier: ClaudeTier; effort: Effort });
 }
 
-function externalEffort(effort: Effort): Effort {
-  return effort === "xhigh" ? "medium" : effort;
+function externalEffort(effort: Effort, worker?: Worker): Effort {
+  if (worker === "kimi") return "medium";
+  if (worker === "agy" && effort === "max") return "xhigh";
+  return effort;
 }
 
 export function chainFor(cls: JudgeClass, effort: Effort, models: Models = DEFAULT_MODELS, overrides: ChainOverrides = {}, available: Hints["available"] = {}): ChainStep[] {
   const spec = overrides[cls] ?? DEFAULT_CHAINS[LEVEL_OF[cls]];
   const steps: ChainStep[] = [];
   for (const part of spec.split(",")) {
-    const m = /^\s*(codex|agy|claude)\/([A-Za-z0-9._:-]+?)(?:-(low|medium|high|xhigh))?\s*$/.exec(part);
+    const m = /^\s*(codex|agy|claude|kimi|opencode)\/([A-Za-z0-9._:/-]+?)(?:-(low|medium|high|xhigh|max))?\s*$/.exec(part);
     if (m === null) continue;
-    const cli = m[1] as "codex" | "agy" | "claude";
+    const cli = m[1] as WorkerCli;
     const alias = m[2] as string;
     const wanted = m[3] as Effort | undefined;
     if (cli === "claude") {
@@ -225,8 +286,8 @@ export function chainFor(cls: JudgeClass, effort: Effort, models: Models = DEFAU
       steps.push({ worker: "claude-subagent", model: models.claude[pair.tier], effort: pair.effort, tier: pair.tier, agentType: agentTypeFor(pair.tier, pair.effort) });
     } else {
       if (available?.[cli] === false) continue;
-      const table = models[cli] as Record<string, string>;
-      steps.push({ worker: cli, model: table[alias] ?? alias, effort: wanted ?? externalEffort(effort), tier: alias });
+      const table = (models[cli] ?? DEFAULT_MODELS[cli] ?? {}) as Record<string, string | undefined>;
+      steps.push({ worker: cli, model: table[alias] ?? alias, effort: wanted ?? externalEffort(effort, cli), tier: alias });
     }
   }
   return steps;
@@ -236,7 +297,7 @@ export function isRegisteredType(name: string | undefined): boolean {
   return REGISTERED_PAIRS.some(pair => agentTypeFor(pair.tier, pair.effort) === name);
 }
 
-const TYPE_RE = /^harness:(haiku|sonnet|opus|fable)-(low|medium|high|xhigh)$/;
+const TYPE_RE = /^harness:(haiku|sonnet|opus|fable)-(low|medium|high|xhigh|max)$/;
 
 function currentOf(s: SpawnLike): { tier: ClaudeTier; effort?: Effort; harness: boolean } | null {
   const hit = TYPE_RE.exec(s.subagentType ?? "");
@@ -354,15 +415,17 @@ export function enforceSpawn(s: SpawnLike, models: Models = DEFAULT_MODELS): Spa
     const picked = byDescription !== null && byDescription.matched ? byDescription : classify(s.prompt);
     const want = judge(`${s.description ?? ""}\n${s.prompt}`, { class: picked.cls, available: { codex: false, agy: false } }, models);
     const wantTier = want.tier as ClaudeTier;
-    const defaulted = !picked.matched && (cur.tier === "haiku" || (!cur.harness && cur.tier === "sonnet"));
+    const defaulted = !picked.matched && (cur.tier === "sonnet" || (!cur.harness && cur.tier === "haiku"));
     let target: { tier: ClaudeTier; effort: Effort } | null = null;
     if (want.class === "feature" || want.class === "fix") {
-      if (!defaulted && !(cur.harness && cur.tier === "haiku" && cur.effort === "xhigh")) target = { tier: "haiku", effort: "xhigh" };
+      if (!defaulted && !(cur.harness && cur.tier === "sonnet" && cur.effort === "xhigh")) target = { tier: "sonnet", effort: "xhigh" };
     } else if (want.class === "review") {
       if (cur.tier !== "opus") target = { tier: "opus", effort: "high" };
       else if (cur.effort !== undefined && cur.effort !== "high") target = { tier: "opus", effort: "high" };
     } else if (want.level === "cheap") {
-      if (cur.tier !== "haiku") target = { tier: "haiku", effort: want.effort };
+      if (cur.tier !== "haiku" || (cur.effort !== undefined && cur.effort !== want.effort)) target = { tier: "haiku", effort: want.effort };
+    } else if (want.class === "architecture") {
+      if (cur.tier !== "fable" || (cur.effort !== undefined && cur.effort !== "max")) target = { tier: "fable", effort: "max" };
     }
     if (target === null && !defaulted && cur.harness && cur.tier === wantTier && cur.effort !== want.effort && want.class !== "architecture") {
       target = { tier: wantTier, effort: want.effort };

@@ -82,7 +82,7 @@ test("background fallback runs the real worker through the wrapper without any m
   const result = await manager.start(ctxFor(e), { runId, name: "bg", cli: "agy", model: "gemini-flash", effort: "low", prompt: "background task", cwd: work });
   expect(result).toMatchObject({ status: "started", host: "background" });
   expect(await waitFor(() => summarize(runId, readEvents(runId, e)).state === "done")).toBe(true);
-  expect(log().some((l) => l.startsWith("agy --model gemini-3.8-flash-low") && !l.includes("--effort") && l.endsWith("-p=background task"))).toBe(true);
+  expect(log().some((l) => l.startsWith("agy --model gemini-4-hydrogen-low") && !l.includes("--effort") && l.endsWith("-p=background task"))).toBe(true);
   expect(log().some((l) => l.startsWith("herdr ") || l.startsWith("tmux "))).toBe(false);
 });
 
@@ -282,4 +282,35 @@ test("ghostty wraps the worker line in sh -c so fish-like shells accept it", asy
   expect(placed).toEqual({ id: "term-1" });
   expect(seen[0]![0]).toBe("osascript");
   expect(seen[0]![2]).toContain("input text \"sh -c ");
+});
+
+test("buildLine accepts kimi and opencode worker CLIs and rejects unknown CLIs", () => {
+  const ctx = ctxFor(env());
+  const baseEntry = {
+    runId: "r-ext",
+    name: "ext",
+    model: "kimi-code/kimi-for-coding",
+    effort: null,
+    promptFile: join(work, "p.txt"),
+    cwd: work,
+    host: "background" as const,
+    paneId: null,
+    tab: null,
+    session: null,
+    title: "ext",
+    lingerSec: 0,
+    timeoutSec: null,
+    inactivitySec: null,
+    status: "active" as const,
+    createdAt: Date.now(),
+  };
+  const kimiLine = manager.buildLine(ctx, { ...baseEntry, cli: "kimi" }, false);
+  expect(kimiLine).toContain("--cli 'kimi'");
+  expect(kimiLine).toContain("--model 'kimi-code/kimi-for-coding'");
+
+  const opencodeLine = manager.buildLine(ctx, { ...baseEntry, cli: "opencode", model: "opencode-go/gpt-6-luna" }, false);
+  expect(opencodeLine).toContain("--cli 'opencode'");
+  expect(opencodeLine).toContain("--model 'opencode-go/gpt-6-luna'");
+
+  expect(() => manager.buildLine(ctx, { ...baseEntry, cli: "bogus" as never }, false)).toThrow("invalid cli: bogus");
 });

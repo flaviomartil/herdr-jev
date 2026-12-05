@@ -79,6 +79,7 @@ export const BUILTIN_AGENTS: readonly string[] = [
 const SKILL_HEADER = 'The following skills are available for use with the Skill tool:'
 const SELECT_TIMEOUT_MS = 8000
 const ROUTE_TIMEOUT_MS = 2000
+export const TURN_ROUTE_TIMEOUT_MS = 450
 const ROUTE_TEXT_LIMIT = 2000
 
 export function newReceipt(): Receipt {
@@ -146,10 +147,98 @@ export function parseSkillSelect(raw: unknown): SkillSelect | null {
   }
 }
 
+export type TurnDelegationTarget = {
+  client: string
+  model: string
+  cliModel?: string
+  effort?: string
+}
+
+export type TurnDelegationRoute = {
+  mode: 'direct' | 'delegate'
+  workShape?: string
+  tier?: string
+  role?: string
+  target?: TurnDelegationTarget
+  reviewer?: TurnDelegationTarget
+  pinned?: boolean
+  fallbackReason?: string
+}
+
+export type TurnRouteResult = {
+  skill: string | null
+  delegation: TurnDelegationRoute | null
+}
+
+function parseTarget(raw: unknown): TurnDelegationTarget | undefined {
+  if (!isRecord(raw)) return undefined
+  const client = typeof raw.client === 'string' && raw.client.trim() !== '' ? raw.client.trim() : null
+  const model = typeof raw.model === 'string' && raw.model.trim() !== '' ? raw.model.trim() : null
+  if (client === null || model === null) return undefined
+  const cliModel = typeof raw.cliModel === 'string' && raw.cliModel.trim() !== '' ? raw.cliModel.trim() : undefined
+  const effort = typeof raw.effort === 'string' && raw.effort.trim() !== '' ? raw.effort.trim() : undefined
+  return {
+    client,
+    model,
+    ...(cliModel === undefined ? {} : { cliModel }),
+    ...(effort === undefined ? {} : { effort }),
+  }
+}
+
+export function parseTurnRoute(raw: unknown): TurnRouteResult {
+  if (!isRecord(raw) || !isRecord(raw.decision)) return { skill: null, delegation: null }
+  const d = raw.decision
+  const skill = typeof d.skill === 'string' && d.skill.length > 0 ? d.skill : null
+  let delegation: TurnDelegationRoute | null = null
+  if (isRecord(d.delegation) && (d.delegation.mode === 'direct' || d.delegation.mode === 'delegate')) {
+    const del = d.delegation
+    const mode: 'direct' | 'delegate' = del.mode === 'delegate' ? 'delegate' : 'direct'
+    const target = parseTarget(del.target)
+    const reviewer = parseTarget(del.reviewer)
+    delegation = {
+      mode,
+      ...(typeof del.workShape === 'string' && del.workShape.trim() !== '' ? { workShape: del.workShape.trim() } : {}),
+      ...(typeof del.tier === 'string' && del.tier.trim() !== '' ? { tier: del.tier.trim() } : {}),
+      ...(typeof del.role === 'string' && del.role.trim() !== '' ? { role: del.role.trim() } : {}),
+      ...(target === undefined ? {} : { target }),
+      ...(reviewer === undefined ? {} : { reviewer }),
+      ...(del.pinned === true ? { pinned: true } : {}),
+      ...(typeof del.fallbackReason === 'string' && del.fallbackReason.trim() !== '' ? { fallbackReason: del.fallbackReason.trim() } : {}),
+    }
+  }
+  return { skill, delegation }
+}
+
+export function formatDelegationRouteBlock(route: TurnDelegationRoute | null | undefined): string | null {
+  if (route == null || route.mode !== 'delegate') return null
+  const kind = route.role ?? route.workShape ?? 'task'
+  const tierPart = route.tier ? `, tier ${route.tier}` : ''
+  const target = route.target
+  const targetText = target
+    ? `${target.client}/${target.cliModel ?? target.model}${target.effort ? ` (${target.effort})` : ''}`
+    : 'default tier worker'
+  const tags: string[] = []
+  if (route.pinned === true) tags.push('pinned')
+  if (route.fallbackReason) tags.push(`fallback: ${route.fallbackReason}`)
+  const tagText = tags.length > 0 ? ` [${tags.join(' · ')}]` : ''
+  const lines = [
+    '<delegation_route>',
+    `Jev route: delegate (${kind}${tierPart}) -> ${targetText}${tagText}.`,
+  ]
+  if (route.reviewer !== undefined) {
+    const rev = route.reviewer
+    lines.push(`Reviewer: ${rev.client}/${rev.cliModel ?? rev.model}${rev.effort ? ` (${rev.effort})` : ''}.`)
+  }
+  const toolHint =
+    target !== undefined && target.client !== 'claude'
+      ? `Use harness_delegate so this runs on ${target.client}/${target.cliModel ?? target.model}; do not ask the user to repeat delegation rules.`
+      : 'Delegate via harness_delegate (for batch or cross-harness work) or Agent (for native Claude tiers) without asking the user to repeat delegation rules.'
+  lines.push(toolHint, '</delegation_route>')
+  return lines.join('\n')
+}
+
 export function parseRoute(raw: unknown): string | null {
-  if (!isRecord(raw) || !isRecord(raw.decision)) return null
-  const skill = raw.decision.skill
-  return typeof skill === 'string' && skill.length > 0 ? skill : null
+  return parseTurnRoute(raw).skill
 }
 
 export function invokedSkill(text: string): string | null {
@@ -170,9 +259,20 @@ export async function runSkillSelect(
   return parsed === null ? { ok: false, reason: 'ai-harness skill-select output has no selected list' } : { ok: true, value: parsed }
 }
 
+export async function runTurnRoute(
+  run: RunPort,
+  bin: string,
+  cwd: string,
+  text: string,
+  timeoutMs: number = TURN_ROUTE_TIMEOUT_MS,
+): Promise<TurnRouteResult | null> {
+  const ran = await runJson(run, { bin, cwd }, ['route-turn', '--client', 'claude', safeTask(fit(text, ROUTE_TEXT_LIMIT)), '--json'], timeoutMs)
+  return ran.ok ? parseTurnRoute(ran.value) : null
+}
+
 export async function runRoute(run: RunPort, bin: string, cwd: string, text: string): Promise<string | null> {
-  const ran = await runJson(run, { bin, cwd }, ['route-turn', safeTask(fit(text, ROUTE_TEXT_LIMIT)), '--json'], ROUTE_TIMEOUT_MS)
-  return ran.ok ? parseRoute(ran.value) : null
+  const ran = await runTurnRoute(run, bin, cwd, text, ROUTE_TIMEOUT_MS)
+  return ran?.skill ?? null
 }
 
 export function withNames(state: ScopeState, field: 'turn' | 'invoked', add: readonly string[]): ScopeState {

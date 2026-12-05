@@ -40,6 +40,14 @@ import {
 } from './pane-tabs'
 import type { TabBadges } from './pane-tabs'
 import { latestByKind } from './receipts'
+import { invalidateModelCache } from './delegation'
+import {
+  formatPinnedLine,
+  formatPinsReport,
+  readRoutingConfig,
+  setRoutingPin,
+  unsetRoutingPin,
+} from './routing-config'
 import { costText } from './visual'
 
 export const MOD_PANE_ID = 'jev'
@@ -97,7 +105,7 @@ const selectedEvidenceIdAtom = atom({ plugin: 'harness', key: 'selectedEvidenceI
 const evidenceFilterAtom = atom({ plugin: 'harness', key: 'evidenceFilter' } as const, 'all' as EvidenceFilter)
 const doctorChecksAtom = atom({ plugin: 'harness', key: 'doctorChecks' } as const, [] as DoctorCheck[])
 const doctorShowPassingAtom = atom({ plugin: 'harness', key: 'doctorShowPassing' } as const, false)
-const WORKER_CLI = { 'claude-subagent': 'claude', codex: 'codex', agy: 'agy' } as const
+const WORKER_CLI = { 'claude-subagent': 'claude', codex: 'codex', agy: 'agy', kimi: 'kimi', opencode: 'opencode' } as const
 
 const WORKER_ROLE: Record<string, RoleMark> = { implementer: 'implement', reviewer: 'review', reader: 'explore' }
 const HISTORY_PREVIEW = 5
@@ -406,6 +414,65 @@ export function registerModPane(on: On, options: PluginOptions): void {
             : 'No missing agents to stop.',
       }
     }
+    if (arg === 'pins' || arg === 'pin list') {
+      const cfg = await readRoutingConfig($)
+      return { text: formatPinsReport(cfg) }
+    }
+    if (arg === 'unpin' || arg.startsWith('unpin ')) {
+      const role = rawArgs.slice(5).trim()
+      if (role === '') return { text: 'Usage: /jev unpin <role>' }
+      try {
+        const res = await unsetRoutingPin($, role)
+        if (!res.ok) return { text: res.error }
+        invalidateModelCache()
+        $.ui.invalidate('ui.render')
+        return { text: res.removed ? `Unpinned ${res.key}.` : `No pin found for ${res.key}.` }
+      } catch (error) {
+        return { text: `Could not update routing.json: ${error instanceof Error ? error.message : String(error)}` }
+      }
+    }
+    if (arg === 'pin' || arg.startsWith('pin ')) {
+      const tokens = rawArgs.slice(3).trim().split(/\s+/).filter(Boolean)
+      if (tokens.length === 0) {
+        const cfg = await readRoutingConfig($)
+        return { text: formatPinsReport(cfg) }
+      }
+      const sub = tokens[0]!.toLowerCase()
+      if (sub === 'list') {
+        const cfg = await readRoutingConfig($)
+        return { text: formatPinsReport(cfg) }
+      }
+      if (sub === 'unset' || sub === 'rm' || sub === 'remove') {
+        const role = tokens[1] ?? ''
+        if (role === '') return { text: 'Usage: /jev pin unset <role>' }
+        try {
+          const res = await unsetRoutingPin($, role)
+          if (!res.ok) return { text: res.error }
+          invalidateModelCache()
+          $.ui.invalidate('ui.render')
+          return { text: res.removed ? `Unpinned ${res.key}.` : `No pin found for ${res.key}.` }
+        } catch (error) {
+          return { text: `Could not update routing.json: ${error instanceof Error ? error.message : String(error)}` }
+        }
+      }
+      const hasStrict = tokens.includes('--strict')
+      const cleanTokens = tokens.filter(t => t !== '--strict' && t !== 'set')
+      const [rawRole, rawTarget, rawEffort] = cleanTokens
+      if (!rawRole || !rawTarget) {
+        return { text: 'Usage: /jev pin <role> <client>/<model> [effort] [--strict]' }
+      }
+      try {
+        const res = await setRoutingPin($, rawRole, rawTarget, rawEffort, hasStrict)
+        if (!res.ok) return { text: res.error }
+        invalidateModelCache()
+        $.ui.invalidate('ui.render')
+        const eff = res.pin.effort === undefined ? '' : ` (${res.pin.effort})`
+        const mode = res.pin.fallback === 'strict' ? ' [strict]' : ''
+        return { text: `Pinned ${res.key} -> ${res.pin.client}/${res.pin.model}${eff}${mode}.` }
+      } catch (error) {
+        return { text: `Could not save routing.json: ${error instanceof Error ? error.message : String(error)}` }
+      }
+    }
     if (arg === 'kill' || arg.startsWith('kill ')) {
       const query = rawArgs.slice(4).trim()
       if (query === '') return { text: 'Usage: /jev kill <name|id>' }
@@ -459,7 +526,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
       if (tab === 'tasks') return { text: tasksFallbackText(await read($, planAtom), await read($, delegationsAtom)) }
       return { text: reportLines((await crewModelNow($)).model).join('\n') }
     }
-    return { text: 'Usage: /jev [open|close|clean|kill <name|id>|agents|evidence|tasks|doctor]' }
+    return { text: 'Usage: /jev [open|close|clean|kill <name|id>|pin <role> <client>/<model> [effort]|pins|unpin <role>|agents|evidence|tasks|doctor]' }
   })
 
   on('ui.render', { component: 'Pane', requestId: MOD_PANE_ID }, async ($, e, next) => {
@@ -495,7 +562,8 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const share = featureShare(data.plan)
     const needs = needsRows(data, rows)
     const now = await $.clock.now()
-    const names = await personalNames($)
+    const [routingCfg, names] = await Promise.all([readRoutingConfig($), personalNames($)])
+    const pinnedLine = formatPinnedLine(routingCfg, 'claude')
 
     // Compact 2-3 line glance layout for Claude Desktop minimized widget
     if (e.props.placement === 'widget') {
@@ -812,6 +880,11 @@ export function registerModPane(on: On, options: PluginOptions): void {
               </Box>
             ))}
           </Box>
+        )}
+        {pinnedLine !== null && (
+          <Text key="pinned-line" size="caption" dimColor wrap="truncate-end">
+            {pinnedLine}
+          </Text>
         )}
         {(activeAndGoneRows.length > 0 || rows.length === 0) && (
           <Box key="work" flexDirection="column" width={innerW} rowGap={0}>

@@ -7,65 +7,49 @@ id = "herdr-jev"
 name = "Herdr Jev"
 version = "0.1.0"
 min_herdr_version = "0.9.0"
-description = "Jev-driven multi-model triage and triad orchestration (Advisor -> Implementer -> Reviewer)"
+description = "Jev-driven multi-model triage, cross-harness delegation, and Radar overview"
 platforms = ["linux", "macos"]
 
-[[panes]]
-id = "assistant"
-title = "Jev Lantern"
-placement = "tab"
-command = ["bash", "-c", "exec bash \"$HERDR_PLUGIN_ROOT/herdr-plugin/assistant.sh\""]
-
+# Primary side pane: Jev Radar
 [[panes]]
 id = "overview"
 title = "Jev Radar"
 placement = "overlay"
 command = ["bash", "-c", "exec bash \"$HERDR_PLUGIN_ROOT/herdr-plugin/overview.sh\""]
 
-[[panes]]
-id = "office"
-title = "Jev Office"
-placement = "overlay"
-command = ["bash", "-c", "exec bash \"$HERDR_PLUGIN_ROOT/herdr-plugin/office.sh\""]
-
-[[actions]]
-id = "assistant"
-title = "Jev: Lantern assistant"
-description = "Control existing work through chat and Jev routing"
-contexts = ["global"]
-command = ["env", "HERDR_JEV_PLACEMENT=tab", "bash", "herdr-plugin/open-pane.sh", "assistant"]
-
 [[actions]]
 id = "overview"
 title = "Jev: Radar overview"
-description = "Project, worktree branch, status and weekly quota without model calls"
+description = "Live project, branch, agent status, and weekly quota side pane"
 contexts = ["global"]
 command = ["env", "HERDR_JEV_PLACEMENT=tab", "bash", "herdr-plugin/open-pane.sh", "overview"]
 
-[[actions]]
-id = "office"
-title = "Jev: Office view"
-description = "Floor plan of active agents, desks, and Jev telemetry"
-contexts = ["global"]
-command = ["env", "HERDR_JEV_PLACEMENT=tab", "bash", "herdr-plugin/open-pane.sh", "office"]
-
+# Everyday actions
 [[panes]]
 id = "route"
 title = "Route a task (Jev)"
 placement = "overlay"
 command = ["bash", "herdr-plugin/route.sh"]
 
-[[panes]]
-id = "triad"
-title = "Run Triad pipeline (Jev)"
-placement = "overlay"
-command = ["bash", "herdr-plugin/triad.sh"]
+[[actions]]
+id = "route"
+title = "Jev: Route a task"
+description = "Triage a task with Jev and delegate to the resolved model tier"
+contexts = ["global"]
+command = ["bash", "herdr-plugin/open-pane.sh", "route"]
 
 [[panes]]
 id = "status"
 title = "Herdr-Jev status"
 placement = "overlay"
 command = ["bash", "herdr-plugin/status.sh"]
+
+[[actions]]
+id = "status"
+title = "Jev: Status"
+description = "Active crew, quota health, pinned routes, and daily model sync status"
+contexts = ["global"]
+command = ["bash", "herdr-plugin/open-pane.sh", "status"]
 
 [[panes]]
 id = "models"
@@ -74,62 +58,48 @@ placement = "overlay"
 command = ["bash", "herdr-plugin/models.sh"]
 
 [[actions]]
-id = "route"
-title = "Jev: Route a task"
-description = "Prompt for a task, triage with Jev, and launch chosen agent in a new pane"
-contexts = ["global"]
-command = ["bash", "herdr-plugin/open-pane.sh", "route"]
-
-[[actions]]
-id = "triad"
-title = "Jev: Full Triad pipeline"
-description = "Launch complete Triad pipeline (Advisor -> Implementer -> Reviewer)"
-contexts = ["global"]
-command = ["bash", "herdr-plugin/open-pane.sh", "triad"]
-
-[[actions]]
-id = "status"
-title = "Jev: Status"
-description = "Show TypeSafe Jev API, Herdr and AI-Harness connection status"
-contexts = ["global"]
-command = ["bash", "herdr-plugin/open-pane.sh", "status"]
-
-[[actions]]
 id = "models"
-title = "Jev: Models (/models)"
-description = "Inspect models, check fallback chains, and auto-classify new models via Jev"
+title = "Jev: Models"
+description = "Inspect 4-tier model matrix, user pins, and daily catalog sync"
 contexts = ["global"]
 command = ["bash", "herdr-plugin/open-pane.sh", "models"]
 
-[[actions]]
-id = "routines-status"
-title = "Jev: Routines status"
-contexts = ["global"]
-command = ["herdr", "plugin", "action", "invoke", "herdr-routines.status"]
+[[panes]]
+id = "sessions"
+title = "Jev sessions"
+placement = "overlay"
+command = ["bash", "-c", "exec bash \"$HERDR_PLUGIN_ROOT/herdr-plugin/companions.sh\" sessions"]
 
 [[actions]]
-id = "routines-list"
-title = "Jev: Routines list"
+id = "sessions"
+title = "Jev: Search and resume sessions"
 contexts = ["global"]
-command = ["herdr", "plugin", "action", "invoke", "herdr-routines.list"]
+command = ["bash", "herdr-plugin/open-pane.sh", "sessions"]
+
+[[panes]]
+id = "pending"
+title = "Jev pending work"
+placement = "overlay"
+command = ["bash", "-c", "exec bash \"$HERDR_PLUGIN_ROOT/herdr-plugin/companions.sh\" pending"]
 
 [[actions]]
-id = "routines-validate"
-title = "Jev: Routines validate"
+id = "pending"
+title = "Jev: Pending work"
 contexts = ["global"]
-command = ["herdr", "plugin", "action", "invoke", "herdr-routines.validate"]
+command = ["bash", "herdr-plugin/open-pane.sh", "pending"]
+
+[[panes]]
+id = "office"
+title = "Jev Office"
+placement = "overlay"
+command = ["bash", "-c", "exec bash \"$HERDR_PLUGIN_ROOT/herdr-plugin/office.sh\""]
 
 [[actions]]
-id = "routines-start"
-title = "Jev: Routines start"
+id = "office"
+title = "Jev: Office view"
+description = "Floor plan of active agents, desks, and Jev telemetry"
 contexts = ["global"]
-command = ["herdr", "plugin", "action", "invoke", "herdr-routines.start"]
-
-[[actions]]
-id = "routines-stop"
-title = "Jev: Routines stop"
-contexts = ["global"]
-command = ["herdr", "plugin", "action", "invoke", "herdr-routines.stop"]
+command = ["env", "HERDR_JEV_PLACEMENT=tab", "bash", "herdr-plugin/open-pane.sh", "office"]
 
 [[panes]]
 id = "studio-shell"
@@ -149,59 +119,5 @@ title = "Jev: Studio layout"
 contexts = ["pane"]
 command = ["bash", "herdr-plugin/companions.sh", "studio"]
 
-[[actions]]
-id = "studio-review"
-title = "Jev: Studio review"
-contexts = ["pane"]
-command = ["bash", "herdr-plugin/companions.sh", "review"]
-
-[[actions]]
-id = "studio-off"
-title = "Jev: Studio automatic review off"
-contexts = ["pane"]
-command = ["bash", "herdr-plugin/companions.sh", "studio-off"]
-
 [[startup]]
 command = ["bash", "herdr-plugin/companions.sh", "watch-events"]
-
-[[panes]]
-id = "sessions"
-title = "Jev sessions"
-placement = "overlay"
-command = ["bash", "-c", "exec bash \"$HERDR_PLUGIN_ROOT/herdr-plugin/companions.sh\" sessions"]
-
-[[panes]]
-id = "pending"
-title = "Jev pending work"
-placement = "overlay"
-command = ["bash", "-c", "exec bash \"$HERDR_PLUGIN_ROOT/herdr-plugin/companions.sh\" pending"]
-
-[[actions]]
-id = "sessions"
-title = "Jev: Search and resume sessions"
-contexts = ["global"]
-command = ["bash", "herdr-plugin/open-pane.sh", "sessions"]
-
-[[actions]]
-id = "pending"
-title = "Jev: Pending work and source conversations"
-contexts = ["global"]
-command = ["bash", "herdr-plugin/open-pane.sh", "pending"]
-
-[[actions]]
-id = "remote-status"
-title = "Jev: Remote Telegram status"
-contexts = ["global"]
-command = ["herdr", "plugin", "action", "invoke", "permgps.telegram-agents.status"]
-
-[[actions]]
-id = "remote-doctor"
-title = "Jev: Remote Telegram diagnostics"
-contexts = ["global"]
-command = ["herdr", "plugin", "action", "invoke", "permgps.telegram-agents.doctor"]
-
-[[actions]]
-id = "remote-setup"
-title = "Jev: Remote Telegram setup"
-contexts = ["global"]
-command = ["herdr", "plugin", "action", "invoke", "permgps.telegram-agents.setup"]

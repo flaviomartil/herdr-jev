@@ -1,12 +1,16 @@
-import { scoreQuantile, probabilityMargin } from "../triage/quantile.js";
+import { scoreQuantile } from "../triage/quantile.js";
+import { resolveBaseClientKind } from "../config/aliases.js";
+import { loadBaseCatalog } from "../config/catalog.js";
+import { resolveTierTarget } from "../config/quota-health.js";
+import { resolveAntigravityModel, resolveClaudeModel } from "../herdr/launcher.js";
+import type { CanonicalTier, ClientKind, ReasoningEffort } from "../types/index.js";
 import {
   DEFAULT_MODELS,
   DEFAULT_TOOLS,
   type ModelTierCard,
-  type SkillCard,
   type ToolDef,
 } from "./catalog.js";
-import { GATE_IDS, INVERTED_GATES, NO_SKILL, type GateId } from "./questions.js";
+import { GATE_IDS, INVERTED_GATES, NO_SKILL, WORK_SHAPE_CRITERIA, type WorkShape } from "./questions.js";
 
 export interface PolicyThresholds {
   readonly gate: number;
@@ -26,14 +30,147 @@ export const DEFAULT_POLICY_THRESHOLDS: PolicyThresholds = {
   scopeFloorTier: 1, // 'balanced' index in [fast, balanced, deep]
 };
 
+export interface DelegationStageTarget {
+  readonly client: ClientKind;
+  readonly model: string;
+  readonly cliModel: string;
+  readonly effort: ReasoningEffort;
+}
+
+export interface RouteDelegationDecision {
+  readonly mode: "direct" | "delegate";
+  readonly workShape: WorkShape;
+  readonly tier: CanonicalTier;
+  readonly target: DelegationStageTarget;
+  readonly reviewer?: DelegationStageTarget;
+  readonly pinned: boolean;
+  readonly fallbackReason?: string;
+}
+
 export interface RouteTurnDecision {
   readonly tier: "fast" | "balanced" | "deep";
   readonly model: string;
-  readonly effort: "low" | "medium" | "high" | "xhigh";
+  readonly effort: "low" | "medium" | "high" | "xhigh" | "max";
   readonly tools: string[];
   readonly skill: string | null;
   readonly why: string[];
   readonly gateScore: number;
+  readonly workShape?: WorkShape;
+  readonly delegation?: RouteDelegationDecision;
+}
+
+export interface RoutePolicyOptions {
+  readonly client?: ClientKind;
+  readonly configDir?: string;
+  readonly stateDir?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}
+
+function resolveCliModelFast(client: ClientKind, model: string, effort: ReasoningEffort): string {
+  const base = resolveBaseClientKind(client);
+  if (base === "claude") return resolveClaudeModel(model);
+  if (base === "antigravity") return resolveAntigravityModel(model, effort);
+  return model;
+}
+
+function tierForWorkShape(workShape: WorkShape): CanonicalTier {
+  switch (workShape) {
+    case "architecture":
+      return "advisor";
+    case "review":
+      return "reviewer";
+    case "implement":
+      return "implementer";
+    case "bulk_parallel":
+    case "direct":
+      return "bulk";
+  }
+}
+
+export function resolveRouteDelegation(
+  workShape: WorkShape,
+  options: RoutePolicyOptions = {},
+): RouteDelegationDecision {
+  const sourceClient: ClientKind = options.client ?? "claude";
+  const tier = tierForWorkShape(workShape);
+  const resolveSafe = (t: CanonicalTier) => {
+    try {
+      const resolved = resolveTierTarget(sourceClient, t, {
+        configDir: options.configDir,
+        stateDir: options.stateDir,
+        env: options.env,
+      });
+      return {
+        target: {
+          client: resolved.client,
+          model: resolved.model,
+          cliModel: resolveCliModelFast(resolved.client, resolved.model, resolved.effort),
+          effort: resolved.effort,
+        },
+        pinned: resolved.pinned,
+        fallbackReason: resolved.fallbackReason,
+      };
+    } catch {
+      const base = resolveBaseClientKind(sourceClient);
+      const catalog = loadBaseCatalog();
+      const entry = catalog.clients[base]?.[t] ?? catalog.clients.claude[t];
+      return {
+        target: {
+          client: sourceClient,
+          model: entry.model,
+          cliModel: resolveCliModelFast(sourceClient, entry.model, entry.defaultEffort),
+          effort: entry.defaultEffort,
+        },
+        pinned: false,
+        fallbackReason: undefined,
+      };
+    }
+  };
+
+  if (workShape === "direct") {
+    const primary = resolveSafe("bulk");
+    return {
+      mode: "direct",
+      workShape,
+      tier: "bulk",
+      target: primary.target,
+      pinned: false,
+    };
+  }
+
+  const primary = resolveSafe(tier);
+  const reviewer = workShape === "implement" ? resolveSafe("reviewer").target : undefined;
+  return {
+    mode: "delegate",
+    workShape,
+    tier,
+    target: primary.target,
+    ...(reviewer ? { reviewer } : {}),
+    pinned: primary.pinned,
+    ...(primary.fallbackReason ? { fallbackReason: primary.fallbackReason } : {}),
+  };
+}
+
+function inferWorkShapeFromAnswers(
+  answers: Record<string, any>,
+  diffLevel: number,
+  scopeLevel: number,
+  gateScore: number,
+): WorkShape {
+  const explicit = answers["turn::work_shape"]?.choice;
+  if (typeof explicit === "string" && Object.hasOwn(WORK_SHAPE_CRITERIA, explicit)) {
+    return explicit as WorkShape;
+  }
+  const intent = answers["turn::intent"]?.choice;
+  if (diffLevel >= 3) return "architecture";
+  if (intent === "meta") return "direct";
+  if (diffLevel === 0 && scopeLevel === 0) return "direct";
+  if (intent === "explain" && scopeLevel < 2 && gateScore < 0.5) return "direct";
+  if (scopeLevel >= 2 && (intent === "locate" || intent === "explain")) return "bulk_parallel";
+  if (intent === "modify") return diffLevel >= 1 || scopeLevel >= 1 ? "implement" : "direct";
+  if (intent === "operate" && diffLevel >= 1) return "implement";
+  if (diffLevel >= 2) return "implement";
+  return "direct";
 }
 
 export function computeGateScore(answers: Record<string, any>): {
@@ -55,6 +192,7 @@ export function decideRoute(
   toolsCatalog: Record<string, ToolDef> = DEFAULT_TOOLS,
   modelsCatalog: readonly ModelTierCard[] = DEFAULT_MODELS,
   thresholds: PolicyThresholds = DEFAULT_POLICY_THRESHOLDS,
+  options: RoutePolicyOptions = {},
 ): RouteTurnDecision {
   const why: string[] = [];
 
@@ -130,6 +268,14 @@ export function decideRoute(
     }
   }
 
+  const workShape = inferWorkShapeFromAnswers(answers, diffLevel, scopeLevel, gate.score);
+  const delegation = resolveRouteDelegation(workShape, options);
+  why.push(
+    delegation.mode === "direct"
+      ? `work shape ${workShape} -> direct inline`
+      : `work shape ${workShape} -> delegate ${delegation.tier} (${delegation.target.client}/${delegation.target.model} ${delegation.target.effort}${delegation.pinned ? ", pinned" : ""})`,
+  );
+
   return {
     tier,
     model,
@@ -138,5 +284,7 @@ export function decideRoute(
     skill,
     why,
     gateScore: gate.score,
+    workShape,
+    delegation,
   };
 }

@@ -60,6 +60,7 @@ import { registerRules, rulesPromptContext } from './rules'
 import {
   companyFromCwd,
   delegateBatch,
+  delegationEnabled,
   noteTurnComplete,
   registerDelegationHooks,
   registerDelegationTools,
@@ -70,6 +71,7 @@ import {
   sanitizeModel,
   spawnWithTier,
 } from './delegation'
+import { persistClaudeUsage } from './routing-config'
 import { MOD_PANE_ID, crewModelNow, readModData, readPaneHeaderData, registerModPane } from './mod-pane'
 import { PaneShell, TasksTab, tasksFallbackText } from './pane-tabs'
 import { attentionLines, bandText, isReapedLine } from './pane-rows'
@@ -122,16 +124,18 @@ import {
   DEFAULT_SKILLS,
   EMPTY_SCOPE,
   filterSkillListing,
+  formatDelegationRouteBlock,
   invokedSkill,
   keptRows,
   listOption,
   newReceipt,
   receiptText,
   runbookOption,
-  runRoute,
   runSkillSelect,
+  runTurnRoute,
   scopeMode,
   skillReason,
+  TURN_ROUTE_TIMEOUT_MS,
   withNames,
 } from './scope'
 import type { Receipt, SkillReason } from './scope'
@@ -1802,7 +1806,7 @@ export const register: Register = (on, options) => {
       $.command.register({ name: 'before', description: 'Queue a task ahead of every queued Herdr-Jev prompt' }),
     )
     await attempt('register jev command', $, () =>
-      $.command.register({ name: 'jev', description: 'Open the Jev pane (/jev [open|close|clean|kill|agents|evidence|tasks|doctor])' }),
+      $.command.register({ name: 'jev', description: 'Open the Jev pane (/jev [open|close|clean|kill|pin|pins|unpin|agents|evidence|tasks|doctor])' }),
     )
     await attempt('register harness_plan', $, () =>
       $.tool.register({
@@ -2098,23 +2102,69 @@ export const register: Register = (on, options) => {
     resetTurnCard()
     await attempt('turn card hide', $, () => hideTurnCard($))
     if (isWaiting() && e.origin?.kind !== 'plugin') await attempt('cancel wait on prompt', $, () => cancelWait($, options))
-    let eligible = options.autoDelegate === true && ['composer', 'bridge', 'sdk'].includes(e.origin?.kind ?? '')
-      && !e.attachments?.length && e.text.trim().length > 0 && e.text.length <= 16384 && !e.text.trim().startsWith('/')
-    if (eligible) eligible = (await $.env.get('HERDR_JEV_MOD_WORKER')) !== '1'
-    await attempt('queue automatic origin', $, () => update($, automaticPromptsAtom, rows => [...rows.slice(-31), { text: e.text, eligible }]))
-    const reminder = await rulesPromptContext($, e.origin?.kind, options)
-    const context = [...(e.context ?? []), ...(eligible ? [AUTOMATIC_CONTEXT] : []), ...reminder]
-    const result = await next(context.length === (e.context ?? []).length ? e : { ...e, context })
-    if (scopeMode(options) === 'off' || e.origin?.kind === 'plugin') return result
     const text = e.text
-    const name = invokedSkill(text)
-    if (name !== null) await attempt('scope invoked', $, () => update($, scopeAtom, state => withNames(state, 'invoked', [name])))
-    void attempt('scope route-turn', $, async () => {
-      const cwd = await $.session.cwd()
-      const skill = await runRoute(runPort($), cliConfig(options, cwd).bin, cwd, text)
-      if (skill !== null) await update($, scopeAtom, state => withNames(state, 'turn', [skill]))
-    })
-    return result
+    const trimmed = text.trim()
+    const isSlash = trimmed.startsWith('/')
+    const isPluginOrigin = e.origin?.kind === 'plugin'
+    const isWorker = (await $.env.get('HERDR_JEV_MOD_WORKER').catch(() => undefined)) === '1'
+    const eligible =
+      options.autoDelegate === true &&
+      ['composer', 'bridge', 'sdk'].includes(e.origin?.kind ?? '') &&
+      !e.attachments?.length &&
+      trimmed.length > 0 &&
+      text.length <= 16384 &&
+      !isSlash &&
+      !isWorker
+    await attempt('queue automatic origin', $, () => update($, automaticPromptsAtom, rows => [...rows.slice(-31), { text, eligible }]))
+
+    if (scopeMode(options) !== 'off' && !isPluginOrigin) {
+      const invoked = invokedSkill(text)
+      if (invoked !== null) {
+        await attempt('scope invoked', $, () => update($, scopeAtom, state => withNames(state, 'invoked', [invoked])))
+      }
+    }
+
+    let delegationBlock: string | null = null
+    const shouldRoute =
+      !isPluginOrigin &&
+      !isSlash &&
+      !isWorker &&
+      trimmed.length > 0 &&
+      (scopeMode(options) !== 'off' || delegationEnabled(options))
+    if (shouldRoute) {
+      await attempt('turn route', $, async () => {
+        const cwd = await $.session.cwd()
+        let timer: Timer | null = null
+        const timeoutPromise = new Promise<null>(resolve => {
+          timer = $.clock.after(TURN_ROUTE_TIMEOUT_MS, () => resolve(null))
+        })
+        let routed = null
+        try {
+          routed = await Promise.race([
+            runTurnRoute(runPort($), cliConfig(options, cwd).bin, cwd, text, TURN_ROUTE_TIMEOUT_MS),
+            timeoutPromise,
+          ])
+        } finally {
+          timer?.cancel()
+        }
+        if (routed === null) return
+        if (scopeMode(options) !== 'off' && routed.skill !== null) {
+          await update($, scopeAtom, state => withNames(state, 'turn', [routed.skill as string]))
+        }
+        if (delegationEnabled(options) && options.autoDelegate !== true) {
+          delegationBlock = formatDelegationRouteBlock(routed.delegation)
+        }
+      })
+    }
+
+    const reminder = await rulesPromptContext($, e.origin?.kind, options)
+    const context = [
+      ...(e.context ?? []),
+      ...(eligible ? [AUTOMATIC_CONTEXT] : []),
+      ...reminder,
+      ...(delegationBlock === null ? [] : [delegationBlock]),
+    ]
+    return next(context.length === (e.context ?? []).length ? e : { ...e, context })
   }).catch(($, e, next) => next(e))
 
   on('turn.start', async ($, e, next) => {
@@ -2206,7 +2256,9 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => next(e))
 
   on('session.measure', async ($, e, next) => {
-    await attempt('usage', $, () => update($, usageAtom, () => usageOf(e.context, e.rateLimits)))
+    const nextUsage = usageOf(e.context, e.rateLimits)
+    await attempt('usage', $, () => update($, usageAtom, () => nextUsage))
+    await attempt('persist claude usage', $, () => persistClaudeUsage($, nextUsage))
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -2513,6 +2565,12 @@ export const register: Register = (on, options) => {
       return pill('beside-plan', state.glyph, compactLabel, state.hue === 'dim' ? undefined : state.hue, state.hue === 'dim')
     }
 
+    const running = runningExternal(externalMap)
+    const native = Object.keys(workersMap).length
+    if (running > 0 && native === 0) {
+      return pill('beside-ext', '●', `${native}n · ${running}e`, 'claude')
+    }
+
     if (liveEnabled(options)) {
       const { model } = await crewModelNow($)
       const liveRows = model.rows.filter(r => r.signal === 'running' || r.signal === 'waiting' || r.signal === 'slow' || r.signal === 'quiet')
@@ -2526,9 +2584,7 @@ export const register: Register = (on, options) => {
       if (queued > 0) return pill('beside-queue', '○', `${queued} queued`, undefined, true)
     }
 
-    const running = runningExternal(externalMap)
     if (running > 0) {
-      const native = Object.keys(workersMap).length
       return pill('beside-ext', '●', `${native}n · ${running}e`, 'claude')
     }
 
@@ -2622,12 +2678,22 @@ export const register: Register = (on, options) => {
         }
       }
 
-      if (crewText !== null) {
-        plainSummary = `Jev · ${crewText}`
+      if (running > 0 && native === 0) {
+        plainSummary = `Jev · ${workersText(native, running)}`
+        statusNode = (
+          <Box key="jev-status-line" flexDirection="row" columnGap={1}>
+            <Text color="claude">●</Text>
+            <Text key="workers" dimColor tabular wrap="truncate-end">{workersText(native, running)}</Text>
+          </Box>
+        )
+      } else if (crewText !== null) {
+        const extraWorkers = running > 0 ? workersText(native, running) : ''
+        plainSummary = extraWorkers !== '' ? `Jev · ${crewText} · ${extraWorkers}` : `Jev · ${crewText}`
         statusNode = (
           <Box key="jev-status-line" flexDirection="row" columnGap={1}>
             <Text dimColor>Jev</Text>
             <Text dimColor tabular wrap="truncate-end">{crewText}</Text>
+            {extraWorkers !== '' && <Text key="workers" dimColor tabular>{extraWorkers}</Text>}
           </Box>
         )
       } else if (activeAuto !== null) {

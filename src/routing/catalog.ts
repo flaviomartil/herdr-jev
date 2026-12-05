@@ -26,24 +26,24 @@ export interface SkillCard {
 export const DEFAULT_MODELS: readonly ModelTierCard[] = [
   {
     tier: "fast",
-    id: "gemini-3-8-flash",
-    label: "Fast / Flash",
-    use: "Quick questions, definitions, localized simple checks, unit edits.",
-    hints: [/\b(simples?|rapido|status|checa|olha|typo|fix typo)\b/i],
+    id: "claude-haiku-5-5",
+    label: "Bulk / Haiku",
+    use: "Quick questions, parallel reads, searches, mechanical edits, and bulk sweeps.",
+    hints: [/\b(simples?|rapido|status|checa|olha|typo|fix typo|bulk|search|find|grep|rename|list)\b/i],
   },
   {
     tier: "balanced",
-    id: "sonnet-5",
-    label: "Balanced / Sonnet",
-    use: "Standard development, debugging across files, feature implementation.",
-    hints: [/\b(implement|refator|bug|endpoint|service|component|test)\b/i],
+    id: "claude-sonnet-5-5",
+    label: "Implementer / Sonnet",
+    use: "Standard development, debugging across files, feature implementation, and tests.",
+    hints: [/\b(implement|refator|refactor|bug|fix|endpoint|service|component|test|feature)\b/i],
   },
   {
     tier: "deep",
-    id: "opus-5",
-    label: "Deep / Opus",
-    use: "Architectural design, cross-cutting migrations, subtle security or distributed consensus.",
-    hints: [/\b(arquitet|distribu|protocolo|consenso|multi-tenant|seguran|vulnerab)\b/i],
+    id: "claude-opus-5-5",
+    label: "Reviewer / Architect (Opus / Fable)",
+    use: "Independent code review, architectural design, cross-cutting migrations, and security invariants.",
+    hints: [/\b(arquitet|architect|distribu|protocolo|consenso|multi-tenant|seguran|vulnerab|review|audit)\b/i],
   },
 ] as const;
 

@@ -84,7 +84,7 @@ export function workerBin(ctx: Ctx): string {
   return ctx.bin ?? ctx.env.HERDR_JEV_BIN ?? join(dirname(new URL(import.meta.url).pathname), "..", "..", "bin", "herdr-jev.js");
 }
 
-const ALLOWED_WORKER_CLIS = new Set<string>(["codex", "agy", "claude"]);
+const ALLOWED_WORKER_CLIS = new Set<string>(["codex", "agy", "claude", "kimi", "opencode"]);
 
 function safeNonNegInt(value: unknown, field: string): number {
   if (typeof value !== "number" || !Number.isFinite(value) || !Number.isInteger(value) || value < 0) {

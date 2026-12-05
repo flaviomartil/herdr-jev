@@ -1,13 +1,16 @@
 import { resolveTypeSafeApiKey } from "./client.js";
 import { assertSafeState, DEFAULT_JEV_MODEL, getResolvedDeadlineMs } from "./jev-client.js";
-import type { RoleKind, ReasoningEffort } from "../types/index.js";
+import { normalizeRoleToTier, type CanonicalTier, type RoleKind, type ReasoningEffort } from "../types/index.js";
 
 const TYPESAFE_ENDPOINT = "https://api.typesafe.ai/v1/systemone";
+
+const VALID_TIERS = new Set(["frontier", "workhorse", "lightweight"]);
+const VALID_EFFORTS = new Set<ReasoningEffort>(["standard", "high", "xhigh", "max"]);
 
 export interface ModelClassificationResult {
   modelName: string;
   client: string;
-  role: RoleKind;
+  role: CanonicalTier;
   tier: "frontier" | "workhorse" | "lightweight";
   effort: ReasoningEffort;
   replacePrimary: boolean;
@@ -19,6 +22,22 @@ export interface ModelClassificationResult {
 export interface ModelClassifierOptions {
   timeoutMs?: number;
   fetch?: typeof fetch;
+}
+
+function normalizeClassifiedRole(raw?: string): CanonicalTier {
+  if (!raw || typeof raw !== "string") return "implementer";
+  return normalizeRoleToTier(raw as RoleKind);
+}
+
+function normalizeClassifiedEffort(raw: string | undefined, role: CanonicalTier): ReasoningEffort {
+  if (typeof raw === "string") {
+    const lower = raw.trim().toLowerCase();
+    if (lower === "medium") return "standard";
+    if (VALID_EFFORTS.has(lower as ReasoningEffort)) return lower as ReasoningEffort;
+  }
+  if (role === "advisor") return "max";
+  if (role === "reviewer") return "high";
+  return "xhigh";
 }
 
 export async function classifyModelWithJev(
@@ -35,26 +54,26 @@ export async function classifyModelWithJev(
   }
 
   const payload = {
-    state: `You are the model evaluator for an AI development harness. A new LLM model named "${modelName}" has been detected for the client "${client}". Evaluate its naming conventions, architecture tier, and provider patterns to determine its optimal role in an autonomous software development pipeline.`,
+    state: `You are the model evaluator for an AI development harness. A new LLM model named "${modelName}" has been detected for the client "${client}". Evaluate its naming conventions, architecture tier, and provider patterns to determine its optimal role in an autonomous 4-tier software development pipeline.`,
     model: process.env.TYPESAFE_DEFAULT_MODEL ?? DEFAULT_JEV_MODEL,
     questions: {
       optimal_role: {
         type: "choice",
-        instructions: "What is the optimal role for this model in a multi-model software development harness?",
+        instructions: "What is the optimal role for this model in a 4-tier multi-model software development harness?",
         criteria: {
           advisor: "High-level architectural reasoning, strategic design, planning, and task breakdown.",
-          implementer: "Core code generation, feature development, heavy refactoring, and test writing.",
           reviewer: "Independent code critique, bug finding, invariant checking, and contract verification.",
-          researcher: "Rapid codebase exploration, symbol search, documentation retrieval, and summarization.",
+          implementer: "Core code generation, feature development, heavy refactoring, and test writing.",
+          bulk: "High-throughput codebase exploration, parallel fan-out, summarization, and mechanical edits.",
         },
       },
       tier: {
         type: "choice",
         instructions: "What capability tier does this model belong to based on provider naming conventions?",
         criteria: {
-          frontier: "Flagship top-tier reasoning model (e.g. Opus, Sol, o1/o3, Astra, Ultra).",
-          workhorse: "High-speed high-accuracy balanced model (e.g. Sonnet, Luna, Flash High, Pro).",
-          lightweight: "Ultra-fast low-cost model for quick queries (e.g. Flash Lite, Haiku, Mini, Nano).",
+          frontier: "Flagship top-tier reasoning model (e.g. Fable, Opus, Astra, Sol, Orchestrator, Carbon, K3.1 Pro).",
+          workhorse: "High-speed high-accuracy balanced model (e.g. Sonnet, Terra, Neon, Kimi-for-Coding).",
+          lightweight: "Ultra-fast low-cost model for bulk parallel work (e.g. Haiku, Luna, Hydrogen, Highspeed, Flash Lite, Mini, Nano).",
         },
       },
       recommended_effort: {
@@ -62,8 +81,9 @@ export async function classifyModelWithJev(
         instructions: "What reasoning effort level should be default for this model?",
         criteria: {
           standard: "Standard baseline inference with low reasoning overhead.",
-          high: "High reasoning effort for complex validation and debugging.",
-          xhigh: "Maximum reasoning effort for critical invariants and architectural design.",
+          high: "High reasoning effort for complex validation, review, and debugging.",
+          xhigh: "Extra-high reasoning effort for thorough implementation and parallel bulk execution.",
+          max: "Maximum reasoning effort for frontier architectural planning and critical invariants.",
         },
       },
       replace_primary: {
@@ -115,9 +135,10 @@ export async function classifyModelWithJev(
       return createDeterministicModelFallback(client, modelName, latencyMs);
     }
 
-    const role = (answers.optimal_role?.choice ?? "implementer") as RoleKind;
-    const tier = (answers.tier?.choice ?? "workhorse") as "frontier" | "workhorse" | "lightweight";
-    const effort = (answers.recommended_effort?.choice ?? "high") as ReasoningEffort;
+    const role = normalizeClassifiedRole(answers.optimal_role?.choice);
+    const rawTier = answers.tier?.choice ?? "workhorse";
+    const tier = (VALID_TIERS.has(rawTier) ? rawTier : "workhorse") as "frontier" | "workhorse" | "lightweight";
+    const effort = normalizeClassifiedEffort(answers.recommended_effort?.choice, role);
     const replacePrimary = (answers.replace_primary?.noul ?? 0) > 0.5;
     const confidence = answers.optimal_role?.confidence ?? 0.85;
 
@@ -139,31 +160,61 @@ export async function classifyModelWithJev(
   }
 }
 
-function createDeterministicModelFallback(
+export function classifyModelOffline(client: string, modelName: string): ModelClassificationResult {
+  return createDeterministicModelFallback(client, modelName, 0);
+}
+
+export function createDeterministicModelFallback(
   client: string,
   modelName: string,
   latencyMs: number,
 ): ModelClassificationResult {
   const lower = modelName.toLowerCase();
-  const isAdvisor = lower.includes("fable") || lower.includes("astra") || lower.includes("think") || lower.includes("plan");
-  const isReviewer = lower.includes("opus") || lower.includes("sol") || lower.includes("audit") || lower.includes("critic");
-  const isResearcher = lower.includes("lite") || lower.includes("mini") || lower.includes("nano") || lower.includes("haiku");
+  const isAdvisor =
+    lower.includes("fable")
+    || lower.includes("astra")
+    || lower.includes("orchestrator")
+    || lower.includes("k3.1-pro")
+    || lower.includes("think")
+    || lower.includes("plan");
+  const isReviewer =
+    lower.includes("opus")
+    || lower.includes("sol")
+    || lower.includes("carbon")
+    || lower.includes("audit")
+    || lower.includes("critic")
+    || lower.includes("review");
+  const isBulk =
+    lower.includes("haiku")
+    || lower.includes("luna")
+    || lower.includes("hydrogen")
+    || lower.includes("highspeed")
+    || lower.includes("lite")
+    || lower.includes("mini")
+    || lower.includes("nano")
+    || lower.includes("fast");
 
-  const role: RoleKind = isAdvisor
+  const role: CanonicalTier = isAdvisor
     ? "advisor"
     : isReviewer
       ? "reviewer"
-      : isResearcher
-        ? "researcher"
+      : isBulk
+        ? "bulk"
         : "implementer";
 
-  const tier = lower.includes("opus") || lower.includes("sol") || lower.includes("ultra") || lower.includes("max")
-    ? "frontier"
-    : isResearcher
-      ? "lightweight"
-      : "workhorse";
+  const tier: "frontier" | "workhorse" | "lightweight" =
+    isAdvisor || isReviewer || lower.includes("ultra") || lower.includes("max")
+      ? "frontier"
+      : isBulk
+        ? "lightweight"
+        : "workhorse";
 
-  const effort: ReasoningEffort = tier === "frontier" ? "xhigh" : tier === "workhorse" ? "high" : "standard";
+  const effort: ReasoningEffort =
+    role === "advisor"
+      ? "max"
+      : role === "reviewer"
+        ? "high"
+        : "xhigh";
 
   return {
     modelName,
@@ -171,8 +222,12 @@ function createDeterministicModelFallback(
     role,
     tier,
     effort,
-    replacePrimary: lower.includes("v2") || lower.includes("new") || lower.includes("6") || lower.includes("latest"),
-    confidence: 0.6,
+    replacePrimary:
+      lower.includes("v2")
+      || lower.includes("new")
+      || /(?:^|[-_.])(?:5\.5|5-5|6(?:\.\d+)?|4-|k3\.1)(?:$|[-_.])/.test(lower)
+      || lower.includes("latest"),
+    confidence: 0.65,
     rationale: `Deterministic heuristic classified ${modelName} as ${tier} ${role}`,
     latencyMs,
   };

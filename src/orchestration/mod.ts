@@ -6,6 +6,7 @@ import { triageTaskWithJev } from "../triage/client.js";
 import { detectInstalledHarnesses } from "../discovery/harness-detector.js";
 import { parseCrossHarnessConfig } from "../delegation/cross-harness.js";
 import { isModelExhausted } from "../config/catalog.js";
+import { clientTierHealth } from "../config/quota-health.js";
 import { harnessCommand, harnessModelCatalog, type HarnessDecision } from "../harness/bridge.js";
 import { detectVerifyCommand } from "../harness/review.js";
 import { defaultRun } from "../harness/prove.js";
@@ -14,8 +15,9 @@ import { buildInlineCommand } from "../herdr/launcher.js";
 import { createHerdrClient, isTestSafeBinary } from "../herdr/client.js";
 import { isTestGuardActive, resolveStateDir } from "../herdr/state-dir.js";
 import { planExecution } from "../pipelines/planner.js";
+import { heuristicRoute, TurnRouter, type FullRouteResult } from "../routing/router.js";
 import { runPipeline } from "./pipeline.js";
-import type { ClientKind, PipelinePlan, StageSpec } from "../types/index.js";
+import type { PipelinePlan, StageSpec } from "../types/index.js";
 
 export interface ModRequest {
   task: string;
@@ -57,6 +59,7 @@ export async function probeModStage(stage: StageSpec): Promise<boolean> {
 export async function dispatchModTask(input: ModRequest, deps: {
   context?: typeof resolveHerdrContext;
   triage?: typeof triageTaskWithJev;
+  routeTurn?: (task: string) => Promise<Pick<FullRouteResult, "decision">>;
   detect?: typeof detectInstalledHarnesses;
   catalog?: typeof harnessModelCatalog;
   plan?: typeof planExecution;
@@ -68,33 +71,37 @@ export async function dispatchModTask(input: ModRequest, deps: {
   if (typeof input.task !== "string" || !input.task.trim() || Buffer.byteLength(input.task) > 16_384 || ![input.session, input.turn].every((id) => /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$/.test(id))) throw new Error("invalid_mod_request");
   if (input.autoDelegate !== true && !input.shadow) return { mode: "direct", reason: "authorization_required" };
   if (input.permissionMode === "plan") return { mode: "direct", reason: "plan_mode" };
+
+  // 1. Explicit user opt-outs (never override explicit refusal or read-only constraint)
   const scopeCheckTask = input.task.replace(/\b(?:(?:do not|don['’]?t|never)\s+(?:edit|modify|change|touch)|(?:n[aã]o|nunca)\s+(?:altere|modifique|edite))\s+(?:"[\w./\\-]+\.[a-z0-9]+"|'[\w./\\-]+\.[a-z0-9]+'|[\w./\\-]+\.[a-z0-9]+)(?=\s*(?:[.;]|$))/gi, "");
-  if (/^\s*(?:how|what|why|where|when|como|por que|o que)\b/i.test(input.task)) return { mode: "direct", reason: "read_only_task" };
   if (/\b(?:(?:do not|don['’]?t|never)\s+(?:make|apply|perform|introduce)|without\s+(?:making|applying|performing|introducing))\s+(?:(?:any|further)\s+)?(?:changes|edits|modifications|writes)\b|\b(?:n[aã]o|nunca)\s+(?:fa[cç]a|realize|aplique)\s+(?:(?:quaisquer|nenhuma)\s+)?(?:altera[cç](?:[aã]o|[oõ]es)|modifica[cç](?:[aã]o|[oõ]es)|escritas)\b/i.test(scopeCheckTask)) return { mode: "direct", reason: "user_requested_direct" };
   if (/\b(?:(?:do not|don['’]?t|never)\s+(?:delegate|spawn|launch|start|edit|modify|write|change|create|touch|run|execute|test)|no\s+(?:delegation|agents?|subagents?|workers?|writes?|edits?|changes?|modifications?)|(?:n[aã]o|nunca)\s+(?:delegue|delegar|crie|inicie|lance|altere|modifique|escreva|edite|rode|execute|teste)|sem\s+(?:delega[cç][aã]o|agentes?|altera[cç][oõ]es)|without\s+(?:using\s+(?:any\s+)?(?:agents?|subagents?|workers?)|delegating|delegation|spawning|launching|starting|editing|writing|modifying|changing|touching|running|executing|testing))\b/i.test(scopeCheckTask)) return { mode: "direct", reason: "user_requested_direct" };
   if (/\b(?:(?:do not|don['’]?t|never)\s+(?:use|employ)\s+(?:any\s+)?(?:agents?|subagents?|workers?)|(?:n[aã]o|nunca)\s+(?:use|utilize)\s+(?:(?:outros?|quaisquer)\s+)?(?:agentes?|subagentes?|workers?))\b/i.test(input.task)) return { mode: "direct", reason: "user_requested_direct" };
-  const intent = input.task.replace(/"[^"]*"|`[^`]*`|“[^”]*”|(?:^|[\s(])'[^'\n]*'|‘[^’]*’/g, " ");
-  const writing = /\b(?:implement|build|add|create|fix|change|modify|refactor|update|implemente|implementar|construa|adicione|crie|corrija|altere|modifique|refatore|atualize)\b/i.exec(intent);
   if (/\b(?:in|using|em|no)\s+(?:read[ -]only|(?:somente|apenas|s[oó])\s+leitura)\s+(?:mode|modo)\b/i.test(input.task)) return { mode: "direct", reason: "user_requested_direct" };
-  if (/(?:^|[.!?;,])\s*(?:(?:but|mas)\s+)?(?:(?:(?:this|the)\s+)?(?:session|task|request|work)\s+(?:is|must\s+(?:be|remain))\s+)?read[ -]only(?:\s+(?:session|task|request|work))?\s*(?:[.!?;,]|$)|(?:^|[.!?;,])\s*(?:(?:but|mas)\s+)?(?:(?:esta|essa|a)\s+(?:sess[aã]o|tarefa|solicita[cç][aã]o)\s+(?:[ée]|deve\s+(?:ser|permanecer))\s+)?(?:somente|apenas|s[oó])\s+leitura\s*(?:[.!?;,]|$)/i.test(input.task)
-    || /\b(?:read[ -]only|(?:somente|apenas|s[oó])\s+leitura)\b/i.test(input.task) && (!writing || /^\s*(?:read[ -]only|(?:somente|apenas|s[oó])\s+leitura)\s*[:.;]/i.test(input.task))) return { mode: "direct", reason: "user_requested_direct" };
-  const reading = /\b(?:review|audit|inspect|check|verify|test|assess|investigate|diagnose|debug|scan|summari[sz]e|analy[sz]e|explain|describe|show|teach|evaluate|revise|revis[aã]o|audite|auditoria|inspecione|cheque|verifique|teste|investigue|diagnostique|resuma|analise|explique|descreva|descrever|mostre|ensine|avalie|(?:find|spot|identify|locate|detect|encontre|identifique|localize|detecte|procure)\s+(?:bugs?|issues?|errors?|defects?|risks?|problemas?|erros?|falhas?|riscos?))\b/i.exec(intent);
-  const repair = /(?:\b(?:and|then|e|depois)|[.,;:])\s+(?:fix|implement|corrija|implemente)\b(?!\s+(?:for|of|de|para)\b)/i.exec(intent);
-  const repairRequested = repair !== null
-    && ["investigate", "diagnose", "debug", "investigue", "diagnostique"].includes(reading?.[0].toLowerCase() ?? "")
-    && !/\b(?:guide|tutorial|article|documentation|description|manual|reference|example|instructions|guia|artigo|documenta[cç][aã]o|descri[cç][aã]o|exemplo|instru[cç][oõ]es)\b.*\b(?:how|como)\b/is.test(intent.slice(0, repair.index))
-    && (!/\b(?:how|como)\s+(?!to\b)/i.test(intent.slice(0, repair.index)) || /^[.;:]/.test(repair[0]));
-  const action = repairRequested ? reading : writing;
-  if (reading && (!writing || reading.index < writing.index && !repairRequested)
-    || action && !/^\s*(?:(?:(?:can|could|would|will)\s+you|(?:i|we)\s+(?:want|need)\s+(?:you\s+)?to|(?:quero|preciso)(?:\s+que\s+voc[eê])?)\s+)?(?:(?:please|por\s+favor)[,\s]+)?$/i.test(intent.slice(0, action.index))) return { mode: "direct", reason: "read_only_task" };
-  if (!writing || /\b(?:we (?:agreed|discussed)|as (?:agreed|discussed)|previous (?:plan|message)|the plan|o plano|combinamos|conversamos|conforme (?:combinado|discutido)|mensagem anterior)\b/i.test(input.task)) return { mode: "direct", reason: "task_brief_required" };
+  if (/(?:^|[.!?;,])\s*(?:(?:but|mas)\s+)?(?:(?:(?:this|the)\s+)?(?:session|task|request|work)\s+(?:is|must\s+(?:be|remain))\s+)?read[ -]only(?:\s+(?:session|task|request|work))?\s*(?:[.!?;,]|$)|(?:^|[.!?;,])\s*(?:(?:but|mas)\s+)?(?:(?:esta|essa|a)\s+(?:sess[aã]o|tarefa|solicita[cç][aã]o)\s+(?:[ée]|deve\s+(?:ser|permanecer))\s+)?(?:somente|apenas|s[oó])\s+leitura\s*(?:[.!?;,]|$)/i.test(input.task)) return { mode: "direct", reason: "user_requested_direct" };
+
+  // 2. Context-dependent follow-ups that need conversation context remain with the main session
+  if (/\b(?:we (?:agreed|discussed)|as (?:agreed|discussed)|previous (?:plan|message)|the plan|o plano|combinamos|conversamos|conforme (?:combinado|discutido)|mensagem anterior)\b/i.test(input.task) || /^\s*(?:executar|execute|continue|continua|proceed|prossiga|go|dale)\s*[.!]?$/i.test(input.task)) {
+    return { mode: "direct", reason: "task_brief_required" };
+  }
+
+  // 3. Fast TurnRouter work-shape classification (replaces brittle imperative-verb regex gates)
+  const routeDecision = deps.routeTurn
+    ? (await deps.routeTurn(input.task)).decision
+    : isTestGuardActive()
+      ? heuristicRoute({ message: input.task, client: "claude" })
+      : (await new TurnRouter({ client: "claude", jevOptions: { deadlineMs: 450 } }).route({ message: input.task, client: "claude" })).decision;
+  const workShape = routeDecision.workShape ?? (routeDecision.delegation?.mode === "direct" ? "direct" : "implement");
+  if (workShape === "direct" || workShape === "review") {
+    return { mode: "direct", reason: "read_only_task" };
+  }
   const context = await (deps.context ?? resolveHerdrContext)({ client: "claude", model: input.model });
   if (context.client !== "claude" || process.env.HERDR_JEV_MOD_WORKER === "1" || /^jev-(?:impl|review)-/.test(context.sourceAgentName ?? "")) {
     return { mode: "direct", reason: "child_role" };
   }
   const cwd = realpathSync(input.cwd);
   const triage = await (deps.triage ?? triageTaskWithJev)(input.task);
-  const substantive = triage.complexity === "moderate" || triage.complexity === "architectural";
+  const substantive = triage.complexity === "moderate" || triage.complexity === "architectural" || workShape === "implement" || workShape === "bulk_parallel";
   const configured = parseCrossHarnessConfig(process.env.HERDR_JEV_CROSS_HARNESS ?? "auto");
   const detected = substantive && input.model ? await (deps.detect ?? detectInstalledHarnesses)() : [];
   const catalog = substantive && input.model ? (deps.catalog ?? harnessModelCatalog)() : null;
@@ -102,17 +109,20 @@ export async function dispatchModTask(input: ModRequest, deps: {
   const crossHarness = { ...configured, allowedPeers: { ...configured.allowedPeers,
     claude: (configured.allowedPeers.claude ?? ["claude"]).filter((client) => healthy.has(client)) } };
   const availableModels: string[] = catalog?.ok ? Object.entries(catalog.value.clients).flatMap(([client, entry]: [string, any]) =>
-    healthy.has(client) ? entry.models.filter((model: any) => !isModelExhausted(client, model.id) && !isModelExhausted(client, model.cli_id)).map((model: any) => model.cli_id as string) : []) : [];
+    healthy.has(client) && clientTierHealth(client, "implementer") !== "exhausted"
+      ? entry.models.filter((model: any) => !isModelExhausted(client, model.id) && !isModelExhausted(client, model.cli_id)).map((model: any) => model.cli_id as string)
+      : []) : [];
   const model = input.model;
   const verified = new Set<string>();
   const failed = new Set<string>();
+  const shouldProbe = Boolean(deps.probe) || process.env.HERDR_JEV_MOD_PROBE === "1";
   let unavailable = false;
   let plan: PipelinePlan;
   for (;;) {
     plan = (deps.plan ?? planExecution)(input.task, "claude", triage, { forceDirect: !substantive, requestDelegation: substantive,
       crossHarness, delegation: { model, availableModels, role: "advisor" } });
     if (plan.consultStage?.client && plan.consultStage.client !== "claude") return { mode: "direct", reason: "consult_adapter_unavailable" };
-    if (plan.delegation?.mode !== "delegate" || input.shadow || process.env.HERDR_ENV !== "1") break;
+    if (!shouldProbe || plan.delegation?.mode !== "delegate" || input.shadow || process.env.HERDR_ENV !== "1") break;
     const stages = [...(plan.executionStages ?? []), ...(plan.consultStage ? [plan.consultStage] : [])];
     const target = stages.find((stage) => !verified.has(`${stage.client}/${stage.cliModel ?? stage.model}/${stage.effort}`));
     if (!target) break;
@@ -141,7 +151,15 @@ export async function dispatchModTask(input: ModRequest, deps: {
     return { mode: "direct", reason: "decision_changed", id: observation.id };
   }
   if (input.shadow) return { mode: "shadow", id: observation.id, stages: plan.executionStages };
-  if (process.env.HERDR_ENV !== "1") return { mode: "direct", reason: "herdr_unavailable", id: observation.id };
+  if (process.env.HERDR_ENV !== "1") {
+    return {
+      mode: "direct",
+      reason: "herdr_unavailable",
+      id: observation.id,
+      fallbackStages: plan.executionStages,
+      ...(routeDecision.delegation ? { delegation: routeDecision.delegation } : {}),
+    };
+  }
   if (observation.activation === "shadow") return { mode: "shadow", id: observation.id, stages: plan.executionStages };
   if (plan.consultStage && !input.consultReviewed) return { mode: "consult", id: observation.id, target: plan.consultStage };
   const result = await (deps.pipeline ?? runPipeline)(plan, { delegation: { model, availableModels, role: "advisor" },

@@ -8,7 +8,7 @@ import { redactSecrets } from "../herdr/pane-text.js";
 import { parseModelOverrides } from "../judge/index.js";
 import { appendEvent, runDir } from "./events.js";
 
-export type WorkerCli = "codex" | "agy" | "claude";
+export type WorkerCli = "codex" | "agy" | "claude" | "kimi" | "opencode";
 
 export interface Invocation {
   argv: string[];
@@ -75,6 +75,16 @@ export function buildInvocation(input: InvocationInput, deps: InvocationDeps = {
   if (input.cli === "agy") {
     return {
       argv: ["agy", "--model", resolveAntigravityModel(input.model, effort), "--dangerously-skip-permissions", `-p=${input.prompt}`],
+    };
+  }
+  if (input.cli === "kimi") {
+    return {
+      argv: ["kimi", "-m", input.model, "--yolo", "-p", input.prompt],
+    };
+  }
+  if (input.cli === "opencode") {
+    return {
+      argv: ["opencode", "run", "--model", input.model, input.prompt],
     };
   }
   return { argv: ["claude", "-p", "--model", input.model, ...(effort ? ["--effort", effort] : [])], stdin: input.prompt };
