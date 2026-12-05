@@ -43,6 +43,8 @@ test('jev pane renders 4 Arc tabs with live badges, filters evidence with Select
   for (const [id, label] of [['agents', 'Agents'], ['evidence', 'Evidence'], ['tasks', 'Tasks'], ['doctor', 'Doctor']] as const) {
     expect((await ui.find({ type: 'Button', key: `tab-${id}` }))?.props.label).toBe(label)
   }
+  // Native Pane frame draws the close button; TabBar never renders a duplicate × button
+  expect(await ui.find({ type: 'Button', key: 'close' })).toBeUndefined()
   // TabBar live badges + divider (no redundant ── Section eyebrows)
   expect(await ui.find({ type: 'Text', text: ' ✗' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: ' 0/2' })).toBeDefined()

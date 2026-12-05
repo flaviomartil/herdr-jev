@@ -1,6 +1,6 @@
 {
   "name": "harness",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "license": "Apache-2.0",
   "author": {
     "name": "flaviomartil"
@@ -193,6 +193,20 @@
       "title": "Bash verification chat receipts",
       "description": "Logs concise one-line test, lint, build and CI receipts in the chat transcript after Bash calls. Off keeps them in the Jev Evidence tab without adding lines to chat.",
       "default": false
+    },
+    "arcSkin": {
+      "type": "string",
+      "title": "Arc skin mode",
+      "description": "Arc visual skin scope: off disables Arc styling, pane styles the Jev side pane and global theme, full also styles transcript spinners, tool timelines, code blocks, permission previews, and inline post-turn diff review cards.",
+      "options": ["off", "pane", "full"],
+      "default": "full"
+    },
+    "arcPalette": {
+      "type": "string",
+      "title": "Arc color palette",
+      "description": "Neutral zinc palette for the Arc skin: dark or light.",
+      "options": ["dark", "light"],
+      "default": "dark"
     }
   }
 }

@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, PluginOptions, Register, Timer, TurnStepChunk, TurnStepResult } from 'claude-code'
+import type { EngineInterface, PaneOpenArgs, PluginOptions, Register, Timer, TurnStepChunk, TurnStepResult } from 'claude-code'
 
 import type {
   EvidenceEntry,
@@ -95,8 +95,23 @@ import {
   recordEvidence,
   redactSecrets,
 } from './receipts'
-import { liveStep, liveToolCall, liveTurnComplete, markUserClosed, paneWanted, registerActivity, registerStepTool } from './activity-hooks'
+import { liveStep, liveToolCall, liveToolComplete, liveTurnComplete, paneWanted, registerActivity, registerStepTool } from './activity-hooks'
 import { STEP_BRIEF, liveEnabled, noteSpawnMeta, parseSpawnMeta, publishActivity } from './activity'
+import { arcPaneBg } from './arc-theme'
+import {
+  arcPromptSubmit,
+  arcSessionEnd,
+  arcSessionStart,
+  arcToolCallFinish,
+  arcToolCallStart,
+  arcTurnAbort,
+  arcTurnComplete,
+  arcTurnStart,
+  handleJevSkinCommand,
+  readArcConfig,
+  registerArcTranscript,
+  watchMainThinking,
+} from './arc-transcript'
 import { improveStart, recordShadow } from './improve'
 import { oddAfterPlan, oddCommand, oddStart, oddToolCall, registerOdd } from './odd'
 import { proxyNote, startProxies } from './proxies'
@@ -1669,6 +1684,25 @@ function queueAutomaticCollection($: EngineInterface, options: PluginOptions, ga
   })
 }
 
+async function openJevPane(
+  $: EngineInterface,
+  options: PluginOptions,
+  extra: Partial<Omit<PaneOpenArgs, 'id'>> = {},
+) {
+  const cfg = await readArcConfig($, options).catch(() => ({
+    mode: 'full' as const,
+    palette: 'dark' as const,
+    explicit: false,
+  }))
+  return $.ui.open({
+    id: MOD_PANE_ID,
+    title: 'Jev',
+    closeOnEscape: true,
+    ...(cfg.mode !== 'off' ? { backgroundColor: arcPaneBg(cfg.palette) } : {}),
+    ...extra,
+  })
+}
+
 export const register: Register = (on, options) => {
   registerClaims(on)
   const external = createExternal(maxMinutesOf(options.codexMaxMinutes))
@@ -1688,6 +1722,15 @@ export const register: Register = (on, options) => {
   registerPaneVisual(on, options)
   registerActivity(on, options)
   registerOdd(on, options)
+  registerArcTranscript(on, options)
+
+  on('command.run', { command: 'jev' }, async ($, e, next) => {
+    const arg = e.args.trim().toLowerCase()
+    if (arg === 'skin' || arg.startsWith('skin ')) {
+      return { text: await handleJevSkinCommand($, options, e.args, MOD_PANE_ID) }
+    }
+    return next(e)
+  })
 
   on('ui.render', { component: 'Pane', requestId: 'jev' }, async ($, e, next) => {
     const activeTab = await read($, jevTabAtom)
@@ -1751,10 +1794,6 @@ export const register: Register = (on, options) => {
       headerLine: headerData.headerLine,
       isFocused: e.props.isFocused === true,
       onSelectTab: tab => update($, jevTabAtom, () => tab),
-      onClose: () => {
-        markUserClosed()
-        return $.ui.close({ id: MOD_PANE_ID })
-      },
       body: TasksTab({ Box, Button, Text }, {
         plan: data.plan,
         delegations: data.delegations,
@@ -1806,8 +1845,9 @@ export const register: Register = (on, options) => {
       $.command.register({ name: 'before', description: 'Queue a task ahead of every queued Herdr-Jev prompt' }),
     )
     await attempt('register jev command', $, () =>
-      $.command.register({ name: 'jev', description: 'Open the Jev pane (/jev [open|close|clean|kill|pin|pins|unpin|agents|evidence|tasks|doctor])' }),
+      $.command.register({ name: 'jev', description: 'Open the Jev pane (/jev [open|close|clean|kill|pin|pins|unpin|skin|agents|evidence|tasks|doctor])' }),
     )
+    await attempt('arc theme', $, () => arcSessionStart($, options))
     await attempt('register harness_plan', $, () =>
       $.tool.register({
         name: 'harness_plan',
@@ -1964,7 +2004,7 @@ export const register: Register = (on, options) => {
 
   on('turn.step', async function* ($, e, next) {
     const agentId = e.agentId
-    if (agentId === undefined) return yield* watchMainTokens(failoverStep(options, e, next))
+    if (agentId === undefined) return yield* watchMainThinking($, options, watchMainTokens(failoverStep(options, e, next)))
     const ports = externalPorts($)
     const isExternal = options.codex === true && (await externalRole(ports, external, agentId)) === 'codex'
     const source = isExternal
@@ -1978,11 +2018,13 @@ export const register: Register = (on, options) => {
   })
 
   on('turn.abort', async ($, e, next) => {
+    await attempt('arc turn abort', $, () => arcTurnAbort($))
     await attempt('cancel wait on abort', $, () => cancelWait($, options))
     return next(e)
   }).catch(($, e, next) => next(e))
 
   on('session.end', async ($, e, next) => {
+    await attempt('arc session end', $, () => arcSessionEnd($, e))
     resetWait()
     resetFailover()
     spawnReceipts.clear()
@@ -2045,7 +2087,7 @@ export const register: Register = (on, options) => {
     await update($, isHiddenAtom, () => false)
     await update($, jevTabAtom, () => 'tasks')
     paneWanted()
-    await $.ui.open({ id: MOD_PANE_ID, title: 'Jev', closeOnEscape: true })
+    await openJevPane($, options)
     const plan = await read($, planAtom)
     return {
       text:
@@ -2100,6 +2142,7 @@ export const register: Register = (on, options) => {
 
   on('prompt.submit', async ($, e, next) => {
     resetTurnCard()
+    await attempt('arc prompt submit', $, () => arcPromptSubmit($))
     await attempt('turn card hide', $, () => hideTurnCard($))
     if (isWaiting() && e.origin?.kind !== 'plugin') await attempt('cancel wait on prompt', $, () => cancelWait($, options))
     const text = e.text
@@ -2168,6 +2211,7 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => next(e))
 
   on('turn.start', async ($, e, next) => {
+    arcTurnStart(e as { agentId?: unknown })
     if ((e as { agentId?: unknown }).agentId !== undefined) {
       await update($, automaticPromptsAtom, rows => rows[0]?.text === e.text ? rows.slice(1) : rows)
       return next(e)
@@ -2263,7 +2307,16 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => next(e))
 
   on('tool.call', async ($, e, next) => {
-    await attempt('live tool call', $, () => liveToolCall($, options, e))
+    let liveStepId: string | undefined
+    await attempt('live tool call', $, async () => {
+      liveStepId = await liveToolCall($, options, e)
+    })
+    let arcStartedAt: number | null = null
+    if (e.agentId === undefined) {
+      await attempt('arc tool start', $, async () => {
+        arcStartedAt = await arcToolCallStart($, e)
+      })
+    }
     await attempt('pane tool call', $, () => paneToolCall($, options, e.agentId))
     if (e.agentId !== undefined) {
       const agentId = e.agentId
@@ -2277,7 +2330,20 @@ export const register: Register = (on, options) => {
       ? classifyCommand(rawCommand).filter((c): c is EvidenceKind => c === 'test' || c === 'lint' || c === 'build' || c === 'ci')
       : []
     const bashStartedAt = detected.length > 0 ? await $.clock.now().catch(() => Date.now()) : 0
-    const ran = await oddToolCall($, options, e, next)
+    let ran: Awaited<ReturnType<typeof oddToolCall>>
+    try {
+      ran = await oddToolCall($, options, e, next)
+    } catch (error) {
+      await attempt('live tool complete', $, () => liveToolComplete($, options, e, liveStepId, { isError: true }))
+      if (e.agentId === undefined) {
+        await attempt('arc tool finish', $, () => arcToolCallFinish($, e, arcStartedAt, { isError: true }))
+      }
+      throw error
+    }
+    await attempt('live tool complete', $, () => liveToolComplete($, options, e, liveStepId, ran))
+    if (e.agentId === undefined) {
+      await attempt('arc tool finish', $, () => arcToolCallFinish($, e, arcStartedAt, ran))
+    }
     if (e.agentId === undefined && ran.deny === undefined) noteTurnCall(toolName, e as unknown as Record<string, unknown>, ran)
     if (detected.length > 0 && ran.deny === undefined) {
       await attempt('bash evidence receipt', $, async () => {
@@ -2327,6 +2393,7 @@ export const register: Register = (on, options) => {
     }
     await attempt('delegation turn complete', $, () => noteTurnComplete($, e, options))
     await attempt('live turn complete', $, () => liveTurnComplete($, options, e))
+    await attempt('arc turn complete', $, () => arcTurnComplete($, options, e))
     if (e.agentId === undefined) await attempt('turn card show', $, () => showTurnCard($, options))
     if (e.agentId !== undefined) {
       const agentId = e.agentId
@@ -2459,7 +2526,7 @@ export const register: Register = (on, options) => {
             onPress={async () => {
               await update($, jevTabAtom, () => 'tasks')
               paneWanted()
-              await $.ui.open({ id: MOD_PANE_ID, title: 'Jev', focus: true, closeOnEscape: true })
+              await openJevPane($, options, { focus: true })
             }}
           />
           <Button key="hide" plain dimColor label="×" onPress={() => update($, isHiddenAtom, () => true)} />
@@ -2478,7 +2545,7 @@ export const register: Register = (on, options) => {
                 label={crewSummary}
                 onPress={async () => {
                   paneWanted()
-                  await $.ui.open({ id: MOD_PANE_ID, title: 'Jev', focus: true, closeOnEscape: true })
+                  await openJevPane($, options, { focus: true })
                 }}
               />
             </Box>

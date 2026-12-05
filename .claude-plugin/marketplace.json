@@ -7,7 +7,7 @@
       "name": "harness",
       "source": "./claude-plugin",
       "description": "Claude mod for shared Herdr-Jev delegation and result telemetry",
-      "version": "0.7.0"
+      "version": "0.8.0"
     }
   ]
 }

@@ -307,3 +307,50 @@ test('swarm & cards polish: working glyph alignment, waiting/failed header count
   expect(await narrowCards.find({ type: 'Text', text: '[claude-haiku-5-5·xhigh]' })).toBeUndefined()
   await narrowCards.unmount()
 })
+
+test('0.7.0 regression: Grid renders colored agent name and task (never shadowed by thinking…), clamps columns, tightens braille bar, and shows 2nd line + metrics at 1 col', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
+  const seen = setup(on)
+  on('turn.step', async function* (_$, e) {
+    const usage = { model: 'haiku', input_tokens: 90_000, output_tokens: 9_000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+    yield { kind: 'stop', stopReason: 'end_turn', usage }
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn' as const, usage }
+  })
+  await start($)
+  await delegate($, [{ task: 'Audit auth middleware', class: 'explore' }])
+  // Emit a turn.step so activity.noteStep sets generic heartbeat 'thinking…' + 99k tokens
+  const step = $.turn.step({ agentId: 'agent-1', turnId: 't-g1', index: 0, model: 'claude-haiku-4-5', messageCount: 1 })
+  for (;;) {
+    const r = await step.next()
+    if (r.done) break
+  }
+  await seen.clock.advance(65_000)
+  await runJev($, 'grid')
+
+  // Wide 120-col pane with 1 agent clamps cols to 1 (not 3), using full innerW (118)
+  const wideSingle = await jevUi($, 120)
+  expect(await wideSingle.find({ type: 'Box', key: 'swarm-grid' })).toBeDefined()
+  const cell = await wideSingle.find({ type: 'Box', key: 'swarm-cell-' + String((seen.state.get('harness.delegations') as { value?: { id: string }[] })?.value?.[0]?.id ?? '') })
+  expect(cell?.props.width).toBe(118)
+  // Colored item.name is visually rendered as Text (never hidden in accessibility label only)
+  const nameNode = await wideSingle.find({ type: 'Text', text: 'Ada' })
+  expect(nameNode).toBeDefined()
+  expect(nameNode?.props.weight).toBe('semibold')
+  // Real task title is rendered instead of generic 'thinking…'
+  expect(await wideSingle.find({ type: 'Text', text: /Audit auth middleware/ })).toBeDefined()
+  expect(await wideSingle.find({ type: 'Text', text: 'thinking…' })).toBeUndefined()
+  // Tightened braille bar (5-6 slots)
+  expect(await wideSingle.find({ type: 'Text', text: /^\[[⣿⣷⣶⣦⣤⣄⣀⠀]{5,6}\]$/ })).toBeDefined()
+  // Right-aligned elapsed + tokens metric in 1-col mode
+  expect(await wideSingle.find({ type: 'Text', text: '1m05s · ↓99k' })).toBeDefined()
+  await wideSingle.unmount()
+
+  // Running a real tool adds a 2nd muted detail line below the task title at cols === 1
+  await $.tool.call({ tool: 'Read', tool_use_id: 'r-g1', file_path: '/src/auth/middleware.ts', agentId: 'agent-1' } as never)
+  await seen.clock.advance(300)
+  const narrowSingle = await jevUi($, 48)
+  expect(await narrowSingle.find({ type: 'Text', text: 'Ada' })).toBeDefined()
+  expect(await narrowSingle.find({ type: 'Text', text: /Audit auth/ })).toBeDefined()
+  expect(await narrowSingle.find({ type: 'Text', text: 'Read middleware.ts' })).toBeDefined()
+  expect(await narrowSingle.find({ type: 'Text', text: '1m05s · ↓99k' })).toBeDefined()
+  await narrowSingle.unmount()
+})

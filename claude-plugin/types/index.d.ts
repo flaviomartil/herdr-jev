@@ -202,6 +202,16 @@ export type DelegationRow = {
   task: string
   act?: string
 }
+export type ActivityStep = {
+  id: string
+  label: string
+  kind: string
+  startedAt: number
+  endedAt?: number
+  ok?: boolean
+  detail?: string
+  diff?: string
+}
 export type Activity = {
   id: string
   startedAt: number
@@ -223,6 +233,18 @@ export type Activity = {
   model?: string | null
   effort?: string | null
   title?: string | null
+  timeline?: ActivityStep[]
+}
+export type ArcSkinMode = 'off' | 'pane' | 'full'
+export type ArcPaletteMode = 'dark' | 'light'
+export type ArcThinkingState = { text: string; startedAt: number }
+export type ArcDiffFileEntry = { path: string; added: number; removed: number; diff: string }
+export type ArcPlacedDiffState = {
+  id: string
+  files: ArcDiffFileEntry[]
+  expanded: boolean
+  activeTab: number
+  dismissed: boolean
 }
 export type ProposalRow = { id: string; kind: 'agent' | 'runbook' | 'skill' | 'rule'; name: string; count: number; sessions: number; evidence: string[]; diff: string }
 export type OddFeatureRow = { name: string; path: string; done: number; total: number; percent: number }
@@ -304,6 +326,14 @@ declare module 'claude-code' {
       showAllHistory: boolean
       showReaped: boolean
       agentViewMode: AgentViewMode
+      arcSkin: ArcSkinMode | null
+      arcSkinExplicit: boolean
+      arcPalette: ArcPaletteMode | null
+      arcThinking: ArcThinkingState | null
+      arcToolDisclosure: Record<string, boolean>
+      arcDiffCards: Record<string, ArcPlacedDiffState>
+      expandedSteps: Record<string, boolean>
+      proposalDiffTab: Record<string, number>
     }
   }
 }

@@ -312,7 +312,7 @@ test('the Tasks tab header, bar, sections, footer and buttons on every surface',
     expect((await ui.find({ type: 'Text', text: FREE }))?.props.dimColor).toBe(true)
     expect((await ui.find({ type: 'Button', key: 'run-ready' }))?.props.label).toBe('Run ready')
     expect((await ui.find({ type: 'Button', key: 'refresh-review' }))?.props.label).toBe('Refresh review')
-    expect((await ui.find({ type: 'Button', key: 'close' }))?.props.label).toBe('×')
+    expect(await ui.find({ type: 'Button', key: 'close' })).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: 'Needs you' })).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: '☐' })).toBeUndefined()
 
@@ -350,12 +350,13 @@ test('the Done section starts folded and its heading unfolds it, on both surface
   }
 })
 
-test('the close button closes the unified Jev pane', { options: { autoRun: false } }, async ($, on) => {
+test('native ui.close and /jev close close the unified Jev pane without a duplicate TabBar close button', { options: { autoRun: false } }, async ($, on) => {
   const seen = wire(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await makePlan($, THREE)
   const ui = await paneUi($)
-  await ui.press({ key: 'close' })
+  expect(await ui.find({ type: 'Button', key: 'close' })).toBeUndefined()
+  await $.command.run({ command: 'jev', args: 'close', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as never)
   expect(seen.closed).toContain('jev')
   await ui.unmount()
 })

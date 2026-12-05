@@ -3,8 +3,9 @@ import type { Engine } from 'claude-code/testing'
 import { resetDelegation } from '../hooks/delegation'
 import { resetModPane } from '../hooks/mod-pane'
 import type { Activity } from '../types'
-import { MAX_AGENTS, RING, applyTail, cursorOf, noteEnd, noteStep, parseTail, percentOf, resetActivity, setCursor, snapshotActivity } from '../hooks/activity'
-import { toolLine } from '../hooks/activity-hooks'
+import { MAX_AGENTS, RING, TIMELINE_CAP, applyTail, cursorOf, isGenericHeartbeat, noteEnd, noteSnippet, noteStep, noteTool, noteToolEnd, parseTail, percentOf, resetActivity, setCursor, snapshotActivity, tokensDown } from '../hooks/activity'
+import { extractToolOutcome, toolLine } from '../hooks/activity-hooks'
+import { sanitizeCode } from '../hooks/pane-tabs'
 import { CWD, PANE_PROPS, wire } from './support'
 
 const live = { options: { delegation: true } }
@@ -212,4 +213,119 @@ test('activity: evicting an agent drops its cursor', async () => {
   noteEnd('old', 2, true, 'ok')
   for (let i = 0; i < MAX_AGENTS; i += 1) noteStep(`n${i}`, 3 + i)
   expect(cursorOf('old')).toBe(0)
+})
+
+test('activity: tokensDown omits space, heartbeats never clobber real tool lines, and structured timeline records timings, diffs and caps at 24 steps', () => {
+  resetActivity()
+  expect(tokensDown(99_000)).toBe('↓99k')
+  expect(tokensDown(1500)).toBe('↓1.5k')
+  expect(tokensDown(420)).toBe('↓420')
+
+  expect(isGenericHeartbeat('thinking…')).toBe(true)
+  expect(isGenericHeartbeat('working')).toBe(true)
+  expect(isGenericHeartbeat('starting')).toBe(true)
+  expect(isGenericHeartbeat('Read routes.ts')).toBe(false)
+
+  // noteStep sets thinking… only when line is empty; never overwrites a real tool line
+  noteStep('a1', 1000)
+  expect(snapshotActivity().a1?.line).toBe('thinking…')
+  const s1 = noteTool('a1', 1100, 'Read', 'Read routes.ts', { stepId: 'call-1', detail: '/src/routes.ts' })
+  noteToolEnd('a1', s1, 2000, { ok: true })
+  noteStep('a1', 2100)
+  expect(snapshotActivity().a1?.line).toBe('Read routes.ts')
+
+  const s2 = noteTool('a1', 2200, 'Edit', 'Edit rate-limit.ts', { stepId: 'call-2' })
+  noteToolEnd('a1', s2, 3400, { ok: false, detail: 'lint failed', diff: '--- a/rate-limit.ts\n+++ b/rate-limit.ts\n@@ -1,1 +1,1 @@\n-a\n+b' })
+  const tl = snapshotActivity().a1?.timeline ?? []
+  expect(tl).toHaveLength(2)
+  expect(tl[0]).toMatchObject({ id: 'call-1', label: 'Read routes.ts', kind: 'Read', startedAt: 1100, endedAt: 2000, ok: true, detail: '/src/routes.ts' })
+  expect(tl[1]).toMatchObject({ id: 'call-2', label: 'Edit rate-limit.ts', kind: 'Edit', startedAt: 2200, endedAt: 3400, ok: false, detail: 'lint failed' })
+  expect(tl[1]?.diff).toContain('+b')
+
+  // Timeline caps cleanly at TIMELINE_CAP (24) entries
+  for (let i = 0; i < 30; i += 1) {
+    const sid = noteTool('a2', 1000 + i * 100, 'Read', `Read f${i}.ts`, { stepId: `c-${i}` })
+    noteToolEnd('a2', sid, 1050 + i * 100, { ok: true })
+  }
+  const capped = snapshotActivity().a2?.timeline ?? []
+  expect(capped).toHaveLength(TIMELINE_CAP)
+  expect(capped[0]?.id).toBe('c-6')
+  expect(capped.at(-1)?.id).toBe('c-29')
+})
+
+test('activity, activity-hooks and sanitizeCode strip ANSI CSI/OSC sequences and redact secrets', () => {
+  resetActivity()
+  const skTok = ['sk', '-proj-', 'abcdefghijklmnop123456'].join('')
+  const bearerTok = ['Bea', 'rer ', 'panel-secret-tok-999'].join('')
+  const urlCred = ['https://alice', ':', 'topsecretpw@api.example.com/v1'].join('')
+  const csiGreen = '\x1b[32m+const ok = true\x1b[0m'
+  const oscTitle = '\x1b]0;hidden-title\x07clean'
+
+  // toolLine redacts secrets and strips ANSI before truncation
+  const bashLine = toolLine('Bash', { command: `API_KEY=${skTok} \x1b[31mcurl\x1b[0m ${urlCred}` })
+  expect(bashLine).toContain('[REDACTED]')
+  expect(bashLine).not.toContain(skTok)
+  expect(bashLine).not.toContain('topsecretpw')
+  expect(bashLine).not.toContain('[31m')
+
+  // extractToolOutcome sanitizes Bash stdout/stderr and Edit diffs
+  const bashOut = extractToolOutcome(
+    'Bash',
+    { command: `curl -H "Authorization: ${bearerTok}" ${urlCred}` },
+    { stdout: `${oscTitle}\n\x1b[33mAPI_KEY=${skTok}\x1b[0m`, stderr: 'ok' },
+  )
+  expect(bashOut.detail).toContain('clean')
+  expect(bashOut.detail).toContain('[REDACTED]')
+  expect(bashOut.detail).not.toContain('hidden-title')
+  expect(bashOut.detail).not.toContain('[33m')
+  expect(bashOut.detail).not.toContain(skTok)
+  expect(bashOut.detail).not.toContain('panel-secret-tok-999')
+  expect(bashOut.detail).not.toContain('topsecretpw')
+
+  const editOut = extractToolOutcome(
+    'Edit',
+    { file_path: '/src/cfg.ts', old_string: `const k = "${skTok}"`, new_string: `\x1b[32mconst ok = true\x1b[0m\r\nconst k = process.env.K` },
+    'ok',
+  )
+  expect(editOut.diff).toContain('-const k = "[REDACTED]"')
+  expect(editOut.diff).toContain('+const ok = true')
+  expect(editOut.diff).not.toContain(skTok)
+  expect(editOut.diff).not.toContain('[32m')
+  expect(editOut.diff).not.toContain('\r')
+
+  // noteTool / noteToolEnd / noteSnippet store only redacted, ANSI-stripped values
+  const sid = noteTool('sec-1', 1000, 'Bash', `\x1b[36mBash: ${bearerTok}\x1b[0m`, {
+    stepId: 's-sec',
+    detail: `line1\r\n${oscTitle}\r\nAPI_KEY=${skTok}`,
+  })
+  noteToolEnd('sec-1', sid, 1900, {
+    ok: true,
+    detail: `\x1b[31merr ${bearerTok}\x1b[0m`,
+    diff: `--- a/x.ts\r\n+++ b/x.ts\r\n@@ -1,1 +1,1 @@\r\n-${csiGreen}\r\n+const token = "${skTok}"`,
+  })
+  noteSnippet('sec-1', 2000, `\x1b[32mDone ${urlCred}\x1b[0m`)
+
+  const act = snapshotActivity()['sec-1']
+  expect(act?.line).toContain('[REDACTED]')
+  expect(act?.line).not.toContain('panel-secret-tok-999')
+  expect(act?.line).not.toContain('[36m')
+  expect(act?.snippet).not.toContain('topsecretpw')
+  expect(act?.snippet).not.toContain('[32m')
+  const step = act?.timeline?.[0]
+  expect(step?.label).not.toContain('panel-secret-tok-999')
+  expect(step?.detail).not.toContain('panel-secret-tok-999')
+  expect(step?.detail).not.toContain('[31m')
+  expect(step?.diff).not.toContain(skTok)
+  expect(step?.diff).not.toContain('[32m')
+  expect(step?.diff).not.toContain('\r')
+
+  // sanitizeCode strips full CSI/OSC sequences and redacts secrets without leaving [32m fragments
+  const cleanedCode = sanitizeCode(`${csiGreen}\r\n${oscTitle} ${bearerTok} ${skTok}`)
+  expect(cleanedCode).toContain('+const ok = true')
+  expect(cleanedCode).toContain('clean')
+  expect(cleanedCode).not.toContain('[32m')
+  expect(cleanedCode).not.toContain('hidden-title')
+  expect(cleanedCode).not.toContain('panel-secret-tok-999')
+  expect(cleanedCode).not.toContain(skTok)
+  expect(cleanedCode).not.toContain('\r')
 })

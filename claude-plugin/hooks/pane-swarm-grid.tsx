@@ -14,6 +14,7 @@ export type SwarmGridState = 'working' | 'queued' | 'done' | 'failed'
 export type SwarmGridItem = {
   id: string
   name: string
+  color?: string
   cli: string
   model: string
   effort: string | null
@@ -23,6 +24,9 @@ export type SwarmGridItem = {
   percent: number | null
   steps: number
   snippet: string
+  title?: string | null
+  elapsed?: string
+  tokens?: string
   isGone: boolean
 }
 
@@ -184,10 +188,11 @@ export function SwarmGridView(
     renderDrawer,
   } = props
 
-  const cols = gridColumnsForWidth(width)
+  const cols = Math.min(gridColumnsForWidth(width), Math.max(1, items.length)) as 1 | 2 | 3 | 4
   const colGap = cols > 1 ? 2 : 0
   const cellW = Math.max(20, Math.floor((width - colGap * (cols - 1)) / cols))
-  const barSlots = cellW >= 40 ? 8 : 6
+  const contentW = Math.max(18, cellW - 1)
+  const barSlots = contentW >= 32 ? 6 : 5
 
   const waitingCount = items.filter(i => i.state === 'working' && !i.isGone && i.signal === 'waiting').length
   const workingCount = items.filter(i => (i.state === 'working' || i.state === 'queued') && !i.isGone && i.signal !== 'waiting').length
@@ -272,13 +277,45 @@ export function SwarmGridView(
                 reducedMotion,
               })
               const mark = statusGlyphFor(item.state, item.signal)
-              const fixedWidth = idxText.length + 1 + (barSlots + 2) + 1 + (mark.glyph !== '' ? 2 : 0)
-              const snippetMax = Math.max(6, cellW - fixedWidth)
-              const rawSnippet =
-                item.cli !== 'claude' && cellW >= 34 && !item.snippet.toLowerCase().startsWith(item.cli.toLowerCase())
-                  ? `${item.cli} · ${item.snippet}`
-                  : item.snippet
-              const snippetText = clip(rawSnippet || item.name, snippetMax)
+              const cleanTitle = (item.title ?? '').trim()
+              const cleanSnippetText = item.snippet.trim()
+              const rawPrimary =
+                cleanTitle !== ''
+                  ? cleanTitle
+                  : cleanSnippetText !== '' && cleanSnippetText !== item.name
+                    ? cleanSnippetText
+                    : ''
+              const withCli =
+                item.cli !== 'claude' && contentW >= 34 && !rawPrimary.toLowerCase().startsWith(item.cli.toLowerCase())
+                  ? rawPrimary !== ''
+                    ? `${item.cli} · ${rawPrimary}`
+                    : item.cli
+                  : rawPrimary
+              const rightMetric =
+                cols === 1 ? [item.elapsed ?? '', item.tokens ?? ''].filter(Boolean).join(' · ') : ''
+              const fixedWidth =
+                idxText.length +
+                1 +
+                (barSlots + 2) +
+                1 +
+                (mark.glyph !== '' ? 2 : 0) +
+                item.name.length +
+                1 +
+                (rightMetric !== '' ? rightMetric.length + 1 : 0)
+              const snippetMax = Math.max(6, contentW - fixedWidth)
+              const snippetText = withCli !== '' ? clip(withCli, snippetMax) : ''
+              const chip =
+                item.model !== '?' && item.model !== ''
+                  ? `[${item.effort ? `${item.model}·${item.effort}` : item.model}]`
+                  : ''
+              const secondaryDetail =
+                cols === 1
+                  ? cleanTitle !== '' && cleanSnippetText !== '' && cleanSnippetText !== cleanTitle && cleanSnippetText !== item.name
+                    ? cleanSnippetText
+                    : chip !== ''
+                      ? chip
+                      : ''
+                  : ''
 
               return (
                 <Box key={`swarm-cell-${item.id}`} width={cellW} flexShrink={0}>
@@ -289,38 +326,67 @@ export function SwarmGridView(
                     hover={{ color: 'text' }}
                     onPress={() => void onToggleExpand(item.id)}
                   >
-                    <Box flexDirection="row" columnGap={1} width={cellW}>
-                      <Box flexShrink={0}>
-                        <Text
-                          color="suggestion"
-                          weight={isOpen ? 'semibold' : 'regular'}
-                          underline={isOpen}
-                          tabular
-                        >
-                          {idxText}
-                        </Text>
+                    <Box flexDirection="column" width={contentW}>
+                      <Box flexDirection="row" columnGap={1} width={contentW}>
+                        <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
+                          <Box flexShrink={0}>
+                            <Text
+                              color="suggestion"
+                              weight={isOpen ? 'semibold' : 'regular'}
+                              underline={isOpen}
+                              tabular
+                            >
+                              {idxText}
+                            </Text>
+                          </Box>
+                          <Box flexShrink={0}>
+                            <Text color={bar.color} dimColor={bar.dimColor}>
+                              {`[${bar.chars}]`}
+                            </Text>
+                          </Box>
+                          {mark.glyph !== '' && (
+                            <Box flexShrink={0}>
+                              <Text color={mark.color} dimColor={mark.dimColor}>
+                                {mark.glyph}
+                              </Text>
+                            </Box>
+                          )}
+                          <Box flexShrink={0}>
+                            <Text
+                              weight="semibold"
+                              color={item.state === 'failed' ? 'error' : (item.color ?? 'remember')}
+                              dimColor={item.isGone}
+                            >
+                              {item.name}
+                            </Text>
+                          </Box>
+                          {snippetText !== '' && (
+                            <Box flexGrow={1} flexShrink={1} overflow="hidden">
+                              <Text
+                                color={item.state === 'failed' ? 'error' : item.signal === 'waiting' ? 'warning' : undefined}
+                                dimColor={item.state === 'done' || item.state === 'queued' || item.isGone}
+                                wrap="truncate-end"
+                              >
+                                {snippetText}
+                              </Text>
+                            </Box>
+                          )}
+                        </Box>
+                        {rightMetric !== '' && (
+                          <Box flexShrink={0}>
+                            <Text dimColor tabular wrap="truncate-end">
+                              {rightMetric}
+                            </Text>
+                          </Box>
+                        )}
                       </Box>
-                      <Box flexShrink={0}>
-                        <Text color={bar.color} dimColor={bar.dimColor}>
-                          {`[${bar.chars}]`}
-                        </Text>
-                      </Box>
-                      {mark.glyph !== '' && (
-                        <Box flexShrink={0}>
-                          <Text color={mark.color} dimColor={mark.dimColor}>
-                            {mark.glyph}
+                      {secondaryDetail !== '' && (
+                        <Box paddingLeft={4} width={contentW}>
+                          <Text dimColor wrap="truncate-end">
+                            {clip(secondaryDetail, Math.max(10, contentW - 4))}
                           </Text>
                         </Box>
                       )}
-                      <Box flexGrow={1} flexShrink={1}>
-                        <Text
-                          color={item.state === 'failed' ? 'error' : item.signal === 'waiting' ? 'warning' : undefined}
-                          dimColor={item.state === 'done' || item.state === 'queued' || item.isGone}
-                          wrap="truncate-end"
-                        >
-                          {snippetText}
-                        </Text>
-                      </Box>
                     </Box>
                   </Button>
                 </Box>

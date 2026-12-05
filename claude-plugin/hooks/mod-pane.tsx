@@ -3,6 +3,8 @@ import type { EngineInterface, On, PluginOptions } from 'claude-code'
 import type {
   Activity,
   AgentViewMode,
+  ArcPaletteMode,
+  ArcSkinMode,
   DelegationRow,
   DoctorCheck,
   EvidenceEntry,
@@ -20,8 +22,19 @@ import { CLI_THEME, avatar, cliKind, nameFor, parseRosterFile } from './identity
 import type { CliKind } from './identity-core'
 import { proposalAction, toggleDiff, visibleProposals } from './improve'
 import { noteAgents } from './jev-state'
-import { elapsedWord, percentOf, resetActivity, tokensDown } from './activity'
+import { elapsedWord, isGenericHeartbeat, percentOf, resetActivity, tokensDown } from './activity'
 import { markUserClosed, paneWanted, resetAutoOpen } from './activity-hooks'
+import { ArcDiffCard, parseUnifiedDiffFiles } from './arc-diff-card'
+import { renderArcShimmerFallback } from './arc-shimmer-client'
+import {
+  arcColors,
+  arcPaneBg,
+  formatClockTimer,
+  formatStepDuration,
+  normalizeArcPalette,
+  normalizeArcSkinMode,
+  toolStepIcon,
+} from './arc-theme'
 import { clearCrewMember, currentTick, emptyCrew, reducedMotion, resetCrew, syncFrames } from './pane-crew'
 import { terminateAgent } from './terminate'
 import { roleMarkOf, variantOf } from './art-core'
@@ -42,7 +55,7 @@ import {
   tasksFallbackText,
 } from './pane-tabs'
 import type { TabBadges } from './pane-tabs'
-import { latestByKind } from './receipts'
+import { latestByKind, redactSecrets } from './receipts'
 import { invalidateModelCache } from './delegation'
 import {
   formatPinnedLine,
@@ -105,6 +118,10 @@ const showAllHistoryAtom = atom({ plugin: 'harness', key: 'showAllHistory' } as 
 const showReapedAtom = atom({ plugin: 'harness', key: 'showReaped' } as const, false)
 export const agentViewModeAtom = atom({ plugin: 'harness', key: 'agentViewMode' } as const, 'auto' as AgentViewMode)
 export const jevTabAtom = atom({ plugin: 'harness', key: 'jevTab' } as const, 'agents' as JevTab)
+export const arcSkinAtom = atom({ plugin: 'harness', key: 'arcSkin' } as const, null as ArcSkinMode | null)
+export const arcPaletteAtom = atom({ plugin: 'harness', key: 'arcPalette' } as const, null as ArcPaletteMode | null)
+const expandedStepsAtom = atom({ plugin: 'harness', key: 'expandedSteps' } as const, {} as Record<string, boolean>)
+const proposalDiffTabAtom = atom({ plugin: 'harness', key: 'proposalDiffTab' } as const, {} as Record<string, number>)
 const evidenceAtom = atom({ plugin: 'harness', key: 'evidence' } as const, [] as EvidenceEntry[])
 const selectedEvidenceIdAtom = atom({ plugin: 'harness', key: 'selectedEvidenceId' } as const, null as string | null)
 const evidenceFilterAtom = atom({ plugin: 'harness', key: 'evidenceFilter' } as const, 'all' as EvidenceFilter)
@@ -114,9 +131,10 @@ const WORKER_CLI = { 'claude-subagent': 'claude', codex: 'codex', agy: 'agy', ki
 
 const WORKER_ROLE: Record<string, RoleMark> = { implementer: 'implement', reviewer: 'review', reader: 'explore' }
 const HISTORY_PREVIEW = 5
+const TIMELINE_PREVIEW = 10
 const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
 export const cleanSnippet = (text: string): string =>
-  text
+  redactSecrets(text.replace(/\r\n?/g, '\n'))
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/(\*\*|__)(.*?)\1/g, '$2')
@@ -126,6 +144,18 @@ export const cleanSnippet = (text: string): string =>
     .trim()
 const realPercent = (value: unknown): number | null =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100 ? Math.round(value) : null
+
+function meaningfulText(...candidates: (string | null | undefined)[]): string {
+  for (const candidate of candidates) {
+    const clean = cleanSnippet(candidate ?? '')
+    if (clean !== '' && !isGenericHeartbeat(clean)) return clean
+  }
+  for (const candidate of candidates) {
+    const clean = cleanSnippet(candidate ?? '')
+    if (clean !== '') return clean
+  }
+  return ''
+}
 
 export function agentRows(data: ModData): AgentRow[] {
   const rows = new Map<string, AgentRow>()
@@ -334,6 +364,28 @@ const doctorPorts = ($: EngineInterface, options: PluginOptions): DoctorPorts =>
 
 const JEV_SUBTABS = new Set<JevTab>(['agents', 'evidence', 'tasks', 'doctor'])
 
+export async function resolveArcSkin($: EngineInterface, options: PluginOptions): Promise<{ mode: ArcSkinMode; palette: ArcPaletteMode }> {
+  const [skinOverride, paletteOverride] = await Promise.all([
+    read($, arcSkinAtom).catch(() => null),
+    read($, arcPaletteAtom).catch(() => null),
+  ])
+  const raw = options as Record<string, unknown>
+  return {
+    mode: normalizeArcSkinMode(skinOverride ?? raw.arcSkin, 'full'),
+    palette: normalizeArcPalette(paletteOverride ?? raw.arcPalette, 'dark'),
+  }
+}
+
+function jevOpenArgs(skin: { mode: ArcSkinMode; palette: ArcPaletteMode }, focus?: true) {
+  return {
+    id: MOD_PANE_ID,
+    title: 'Jev',
+    closeOnEscape: true as const,
+    ...(focus ? { focus: true as const } : {}),
+    ...(skin.mode !== 'off' ? { backgroundColor: arcPaneBg(skin.palette) } : {}),
+  }
+}
+
 async function terminateRow($: EngineInterface, options: PluginOptions, row: AgentRow, reason: string): Promise<void> {
   const primaryId = row.act?.id ?? row.id
   const extraId = row.act?.id !== undefined && row.act.id !== row.id ? row.id : undefined
@@ -398,9 +450,12 @@ export function registerModPane(on: On, options: PluginOptions): void {
     return done
   })
 
-  on('command.run', { command: 'jev' }, async ($, e) => {
+  on('command.run', { command: 'jev' }, async ($, e, next) => {
     const rawArgs = e.args.trim()
     const arg = rawArgs.toLowerCase()
+    if (arg === 'skin' || arg.startsWith('skin ')) {
+      return next(e)
+    }
     if (arg === 'close') {
       markUserClosed()
       await $.ui.close({ id: MOD_PANE_ID })
@@ -510,17 +565,18 @@ export function registerModPane(on: On, options: PluginOptions): void {
       return { text: `Stopped agent ${hit.name} (${targetRow.id}).` }
     }
     paneWanted()
+    const skin = await resolveArcSkin($, options)
     if (arg === 'grid' || arg === 'cards' || arg === 'auto') {
       const mode = arg as AgentViewMode
       await update($, agentViewModeAtom, () => mode)
       await update($, jevTabAtom, () => 'agents')
-      const opened = await $.ui.open({ id: MOD_PANE_ID, title: 'Jev', closeOnEscape: true })
+      const opened = await $.ui.open(jevOpenArgs(skin))
       if (opened?.isPlaced !== false) return { text: `Jev agents view: ${mode}.` }
       return { text: `Jev agents view: ${mode}.\n${reportLines((await crewModelNow($)).model).join('\n')}` }
     }
     if (arg === 'open' || arg === '') {
       const focus = arg === 'open'
-      const opened = await $.ui.open({ id: MOD_PANE_ID, title: 'Jev', closeOnEscape: true, ...(focus ? { focus: true } : {}) })
+      const opened = await $.ui.open(jevOpenArgs(skin, focus ? true : undefined))
       if (opened?.isPlaced !== false) return { text: focus ? 'Jev pane focused.' : 'Jev pane opened.' }
       return { text: reportLines((await crewModelNow($)).model).join('\n') }
     }
@@ -530,22 +586,22 @@ export function registerModPane(on: On, options: PluginOptions): void {
       if (tab === 'doctor') {
         const checks = await runDoctorChecks(doctorPorts($, options))
         await update($, doctorChecksAtom, () => checks)
-        const opened = await $.ui.open({ id: MOD_PANE_ID, title: 'Jev', closeOnEscape: true })
+        const opened = await $.ui.open(jevOpenArgs(skin))
         if (opened?.isPlaced !== false) return { text: formatDoctorSummary(checks) }
         return { text: formatDoctorText(checks) }
       }
-      const opened = await $.ui.open({ id: MOD_PANE_ID, title: 'Jev', closeOnEscape: true })
+      const opened = await $.ui.open(jevOpenArgs(skin))
       if (opened?.isPlaced !== false) return { text: `Jev pane opened (${tab}).` }
       if (tab === 'evidence') return { text: evidenceFallbackText(await read($, evidenceAtom)) }
       if (tab === 'tasks') return { text: tasksFallbackText(await read($, planAtom), await read($, delegationsAtom)) }
       return { text: reportLines((await crewModelNow($)).model).join('\n') }
     }
-    return { text: 'Usage: /jev [open|close|clean|kill <name|id>|pin <role> <client>/<model> [effort]|pins|unpin <role>|grid|cards|agents|evidence|tasks|doctor]' }
+    return { text: 'Usage: /jev [open|close|clean|kill <name|id>|pin <role> <client>/<model> [effort]|pins|unpin <role>|grid|cards|skin [off|pane|full|dark|light]|agents|evidence|tasks|doctor]' }
   })
 
   on('ui.render', { component: 'Pane', requestId: MOD_PANE_ID }, async ($, e, next) => {
     const table = $.ui.resolve(e) as unknown as Record<string, any>
-    const { Box, Button, Text } = table
+    const { Box, Button, Text, Client } = table
     const kit = { Box, Text }
     const tabKit = {
       Box,
@@ -586,7 +642,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
       const topName = topActive ? nameFor(data.roster, topActive.id, 0, names.length > 0 ? names : undefined) : null
       const topElapsed = topActive?.act ? elapsedWord(now - topActive.act.startedAt) : ''
       const topLine = topActive
-        ? cleanSnippet(topActive.act?.line || topActive.title || topActive.detail || 'working')
+        ? meaningfulText(topActive.act?.line, topActive.title, topActive.detail, 'working')
         : ''
       const evOk = evidenceHealth(evidence)
       return (
@@ -646,10 +702,6 @@ export function registerModPane(on: On, options: PluginOptions): void {
         headerLine: header,
         isFocused: e.props.isFocused === true,
         onSelectTab: tab => update($, jevTabAtom, () => tab),
-        onClose: () => {
-          markUserClosed()
-          return $.ui.close({ id: MOD_PANE_ID })
-        },
         body,
       })
 
@@ -706,6 +758,10 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const openProposal = await read($, proposalExpandedAtom)
     const proposals = visibleProposals(await read($, proposalsAtom))
     const expanded = await read($, expandedAtom)
+    const expandedSteps = await read($, expandedStepsAtom)
+    const proposalDiffTabs = await read($, proposalDiffTabAtom)
+    const arcSkin = await resolveArcSkin($, options)
+    const arcPaletteColors = arcColors(arcSkin.palette)
     const showAllHistory = await read($, showAllHistoryAtom)
     const showReaped = await read($, showReapedAtom)
     const viewMode = await read($, agentViewModeAtom)
@@ -786,17 +842,20 @@ export function registerModPane(on: On, options: PluginOptions): void {
           const statusWord = row.state === 'queued' ? STATE_WORD.queued : (view?.word ?? STATE_WORD[row.state])
           const rawSnippet =
             row.state === 'done'
-              ? cleanSnippet(act?.snippet || row.title || act?.line || row.detail || name)
+              ? meaningfulText(act?.snippet, row.title, act?.line, row.detail)
               : row.state === 'failed'
-                ? cleanSnippet(act?.snippet || act?.line || row.detail || row.title || 'failed')
+                ? meaningfulText(act?.snippet, act?.line, row.detail, row.title, 'failed')
                 : row.state === 'queued'
-                  ? cleanSnippet(row.title || row.detail || 'queued')
+                  ? meaningfulText(row.title, row.detail, 'queued')
                   : signal === 'waiting'
-                    ? cleanSnippet(act?.line || 'waiting approval')
-                    : cleanSnippet(act?.line || row.title || row.detail || name)
+                    ? meaningfulText(act?.line, 'waiting approval')
+                    : meaningfulText(act?.line, row.title, row.detail)
+          const elapsed = act === null ? '' : elapsedWord((act.endedAt ?? now) - act.startedAt)
+          const tokens = act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''
           return {
             id: row.id,
             name,
+            color: CLI_THEME[row.kind],
             cli: row.cli,
             model: row.model,
             effort: row.effort,
@@ -806,6 +865,9 @@ export function registerModPane(on: On, options: PluginOptions): void {
             percent: realPercent(row.percent),
             steps: act?.steps ?? 0,
             snippet: rawSnippet,
+            title: row.title ? cleanSnippet(row.title) : null,
+            elapsed,
+            tokens,
             isGone: isGoneRow(row),
           }
         })
@@ -819,20 +881,199 @@ export function registerModPane(on: On, options: PluginOptions): void {
     )
     const empty = (key: string, text: string) => <Text key={key} dimColor wrap="truncate-end">{text}</Text>
 
-    const renderDetailDrawer = (row: AgentRow, showStop: boolean) => {
+    const renderDetailDrawer = (row: AgentRow, showStop: boolean, view?: CrewRow) => {
       const act = row.act
       const tools = act === null ? '' : Object.entries(act.tools).map(([tool, n]) => `${tool} ${n}`).join(' · ')
       const agentId = act?.id ?? row.id
       const cost = data.costs?.[agentId] ?? data.costs?.[row.id]
       const costLine = costText(cost)
       const tokenSummary = costLine !== '' ? costLine : act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''
+
+      if (arcSkin.mode === 'off') {
+        return (
+          <Box key={`log-${row.id}`} flexDirection="column" borderStyle="round" borderDimColor paddingX={1} marginLeft={2}>
+            {act !== null && act.line !== '' && <Text dimColor wrap="truncate-end">{`now: ${cleanSnippet(act.line)}`}</Text>}
+            {tools !== '' && <Text dimColor wrap="truncate-end">{`tools: ${tools}`}</Text>}
+            {tokenSummary !== '' && <Text dimColor tabular wrap="truncate-end">{`tokens: ${tokenSummary}`}</Text>}
+            {act !== null && act.log.slice(-EXPAND_LINES).map((line, i) => (
+              <Text key={`${row.id}-l${i}`} dimColor wrap="truncate-end">{cleanSnippet(line)}</Text>
+            ))}
+            {act !== null && act.snippet !== '' && <Text dimColor wrap="truncate-end">{`» ${cleanSnippet(act.snippet)}`}</Text>}
+            {act === null && <Text dimColor>No activity recorded yet.</Text>}
+            <Box flexDirection="row" columnGap={2}>
+              <Button key={`tr-${row.id}`} plain dimColor label="Open transcript" onPress={() => $.ui.view({ agentId }).then(() => undefined)} />
+              {showStop && (
+                <Button key={`kill-exp-${row.id}`} plain dimColor label="Stop" onPress={() => void terminateRow($, options, row, 'stopped (pane)')} />
+              )}
+            </Box>
+          </Box>
+        )
+      }
+
+      const drawerW = Math.max(20, innerW - 2)
+      const cardInnerW = Math.max(16, drawerW - 4)
+      const titleText = row.title ? cleanSnippet(row.title) : (view?.name ?? row.id)
+      const chip = row.model !== '?' && row.model !== '' ? (row.effort ? `${row.model}·${row.effort}` : row.model) : ''
+      const signal = view?.signal ?? (row.state === 'done' ? 'done' : row.state === 'failed' ? 'failed' : 'running')
+      const elapsedMs = act === null ? 0 : Math.max(0, (act.endedAt ?? now) - act.startedAt)
+      const clockText = formatClockTimer(elapsedMs)
+      const statusBadge: { text: string; color?: string; dimColor?: boolean } =
+        signal === 'waiting'
+          ? { text: `✋ Waiting for you ${clockText}`, color: 'warning' }
+          : row.state === 'working'
+            ? { text: `◔ Working ${clockText}`, color: 'success' }
+            : row.state === 'queued'
+              ? { text: '○ Queued', dimColor: true }
+              : row.state === 'done'
+                ? { text: `✓ Done ${clockText}`, color: 'success' }
+                : { text: `✗ Failed ${clockText}`, color: 'error' }
+
+      const timeline = act?.timeline ?? []
+      const completedSteps = timeline.filter(step => step.endedAt !== undefined)
+      const shownCompleted = completedSteps.slice(-TIMELINE_PREVIEW)
+      const hiddenCompleted = Math.max(0, completedSteps.length - shownCompleted.length)
+      const inFlightStep = [...timeline].reverse().find(step => step.endedAt === undefined)
+      const showActiveShimmer = row.state === 'working' && (inFlightStep !== undefined || (act !== null && act.end === null))
+      const activeStepLabel = inFlightStep !== undefined ? inFlightStep.label : cleanSnippet(act?.line || 'Working…')
+      const activeStepIcon = inFlightStep !== undefined ? toolStepIcon(inFlightStep.kind, e.surface) : '◔'
+      const activeStepStartedAt = inFlightStep?.startedAt ?? act?.startedAt ?? now
+      const shimmerPhase = signal === 'waiting' ? 'waiting' : isGenericHeartbeat(activeStepLabel) ? 'thinking' : 'working'
+      const stepRowW = Math.max(14, cardInnerW - 1)
+      const useClientShimmer = Client !== undefined && !reducedMotion(options)
+
       return (
-        <Box key={`log-${row.id}`} flexDirection="column" borderStyle="round" borderDimColor paddingX={1} marginLeft={2}>
+        <Box
+          key={`log-${row.id}`}
+          flexDirection="column"
+          borderStyle="round"
+          borderDimColor
+          backgroundColor={arcPaletteColors.surface1}
+          paddingX={1}
+          marginLeft={2}
+          width={drawerW}
+        >
+          <Box key={`arc-head-${row.id}`} flexDirection="row" columnGap={1} width={cardInnerW}>
+            <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
+              <Text weight="semibold" color={arcPaletteColors.textPrimary} wrap="truncate-end">{titleText}</Text>
+              {chip !== '' && (
+                <Box flexShrink={0}>
+                  <Text color={arcPaletteColors.textMuted}>{`[${chip}]`}</Text>
+                </Box>
+              )}
+            </Box>
+            <Box flexShrink={0}>
+              <Text color={statusBadge.color} dimColor={statusBadge.dimColor} tabular wrap="truncate-end">
+                {statusBadge.text}
+              </Text>
+            </Box>
+          </Box>
+
+          {hiddenCompleted > 0 && (
+            <Text size="caption" color={arcPaletteColors.textFaint} tabular>
+              {`│ +${hiddenCompleted} earlier ${hiddenCompleted === 1 ? 'step' : 'steps'}`}
+            </Text>
+          )}
+
+          {shownCompleted.map(step => {
+            const stepKey = `${row.id}:${step.id}`
+            const stepOpen = expandedSteps[stepKey] === true
+            const durText = formatStepDuration(Math.max(0, (step.endedAt ?? step.startedAt) - step.startedAt))
+            const icon = toolStepIcon(step.kind, e.surface)
+            const mark = step.ok === false ? '✗' : '✓'
+            const chevron = stepOpen ? '⌃' : '⌄'
+            const safeLabel = cleanSnippet(step.label)
+            const safeDetail = step.detail !== undefined && step.detail !== '' ? sanitizeCode(step.detail) : ''
+            const safeDiff = step.diff !== undefined && step.diff !== '' ? sanitizeCode(step.diff) : ''
+            return (
+              <Box key={`step-wrap-${row.id}-${step.id}`} flexDirection="column">
+                <Button
+                  key={`step-${row.id}-${step.id}`}
+                  plain
+                  label={`${safeLabel} ${durText} ${mark} ${chevron}`}
+                  onPress={() => update($, expandedStepsAtom, cur => ({ ...cur, [stepKey]: !cur[stepKey] }))}
+                >
+                  <Box flexDirection="row" columnGap={1} width={stepRowW}>
+                    <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
+                      <Box flexShrink={0}><Text color={arcPaletteColors.border}>│</Text></Box>
+                      <Box flexShrink={0}><Text color={arcPaletteColors.textMuted}>{icon}</Text></Box>
+                      <Box flexGrow={1} flexShrink={1} overflow="hidden">
+                        <Text color={step.ok === false ? arcPaletteColors.danger : arcPaletteColors.textSecondary} wrap="truncate-end">
+                          {safeLabel}
+                        </Text>
+                      </Box>
+                    </Box>
+                    <Box flexShrink={0} flexDirection="row" columnGap={1}>
+                      <Text color={arcPaletteColors.textMuted} tabular>{durText}</Text>
+                      <Text color={step.ok === false ? 'error' : 'success'}>{mark}</Text>
+                      <Text color={arcPaletteColors.textFaint}>{chevron}</Text>
+                    </Box>
+                  </Box>
+                </Button>
+                {stepOpen && (
+                  <Box key={`step-detail-${row.id}-${step.id}`} flexDirection="column" paddingLeft={3}>
+                    {safeDetail !== '' &&
+                      safeDetail.split('\n').slice(0, 8).map((line, idx) => (
+                        <Text key={`sd-${step.id}-${idx}`} dimColor wrap="truncate-end">{line}</Text>
+                      ))}
+                    {safeDiff !== '' && (
+                      table.Code !== undefined ? (
+                        <table.Code source={safeDiff} format="diff" wrap="truncate-end" />
+                      ) : (
+                        safeDiff.split('\n').slice(0, 12).map((line, idx) => (
+                          <Text key={`sdiff-${step.id}-${idx}`} dimColor wrap="truncate-end">{line}</Text>
+                        ))
+                      )
+                    )}
+                    {safeDetail === '' && safeDiff === '' && (
+                      <Text dimColor>No extra step details.</Text>
+                    )}
+                  </Box>
+                )}
+              </Box>
+            )
+          })}
+
+          {showActiveShimmer && (
+            <Box key={`step-active-${row.id}`} flexDirection="row" columnGap={1} width={cardInnerW}>
+              <Box flexShrink={0}><Text color={arcPaletteColors.border}>│</Text></Box>
+              <Box flexGrow={1} flexShrink={1} overflow="hidden">
+                {useClientShimmer ? (
+                  <Client
+                    key={`shimmer-${row.id}`}
+                    module="./arc-shimmer-client.tsx"
+                    props={{
+                      text: activeStepLabel,
+                      prefix: `${activeStepIcon} `,
+                      startedAt: activeStepStartedAt,
+                      now,
+                      phase: shimmerPhase,
+                      palette: arcSkin.palette,
+                      maxChars: Math.max(12, cardInnerW - 6),
+                    }}
+                  />
+                ) : (
+                  renderArcShimmerFallback(
+                    { Text, Box },
+                    {
+                      text: activeStepLabel,
+                      prefix: `${activeStepIcon} `,
+                      startedAt: activeStepStartedAt,
+                      now,
+                      phase: shimmerPhase,
+                      palette: arcSkin.palette,
+                      maxChars: Math.max(12, cardInnerW - 6),
+                    },
+                  )
+                )}
+              </Box>
+            </Box>
+          )}
+
           {act !== null && act.line !== '' && <Text dimColor wrap="truncate-end">{`now: ${cleanSnippet(act.line)}`}</Text>}
           {tools !== '' && <Text dimColor wrap="truncate-end">{`tools: ${tools}`}</Text>}
           {tokenSummary !== '' && <Text dimColor tabular wrap="truncate-end">{`tokens: ${tokenSummary}`}</Text>}
-          {act !== null && act.log.slice(-EXPAND_LINES).map((line, i) => (
-            <Text key={`${row.id}-l${i}`} dimColor wrap="truncate-end">{line}</Text>
+          {act !== null && timeline.length === 0 && act.log.slice(-EXPAND_LINES).map((line, i) => (
+            <Text key={`${row.id}-l${i}`} dimColor wrap="truncate-end">{cleanSnippet(line)}</Text>
           ))}
           {act !== null && act.snippet !== '' && <Text dimColor wrap="truncate-end">{`» ${cleanSnippet(act.snippet)}`}</Text>}
           {act === null && <Text dimColor>No activity recorded yet.</Text>}
@@ -853,39 +1094,43 @@ export function registerModPane(on: On, options: PluginOptions): void {
       const act = row.act
       const isOpen = expanded[row.id] === true
       const elapsed = act === null ? '' : elapsedWord((act.endedAt ?? now) - act.startedAt)
+      const rightMetric = [elapsed, act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''].filter(Boolean).join(' · ')
+      const finishedW = Math.max(18, innerW - 1)
       const mark = row.state === 'done' ? '✓' : '✗'
       const chip = row.effort === null || row.effort === '' ? row.model : `${row.model}·${row.effort}`
       const title = row.title ? cleanSnippet(row.title) : ''
       const snippet = act?.snippet && act.snippet !== '' ? cleanSnippet(act.snippet) : ''
       const rawSummary = snippet !== '' ? snippet : act?.line && act.line !== '' ? cleanSnippet(act.line) : cleanSnippet(row.detail)
       const headerSummary = title !== '' ? title : rawSummary
-      const result = clip(headerSummary, Math.max(10, innerW - 30))
+      const result = clip(headerSummary, Math.max(10, finishedW - 26))
       const showSubSnippet = !isOpen && title !== '' && snippet !== '' && snippet !== title
-      const showFinishedChip = innerW >= 58
+      const showFinishedChip = finishedW >= 58
       const toggle = () => update($, expandedAtom, cur => ({ ...cur, [row.id]: !cur[row.id] }))
       return (
         <Box key={row.id} flexDirection="column" width={innerW}>
           <Button key={`tg-${row.id}`} plain label={`${name} ${STATE_WORD[row.state]}`} onPress={toggle}>
-            <Box flexDirection="column" width={innerW}>
-              <Box flexDirection="row" columnGap={1}>
-                <Box flexShrink={0}><Text color={STATE_COLOR[row.state]}>{mark}</Text></Box>
-                <Box flexShrink={0}><Text weight="semibold" color={color}>{name}</Text></Box>
-                {row.cli !== 'claude' && <Box flexShrink={0}><Text dimColor>{row.cli}</Text></Box>}
-                {showFinishedChip && row.model !== '?' && row.model !== '' && <Box flexShrink={0}><Text dimColor>{`[${chip}]`}</Text></Box>}
-                {row.state !== 'done' && <Box flexShrink={0}><Text color={STATE_COLOR[row.state]}>{STATE_WORD[row.state]}</Text></Box>}
-                <Box flexGrow={1} flexShrink={1}><Text dimColor={row.state === 'done' || title === ''} wrap="truncate-end">{result}</Text></Box>
-                {elapsed !== '' && <Box flexShrink={0}><Text dimColor tabular>{elapsed}</Text></Box>}
-                {elapsed !== '' && act !== null && act.tokens > 0 && <Box flexShrink={0}><Text dimColor>·</Text></Box>}
-                {act !== null && act.tokens > 0 && <Box flexShrink={0}><Text dimColor tabular>{tokensDown(act.tokens)}</Text></Box>}
+            <Box flexDirection="column" width={finishedW}>
+              <Box flexDirection="row" columnGap={1} width={finishedW}>
+                <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
+                  <Box flexShrink={0}><Text color={STATE_COLOR[row.state]}>{mark}</Text></Box>
+                  <Box flexShrink={0}><Text weight="semibold" color={color}>{name}</Text></Box>
+                  {row.cli !== 'claude' && <Box flexShrink={0}><Text dimColor>{row.cli}</Text></Box>}
+                  {showFinishedChip && row.model !== '?' && row.model !== '' && <Box flexShrink={0}><Text dimColor>{`[${chip}]`}</Text></Box>}
+                  {row.state !== 'done' && <Box flexShrink={0}><Text color={STATE_COLOR[row.state]}>{STATE_WORD[row.state]}</Text></Box>}
+                  <Box flexGrow={1} flexShrink={1} overflow="hidden"><Text dimColor={row.state === 'done' || title === ''} wrap="truncate-end">{result}</Text></Box>
+                </Box>
+                {rightMetric !== '' && (
+                  <Box flexShrink={0}><Text dimColor tabular wrap="truncate-end">{rightMetric}</Text></Box>
+                )}
               </Box>
               {showSubSnippet && (
                 <Box paddingLeft={2}>
-                  <Text dimColor wrap="truncate-end">{`» ${clip(snippet, Math.max(10, innerW - 4))}`}</Text>
+                  <Text dimColor wrap="truncate-end">{`» ${clip(snippet, Math.max(10, finishedW - 4))}`}</Text>
                 </Box>
               )}
             </Box>
           </Button>
-          {isOpen && renderDetailDrawer(row, false)}
+          {isOpen && renderDetailDrawer(row, false, view)}
         </Box>
       )
     }
@@ -894,14 +1139,14 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const showInlineReaped = realFinishedRows.length === 0 && reapedModel.rows.length <= 3
 
     return wrapPane(
-      <>
-        {hasNeeds && (
+      <Box key="agents-root" flexDirection="column" rowGap={1} width={innerW}>
+        {hasNeeds ? (
           <Box key="needs" flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1} width={innerW}>
             <Text key="needs-h" weight="semibold" color="warning" wrap="truncate-end">Needs you</Text>
             {needs.map((line, i) => <Text key={`n${i}`} color="warning" wrap="truncate-end">{`☐ ${line}`}</Text>)}
           </Box>
-        )}
-        {!useSwarmGrid && showSummary && (
+        ) : null}
+        {!useSwarmGrid && showSummary ? (
           <Box key="summary" flexDirection="column" width={innerW}>
             <Box flexDirection="row" columnGap={1}>
               <Box flexShrink={0}>
@@ -952,13 +1197,13 @@ export function registerModPane(on: On, options: PluginOptions): void {
               </Box>
             ))}
           </Box>
-        )}
-        {pinnedLine !== null && (
+        ) : null}
+        {pinnedLine !== null ? (
           <Text key="pinned-line" size="caption" dimColor wrap="truncate-end">
             {pinnedLine}
           </Text>
-        )}
-        {useSwarmGrid && (
+        ) : null}
+        {useSwarmGrid ? (
           <Box key="swarm-wrap" flexDirection="column" width={innerW}>
             {SwarmGridView(tabKit, {
               items: swarmItems,
@@ -977,7 +1222,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
                   : undefined,
               renderDrawer: (id, _idxLabel, showStop) => {
                 const target = byId.get(id)
-                return target === undefined ? null : renderDetailDrawer(target, showStop)
+                return target === undefined ? null : renderDetailDrawer(target, showStop, swarmViewById.get(id))
               },
             })}
             {(totalTokens > 0 || limits.length > 0) && (
@@ -996,8 +1241,8 @@ export function registerModPane(on: On, options: PluginOptions): void {
               </Box>
             )}
           </Box>
-        )}
-        {!useSwarmGrid && (activeAndGoneRows.length > 0 || rows.length === 0) && (
+        ) : null}
+        {!useSwarmGrid && (activeAndGoneRows.length > 0 || rows.length === 0) ? (
           <Box key="work" flexDirection="column" width={innerW} rowGap={0}>
             <Box flexDirection="row" justifyContent="space-between" columnGap={2}>
               {sectionTitle('work-h', activeCount > 0 ? `Working (${activeCount})` : 'Working')}
@@ -1040,10 +1285,12 @@ export function registerModPane(on: On, options: PluginOptions): void {
                   const act = row.act
                   const isOpen = expanded[row.id] === true
                   const elapsed = act === null ? '' : elapsedWord((act.endedAt ?? now) - act.startedAt)
+                  const rightMetric = [elapsed, act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''].filter(Boolean).join(' · ')
                   const toggle = () => update($, expandedAtom, cur => ({ ...cur, [row.id]: !cur[row.id] }))
                   const steps = act === null ? 0 : act.steps
                   const pct = realPercent(row.percent)
-                  const cardW = Math.max(18, innerW - view.depth * 2)
+                  const indent = view.depth * 2
+                  const cardW = Math.max(18, innerW - indent - 1)
                   const compactRow = cardW < 58
                   const inlineProgress =
                     pct !== null ? (
@@ -1059,7 +1306,8 @@ export function registerModPane(on: On, options: PluginOptions): void {
                       </Box>
                     )
                   const title = row.title ? cleanSnippet(row.title) : ''
-                  const doing = cleanSnippet(act !== null && act.line !== '' ? act.line : row.detail)
+                  const rawDoing = cleanSnippet(act !== null && act.line !== '' ? act.line : row.detail)
+                  const doing = isGenericHeartbeat(rawDoing) && title !== '' ? '' : rawDoing
                   const snippet = act !== null && act.snippet !== '' ? cleanSnippet(act.snippet) : ''
                   const showDoing = doing !== '' && doing !== title
                   const statusWord = row.state === 'queued' ? STATE_WORD.queued : view.word
@@ -1069,7 +1317,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
 
                   if (!withFace) {
                     return (
-                      <Box key={row.id} flexDirection="column" paddingLeft={view.depth * 2} width={cardW}>
+                      <Box key={row.id} flexDirection="column" paddingLeft={indent} width={innerW}>
                         <Button
                           key={`tg-${row.id}`}
                           plain
@@ -1078,17 +1326,18 @@ export function registerModPane(on: On, options: PluginOptions): void {
                           onPress={toggle}
                         >
                           <Box flexDirection="column" width={cardW}>
-                            <Box flexDirection="row" columnGap={1}>
-                              <Box flexShrink={0}><Text color={view.color}>{view.glyph}</Text></Box>
-                              <Box flexShrink={0}><Text weight="semibold" color={color}>{name}</Text></Box>
-                              {row.cli !== 'claude' && <Box flexShrink={0}><Text dimColor>{row.cli}</Text></Box>}
-                              {!compactRow && row.model !== '?' && row.model !== '' && <Box flexShrink={0}><Text dimColor>{`[${chip}]`}</Text></Box>}
-                              {showStatusWord && <Box flexShrink={0}><Text color={view.color}>{statusWord}</Text></Box>}
-                              {inlineProgress}
-                              <Box flexGrow={1} />
-                              {elapsed !== '' && <Box flexShrink={0}><Text dimColor tabular>{elapsed}</Text></Box>}
-                              {elapsed !== '' && act !== null && act.tokens > 0 && <Box flexShrink={0}><Text dimColor>·</Text></Box>}
-                              {act !== null && act.tokens > 0 && <Box flexShrink={0}><Text dimColor tabular>{tokensDown(act.tokens)}</Text></Box>}
+                            <Box flexDirection="row" columnGap={1} width={cardW}>
+                              <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
+                                <Box flexShrink={0}><Text color={view.color}>{view.glyph}</Text></Box>
+                                <Box flexShrink={0}><Text weight="semibold" color={color}>{name}</Text></Box>
+                                {row.cli !== 'claude' && <Box flexShrink={0}><Text dimColor>{row.cli}</Text></Box>}
+                                {!compactRow && row.model !== '?' && row.model !== '' && <Box flexShrink={0}><Text dimColor>{`[${chip}]`}</Text></Box>}
+                                {showStatusWord && <Box flexShrink={0}><Text color={view.color}>{statusWord}</Text></Box>}
+                                {inlineProgress}
+                              </Box>
+                              {rightMetric !== '' && (
+                                <Box flexShrink={0}><Text dimColor tabular wrap="truncate-end">{rightMetric}</Text></Box>
+                              )}
                             </Box>
                             {line2 !== '' && (
                               <Box paddingLeft={2}>
@@ -1108,13 +1357,13 @@ export function registerModPane(on: On, options: PluginOptions): void {
                             />
                           </Box>
                         )}
-                        {isOpen && renderDetailDrawer(row, true)}
+                        {isOpen && renderDetailDrawer(row, true, view)}
                       </Box>
                     )
                   }
 
                   return (
-                    <Box key={row.id} flexDirection="row" columnGap={1} marginTop={1} paddingLeft={view.depth * 2}>
+                    <Box key={row.id} flexDirection="row" columnGap={1} marginTop={1} paddingLeft={indent}>
                       {Art(artKit, {
                         key: `av-${row.id}`,
                         kind: row.kind,
@@ -1132,14 +1381,16 @@ export function registerModPane(on: On, options: PluginOptions): void {
                         <Button key={`tg-${row.id}`} plain label={`${name} ${statusWord}`} onPress={toggle}>
                           <Box flexDirection="column">
                             <Box flexDirection="row" columnGap={1}>
-                              <Text color={view.color}>{view.glyph}</Text>
-                              <Text weight="semibold" color={color}>{name}</Text>
-                              {row.cli !== 'claude' && <Text dimColor>{row.cli}</Text>}
-                              {row.model !== '?' && row.model !== '' && <Text dimColor>{`[${chip}]`}</Text>}
-                              {showStatusWord && <Text color={view.color}>{statusWord}</Text>}
-                              <Box flexGrow={1} />
-                              {elapsed !== '' && <Text dimColor tabular>{elapsed}</Text>}
-                              {act !== null && act.tokens > 0 && <Text dimColor tabular>{tokensDown(act.tokens)}</Text>}
+                              <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
+                                <Text color={view.color}>{view.glyph}</Text>
+                                <Text weight="semibold" color={color}>{name}</Text>
+                                {row.cli !== 'claude' && <Text dimColor>{row.cli}</Text>}
+                                {row.model !== '?' && row.model !== '' && <Text dimColor>{`[${chip}]`}</Text>}
+                                {showStatusWord && <Text color={view.color}>{statusWord}</Text>}
+                              </Box>
+                              {rightMetric !== '' && (
+                                <Box flexShrink={0}><Text dimColor tabular wrap="truncate-end">{rightMetric}</Text></Box>
+                              )}
                             </Box>
                             <Box flexDirection="row" columnGap={1}>
                               <Text dimColor>{act?.phase ?? row.phase}</Text>
@@ -1158,7 +1409,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
                             onPress={() => void terminateRow($, options, row, `stopped (${view.signal})`)}
                           />
                         )}
-                        {isOpen && renderDetailDrawer(row, true)}
+                        {isOpen && renderDetailDrawer(row, true, view)}
                       </Box>
                     </Box>
                   )
@@ -1169,8 +1420,8 @@ export function registerModPane(on: On, options: PluginOptions): void {
               </Text>
             )}
           </Box>
-        )}
-        {!useSwarmGrid && finishedModel.rows.length > 0 && (
+        ) : null}
+        {!useSwarmGrid && finishedModel.rows.length > 0 ? (
           <Box key="history" flexDirection="column" width={innerW}>
             <Box flexDirection="row" justifyContent="space-between" columnGap={2}>
               {sectionTitle('hist-h', `Recent (${finishedModel.rows.length})`)}
@@ -1196,8 +1447,8 @@ export function registerModPane(on: On, options: PluginOptions): void {
               />
             )}
           </Box>
-        )}
-        {reapedModel.rows.length > 0 && (
+        ) : null}
+        {reapedModel.rows.length > 0 ? (
           <Box key="reaped" flexDirection="column" width={innerW}>
             {showInlineReaped && sectionTitle('reaped-h', `Stopped (${reapedModel.rows.length})`)}
             {showInlineReaped && reapedModel.rows.map(renderFinishedRow)}
@@ -1212,50 +1463,72 @@ export function registerModPane(on: On, options: PluginOptions): void {
             )}
             {!showInlineReaped && showReaped && reapedModel.rows.map(renderFinishedRow)}
           </Box>
-        )}
-        {activeAndGoneRows.length === 0 && rows.length > 0 && unknownIds.length > 0 && (
+        ) : null}
+        {activeAndGoneRows.length === 0 && rows.length > 0 && unknownIds.length > 0 ? (
           <Text key="unknown" dimColor wrap="truncate-end">
             {`? ${unknownIds.length} unknown ${unknownIds.length === 1 ? 'agent' : 'agents'}`}
           </Text>
-        )}
-        {showProposals && (
+        ) : null}
+        {showProposals ? (
           <Box key="proposals" flexDirection="column" width={innerW} rowGap={1}>
             {sectionTitle('prop-h', 'Proposals')}
-            {proposals.shown.map(p => (
-              <Box key={`prop-${p.id}`} flexDirection="column">
-                <Box flexDirection="row" columnGap={1}>
-                  <Text weight="semibold">{p.kind}</Text>
-                  <Text wrap="truncate-end">{p.name}</Text>
-                  <Text dimColor tabular>{`${p.count}x/${p.sessions}s`}</Text>
-                </Box>
-                <Box flexDirection="row" columnGap={2}>
-                  <Button key={`ok-${p.id}`} label="Approve" variant="primary" onPress={() => void proposalAction($, 'approve', p.id)} />
-                  <Button key={`no-${p.id}`} label="Reject" variant="secondary" onPress={() => void proposalAction($, 'reject', p.id)} />
-                  <Button
-                    key={`df-${p.id}`}
-                    plain
-                    dimColor
-                    label={openProposal === p.id ? 'Hide diff' : 'View diff'}
-                    onPress={() => void toggleDiff($, p.id)}
-                  />
-                </Box>
-                {openProposal === p.id && (
-                  <Box key={`prop-diff-${p.id}`} flexDirection="column" borderStyle="round" borderDimColor paddingX={1}>
-                    {table.Code !== undefined ? (
-                      <table.Code source={sanitizeCode(p.diff)} format="diff" wrap="truncate-end" />
-                    ) : (
-                      p.diff.split('\n').slice(0, 14).map((line, i) => (
-                        <Text key={`d${p.id}-${i}`} dimColor wrap="truncate-end">{line}</Text>
-                      ))
-                    )}
+            {proposals.shown.map(p => {
+              const isDiffOpen = openProposal === p.id
+              const safePropDiff = isDiffOpen ? sanitizeCode(p.diff) : ''
+              const diffFiles = isDiffOpen && arcSkin.mode !== 'off' ? parseUnifiedDiffFiles(safePropDiff) : []
+              return (
+                <Box key={`prop-${p.id}`} flexDirection="column">
+                  <Box flexDirection="row" columnGap={1}>
+                    <Text weight="semibold">{p.kind}</Text>
+                    <Text wrap="truncate-end">{p.name}</Text>
+                    <Text dimColor tabular>{`${p.count}x/${p.sessions}s`}</Text>
                   </Box>
-                )}
-              </Box>
-            ))}
+                  <Box flexDirection="row" columnGap={2}>
+                    <Button key={`ok-${p.id}`} label="Approve" variant="primary" onPress={() => void proposalAction($, 'approve', p.id)} />
+                    <Button key={`no-${p.id}`} label="Reject" variant="secondary" onPress={() => void proposalAction($, 'reject', p.id)} />
+                    <Button
+                      key={`df-${p.id}`}
+                      plain
+                      dimColor
+                      label={isDiffOpen ? 'Hide diff' : 'View diff'}
+                      onPress={() => void toggleDiff($, p.id)}
+                    />
+                  </Box>
+                  {isDiffOpen && (
+                    diffFiles.length > 0 ? (
+                      ArcDiffCard({
+                        ui: tabKit,
+                        files: diffFiles,
+                        activeIndex: proposalDiffTabs[p.id] ?? 0,
+                        onSelectFile: idx => update($, proposalDiffTabAtom, cur => ({ ...cur, [p.id]: idx })),
+                        title: `${p.kind}: ${p.name}`,
+                        subtitle: `${p.count}x across ${p.sessions} sessions`,
+                        footerNote: 'Nothing is written until you approve.',
+                        palette: arcSkin.palette,
+                        width: innerW,
+                        keyPrefix: `prop-diff-${p.id}`,
+                        onApprove: () => void proposalAction($, 'approve', p.id),
+                        onReject: () => void proposalAction($, 'reject', p.id),
+                      })
+                    ) : (
+                      <Box key={`prop-diff-${p.id}`} flexDirection="column" borderStyle="round" borderDimColor paddingX={1}>
+                        {table.Code !== undefined ? (
+                          <table.Code source={safePropDiff} format="diff" wrap="truncate-end" />
+                        ) : (
+                          safePropDiff.split('\n').slice(0, 14).map((line, i) => (
+                            <Text key={`d${p.id}-${i}`} dimColor wrap="truncate-end">{line}</Text>
+                          ))
+                        )}
+                      </Box>
+                    )
+                  )}
+                </Box>
+              )
+            })}
             {proposals.hidden > 0 && empty('prop-more', `+${proposals.hidden} more`)}
           </Box>
-        )}
-      </>,
+        ) : null}
+      </Box>,
     )
   })
 }

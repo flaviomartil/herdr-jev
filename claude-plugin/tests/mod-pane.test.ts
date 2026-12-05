@@ -41,7 +41,7 @@ test('mod pane: 3 agents of distinct CLIs get stable names, distinct avatars and
   expect(await ui.find({ type: 'Text', text: /Working/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Needs you' })).toBeDefined()
   expect(await ui.find({ type: 'Raster' })).toBeUndefined()
-  expect((await ui.find({ type: 'Button', key: 'close' }))?.props.label).toBe('×')
+  expect(await ui.find({ type: 'Button', key: 'close' })).toBeUndefined()
   for (const section of ['Proposals', 'Lockouts', 'Working · ATIVOS']) {
     expect(await ui.find({ type: 'Text', text: new RegExp(section) })).toBeUndefined()
   }
@@ -168,7 +168,7 @@ test('mod pane: Arc sleek cards use borderless KPI strip, sleek progress bars, s
     props: { ...PANE_PROPS, title: 'Jev', isFocused: true },
   })
   expect(await ui.find({ type: 'Raster' })).toBeUndefined()
-  expect((await ui.find({ type: 'Button', key: 'close' }))?.props.label).toBe('×')
+  expect(await ui.find({ type: 'Button', key: 'close' })).toBeUndefined()
   expect(await ui.find({ type: 'Box', key: 'pane-header' })).toBeDefined()
   const scroll = await ui.find({ type: 'Box', key: 'pane-scroll' })
   expect(scroll?.props.overflowY).toBe('scroll')
@@ -424,4 +424,225 @@ test('waiting and unchanged activity flushes are suppressed cleanly', { ...deleg
   await seen.clock.advance(1100)
   await seen.clock.advance(300)
   expect(seen.sets['harness.activity']).toBe(actSetsAfterStart)
+})
+
+test('0.7.0 regression: no duplicate close button and 48-col pane shows full 1m05s · ↓99k unclipped on active and recent rows', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
+  resetDelegation()
+  resetModPane()
+  resetActivity()
+  const seen = wire(on)
+  mock.env(on, { HOME: '/home/user' })
+  on('fs.read', () => ({ value: '' }))
+  seen.runHook = async () => ({ exitCode: 0, stdout: '/bin/x', stderr: '' })
+  on('turn.step', async function* (_$, e) {
+    const usage = { model: 'haiku', input_tokens: 90_000, output_tokens: 9_000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+    yield { kind: 'stop', stopReason: 'end_turn', usage }
+    return { turnId: e.turnId, index: e.index, answer: 'working', toolUses: [], stopReason: 'end_turn' as const, usage }
+  })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  await $.agent.spawn({ subagentType: 'harness:haiku-xhigh', prompt: 'Audit billing routes', description: 'Audit billing routes' } as never)
+  const stepA = $.turn.step({ agentId: 'agent-1', turnId: 't-a1', index: 0, model: 'claude-haiku-4-5', messageCount: 1 })
+  for (;;) {
+    const r = await stepA.next()
+    if (r.done) break
+  }
+  await $.tool.call({ tool: 'Read', tool_use_id: 'r-99k', file_path: '/src/billing/routes.ts', agentId: 'agent-1' } as never)
+  await seen.clock.advance(65_000)
+
+  const ui = await $.ui.mount({
+    plugin: 'harness',
+    surface: 'terminal',
+    component: 'Pane',
+    requestId: 'jev',
+    props: { ...PANE_PROPS, title: 'Jev', bodyColumns: 48, isFocused: true },
+  })
+  // Bug 1: no duplicate × button in TabBar
+  expect(await ui.find({ type: 'Button', key: 'close' })).toBeUndefined()
+  // Bug 2: full combined right-edge metric with no internal space after ↓
+  const metric = await ui.find({ type: 'Text', text: '1m05s · ↓99k' })
+  expect(metric).toBeDefined()
+  expect(metric?.props.tabular).toBe(true)
+  // Verify outer row uses full innerW (46) so paddingLeft (2) is not double-subtracted, and card button child subtracts 1-col gutter (43)
+  const rowBox = await ui.find({ type: 'Box', key: 'agent-1' })
+  expect(rowBox?.props.width).toBe(46)
+  expect(rowBox?.props.paddingLeft).toBe(2)
+  await ui.unmount()
+
+  // Complete the agent and verify Recent row at 48 cols also shows full 1m05s · ↓99k unclipped
+  await $.turn.complete({ turnId: 't-a1', reason: 'answer', answer: 'Done auditing billing routes', agentId: 'agent-1' } as never)
+  await seen.clock.advance(300)
+  const recentUi = await $.ui.mount({
+    plugin: 'harness',
+    surface: 'terminal',
+    component: 'Pane',
+    requestId: 'jev',
+    props: { ...PANE_PROPS, title: 'Jev', bodyColumns: 48 },
+  })
+  expect(await recentUi.find({ type: 'Button', key: 'close' })).toBeUndefined()
+  expect(await recentUi.find({ type: 'Text', text: '1m05s · ↓99k' })).toBeDefined()
+  await recentUi.unmount()
+})
+
+test('Arc Pro Agent Card renders structured step timeline (0.9s ✓ ⌄), clickable diff detail, live Client shimmer and Waiting status', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
+  resetDelegation()
+  resetModPane()
+  resetActivity()
+  let seenRef: ReturnType<typeof wire> | null = null
+  on('tool.call', { tool: 'Read' }, async () => {
+    if (seenRef !== null) await seenRef.clock.advance(900)
+    return { result: 'export const ok = true' } as never
+  })
+  on('tool.call', { tool: 'Edit' }, async () => {
+    if (seenRef !== null) await seenRef.clock.advance(1200)
+    return {
+      result: {
+        filePath: '/src/api/rate-limit.ts',
+        structuredPatch: [
+          { oldStart: 1, oldLines: 1, newStart: 1, newLines: 2, lines: [' const limit = 10', '+const burst = 20'] },
+        ],
+      },
+    } as never
+  })
+  on('tool.check', { tool: 'Write' }, () => ({ decision: 'ask' }) as never)
+
+  const seen = wire(on)
+  seenRef = seen
+  mock.env(on, { HOME: '/home/user' })
+  on('fs.read', () => ({ value: '' }))
+  seen.runHook = async () => ({ exitCode: 0, stdout: '/bin/x', stderr: '' })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  await $.agent.spawn({ subagentType: 'harness:haiku-xhigh', prompt: 'Harden rate limit', description: 'Harden rate limit' } as never)
+  await $.tool.call({ tool: 'Read', tool_use_id: 'step-r1', file_path: '/src/api/routes.ts', agentId: 'agent-1' } as never)
+  await $.tool.call({ tool: 'Edit', tool_use_id: 'step-e1', file_path: '/src/api/rate-limit.ts', old_string: 'const limit = 10', new_string: 'const limit = 10\nconst burst = 20', agentId: 'agent-1' } as never)
+  await seen.clock.advance(900)
+
+  const ui = await jevUi($)
+  await ui.press({ key: 'tg-agent-1' })
+
+  // Header shows task title, model pill, and live ◔ Working 0:03 status
+  expect(await ui.find({ type: 'Box', key: 'arc-head-agent-1' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '◔ Working 0:03' })).toBeDefined()
+  // Vertical │ timeline with exact per-step duration, emerald ✓, and ⌄ chevron
+  expect(await ui.find({ type: 'Text', text: '│' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Read routes.ts' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '0.9s' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Edit rate-limit.ts' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '1.2s' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '⌄' })).toBeDefined()
+  // Live shimmer island mounted for active agent on terminal
+  const shimmer = await ui.find({ type: 'Client', key: 'shimmer-agent-1' })
+  expect(shimmer).toBeDefined()
+  expect(shimmer?.props.module).toBe('hooks/arc-shimmer-client.tsx')
+
+  // Clicking the Edit step expands its unified diff via <Code format="diff">
+  await ui.press({ key: 'step-agent-1-step-e1' })
+  expect(await ui.find({ type: 'Text', text: '⌃' })).toBeDefined()
+  const stepCode = await ui.find({ type: 'Code' })
+  expect(stepCode).toBeDefined()
+  expect(stepCode?.props.format).toBe('diff')
+  expect(String(stepCode?.props.source)).toContain('+const burst = 20')
+
+  // Trigger waiting approval state at 0:06 -> status switches to ✋ Waiting for you 0:06
+  await seen.clock.advance(3000)
+  await $.tool.check({ tool: 'Write', tool_use_id: 'w-ask', file_path: '/src/api/rate-limit.ts', agentId: 'agent-1' } as never)
+  expect(await ui.find({ type: 'Text', text: '✋ Waiting for you 0:06' })).toBeDefined()
+  await ui.unmount()
+
+  // Non-Client surface (vscode) renders Arc shimmer fallback cleanly without mounting Client
+  const vscodeUi = await $.ui.mount({
+    plugin: 'harness',
+    surface: 'vscode',
+    component: 'Pane',
+    requestId: 'jev',
+    props: { ...PANE_PROPS, title: 'Jev' },
+  })
+  expect(await vscodeUi.find({ type: 'Client' })).toBeUndefined()
+  expect(await vscodeUi.find({ type: 'Box', key: 'arc-head-agent-1' })).toBeDefined()
+  await vscodeUi.unmount()
+})
+
+test('ArcDiffCard renders multi-file Proposal diffs with clickable file tabs, diff code, and Reject/Approve', { options: { delegation: true, improve: true }, timeoutMs: 20_000 }, async ($, on) => {
+  resetDelegation()
+  resetModPane()
+  resetActivity()
+  const multiDiff = [
+    'diff --git a/src/api/rate-limit.ts b/src/api/rate-limit.ts',
+    '--- a/src/api/rate-limit.ts',
+    '+++ b/src/api/rate-limit.ts',
+    '@@ -1,1 +1,3 @@',
+    ' export const limit = 10',
+    '+export const burst = 20',
+    '+export const windowMs = 60000',
+    'diff --git a/src/api/routes.ts b/src/api/routes.ts',
+    '--- a/src/api/routes.ts',
+    '+++ b/src/api/routes.ts',
+    '@@ -5,2 +5,2 @@',
+    '-app.use(oldLimiter)',
+    '+app.use(rateLimit())',
+  ].join('\n')
+
+  const proposalPath = '/home/user/.local/state/herdr-jev/proposals/p-deadbeef.json'
+  const fs = new Map<string, string>([
+    [
+      proposalPath,
+      JSON.stringify({
+        id: 'p-deadbeef',
+        kind: 'rule',
+        name: 'add-rate-limit',
+        project: 'demo',
+        pattern: '429',
+        count: 4,
+        sessions: 2,
+        evidence: ['429 spike'],
+        target: '/home/user/.claude/rules/add-rate-limit.md',
+        content: 'rate limit rule',
+        diff: multiDiff,
+        status: 'pending',
+        createdAt: 1,
+      }),
+    ],
+  ])
+  const seen = wire(on)
+  mock.env(on, { HOME: '/home/user' })
+  on('fs.read', (_$, e) => {
+    const val = fs.get(e.path)
+    if (val === undefined) throw new Error('ENOENT')
+    return { value: val } as never
+  })
+  on('fs.write', (_$, e) => {
+    fs.set(e.path, e.text)
+    return { value: undefined } as never
+  })
+  on('fs.list', (_$, e) => {
+    const names = [...fs.keys()]
+      .filter(p => p.startsWith(`${e.path}/`) && !p.slice(e.path!.length + 1).includes('/'))
+      .map(p => p.slice(e.path!.length + 1))
+    if (names.length === 0) throw new Error('ENOENT')
+    return { value: names.map(name => ({ name, kind: 'file', size: 0, mtimeMs: 1, isLink: false })) } as never
+  })
+  seen.runHook = async () => ({ exitCode: 0, stdout: '/bin/x', stderr: '' })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  const ui = await jevUi($)
+  await ui.press({ key: 'df-p-deadbeef' })
+  expect(await ui.find({ type: 'Box', key: 'prop-diff-p-deadbeef-card' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'prop-diff-p-deadbeef-tab-0' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'prop-diff-p-deadbeef-tab-1' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'rate-limit.ts' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'routes.ts' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Nothing is written until you approve.' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'prop-diff-p-deadbeef-approve' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'prop-diff-p-deadbeef-reject' })).toBeDefined()
+
+  const firstCode = await ui.find({ type: 'Code' })
+  expect(firstCode?.props.format).toBe('diff')
+  expect(String(firstCode?.props.source)).toContain('+export const burst = 20')
+
+  // Clicking the second file tab switches the diff code to routes.ts
+  await ui.press({ key: 'prop-diff-p-deadbeef-tab-1' })
+  const secondCode = await ui.find({ type: 'Code' })
+  expect(String(secondCode?.props.source)).toContain('+app.use(rateLimit())')
+  await ui.unmount()
 })

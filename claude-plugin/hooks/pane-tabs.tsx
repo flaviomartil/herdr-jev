@@ -31,7 +31,7 @@ import {
   shortModel,
 } from './plan'
 import type { Hue, ReviewPhase } from './plan'
-import { EVIDENCE_KINDS, latestByKind } from './receipts'
+import { EVIDENCE_KINDS, latestByKind, redactSecrets } from './receipts'
 import { scopeHeading } from './scope'
 import type { Receipt } from './scope'
 import { costText, externalModel, usageParts } from './visual'
@@ -71,10 +71,8 @@ export const EVIDENCE_FILTER_OPTIONS: readonly { value: EvidenceFilter; label: s
   { value: 'ci', label: 'CI' },
 ]
 
-const CONTROL_CHARS_EXCEPT_TAB_NL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g
-
 export function sanitizeCode(text: string): string {
-  return text.replace(/\r\n?/g, '\n').replace(CONTROL_CHARS_EXCEPT_TAB_NL, '')
+  return redactSecrets(text.replace(/\r\n?/g, '\n'))
 }
 
 function hueProps(hue: Hue): { color?: string; dimColor?: boolean } {
@@ -236,7 +234,6 @@ export function TabBar(
   onSelectTab: (tab: JevTab) => void,
   badges?: TabBadges,
   width?: number,
-  onClose?: () => void | Promise<unknown>,
 ) {
   const { Box, Button, Text } = kit
   const ruleWidth = Math.max(12, width ?? 40)
@@ -283,7 +280,6 @@ export function TabBar(
           )
         })}
         <Box flexGrow={1} />
-        {onClose !== undefined && <Button key="close" plain dimColor label="×" onPress={onClose} />}
       </Box>
       <Text key="tab-divider" dimColor wrap="truncate-end">{'─'.repeat(ruleWidth)}</Text>
     </Box>
@@ -300,16 +296,17 @@ export function PaneShell(
     headerLine?: string | null
     isFocused: boolean
     onSelectTab: (tab: JevTab) => void | Promise<unknown>
+    /** @deprecated Native Pane frame already renders the close button and fires ui.close. */
     onClose?: () => void | Promise<unknown>
     body: unknown
   },
 ) {
   const { Box, Text } = kit
-  const { activeTab, columns, innerW, badges, headerLine, isFocused, onSelectTab, onClose, body } = props
+  const { activeTab, columns, innerW, badges, headerLine, isFocused, onSelectTab, body } = props
   return (
     <Box flexDirection="column" paddingX={1} width={columns}>
       <Box key="pane-header" flexDirection="column" width={innerW}>
-        {TabBar(kit, activeTab, tab => void onSelectTab(tab), badges, innerW, onClose)}
+        {TabBar(kit, activeTab, tab => void onSelectTab(tab), badges, innerW)}
         {headerLine != null && (
           <Text key="flow-header" size="caption" dimColor wrap="truncate-end">
             {headerLine}
@@ -456,7 +453,7 @@ export function EvidenceTab(
                   wrap="truncate-end"
                 />
               ) : (
-                selected.output
+                sanitizeCode(selected.output)
                   .split('\n')
                   .slice(0, 8)
                   .map((line, i) => (
