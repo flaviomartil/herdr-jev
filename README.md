@@ -1,20 +1,21 @@
 # Herdr-Jev
 
-**Your everyday decision ally across AI coding harnesses:** ~250ms semantic triage, automatic 4-tier and cross-harness delegation, live quota failover, daily model auto-sync, silent safety guardrails, and an always-visible calm side pane.
+**Your everyday decision ally across AI coding harnesses:** ~300ms fast-path triage (`route-turn`), automatic 4-tier and cross-harness delegation, live quota failover, Full Arc Skin + rich Arc Messages, Hero Arc `/jev` Cards & decluttered Swarm Grid, TrueColor Powerline + HUD StatusLine, and silent safety guardrails.
 
 <p align="center">
-  <img src="docs/screenshots/claude-jev-pane.png" alt="Claude Code /jev docked side pane with sticky TabBar, live badges, compact 2-line agent rows, pinned route indicator, and clickable TurnCard" width="760" />
+  <img src="docs/screenshots/claude-jev-pane.png" alt="Real Claude Code session running herdr-jev 0.8.4: Full Arc Skin with Arc GFM Table card (PASS pills, inline micro-bars, Copy), Chart card, 3 live Hero Arc Agent Cards in the docked /jev side pane, and TrueColor Powerline StatusLine" width="900" />
 </p>
 
 ---
 
 ## Why Herdr-Jev?
 
-Working across Claude Code, Codex, Antigravity (`agy`), Kimi, and OpenCode shouldn't mean babysitting models, hitting silent quota walls, or losing track of parallel subagents. Herdr-Jev stays quiet until it matters, organized around three pillars:
+Working across Claude Code, Codex, Antigravity (`agy`), Kimi, and OpenCode shouldn't mean babysitting models, hitting silent quota walls, or losing track of parallel subagents. Herdr-Jev stays quiet until it matters, organized around four pillars:
 
-1. **Automatic 4-tier & cross-harness delegation** — TypeSafe Jev System One triages each task in ~250ms (with a 0ms local heuristic fallback when offline), picks the right tier (`Advisor`, `Reviewer`, `Implementer`, `Bulk`) and reasoning effort, delegates across harnesses when configured, and cascades automatically if a model hits quota limits. Non-reviewer workers default to YOLO / never-ask mode (`HERDR_JEV_BYPASS=1`) across all 5 harnesses (`claude`, `codex`, `antigravity`, `kimi`, `opencode --auto`; set `HERDR_JEV_BYPASS=0` to require interactive approval), while read-only reviewers are strictly prevented from receiving write-bypass flags.
-2. **Always-visible calm side pane** — The docked `/jev` pane in Claude Code and the Herdr Radar/HUD companion views keep active workers, real progress bars, quota health, and verification receipts visible in one glance without cluttering your chat. Swarms over 6 workers automatically switch into a compact multi-column Braille Swarm Grid (toggle anytime with `g`).
-3. **Silent safety guardrails** — Deterministic rules block committed secrets and attribution leaks, warn when a response claims passing tests without fresh evidence, and gate pull requests behind independent read-only reviews.
+1. **Fast-path 4-tier & cross-harness delegation** — `herdr-jev route-turn` triages each turn in ~300ms via TypeSafe Jev System One (with a 0ms local heuristic fallback when offline), selects the right tier (`Advisor`, `Reviewer`, `Implementer`, `Bulk`) and reasoning effort, delegates across harnesses when configured, and cascades automatically on tight or exhausted quotas. Non-reviewer workers default to YOLO / never-ask mode (`HERDR_JEV_BYPASS=1`) across all 5 harnesses (`claude`, `codex`, `antigravity`, `kimi`, `opencode --auto`; set `HERDR_JEV_BYPASS=0` to require interactive approval), while read-only reviewers never receive write-bypass flags.
+2. **Full Arc Skin & Arc Messages (`arcSkin: "full"`)** — Upgrades the Claude Code transcript with neutral Arc dark/light styling, GFM status tables featuring semantic `PASS`/`WARN` pills, inline Unicode micro-bars, and one-click `Copy`, Unicode/`<Svg>` charts and sparklines, GFM alerts, foldable code & tabbed diff cards, and compact tool-step disclosures.
+3. **Hero Arc `/jev` Cards & Decluttered Swarm Grid** — The docked `/jev` side pane keeps `1–3` active workers open as rich Hero Arc Cards (live timers, model badges, step timelines) and automatically switches to the `0.8.4` decluttered **Agent Swarm Grid** above 6 workers — active workers sorted first with 5-slot Braille gauges, completed rows collapsed into quiet 1-line dimmed entries (`Completed · N`), and an aggregate progress bar.
+4. **Powerline + HUD StatusLine & Silent Safety Guardrails** — TrueColor `<40ms` StatusLine (`powerline`, `arc`, `minimal`; 6 themes: `arc`, `tokyo-night`, `catppuccin`, `rose-pine`, `nord`, `dark`; live worker HUD line 2) backed by deterministic guardrails: secret & attribution blocking, **verifier taint** (`edited-tests`, `edited-verifier-config`, `narrowed-verifier`), **`session.compact` carry-blocks**, a **centralized toast policy** (`toastMode`: `all` / `important` / `off`), **Doctor project-settings hygiene audits**, and **rising-rung session spend budget alerts** (`50% / 75% / 90% / 100%` via `sessionBudgetUsd` / `HERDR_JEV_SESSION_BUDGET_USD`).
 
 ---
 
@@ -27,7 +28,7 @@ Working across Claude Code, Codex, Antigravity (`agy`), Kimi, and OpenCode shoul
 # 2. Create your local environment config (add TYPESAFE_API_KEY, or leave empty for 0ms local fallback)
 cp .env.example .env
 
-# 3. Detect installed harnesses, install the Arc-calm statusline, sync local models, and schedule daily sync
+# 3. Detect installed harnesses, install the Powerline + HUD statusline, sync local models, and schedule daily sync
 herdr-jev setup --schedule
 ```
 
@@ -99,7 +100,7 @@ herdr-jev models sync-schedule status
 | `herdr-jev models` | Inspect cascades, sync `~/.config/herdr-jev/models.local.json`, classify new models, or manage the daily sync schedule. |
 
 <p align="center">
-  <img src="docs/screenshots/cli-and-statusline.png" alt="Real output of herdr-jev --help, herdr-jev status, and the Arc-calm statusline for Claude Code and Antigravity agy" width="900" />
+  <img src="docs/screenshots/cli-and-statusline.png" alt="Real herdr-jev --help (8 everyday commands), fast-path route-turn JSON (~250ms with live quota failover), and Powerline + HUD StatusLine across arc, tokyo-night round with budget cue, arc single-line, and minimal styles" width="900" />
 </p>
 
 ---
@@ -110,9 +111,9 @@ Herdr-Jev feeds every harness into the same shared state directory (`~/.local/st
 
 | Harness / Companion | Native Integration | Install / Setup |
 | :--- | :--- | :--- |
-| **Claude Code** | Docked `/jev` 4-tab pane (`Agents`, `Evidence`, `Tasks`, `Doctor`), adaptive Braille Swarm Grid (`> 6` workers), clickable inline `TurnCard`, Arc-calm 2-line StatusLine, PR & claim guardrails. | `claude plugin marketplace add . --scope user && claude plugin install harness@herdr-jev --scope user` · [`claude-plugin/README.md`](claude-plugin/README.md) |
+| **Claude Code** | Full Arc Skin (`arcSkin: "full"`), Arc Messages (tables with micro-bars + `Copy`, charts/sparklines, foldable code/diff cards), docked `/jev` 4-tab pane (`Agents`, `Evidence`, `Tasks`, `Doctor`) with Hero Arc Cards & decluttered Swarm Grid, TrueColor Powerline + HUD StatusLine, verifier taint, `session.compact` carry, centralized toasts, Doctor hygiene audit, and spend budget alerts. | `claude plugin marketplace add . --scope user && claude plugin install harness@herdr-jev --scope user` · [`claude-plugin/README.md`](claude-plugin/README.md) |
 | **Herdr Radar, HUD & Sidebar** | Docked multi-harness Radar (`herdr-jev radar`), 3-tab terminal HUD (`herdr-jev hud`), verification badges (`✓`/`✗`) in Sidebar, and Jev Office floorplan. | Linked automatically by `./scripts/install.sh` (or `herdr plugin link .`) |
-| **Antigravity (`agy`)** | Arc-calm 1–2 line StatusLine showing model, effort, active subagents, branch/dirty state, and context gauge. | `herdr-jev statusline install --target agy` (or `--target all`) |
+| **Antigravity (`agy`)** | Powerline, Arc, or minimal StatusLine (`<40ms`) with 6 themes, branch/dirty state, context gauge, active subagents, and optional `$` budget cue. | `herdr-jev statusline install --target agy` (or `--target all`) |
 | **OpenCode v2** | Server plugin emitting redacted runs, verification receipts (`test`/`lint`/`build`), and debounced native TUI toasts (`client.tui.showToast`) for errors, failover retries, and clean completions. | `herdr-jev adapter install opencode` · [`adapters/opencode/README.md`](adapters/opencode/README.md) |
 | **Codex CLI** | Zero-dependency headless hook emitter writing ANSI-stripped, secret-redacted `0600` JSONL events so Codex runs light up automatically in Radar, HUD, Sidebar, and Office while chat stays inline. | Add to `~/.codex/hooks.json` · [`adapters/codex/README.md`](adapters/codex/README.md) |
 
@@ -120,12 +121,12 @@ Herdr-Jev feeds every harness into the same shared state directory (`~/.local/st
   <img src="docs/screenshots/herdr-jev-radar.png" alt="Real Herdr companion views: docked Jev Radar side pane alongside the 5-harness Herdr-Jev HUD" width="900" />
 </p>
 
-### Adaptive Swarm Grid
+### Hero Arc Cards & Decluttered Swarm Grid (`0.8.4`)
 
-Small runs (`<= 6` workers) render as calm 2-line clickable cards with progress bars and live snippets. Once a batch scales past 6 parallel workers (up to 20–32 concurrent workers via `swarmConcurrency`), `/jev`, Herdr Radar, and HUD automatically switch into a compact multi-column **Braille Swarm Grid** (`001..020`, Unicode braille gauges, semantic state glyphs, clickable detail drawers, and an aggregate completion bar). Press `g` in `/jev` (or run `/jev grid` / `/jev cards`) to toggle anytime.
+Small batches (`1–3` active workers) render as expanded **Hero Arc Cards** with live elapsed timers, model badges, token counters, and inline step timelines. Once a batch scales past 6 parallel workers (up to 20–32 concurrent workers via `swarmConcurrency`), `/jev` automatically switches into the decluttered **Agent Swarm Grid**: active workers stay pinned at the top with 5-slot Braille gauges (`001..00N`), finished agents collapse cleanly underneath into quiet 1-line dimmed rows (`Completed · N` with `Show all`), and a bottom aggregate progress bar tracks overall completion. Press `g` in `/jev` (or run `/jev grid` / `/jev cards`) to toggle anytime.
 
 <p align="center">
-  <img src="docs/screenshots/agent-swarm-grid.png" alt="Real 20-agent Adaptive Braille Swarm Grid with cyan 3-digit indices, emerald and amber braille progress bars, and bottom aggregate progress bar" width="900" />
+  <img src="docs/screenshots/agent-swarm-grid.png" alt="Real Claude Code session showing the herdr-jev 0.8.4 decluttered Agent Swarm Grid with active agents on top using 5-slot Braille bars, quiet 1-line collapsed Completed rows underneath, bottom aggregate progress bar, and TrueColor Powerline StatusLine" width="900" />
 </p>
 
 ---
