@@ -328,6 +328,7 @@ declare module 'claude-code' {
       doctorChecks: DoctorCheck[]
       doctorShowPassing: boolean
       showAllHistory: boolean
+      showAllSwarmDone: boolean
       showReaped: boolean
       agentViewMode: AgentViewMode
       arcSkin: ArcSkinMode | null

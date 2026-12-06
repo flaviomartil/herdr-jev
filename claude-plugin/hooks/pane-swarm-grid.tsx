@@ -1,7 +1,22 @@
 import type { Signal } from './pane-signal'
+import { redactSecrets } from './receipts'
 
 export const SWARM_GRID_THRESHOLD = 6
+export const SWARM_DONE_PREVIEW_ACTIVE = 3
+export const SWARM_DONE_PREVIEW_COMPLETE = 12
 export const BRAILLE_LEVELS = ['⠀', '⣀', '⣄', '⣤', '⣦', '⣶', '⣷', '⣿'] as const
+
+const BIDI_INVISIBLE_RE = /[\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g
+const HOME_PATH_RE = /(?<![A-Za-z0-9._\-/])\/(?:home|Users)\/[A-Za-z0-9._-]+(?=\/|[^A-Za-z0-9._-]|$)/g
+
+export function sanitizeSwarmText(text: string): string {
+  if (text === '') return ''
+  return redactSecrets(text.replace(/\r\n?/g, '\n'))
+    .replace(BIDI_INVISIBLE_RE, '')
+    .replace(HOME_PATH_RE, '~')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
 
 export type SwarmGridKit = {
   Box: any
@@ -159,6 +174,39 @@ export function aggregateProgressLabel(activeCount: number, doneCount: number, f
   }
 }
 
+export function partitionSwarmItems(items: readonly SwarmGridItem[]): {
+  live: SwarmGridItem[]
+  done: SwarmGridItem[]
+} {
+  const waiting: SwarmGridItem[] = []
+  const working: SwarmGridItem[] = []
+  const queued: SwarmGridItem[] = []
+  const gone: SwarmGridItem[] = []
+  const failed: SwarmGridItem[] = []
+  const done: SwarmGridItem[] = []
+
+  for (const item of items) {
+    if (item.state === 'done') {
+      done.push(item)
+    } else if (item.state === 'failed') {
+      failed.push(item)
+    } else if (item.isGone) {
+      gone.push(item)
+    } else if (item.state === 'working' && item.signal === 'waiting') {
+      waiting.push(item)
+    } else if (item.state === 'working') {
+      working.push(item)
+    } else {
+      queued.push(item)
+    }
+  }
+
+  return {
+    live: [...waiting, ...working, ...queued, ...gone, ...failed],
+    done,
+  }
+}
+
 export function SwarmGridView(
   kit: SwarmGridKit,
   props: {
@@ -168,6 +216,8 @@ export function SwarmGridView(
     reducedMotion: boolean
     expanded: Readonly<Record<string, boolean>>
     goneCount: number
+    showAllDone?: boolean
+    onToggleShowAllDone?: () => void | Promise<unknown>
     onToggleExpand: (id: string) => void | Promise<unknown>
     onToggleView: () => void | Promise<unknown>
     onStopMissing?: () => void | Promise<unknown>
@@ -182,39 +232,270 @@ export function SwarmGridView(
     reducedMotion,
     expanded,
     goneCount,
+    onToggleShowAllDone,
     onToggleExpand,
     onToggleView,
     onStopMissing,
     renderDrawer,
   } = props
+  const showAllDone = props.showAllDone === true
+
+  const { live: liveItems, done: doneItems } = partitionSwarmItems(items)
 
   const cols = Math.min(gridColumnsForWidth(width), Math.max(1, items.length)) as 1 | 2 | 3 | 4
   const colGap = cols > 1 ? 2 : 0
   const cellW = Math.max(20, Math.floor((width - colGap * (cols - 1)) / cols))
   const contentW = Math.max(18, cellW - 1)
-  const barSlots = contentW >= 32 ? 6 : 5
+  const barSlots = 5
 
   const waitingCount = items.filter(i => i.state === 'working' && !i.isGone && i.signal === 'waiting').length
   const workingCount = items.filter(i => (i.state === 'working' || i.state === 'queued') && !i.isGone && i.signal !== 'waiting').length
   const activeCount = workingCount + waitingCount
-  const doneCount = items.filter(i => i.state === 'done').length
+  const doneCount = doneItems.length
   const failedCount = items.filter(i => i.state === 'failed').length
   const totalCount = items.length
 
-  const chunked: { item: SwarmGridItem; index: number }[][] = []
-  for (let i = 0; i < items.length; i += cols) {
-    chunked.push(items.slice(i, i + cols).map((item, offset) => ({ item, index: i + offset })))
+  const doneLimit = activeCount > 0 ? SWARM_DONE_PREVIEW_ACTIVE : SWARM_DONE_PREVIEW_COMPLETE
+  const canCollapseDone = doneItems.length > doneLimit
+  const visibleDoneItems = showAllDone || !canCollapseDone ? doneItems : doneItems.slice(0, doneLimit)
+  const showDoneHeader = doneItems.length > 0 && (liveItems.length > 0 || canCollapseDone)
+
+  const liveIndexed = liveItems.map((item, index) => ({ item, index }))
+  const doneIndexed = doneItems.map((item, offset) => ({ item, index: liveItems.length + offset }))
+  const visibleDoneIndexed = visibleDoneItems.map((item, offset) => ({ item, index: liveItems.length + offset }))
+
+  const chunkEntries = (entries: { item: SwarmGridItem; index: number }[]) => {
+    const rows: { item: SwarmGridItem; index: number }[][] = []
+    for (let i = 0; i < entries.length; i += cols) {
+      rows.push(entries.slice(i, i + cols))
+    }
+    return rows
   }
 
-  const expandedEntries = items
-    .map((item, index) => ({ item, index }))
-    .filter(({ item }) => expanded[item.id] === true)
+  const liveChunked = chunkEntries(liveIndexed)
+  const doneChunked = chunkEntries(visibleDoneIndexed)
+
+  const expandedEntries = [...liveIndexed, ...doneIndexed].filter(({ item }) => expanded[item.id] === true)
 
   const agg = aggregateProgressLabel(activeCount, doneCount, failedCount, totalCount)
   const aggMetaLen = agg.label.length + 8
   const aggBarW = Math.max(8, Math.min(28, width - aggMetaLen))
   const aggFilled = Math.round((Math.max(0, Math.min(100, agg.percent)) / 100) * aggBarW)
   const aggFree = Math.max(0, aggBarW - aggFilled)
+
+  const renderLiveCell = (item: SwarmGridItem, index: number) => {
+    const idxText = formatSwarmIndex(index)
+    const isOpen = expanded[item.id] === true
+    const bar = brailleBar({
+      state: item.state,
+      signal: item.signal,
+      percent: item.percent,
+      slots: barSlots,
+      tick,
+      seed: index,
+      steps: item.steps,
+      reducedMotion,
+    })
+    const mark = statusGlyphFor(item.state, item.signal)
+    const cleanTitle = sanitizeSwarmText(item.title ?? '')
+    const cleanSnippetText = sanitizeSwarmText(item.snippet)
+    const hasTitle = cleanTitle !== ''
+    const basePrimary = hasTitle
+      ? cleanTitle
+      : cols >= 2 && cleanSnippetText !== '' && cleanSnippetText !== item.name
+        ? `${item.name} · ${cleanSnippetText}`
+        : item.name
+    const primaryWithCli =
+      item.cli !== 'claude' && contentW >= 34 && !basePrimary.toLowerCase().startsWith(item.cli.toLowerCase())
+        ? `${item.cli} · ${basePrimary}`
+        : basePrimary
+    const rightMetric = cols === 1 ? [item.elapsed ?? '', item.tokens ?? ''].filter(Boolean).join(' · ') : ''
+    const primaryWeight = item.state === 'queued' || item.isGone ? 'regular' : 'semibold'
+    const primaryColor =
+      item.state === 'failed'
+        ? 'error'
+        : item.signal === 'waiting'
+          ? 'warning'
+          : !hasTitle
+            ? (item.color ?? 'remember')
+            : undefined
+    const primaryDim = item.state === 'queued' || item.isGone
+
+    if (cols >= 2) {
+      const fixedWidth = idxText.length + 1 + barSlots + 1 + (mark.glyph !== '' ? 2 : 0)
+      const primaryText = clip(primaryWithCli, Math.max(6, contentW - fixedWidth))
+      return (
+        <Box key={`swarm-cell-${item.id}`} width={cellW} flexShrink={0}>
+          <Button
+            key={`tg-${item.id}`}
+            plain
+            label={`${idxText} ${item.name} ${item.statusWord}`}
+            hover={{ color: 'text' }}
+            onPress={() => void onToggleExpand(item.id)}
+          >
+            <Box flexDirection="row" columnGap={1} width={contentW} overflow="hidden">
+              <Box flexShrink={0}>
+                <Text
+                  color={isOpen ? 'suggestion' : undefined}
+                  dimColor={!isOpen}
+                  weight={isOpen ? 'semibold' : 'regular'}
+                  underline={isOpen}
+                  tabular
+                >
+                  {idxText}
+                </Text>
+              </Box>
+              <Box flexShrink={0}>
+                <Text color={bar.color} dimColor={bar.dimColor}>
+                  {bar.chars}
+                </Text>
+              </Box>
+              {mark.glyph !== '' && (
+                <Box flexShrink={0}>
+                  <Text color={mark.color} dimColor={mark.dimColor}>
+                    {mark.glyph}
+                  </Text>
+                </Box>
+              )}
+              <Box flexGrow={1} flexShrink={1} overflow="hidden">
+                <Text
+                  weight={primaryWeight}
+                  color={primaryColor}
+                  dimColor={primaryDim}
+                  wrap="truncate-end"
+                >
+                  {primaryText}
+                </Text>
+              </Box>
+            </Box>
+          </Button>
+        </Box>
+      )
+    }
+
+    const fixedWidth = (mark.glyph !== '' ? 2 : 0) + barSlots + 1 + (rightMetric !== '' ? rightMetric.length + 1 : 0)
+    const primaryText = clip(primaryWithCli, Math.max(6, contentW - fixedWidth))
+    const secondaryDetail =
+      cleanSnippetText !== '' &&
+      cleanSnippetText !== cleanTitle &&
+      cleanSnippetText !== primaryWithCli &&
+      cleanSnippetText !== item.name
+        ? cleanSnippetText
+        : ''
+
+    return (
+      <Box key={`swarm-cell-${item.id}`} width={cellW} flexShrink={0}>
+        <Button
+          key={`tg-${item.id}`}
+          plain
+          label={`${idxText} ${item.name} ${item.statusWord}`}
+          hover={{ color: 'text' }}
+          onPress={() => void onToggleExpand(item.id)}
+        >
+          <Box flexDirection="column" width={contentW}>
+            <Box flexDirection="row" columnGap={1} width={contentW}>
+              <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
+                {mark.glyph !== '' && (
+                  <Box flexShrink={0}>
+                    <Text color={mark.color} dimColor={mark.dimColor}>
+                      {mark.glyph}
+                    </Text>
+                  </Box>
+                )}
+                <Box flexShrink={0}>
+                  <Text color={bar.color} dimColor={bar.dimColor}>
+                    {bar.chars}
+                  </Text>
+                </Box>
+                <Box flexGrow={1} flexShrink={1} overflow="hidden">
+                  <Text
+                    weight={primaryWeight}
+                    color={primaryColor}
+                    dimColor={primaryDim}
+                    underline={isOpen}
+                    wrap="truncate-end"
+                  >
+                    {primaryText}
+                  </Text>
+                </Box>
+              </Box>
+              {rightMetric !== '' && (
+                <Box flexShrink={0}>
+                  <Text dimColor tabular wrap="truncate-end">
+                    {rightMetric}
+                  </Text>
+                </Box>
+              )}
+            </Box>
+            {secondaryDetail !== '' && (
+              <Box paddingLeft={2} width={contentW}>
+                <Text dimColor wrap="truncate-end">
+                  {clip(secondaryDetail, Math.max(10, contentW - 2))}
+                </Text>
+              </Box>
+            )}
+          </Box>
+        </Button>
+      </Box>
+    )
+  }
+
+  const renderDoneCell = (item: SwarmGridItem, index: number) => {
+    const idxText = formatSwarmIndex(index)
+    const isOpen = expanded[item.id] === true
+    const mark = statusGlyphFor(item.state, item.signal)
+    const cleanTitle = sanitizeSwarmText(item.title ?? '')
+    const cleanSnippetText = sanitizeSwarmText(item.snippet)
+    const baseLabel =
+      cleanTitle !== ''
+        ? cleanTitle
+        : cleanSnippetText !== '' && cleanSnippetText !== item.name
+          ? `${item.name} · ${cleanSnippetText}`
+          : item.name
+    const doneWithCli =
+      item.cli !== 'claude' && contentW >= 34 && !baseLabel.toLowerCase().startsWith(item.cli.toLowerCase())
+        ? `${item.cli} · ${baseLabel}`
+        : baseLabel
+    const rightMetric = cols === 1 ? [item.elapsed ?? '', item.tokens ?? ''].filter(Boolean).join(' · ') : ''
+    const fixedWidth = (mark.glyph !== '' ? 2 : 0) + (rightMetric !== '' ? rightMetric.length + 1 : 0)
+    const doneText = clip(doneWithCli, Math.max(6, contentW - fixedWidth))
+
+    return (
+      <Box key={`swarm-cell-${item.id}`} width={cellW} flexShrink={0}>
+        <Button
+          key={`tg-${item.id}`}
+          plain
+          label={`${idxText} ${item.name} ${item.statusWord}`}
+          hover={{ color: 'text' }}
+          onPress={() => void onToggleExpand(item.id)}
+        >
+          <Box flexDirection="row" columnGap={1} width={contentW}>
+            <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
+              {mark.glyph !== '' && (
+                <Box flexShrink={0}>
+                  <Text color={mark.color} dimColor>
+                    {mark.glyph}
+                  </Text>
+                </Box>
+              )}
+              <Box flexGrow={1} flexShrink={1} overflow="hidden">
+                <Text dimColor underline={isOpen} wrap="truncate-end">
+                  {doneText}
+                </Text>
+              </Box>
+            </Box>
+            {rightMetric !== '' && (
+              <Box flexShrink={0}>
+                <Text dimColor tabular wrap="truncate-end">
+                  {rightMetric}
+                </Text>
+              </Box>
+            )}
+          </Box>
+        </Button>
+      </Box>
+    )
+  }
 
   return (
     <Box key="swarm-grid" flexDirection="column" width={width}>
@@ -260,141 +541,60 @@ export function SwarmGridView(
         </Text>
       </Box>
 
-      <Box key="swarm-cells" flexDirection="column" width={width}>
-        {chunked.map((rowItems, rowIndex) => (
-          <Box key={`swarm-row-${rowIndex}`} flexDirection="row" columnGap={colGap} width={width}>
-            {rowItems.map(({ item, index }) => {
-              const idxText = formatSwarmIndex(index)
-              const isOpen = expanded[item.id] === true
-              const bar = brailleBar({
-                state: item.state,
-                signal: item.signal,
-                percent: item.percent,
-                slots: barSlots,
-                tick,
-                seed: index,
-                steps: item.steps,
-                reducedMotion,
-              })
-              const mark = statusGlyphFor(item.state, item.signal)
-              const cleanTitle = (item.title ?? '').trim()
-              const cleanSnippetText = item.snippet.trim()
-              const rawPrimary =
-                cleanTitle !== ''
-                  ? cleanTitle
-                  : cleanSnippetText !== '' && cleanSnippetText !== item.name
-                    ? cleanSnippetText
-                    : ''
-              const withCli =
-                item.cli !== 'claude' && contentW >= 34 && !rawPrimary.toLowerCase().startsWith(item.cli.toLowerCase())
-                  ? rawPrimary !== ''
-                    ? `${item.cli} · ${rawPrimary}`
-                    : item.cli
-                  : rawPrimary
-              const rightMetric =
-                cols === 1 ? [item.elapsed ?? '', item.tokens ?? ''].filter(Boolean).join(' · ') : ''
-              const fixedWidth =
-                idxText.length +
-                1 +
-                (barSlots + 2) +
-                1 +
-                (mark.glyph !== '' ? 2 : 0) +
-                item.name.length +
-                1 +
-                (rightMetric !== '' ? rightMetric.length + 1 : 0)
-              const snippetMax = Math.max(6, contentW - fixedWidth)
-              const snippetText = withCli !== '' ? clip(withCli, snippetMax) : ''
-              const chip =
-                item.model !== '?' && item.model !== ''
-                  ? `[${item.effort ? `${item.model}·${item.effort}` : item.model}]`
-                  : ''
-              const secondaryDetail =
-                cols === 1
-                  ? cleanTitle !== '' && cleanSnippetText !== '' && cleanSnippetText !== cleanTitle && cleanSnippetText !== item.name
-                    ? cleanSnippetText
-                    : chip !== ''
-                      ? chip
-                      : ''
-                  : ''
+      {liveChunked.length > 0 && (
+        <Box key="swarm-cells" flexDirection="column" width={width}>
+          {liveChunked.map((rowItems, rowIndex) => (
+            <Box key={`swarm-row-${rowIndex}`} flexDirection="row" columnGap={colGap} width={width}>
+              {rowItems.map(({ item, index }) => renderLiveCell(item, index))}
+            </Box>
+          ))}
+        </Box>
+      )}
 
-              return (
-                <Box key={`swarm-cell-${item.id}`} width={cellW} flexShrink={0}>
-                  <Button
-                    key={`tg-${item.id}`}
-                    plain
-                    label={`${idxText} ${item.name} ${item.statusWord}`}
-                    hover={{ color: 'text' }}
-                    onPress={() => void onToggleExpand(item.id)}
-                  >
-                    <Box flexDirection="column" width={contentW}>
-                      <Box flexDirection="row" columnGap={1} width={contentW}>
-                        <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
-                          <Box flexShrink={0}>
-                            <Text
-                              color="suggestion"
-                              weight={isOpen ? 'semibold' : 'regular'}
-                              underline={isOpen}
-                              tabular
-                            >
-                              {idxText}
-                            </Text>
-                          </Box>
-                          <Box flexShrink={0}>
-                            <Text color={bar.color} dimColor={bar.dimColor}>
-                              {`[${bar.chars}]`}
-                            </Text>
-                          </Box>
-                          {mark.glyph !== '' && (
-                            <Box flexShrink={0}>
-                              <Text color={mark.color} dimColor={mark.dimColor}>
-                                {mark.glyph}
-                              </Text>
-                            </Box>
-                          )}
-                          <Box flexShrink={0}>
-                            <Text
-                              weight="semibold"
-                              color={item.state === 'failed' ? 'error' : (item.color ?? 'remember')}
-                              dimColor={item.isGone}
-                            >
-                              {item.name}
-                            </Text>
-                          </Box>
-                          {snippetText !== '' && (
-                            <Box flexGrow={1} flexShrink={1} overflow="hidden">
-                              <Text
-                                color={item.state === 'failed' ? 'error' : item.signal === 'waiting' ? 'warning' : undefined}
-                                dimColor={item.state === 'done' || item.state === 'queued' || item.isGone}
-                                wrap="truncate-end"
-                              >
-                                {snippetText}
-                              </Text>
-                            </Box>
-                          )}
-                        </Box>
-                        {rightMetric !== '' && (
-                          <Box flexShrink={0}>
-                            <Text dimColor tabular wrap="truncate-end">
-                              {rightMetric}
-                            </Text>
-                          </Box>
-                        )}
-                      </Box>
-                      {secondaryDetail !== '' && (
-                        <Box paddingLeft={4} width={contentW}>
-                          <Text dimColor wrap="truncate-end">
-                            {clip(secondaryDetail, Math.max(10, contentW - 4))}
-                          </Text>
-                        </Box>
-                      )}
-                    </Box>
-                  </Button>
-                </Box>
-              )
-            })}
+      {showDoneHeader && (
+        <Box
+          key="swarm-done-header"
+          flexDirection="row"
+          justifyContent="space-between"
+          columnGap={1}
+          marginTop={liveItems.length > 0 ? 1 : 0}
+          width={width}
+        >
+          <Box flexShrink={1} overflow="hidden">
+            <Text size="caption" dimColor tabular wrap="truncate-end">
+              {`Completed · ${doneItems.length}`}
+            </Text>
           </Box>
-        ))}
-      </Box>
+          {canCollapseDone && onToggleShowAllDone !== undefined && (
+            <Box flexShrink={0}>
+              <Button
+                key="swarm-done-toggle"
+                plain
+                dimColor
+                label={showAllDone ? 'Collapse' : `Show all (${doneItems.length})`}
+                onPress={onToggleShowAllDone}
+              />
+            </Box>
+          )}
+          {canCollapseDone && onToggleShowAllDone === undefined && !showAllDone && (
+            <Box flexShrink={0}>
+              <Text size="caption" dimColor tabular>
+                {`+${doneItems.length - visibleDoneItems.length} more`}
+              </Text>
+            </Box>
+          )}
+        </Box>
+      )}
+
+      {doneChunked.length > 0 && (
+        <Box key="swarm-done-cells" flexDirection="column" width={width}>
+          {doneChunked.map((rowItems, rowIndex) => (
+            <Box key={`swarm-done-row-${rowIndex}`} flexDirection="row" columnGap={colGap} width={width}>
+              {rowItems.map(({ item, index }) => renderDoneCell(item, index))}
+            </Box>
+          ))}
+        </Box>
+      )}
 
       {expandedEntries.length > 0 && (
         <Box key="swarm-drawers" flexDirection="column" marginTop={1} width={width}>

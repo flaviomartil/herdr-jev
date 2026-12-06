@@ -115,11 +115,14 @@ test('mod pane: names survive a reload through the stored roster', delegating, a
   seen.saved.set('jev.roster', { stored: 5 })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await delegate($, [{ task: 'Find the config' }])
-  // Hero Card displays the real task title while roster stores the reloaded index ('Gus') for Grid/commands
+  // Hero Card and Grid both display the real task title while roster stores the reloaded index ('Gus') for drawer/button/commands
   const ui = await jevUi($)
   expect(await ui.find({ type: 'Text', text: 'Find the config' })).toBeDefined()
   await ui.press({ key: 'view-toggle' })
-  expect(await ui.find({ type: 'Text', text: 'Gus' })).toBeDefined()
+  const rowBtn = (await ui.findAll({ type: 'Button' })).find(b => String(b.props.label ?? '').includes('Gus'))
+  expect(rowBtn).toBeDefined()
+  await ui.press({ key: String(rowBtn!.key) })
+  expect(await ui.find({ type: 'Text', text: /001 · Gus/ })).toBeDefined()
   expect(seen.saved.get('jev.roster')).toMatchObject({ stored: 5 })
   await ui.unmount()
 })

@@ -115,6 +115,7 @@ const pageAtom = atom({ plugin: 'harness', key: 'crewPage' } as const, 0)
 const progressAtom = atom({ plugin: 'harness', key: 'flowProgress' } as const, null)
 const expandedAtom = atom({ plugin: 'harness', key: 'expandedAgents' } as const, {})
 const showAllHistoryAtom = atom({ plugin: 'harness', key: 'showAllHistory' } as const, false)
+const showAllSwarmDoneAtom = atom({ plugin: 'harness', key: 'showAllSwarmDone' } as const, false)
 const showReapedAtom = atom({ plugin: 'harness', key: 'showReaped' } as const, false)
 export const agentViewModeAtom = atom({ plugin: 'harness', key: 'agentViewMode' } as const, 'auto' as AgentViewMode)
 export const jevTabAtom = atom({ plugin: 'harness', key: 'jevTab' } as const, 'agents' as JevTab)
@@ -134,7 +135,8 @@ const HISTORY_PREVIEW = 5
 const TIMELINE_PREVIEW = 24
 const HERO_CARD_MAX = 3
 const HERO_INLINE_STEPS = 4
-const BIDI_INVISIBLE_RE = /[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g
+const BIDI_INVISIBLE_RE = /[\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g
+const HOME_PATH_RE = /(?<![A-Za-z0-9._\-/])\/(?:home|Users)\/[A-Za-z0-9._-]+(?=\/|[^A-Za-z0-9._-]|$)/g
 const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
 export const cleanSnippet = (text: string): string =>
   redactSecrets(text.replace(/\r\n?/g, '\n'))
@@ -144,6 +146,7 @@ export const cleanSnippet = (text: string): string =>
     .replace(/(\*\*|__)(.*?)\1/g, '$2')
     .replace(/(^|\s)[*_]([^*_]+)[*_](?=\s|$)/g, '$1$2')
     .replace(/^\s{0,3}(?:#{1,6}\s+|[-*•>]\s+)/gm, '')
+    .replace(HOME_PATH_RE, '~')
     .replace(/\s+/g, ' ')
     .trim()
 export function formatClaudeModelDisplay(rawModel: string): string {
@@ -783,6 +786,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const expandedSteps = await read($, expandedStepsAtom)
     const proposalDiffTabs = await read($, proposalDiffTabAtom)
     const showAllHistory = await read($, showAllHistoryAtom)
+    const showAllSwarmDone = await read($, showAllSwarmDoneAtom)
     const showReaped = await read($, showReapedAtom)
     const viewMode = await read($, agentViewModeAtom)
     const limits = data.usage?.limits ?? []
@@ -846,15 +850,21 @@ export function registerModPane(on: On, options: PluginOptions): void {
         : []
     syncFrames($, options, MOD_PANE_ID, drawnArt)
 
+    const orderedSwarmRows = useSwarmGrid
+      ? [
+          ...swarmRows.filter(r => r.state !== 'done'),
+          ...swarmRows.filter(r => r.state === 'done').sort(byRecent),
+        ]
+      : []
     const swarmModel = useSwarmGrid
       ? buildCrew(
-          swarmRows.map(r => inputById.get(r.id)!),
-          { ...crew, parents: {}, now, page: 0, pageSize: Math.max(1, swarmRows.length) },
+          orderedSwarmRows.map(r => inputById.get(r.id)!),
+          { ...crew, parents: {}, now, page: 0, pageSize: Math.max(1, orderedSwarmRows.length) },
         )
       : null
     const swarmViewById = new Map((swarmModel?.rows ?? []).map(v => [v.id, v]))
     const swarmItems: SwarmGridItem[] = useSwarmGrid
-      ? swarmRows.map(row => {
+      ? orderedSwarmRows.map(row => {
           const view = swarmViewById.get(row.id)
           const act = row.act
           const name = view?.name ?? nameFor(data.roster, row.id, 0, names.length > 0 ? names : undefined)
@@ -1745,6 +1755,8 @@ export function registerModPane(on: On, options: PluginOptions): void {
               reducedMotion: reducedMotion(options),
               expanded,
               goneCount: goneRows.length,
+              showAllDone: showAllSwarmDone,
+              onToggleShowAllDone: () => update($, showAllSwarmDoneAtom, cur => !cur),
               onToggleExpand: id => update($, expandedAtom, cur => ({ ...cur, [id]: !cur[id] })),
               onToggleView: toggleView,
               onStopMissing:
