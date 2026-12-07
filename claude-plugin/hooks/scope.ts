@@ -349,3 +349,145 @@ export function receiptText(mode: ScopeMode, state: ScopeState, receipt: Receipt
   lines.push('CLIs, rules and explicitly invoked skills are never hidden; a hidden skill still runs when called.')
   return lines.join('\n')
 }
+
+export const SCOPE_CACHE_TTL_MS = 7 * 86_400_000
+export const AUTO_SWEEP_MAX_AGE_MS = 7 * 86_400_000
+export const AUTO_SWEEP_TERMINAL_AGE_MS = 86_400_000
+
+const PROJECT_ORG_RE = /\/projects\/([a-z0-9][a-z0-9_-]*)(?:\/|$)/i
+
+export function detectDomain(cwd: string): string | null {
+  const trimmed = cwd.trim()
+  if (trimmed.length === 0) return null
+  const normalizedPath = trimmed.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
+  if (normalizedPath.length === 0) return null
+  const match = PROJECT_ORG_RE.exec(normalizedPath)
+  if (match?.[1]) return `org:${match[1]}`
+  return `path:${normalizedPath}`
+}
+
+export type CachedScopeSelection = {
+  v: 1
+  selected: string[]
+  clis: string[]
+  total: number | null
+  query: string
+  runbook: string | null
+  domain: string | null
+  manifestSig: string
+  ledgerMtimeMs: number
+  savedAt: number
+}
+
+export type ExpectedScopeContext = {
+  query: string
+  runbook: string | null
+  domain: string | null
+  manifestSig: string
+  ledgerMtimeMs: number
+}
+
+function hash64(text: string): string {
+  let h1 = 0x811c9dc5
+  let h2 = 0x9e3779b9
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    h1 ^= code
+    h1 = Math.imul(h1, 0x01000193)
+    h2 ^= code
+    h2 = Math.imul(h2, 0x85ebca77)
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`
+}
+
+export function scopeCacheKey(query: string, runbook: string | null, domain: string | null): string {
+  const sig = hash64(`${safeTask(query)}\0${runbook ?? ''}\0${domain ?? ''}`)
+  return `harness:scope:v1:${domain ?? 'global'}:${sig}`
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(one => typeof one === 'string')
+}
+
+export function isUsableCachedScope(
+  raw: unknown,
+  expected: ExpectedScopeContext,
+  nowMs: number,
+): CachedScopeSelection | null {
+  if (!isRecord(raw) || raw.v !== 1) return null
+  if (!isStringArray(raw.selected) || !isStringArray(raw.clis)) return null
+  if (raw.total !== null && typeof raw.total !== 'number') return null
+  if (typeof raw.query !== 'string' || safeTask(raw.query) !== safeTask(expected.query)) return null
+  if ((raw.runbook ?? null) !== expected.runbook) return null
+  if ((raw.domain ?? null) !== expected.domain) return null
+  if (raw.manifestSig !== expected.manifestSig) return null
+  if (raw.ledgerMtimeMs !== expected.ledgerMtimeMs) return null
+  if (typeof raw.savedAt !== 'number' || !Number.isFinite(raw.savedAt)) return null
+  if (nowMs < raw.savedAt || nowMs - raw.savedAt > SCOPE_CACHE_TTL_MS) return null
+  return {
+    v: 1,
+    selected: raw.selected,
+    clis: raw.clis,
+    total: raw.total,
+    query: raw.query,
+    runbook: typeof raw.runbook === 'string' ? raw.runbook : null,
+    domain: typeof raw.domain === 'string' ? raw.domain : null,
+    manifestSig: raw.manifestSig,
+    ledgerMtimeMs: raw.ledgerMtimeMs,
+    savedAt: raw.savedAt,
+  }
+}
+
+const AUTO_TERMINAL_STATES = new Set(['direct', 'verified', 'failed'])
+
+export function shouldSweepAutoEntry(raw: unknown, nowMs: number): boolean {
+  if (!isRecord(raw)) return false
+  if (typeof raw.queuedAt !== 'number' || !Number.isFinite(raw.queuedAt)) return false
+  const ageMs = nowMs - raw.queuedAt
+  if (ageMs > AUTO_SWEEP_MAX_AGE_MS) return true
+  return typeof raw.state === 'string' && AUTO_TERMINAL_STATES.has(raw.state) && ageMs > AUTO_SWEEP_TERMINAL_AGE_MS
+}
+
+export type StoreSweepPort = {
+  keys: () => Promise<string[]>
+  get: (key: string) => Promise<unknown>
+  delete: (key: string) => Promise<void>
+}
+
+export async function sweepAutoStore(
+  store: StoreSweepPort,
+  nowMs: number,
+  selfKey: string | null,
+  opts: { maxScan?: number; maxDeletes?: number } = {},
+): Promise<{ scanned: number; deleted: number }> {
+  const maxScan = opts.maxScan ?? 50
+  const maxDeletes = opts.maxDeletes ?? 15
+  let scanned = 0
+  let deleted = 0
+  if (maxScan <= 0 || maxDeletes <= 0) return { scanned, deleted }
+  let keys: string[]
+  try {
+    keys = await store.keys()
+  } catch {
+    return { scanned, deleted }
+  }
+  for (const key of keys) {
+    if (scanned >= maxScan || deleted >= maxDeletes) break
+    if (!key.startsWith('harness:auto:') || !key.endsWith(':current') || key === selfKey) continue
+    scanned += 1
+    let raw: unknown
+    try {
+      raw = await store.get(key)
+    } catch {
+      break
+    }
+    if (!shouldSweepAutoEntry(raw, nowMs)) continue
+    try {
+      await store.delete(key)
+      deleted += 1
+    } catch {
+      break
+    }
+  }
+  return { scanned, deleted }
+}

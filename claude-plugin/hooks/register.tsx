@@ -140,10 +140,12 @@ import {
   agentReason,
   DEFAULT_AGENTS,
   DEFAULT_SKILLS,
+  detectDomain,
   EMPTY_SCOPE,
   filterSkillListing,
   formatDelegationRouteBlock,
   invokedSkill,
+  isUsableCachedScope,
   keptRows,
   listOption,
   newReceipt,
@@ -151,12 +153,14 @@ import {
   runbookOption,
   runSkillSelect,
   runTurnRoute,
+  scopeCacheKey,
   scopeMode,
   skillReason,
+  sweepAutoStore,
   TURN_ROUTE_TIMEOUT_MS,
   withNames,
 } from './scope'
-import type { Receipt, SkillReason } from './scope'
+import type { CachedScopeSelection, Receipt, SkillReason } from './scope'
 import {
   createGate,
   exclusive,
@@ -1113,6 +1117,57 @@ type ScopeRuntime = {
   receipt: Receipt
   pending: Promise<void> | null
   warned: Set<string>
+  lastQuery: string
+  lastCwd: string
+  skipCacheAfterClear: boolean
+  swept: boolean
+}
+
+async function readScopeContext(
+  $: EngineInterface,
+  cwd: string,
+): Promise<{ domain: string | null; manifestSig: string; ledgerMtimeMs: number }> {
+  const domain = detectDomain(cwd)
+  const [rawHome, rawStateDir] = await Promise.all([
+    $.env.get('HOME').catch(() => undefined),
+    $.env.get('AI_HARNESS_STATE_DIR').catch(() => undefined),
+  ])
+  const home = typeof rawHome === 'string' && rawHome.trim().length > 0 ? rawHome.trim() : ''
+  const stateDir =
+    typeof rawStateDir === 'string' && rawStateDir.trim().length > 0
+      ? rawStateDir.trim()
+      : home.length > 0
+        ? `${home}/.local/state/ai-harness`
+        : ''
+
+  let manifestSig = 'none'
+  if (home.length > 0) {
+    const genRaw = await $.fs.read(`${home}/.local/share/ai-harness/generated/generation.json`).catch(() => null)
+    if (typeof genRaw === 'string' && genRaw.trim().length > 0) {
+      try {
+        const parsed = JSON.parse(genRaw) as unknown
+        if (isRecord(parsed) && typeof parsed.generationId === 'string' && parsed.generationId.length > 0) {
+          manifestSig = parsed.generationId
+        }
+      } catch {}
+    }
+    if (manifestSig === 'none') {
+      const st = await $.fs.stat(`${home}/.local/share/ai-harness/generated/claude/manifest.json`).catch(() => null)
+      if (st !== null && typeof st.mtimeMs === 'number') {
+        manifestSig = `mtime:${st.mtimeMs}`
+      }
+    }
+  }
+
+  let ledgerMtimeMs = 0
+  if (stateDir.length > 0) {
+    const ledgerStat = await $.fs.stat(`${stateDir}/skill-catalog/ledger.jsonl`).catch(() => null)
+    if (ledgerStat !== null && typeof ledgerStat.mtimeMs === 'number') {
+      ledgerMtimeMs = ledgerStat.mtimeMs
+    }
+  }
+
+  return { domain, manifestSig, ledgerMtimeMs }
 }
 
 function refreshScope(
@@ -1123,12 +1178,15 @@ function refreshScope(
   query: string,
 ): Promise<void> {
   if (scopeMode(options) === 'off') return Promise.resolve()
+  runtime.lastQuery = query
+  runtime.lastCwd = cwd
   const runbook = runbookOption(options)
   const work = (async () => {
     const startedPromise = $.clock.now().catch(() => 0)
+    const ctxPromise = readScopeContext($, cwd)
     $.ui.log(`scope: skill-select start (query="${fit(query, 60)}")`, { to: 'debug' })
     const selectPromise = runSkillSelect(runPort($), cwd, query, runbook)
-    const [startedAt, ran] = await Promise.all([startedPromise, selectPromise])
+    const [startedAt, ctx, ran] = await Promise.all([startedPromise, ctxPromise, selectPromise])
     const endedAt = await $.clock.now().catch(() => startedAt)
     const elapsedMs = startedAt > 0 && endedAt >= startedAt ? endedAt - startedAt : 0
     if (ran.ok) {
@@ -1136,6 +1194,7 @@ function refreshScope(
         `scope: skill-select ok in ${elapsedMs}ms (selected=${ran.value.skills.length}, clis=${ran.value.clis.length})`,
         { to: 'debug' },
       )
+      runtime.skipCacheAfterClear = false
       await update($, scopeAtom, (state): ScopeState => ({
         ...state,
         status: 'ready',
@@ -1145,6 +1204,20 @@ function refreshScope(
         query,
         note: null,
       }))
+      const savedAt = endedAt > 0 ? endedAt : startedAt > 0 ? startedAt : Date.now()
+      const entry: CachedScopeSelection = {
+        v: 1,
+        selected: ran.value.skills,
+        clis: ran.value.clis,
+        total: ran.value.total,
+        query,
+        runbook,
+        domain: ctx.domain,
+        manifestSig: ctx.manifestSig,
+        ledgerMtimeMs: ctx.ledgerMtimeMs,
+        savedAt,
+      }
+      await safeStoreWrite($, scopeCacheKey(query, runbook, ctx.domain), entry)
       return
     }
     $.ui.log(`scope: skill-select failed in ${elapsedMs}ms (${ran.reason})`, { to: 'debug' })
@@ -1199,7 +1272,50 @@ async function scopedListing(
     $.ui.log(`scope: skill-select settle in ${settleMs}ms`, { to: 'debug' })
   }
 
-  const state = await read($, scopeAtom)
+  let state = await read($, scopeAtom)
+  let reusedCache = false
+  if (state.status !== 'ready' && !runtime.skipCacheAfterClear) {
+    const cwd = runtime.lastCwd || (await $.session.cwd().catch(() => ''))
+    const fallbackQuery = cwd.length > 0 ? `${baseName(cwd)} session` : ''
+    const lookupQuery = runtime.lastQuery || state.query || fallbackQuery
+    const runbook = runbookOption(options)
+    if (lookupQuery.length > 0) {
+      const [ctx, nowMs] = await Promise.all([
+        readScopeContext($, cwd),
+        $.clock.now().catch(() => 0),
+      ])
+      const cacheKey = scopeCacheKey(lookupQuery, runbook, ctx.domain)
+      const raw = await $.store.get(cacheKey).catch(() => null)
+      const cached = isUsableCachedScope(
+        raw,
+        {
+          query: lookupQuery,
+          runbook,
+          domain: ctx.domain,
+          manifestSig: ctx.manifestSig,
+          ledgerMtimeMs: ctx.ledgerMtimeMs,
+        },
+        nowMs > 0 ? nowMs : Date.now(),
+      )
+      if (cached !== null) {
+        reusedCache = true
+        state = {
+          ...state,
+          status: 'ready',
+          selected: cached.selected,
+          clis: cached.clis,
+          total: cached.total,
+          query: cached.query,
+        }
+        const note = 'reused cached skill-select'
+        runtime.receipt.notes = [...runtime.receipt.notes.filter(one => one !== note), note]
+        $.ui.log(
+          `scope: reused cached skill-select (selected=${cached.selected.length}, clis=${cached.clis.length}, domain=${ctx.domain ?? 'global'})`,
+          { to: 'debug' },
+        )
+      }
+    }
+  }
   if (state.status !== 'ready') {
     const detail = state.note !== null ? `${state.status}: ${state.note}` : state.status
     warnOnce($, runtime, 'select', `skill-select unavailable (${detail}), so the skill listing passed through`)
@@ -1229,6 +1345,9 @@ async function scopedListing(
   }
   runtime.receipt.skills = kept
   runtime.receipt.hiddenSkills = hidden
+  if (!reusedCache) {
+    runtime.receipt.notes = runtime.receipt.notes.filter(one => one !== 'reused cached skill-select')
+  }
   return mode === 'enforce' ? out.text : text
 }
 
@@ -1784,7 +1903,15 @@ export const register: Register = (on, options) => {
   const gate = createGate()
   const reviewed = new Set<string>()
   const ruled = new Set<string>()
-  const runtime: ScopeRuntime = { receipt: newReceipt(), pending: null, warned: new Set() }
+  const runtime: ScopeRuntime = {
+    receipt: newReceipt(),
+    pending: null,
+    warned: new Set(),
+    lastQuery: '',
+    lastCwd: '',
+    skipCacheAfterClear: false,
+    swept: false,
+  }
   let automaticTimer: Timer | null = null
   let automaticRuntime: AutomaticRuntime = { dispatchTimer: null, dispatching: false, collectTimer: null, collecting: false, pendingVerify: false }
 
@@ -2156,6 +2283,12 @@ export const register: Register = (on, options) => {
     await attempt('visible panes detach', $, () => detachPanes($, options))
     await attempt('background panes end', $, () => abortPanes($, options, true))
     if (options.codex === true) await attempt('codex session end', $, () => endAll(externalPorts($, typeof e.sessionId === 'string' ? e.sessionId : undefined), external))
+    await attempt('auto run store cleanup', $, async () => {
+      const run = await read($, automaticAtom)
+      if (run === null || !['direct', 'verified', 'failed'].includes(run.state) || run.pending?.length) return
+      const sid = typeof e.sessionId === 'string' && e.sessionId.length > 0 ? e.sessionId : await $.session.id().catch(() => '')
+      if (sid.length > 0) await $.store.delete(`harness:auto:${sid}:current`)
+    })
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -2206,6 +2339,7 @@ export const register: Register = (on, options) => {
     if (e.source === 'clear' || e.source === 'resume') {
       runtime.receipt = newReceipt()
       runtime.warned.clear()
+      runtime.skipCacheAfterClear = e.source === 'clear'
       await attempt('scope reset', $, async () => {
         await update($, scopeAtom, () => EMPTY_SCOPE)
         void refreshScope($, options, runtime, e.cwd, `${baseName(e.cwd)} session`)
@@ -2526,6 +2660,29 @@ export const register: Register = (on, options) => {
     await attempt('delegation turn complete', $, () => noteTurnComplete($, e, options))
     await attempt('live turn complete', $, () => liveTurnComplete($, options, e))
     await attempt('arc turn complete', $, () => arcTurnComplete($, options, e))
+    if (e.agentId === undefined && !runtime.swept) {
+      runtime.swept = true
+      await attempt('auto store sweep', $, async () => {
+        const [nowMs, sid] = await Promise.all([
+          $.clock.now().catch(() => 0),
+          $.session.id().catch(() => ''),
+        ])
+        if (nowMs <= 0) return
+        const selfKey = sid.length > 0 ? `harness:auto:${sid}:current` : null
+        const res = await sweepAutoStore(
+          {
+            keys: () => $.store.keys(),
+            get: key => $.store.get(key),
+            delete: key => $.store.delete(key),
+          },
+          nowMs,
+          selfKey,
+        )
+        if (res.deleted > 0) {
+          $.ui.log(`harness: swept ${res.deleted} stale auto store keys (scanned ${res.scanned})`, { to: 'debug' })
+        }
+      })
+    }
     if (e.agentId === undefined) await attempt('turn card show', $, () => showTurnCard($, options))
     if (e.agentId === undefined && readSessionBudgetUsd(options) > 0) {
       await attempt('session budget check', $, async () => {

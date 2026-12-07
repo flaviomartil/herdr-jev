@@ -1,14 +1,22 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
 import {
   agentReason,
+  AUTO_SWEEP_MAX_AGE_MS,
+  AUTO_SWEEP_TERMINAL_AGE_MS,
+  detectDomain,
   filterSkillListing,
   invokedSkill,
+  isUsableCachedScope,
   listOption,
   parseRoute,
   parseSkillSelect,
+  SCOPE_CACHE_TTL_MS,
+  scopeCacheKey,
+  shouldSweepAutoEntry,
   skillReason,
+  sweepAutoStore,
   EMPTY_SCOPE,
 } from '../hooks/scope'
 import { BAND_PROPS, CWD, makePlan, PANE_PROPS, settle, wire } from './support'
@@ -285,4 +293,253 @@ test('the scope band is unaffected and the Skill tool is never denied', async ($
   expect(out.deny).toBeUndefined()
   expect(BAND_PROPS.hasSurvey).toBe(false)
   expect(CWD).toBe('/work/demo')
+})
+
+function mockScopeContext(
+  on: Parameters<typeof wire>[0],
+  opts: { home?: string; generationId?: string; ledgerMtimeMs?: number } = {},
+) {
+  const home = opts.home ?? '/mock/home'
+  mock.env(on, { HOME: home })
+  on('fs.read', (_$, e) => {
+    if (e.path === `${home}/.local/share/ai-harness/generated/generation.json` && opts.generationId !== undefined) {
+      return { value: JSON.stringify({ generationId: opts.generationId }) }
+    }
+    return { value: '' }
+  })
+  on('fs.stat', (_$, e) => {
+    if (e.path === `${home}/.local/state/ai-harness/skill-catalog/ledger.jsonl` && opts.ledgerMtimeMs !== undefined) {
+      return { value: { kind: 'file', size: 100, mtimeMs: opts.ledgerMtimeMs, isLink: false } }
+    }
+    return { value: { kind: 'file', size: 0, mtimeMs: 0, isLink: false } }
+  })
+}
+
+test('detectDomain and cache invalidation reject mismatched domain, manifestSig, ledgerMtimeMs and TTL', async () => {
+  expect(detectDomain('/home/user/projects/alpha-org/api')).toBe('org:alpha-org')
+  expect(detectDomain('/home/user/projects/beta-org/web')).toBe('org:beta-org')
+  expect(detectDomain('/work/demo')).toBe('path:/work/demo')
+  expect(detectDomain('')).toBeNull()
+
+  const baseExpected = {
+    query: 'demo session',
+    runbook: null,
+    domain: 'org:alpha-org',
+    manifestSig: 'gen-1',
+    ledgerMtimeMs: 5000,
+  }
+  const valid = {
+    v: 1,
+    selected: ['tdd'],
+    clis: ['sample-cli'],
+    total: 74,
+    ...baseExpected,
+    savedAt: 1_000_000,
+  }
+  expect(isUsableCachedScope(valid, baseExpected, 1_000_000 + SCOPE_CACHE_TTL_MS)).not.toBeNull()
+  expect(isUsableCachedScope(valid, { ...baseExpected, domain: 'org:beta-org' }, 1_000_000)).toBeNull()
+  expect(isUsableCachedScope(valid, { ...baseExpected, domain: 'path:/work/demo' }, 1_000_000)).toBeNull()
+  expect(isUsableCachedScope(valid, { ...baseExpected, manifestSig: 'gen-2' }, 1_000_000)).toBeNull()
+  expect(isUsableCachedScope(valid, { ...baseExpected, ledgerMtimeMs: 5001 }, 1_000_000)).toBeNull()
+  expect(isUsableCachedScope(valid, baseExpected, 1_000_000 + SCOPE_CACHE_TTL_MS + 1)).toBeNull()
+  expect(scopeCacheKey('a b', 'rb1', 'org:beta-org')).not.toBe(scopeCacheKey('a b', 'rb1', 'org:alpha-org'))
+})
+
+test('seeded cache filters listing on skill-select timeout and exit-0 non-JSON while keeping ownSkills and /invoked live', async ($, on) => {
+  const seen = wire(on)
+  let ledgerMtime = 2000
+  mock.env(on, { HOME: '/mock/home' })
+  on('fs.read', (_$, e) =>
+    e.path === '/mock/home/.local/share/ai-harness/generated/generation.json'
+      ? { value: JSON.stringify({ generationId: 'gen-v1' }) }
+      : { value: '' },
+  )
+  on('fs.stat', (_$, e) =>
+    e.path === '/mock/home/.local/state/ai-harness/skill-catalog/ledger.jsonl'
+      ? { value: { kind: 'file', size: 100, mtimeMs: ledgerMtime, isLink: false } }
+      : { value: { kind: 'file', size: 0, mtimeMs: 0, isLink: false } },
+  )
+
+  const key = scopeCacheKey('demo session', null, detectDomain(CWD))
+  seen.saved.set(key, {
+    v: 1,
+    selected: ['tdd'],
+    clis: [],
+    total: 74,
+    query: 'demo session',
+    runbook: null,
+    domain: detectDomain(CWD),
+    manifestSig: 'gen-v1',
+    ledgerMtimeMs: 2000,
+    savedAt: 1_000_000,
+  })
+  ready(seen)
+
+  // Case 1: timeout
+  seen.runHook = async argv => {
+    if (argv[1] === 'skill-select') throw new Error('timed out')
+    return undefined
+  }
+  await start($)
+  await settle()
+  expect(listed(await listing($))).toEqual(['tdd', 'code-review', 'repo-skill', 'promote'])
+  expect(seen.logs.some(line => line.includes('reused cached skill-select'))).toBe(true)
+
+  // Case 2: ownSkills + /invoked stay live when falling back to cache
+  seen.skills = [
+    { name: 'repo-skill', source: 'projectSettings' },
+    { name: 'claude-api', source: 'built-in' },
+  ]
+  await $.prompt.submit({ text: '/demo-skill run now' } as never)
+  await settle()
+  expect(listed(await listing($))).toEqual(['tdd', 'code-review', 'repo-skill', 'demo-skill', 'claude-api', 'promote'])
+
+  // Case 3: exit 0 with non-JSON stdout
+  seen.skills = [{ name: 'repo-skill', source: 'projectSettings' }]
+  seen.runHook = async argv => (argv[1] === 'skill-select' ? { exitCode: 0, stdout: 'not-json', stderr: '' } : undefined)
+  await $.classic.SessionStart({ source: 'resume', cwd: CWD } as never)
+  await settle()
+  expect(listed(await listing($))).toEqual(['tdd', 'code-review', 'repo-skill', 'promote'])
+
+  // Case 4: changed ledger mtime invalidates cache -> passthrough with state.note
+  ledgerMtime = 3000
+  seen.logs.length = 0
+  await $.classic.SessionStart({ source: 'resume', cwd: CWD } as never)
+  await settle()
+  expect(await listing($)).toBe(LISTING)
+  expect(seen.logs.some(line => line.includes('skill-select unavailable (partial:'))).toBe(true)
+})
+
+test('cache from another domain is rejected and store write failures log without breaking filtering', async ($, on) => {
+  let failStoreSet = false
+  on('store.set', { key: /^harness:scope:/ }, (_$, e, next) => {
+    if (failStoreSet) throw new Error('store size limit exceeded')
+    return next(e)
+  })
+  const seen = wire(on)
+  mockScopeContext(on, { generationId: 'gen-a', ledgerMtimeMs: 100 })
+  seen.saved.set(scopeCacheKey('alpha session', null, 'org:alpha-org'), {
+    v: 1,
+    selected: ['tdd'],
+    clis: [],
+    total: 74,
+    query: 'alpha session',
+    runbook: null,
+    domain: 'org:alpha-org',
+    manifestSig: 'gen-a',
+    ledgerMtimeMs: 100,
+    savedAt: 1_000_000,
+  })
+  ready(seen)
+  seen.failSelect = true
+  await $.session.start({ cwd: '/home/user/projects/beta-org', surface: 'terminal', isInteractive: true })
+  await settle()
+  expect(await listing($)).toBe(LISTING)
+
+  seen.failSelect = false
+  failStoreSet = true
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await settle()
+  expect(listed(await listing($))).toEqual(['tdd', 'code-review', 'repo-skill', 'promote'])
+  expect(seen.logs.some(line => line.includes('harness: store write failed'))).toBe(true)
+})
+
+test('sweepAutoStore deletes only qualifying keys under cap, and turn.complete sweeps after listing while session.end cleans terminal self-key', async ($, on) => {
+  const now = 10_000_000_000
+  const expiredQueued = { turn: 't1', cwd: CWD, task: 'a', model: 'm', state: 'working', reason: 'r', stages: [], queuedAt: now - AUTO_SWEEP_MAX_AGE_MS - 1 }
+  const terminalOld = { turn: 't2', cwd: CWD, task: 'b', model: 'm', state: 'direct', reason: 'r', stages: [], queuedAt: now - AUTO_SWEEP_TERMINAL_AGE_MS - 1 }
+  const terminalFresh = { turn: 't3', cwd: CWD, task: 'c', model: 'm', state: 'failed', reason: 'r', stages: [], queuedAt: now - 1000 }
+  const activeFresh = { turn: 't4', cwd: CWD, task: 'd', model: 'm', state: 'working', reason: 'r', stages: [], queuedAt: now - 2000 }
+
+  expect(shouldSweepAutoEntry(expiredQueued, now)).toBe(true)
+  expect(shouldSweepAutoEntry(terminalOld, now)).toBe(true)
+  expect(shouldSweepAutoEntry(terminalFresh, now)).toBe(false)
+  expect(shouldSweepAutoEntry(activeFresh, now)).toBe(false)
+
+  const backing = new Map<string, unknown>([
+    ['harness:auto:self:current', expiredQueued],
+    ['harness:auto:s1:current', expiredQueued],
+    ['harness:auto:s2:current', terminalOld],
+    ['harness:auto:s3:current', terminalFresh],
+    ['harness:auto:s4:current', activeFresh],
+    ['harness:scope:v1:global:abc', expiredQueued],
+  ])
+  const capped = await sweepAutoStore(
+    { keys: async () => [...backing.keys()], get: async k => backing.get(k), delete: async k => void backing.delete(k) },
+    now,
+    'harness:auto:self:current',
+    { maxScan: 10, maxDeletes: 1 },
+  )
+  expect(capped).toEqual({ scanned: 1, deleted: 1 })
+  expect(backing.has('harness:auto:self:current')).toBe(true)
+  expect(backing.has('harness:scope:v1:global:abc')).toBe(true)
+
+  const baseNow = 1_000_000
+  const targetNow = baseNow + AUTO_SWEEP_MAX_AGE_MS + 10_000
+  const store: Record<string, unknown> = {
+    'harness:auto:sess-1:current': { turn: 'self-turn', cwd: CWD, task: 'x', model: 'm', state: 'verified', reason: 'r', stages: [], queuedAt: targetNow - 500 },
+    'harness:auto:old-1:current': { turn: 'o1', cwd: CWD, task: 'a', model: 'm', state: 'working', reason: 'r', stages: [], queuedAt: 100 },
+    'harness:auto:old-2:current': { turn: 'o2', cwd: CWD, task: 'b', model: 'm', state: 'direct', reason: 'r', stages: [], queuedAt: targetNow - AUTO_SWEEP_TERMINAL_AGE_MS - 1 },
+    'harness:auto:fresh:current': { turn: 'f1', cwd: CWD, task: 'c', model: 'm', state: 'working', reason: 'r', stages: [], queuedAt: targetNow - 1000 },
+    'harness:scope:keep': { v: 1 },
+  }
+  const seen = wire(on, { store })
+  await seen.clock.advance(targetNow - baseNow)
+  ready(seen)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await settle()
+  await listing($)
+  // Sweep never runs before turn.complete
+  expect(seen.saved.has('harness:auto:old-1:current')).toBe(true)
+  expect(seen.saved.has('harness:auto:old-2:current')).toBe(true)
+
+  await $.turn.complete({ answer: 'ok', durationMs: 10, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+  await settle()
+  expect(seen.saved.has('harness:auto:old-1:current')).toBe(false)
+  expect(seen.saved.has('harness:auto:old-2:current')).toBe(false)
+  expect(seen.saved.has('harness:auto:fresh:current')).toBe(true)
+  expect(seen.saved.has('harness:auto:sess-1:current')).toBe(true)
+  expect(seen.saved.has('harness:scope:keep')).toBe(true)
+})
+
+test('session.end deletes terminal auto run key only when pending queue is empty', { options: { autoDelegate: true } }, async ($, on) => {
+  const seen = wire(on, {
+    store: {
+      'harness:auto:sess-1:current': {
+        turn: 't-done',
+        cwd: CWD,
+        task: 'x',
+        model: 'm',
+        state: 'verified',
+        reason: 'r',
+        stages: [],
+        queuedAt: 500_000,
+      },
+    },
+  })
+  mockScopeContext(on)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
+  await settle()
+  await $.session.end({ reason: 'exit', sessionId: 'sess-1' } as never)
+  await settle()
+  expect(seen.saved.has('harness:auto:sess-1:current')).toBe(false)
+
+  // Non-empty pending queue keeps the key on session.end
+  seen.saved.set('harness:auto:sess-2:current', {
+    turn: 't-queued',
+    cwd: CWD,
+    task: 'y',
+    model: 'm',
+    state: 'verified',
+    reason: 'r',
+    stages: [],
+    queuedAt: 500_000,
+    pending: [{ turn: 'next', task: 'z', cwd: CWD, model: 'm' }],
+  })
+  seen.sessionId = 'sess-2'
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
+  await settle()
+  await $.session.end({ reason: 'exit', sessionId: 'sess-2' } as never)
+  await settle()
+  expect(seen.saved.has('harness:auto:sess-2:current')).toBe(true)
 })
