@@ -322,6 +322,17 @@ async function attempt(label: string, $: EngineInterface, work: () => Promise<un
   }
 }
 
+async function safeStoreWrite($: EngineInterface, key: string, value: unknown): Promise<boolean> {
+  try {
+    await $.store.set(key, value)
+    return true
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    $.ui.log(`harness: store write failed (${key}): ${message.slice(0, 160)}`, { to: 'debug' })
+    return false
+  }
+}
+
 async function storeKey($: EngineInterface, cwd: string): Promise<string> {
   return `state:${await $.session.id()}:${cwd}`
 }
@@ -435,7 +446,7 @@ async function save($: EngineInterface, cwd: string): Promise<void> {
       workers: await read($, workersAtom),
       needsYou: await read($, needsYouAtom),
     }
-    await $.store.set(key, saved)
+    await safeStoreWrite($, key, saved)
   } catch {
     return
   }
@@ -1112,9 +1123,19 @@ function refreshScope(
   query: string,
 ): Promise<void> {
   if (scopeMode(options) === 'off') return Promise.resolve()
+  const runbook = runbookOption(options)
   const work = (async () => {
-    const ran = await runSkillSelect(runPort($), cwd, query, runbookOption(options))
+    const startedPromise = $.clock.now().catch(() => 0)
+    $.ui.log(`scope: skill-select start (query="${fit(query, 60)}")`, { to: 'debug' })
+    const selectPromise = runSkillSelect(runPort($), cwd, query, runbook)
+    const [startedAt, ran] = await Promise.all([startedPromise, selectPromise])
+    const endedAt = await $.clock.now().catch(() => startedAt)
+    const elapsedMs = startedAt > 0 && endedAt >= startedAt ? endedAt - startedAt : 0
     if (ran.ok) {
+      $.ui.log(
+        `scope: skill-select ok in ${elapsedMs}ms (selected=${ran.value.skills.length}, clis=${ran.value.clis.length})`,
+        { to: 'debug' },
+      )
       await update($, scopeAtom, (state): ScopeState => ({
         ...state,
         status: 'ready',
@@ -1126,6 +1147,7 @@ function refreshScope(
       }))
       return
     }
+    $.ui.log(`scope: skill-select failed in ${elapsedMs}ms (${ran.reason})`, { to: 'debug' })
     await update($, scopeAtom, (state): ScopeState =>
       state.status === 'ready'
         ? { ...state, note: `skill-select refresh failed (${ran.reason}); kept the previous selection` }
@@ -1170,11 +1192,17 @@ async function scopedListing(
 ): Promise<string> {
   const mode = scopeMode(options)
   if (mode === 'off') return text
-  if (runtime.pending !== null) await runtime.pending
+  if (runtime.pending !== null) {
+    const [settleStart] = await Promise.all([$.clock.now().catch(() => 0), runtime.pending])
+    const settleEnd = await $.clock.now().catch(() => settleStart)
+    const settleMs = settleStart > 0 && settleEnd >= settleStart ? settleEnd - settleStart : 0
+    $.ui.log(`scope: skill-select settle in ${settleMs}ms`, { to: 'debug' })
+  }
 
   const state = await read($, scopeAtom)
   if (state.status !== 'ready') {
-    warnOnce($, runtime, 'select', 'skill-select unavailable, so the skill listing passed through')
+    const detail = state.note !== null ? `${state.status}: ${state.note}` : state.status
+    warnOnce($, runtime, 'select', `skill-select unavailable (${detail}), so the skill listing passed through`)
     return text
   }
   const own = await ownSkills($)
@@ -1377,7 +1405,7 @@ async function refreshReview($: EngineInterface, options: PluginOptions, cwd: st
         mergeReviewIds(ids as ReviewIds, identity.cwd, { client: identity.client, session: identity.session, at, status }),
       )
       await attempt('store review ids', $, async () => {
-        await $.store.set(reviewIdsKey(await $.session.id()), await read($, reviewIdsAtom))
+        await safeStoreWrite($, reviewIdsKey(await $.session.id()), await read($, reviewIdsAtom))
       })
     }
     if (status !== 'ready') return `harness review ${status ?? 'unknown'}; approved tasks stay approved.`
@@ -1468,7 +1496,7 @@ async function queueText($: EngineInterface, command: 'queue' | 'before', args: 
     }
     const saved = { ...run, pending: edit.rows }
     await update($, automaticAtom, () => saved)
-    await $.store.set(`harness:auto:${await $.session.id()}:current`, saved)
+    await safeStoreWrite($, `harness:auto:${await $.session.id()}:current`, saved)
     return edit.text
   })
 }
@@ -1498,7 +1526,7 @@ async function saveAutomatic($: EngineInterface, run: Automatic, replace = false
     if (completion) run = { ...run, state: completion.state === 'done' ? 'consult_ready' : 'failed',
       reason: completion.state === 'done' ? 'advisor_decision_required' : 'consult_failed', consultReport: completion.report, earlyConsults: [] }
     await update($, automaticAtom, () => run)
-    await $.store.set(`harness:auto:${await $.session.id()}:current`, run)
+    await safeStoreWrite($, `harness:auto:${await $.session.id()}:current`, run)
     if (run.state === 'failed' && (current?.turn !== run.turn || current.state !== 'failed')) {
       notifyToast($, { source: 'automatic', text: 'Herdr-Jev: failed', severity: 'error', timeoutMs: 8000 })
       void $.prompt.submit({ text: `Herdr-Jev: delegated task ${run.id ?? run.turn} failed (${run.reason}). Report this failure. ${run.id ? `Persistent evidence: herdr-jev run-status ${run.id}.` : 'Read harness_status; no implementation was confirmed.'}` }).catch(() => {})
@@ -1564,7 +1592,7 @@ async function launchAutomaticConsult($: EngineInterface, gate: Gate, initial: A
       if (current?.turn !== initial.turn || current.state !== 'consulting' || current.consultLaunchAttempted || current.consultAgent !== undefined) return false
       run = { ...current, consultLaunchAttempted: true }
       await update($, automaticAtom, () => run)
-      await $.store.set(`harness:auto:${await $.session.id()}:current`, run)
+      await safeStoreWrite($, `harness:auto:${await $.session.id()}:current`, run)
       return true
     })
     if (!claimed) return
