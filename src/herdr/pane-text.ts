@@ -57,6 +57,21 @@ const CHROME_LINE_PATTERNS: readonly RegExp[] = [
   /^Resumo do dia\b/i,
 ];
 
+export function isChromeLine(line: string): boolean {
+  return CHROME_LINE_PATTERNS.some((pattern) => pattern.test(line));
+}
+
+export function stableTextForHash(text: string): string {
+  if (!text) return "";
+  return text
+    .replace(ANSI_PATTERN, "")
+    .split(/\r\n|\r|\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !isChromeLine(line))
+    .map((line) => line.replace(/\d+/g, "#"))
+    .join("\n");
+}
+
 function unboxLine(line: string): string {
   return line.trim().replace(/^[│┃|]\s*/, "").replace(/\s*[│┃|]$/, "").trim();
 }

@@ -172,6 +172,9 @@ Placeholders like `<CLIENT>` are upper-cased client names with non-alphanumeric 
 | `HERDR_JEV_SOURCE_PANE_ID` | unset | Source pane override set by the plugin pane launcher. |
 | `HERDR_JEV_STATE_DIR` | `~/.local/state/herdr-jev` | State root for runs, HUD events, grid workers, `review/`, `daily/`, `standup/`, and `notify/`. Resolution order: `HERDR_JEV_STATE_DIR` -> `HERDR_PLUGIN_STATE_DIR` -> Harness `tool-env.json` -> `~/.local/state/herdr-jev`. |
 | `HERDR_JEV_CONFIG_DIR` | `~/.config/herdr-jev` | Directory for user-scoped `routing.json`, `models.local.json`, overrides, and quota state. |
+| `HERDR_JEV_DECIDE` | unset | Default decide mode for supervised children (`yolo` or `permission`) when `--decide` is not given. |
+| `HERDR_JEV_SUPERVISE` | enabled | `0`, `false`, `off`, or `no` stops `subagent` from starting the supervisor automatically. |
+| `HERDR_JEV_STALL_MINUTES` | `20` | Minutes without pane output change while `working` before the parent is told the child stalled. |
 | `HERDR_JEV_NOTIFY` | enabled | `0`, `false`, or `off` disables `notify`. |
 | `HERDR_JEV_NOTIFY_COOLDOWN_S` | `600` | Per-pane cooldown in seconds between notifications. |
 | `HERDR_JEV_NOTIFY_HOOK` | unset | Executable called with `title`, `body`, `pane`, `reason` after the native notification (5 s limit). |
@@ -249,6 +252,9 @@ herdr-jev detect --auto-config # Generate or update .env with healthy detected h
 herdr-jev subagent "<prompt>" [-c <source>] [-t <target>] [-r <role>] [--tab | --split | --no-split]
   [--name <handle>] [--model <id>] [--effort standard|high|xhigh] [--source-pane <id>]
   [--cwd <path>] [-d auto|grid|right|down] [--cross-harness <mode>] [-p] [--worktree [name]]
+  [--decide yolo|permission]
+
+herdr-jev supervise [--stall-minutes <n>] [--debounce-ms <ms>] [--tick-seconds <n>] [--once]
 
 herdr-jev peer-message <agent> "<text>" [--wait] [--lines <n>] [--timeout-ms <ms>]
 herdr-jev peer-message --all "<text>" [--exclude <handle,handle>] [--wait] [--lines <n>] [--timeout-ms <ms>]
@@ -258,6 +264,20 @@ herdr-jev peer-read <agent> [--wait] [--lines <n>] [--timeout-ms <ms>]
 - **Worktree (`--worktree [name]`)**: Creates sibling directory `<repository>-wt-<slug>` on branch `wt/<slug>` from `HEAD` (slug regex `^[A-Za-z0-9][A-Za-z0-9._-]*$`, no `/`, `..`, trailing `.`/`.lock`, or `codex/`). Existing worktrees on `wt/<slug>` are reused; Herdr-Jev never deletes worktrees.
 - **Readiness wait**: Polls every 500 ms up to `HERDR_JEV_READY_TIMEOUT_MS` (45 s) until `idle` and native prompt visible (`›` Codex, `❯`/`>` Claude, lone `>` Antigravity).
 - **Peer turns**: `peer-message` accepts turns only when `idle` or `done`; `--lines` defaults to 2000 (1..100000); `--timeout-ms` defaults to 900000 (1..3600000).
+
+### Child supervision (`--decide`, `supervise`)
+
+A child opened with `subagent --tab|--split` (or MCP `herdr_spawn_subagent` with a tab or split `layout`) is supervised. Its record in the grid state (`<stateDir>/grid/<callerPane>.json`) stores the parent pane (`callerPaneId`), the handle, the original objective (collapsed, redacted, 500 characters) and the decide mode. Captured and inline runs are not supervised.
+
+- **Decide mode**: `--decide yolo|permission` (MCP field `decide`). Without it, the mode follows the parent: `HERDR_JEV_DECIDE`, else the parent pane is probed with `herdr pane process-info` (a foreground argv carrying a bypass flag such as `--dangerously-skip-permissions`, `--dangerously-bypass-approvals-and-sandbox`, `--yolo` or `--permission-mode bypassPermissions`) and its visible footer (`bypass permissions on`); an unreadable parent falls back to an explicit `HERDR_JEV_BYPASS=1`; everything else is `permission`. The spawn JSON reports `decide` and `decideSource`.
+- **Supervisor**: `herdr-jev supervise` is one detached process per Herdr socket, guarded by `<stateDir>/supervise-<hash>.lock`. The first supervised spawn starts it automatically (`supervisor: "started"`, `"already_running"` or `"disabled"` in the spawn JSON; log in `<stateDir>/supervise.log`). Set `HERDR_JEV_SUPERVISE=0` to disable the automatic start and run it yourself. It subscribes to `pane.agent_status_changed` through the wake watcher, so a stop is noticed within the debounce window (1 s) plus one read; a 60 s tick re-checks states and retries queued notices as a safety net. `--once` runs one pass and exits.
+- **What it reads**: `herdr agent get` for the state, `agent read` (`visible` when blocked, `recent` otherwise) for the text and `agent explain --json` for the matched detection rule. The deterministic summary has a state (`question`, `approval`, `error`, `stalled`, `done`), a one-line reason, the literal prompt text and the visible options. A finished child whose last message ends in a question is reported as `question`. An `idle` child that never worked is ignored.
+- **Stall**: while a child is `working`, a hash of its pane tail (ANSI, chrome, spinners and digits removed) is compared every 2 minutes. When it has not changed for `--stall-minutes` (default 20, or `HERDR_JEV_STALL_MINUTES`), one `stalled` notice is sent per episode.
+- **Delivery**: notices go through `converseWithPeer`, so the parent's turn reservation, idle/done requirement and human-draft hold apply. A busy parent keeps the notice queued and it is sent when the parent's own status changes. An uncertain submission is never replayed. A stale notice is dropped if the child resumes working.
+- **Dedupe**: one notice per distinct stop (state, normalized text, options). The same question is not repeated until the child works again. State survives a supervisor restart (`<stateDir>/supervise/state-<hash>.json`).
+- **`yolo`**: the notice carries the child's original objective and tells the parent to decide itself, answer with `herdr-jev peer-message <agentName> "<answer>"` (or `herdr agent send-keys <agentName> <option number> enter` while the child is blocked on a native dialog) and not to stop or hand the decision to the user until the objective is executed. It never reaches the human escalation path.
+- **`permission`**: the notice tells the parent to ask the user and not decide alone, and for `question`, `approval` and `error` stops the `notify` path also fires (native notification, `HERDR_JEV_NOTIFY_HOOK`, optional escalation) with the question, subject to `HERDR_JEV_NOTIFY_COOLDOWN_S` per child pane.
+- **Sidebar**: the child pane gets `jev_attention` (`needs-you` in permission mode or `needs-parent` in yolo mode while it waits, `working`, `stalled`, `done`) and `jev_attention_reason` through `herdr pane report-metadata`.
 
 ### Overview, Agents, HUD, StatusLine, Adapters & Daily
 

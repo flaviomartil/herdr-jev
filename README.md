@@ -105,6 +105,12 @@ herdr-jev models sync-schedule status
 
 ---
 
+## Child Supervision
+
+Peers opened with `herdr-jev subagent --tab|--split` are watched for you. When a child stops on a question, an approval prompt or an error, stalls for 20 minutes, or finishes, its parent agent receives a short notice with the state, the literal prompt text and the options. `--decide yolo` makes the parent answer from the child's original objective and never hand the decision to you; `--decide permission` tells the parent to ask you and also fires the notification path. Without the flag the mode follows the parent's own bypass or YOLO setting. The supervisor starts with the first supervised spawn (`herdr-jev supervise` runs it by hand). Details in [Technical Reference](docs/reference.md#child-supervision---decide-supervise).
+
+---
+
 ## Multi-Harness Support
 
 Herdr-Jev feeds every harness into the same shared state directory (`~/.local/state/herdr-jev/runs/`), so runs, verification receipts, and failover health appear side by side across all companion views.

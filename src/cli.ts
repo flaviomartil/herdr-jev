@@ -88,6 +88,8 @@ import { historyCommand, previewSession, sessionPicker } from "./herdr/sessions.
 import { watchPullRequest } from "./herdr/pr-watch.js";
 import { recordPush } from "./herdr/radar-receipts.js";
 import { reportProgress } from "./herdr/progress.js";
+import { assertDecideMode, resolveDecideMode, summarizeObjective } from "./herdr/decide-mode.js";
+import { ensureSupervisorRunning, runSupervisor } from "./herdr/supervisor.js";
 
 import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
@@ -241,6 +243,23 @@ program.command("watch-events", { hidden: true })
       debounceMs: options.debounceMs !== undefined ? Number(options.debounceMs) : 2000,
       once: options.once,
     })));
+  });
+
+program.command("supervise", { hidden: true })
+  .description("Watch supervised child peers and tell their parent when they stop, stall or finish")
+  .option("--stall-minutes <n>", "Minutes of unchanged pane output while working before a stall notice (default 20 or HERDR_JEV_STALL_MINUTES)")
+  .option("--debounce-ms <ms>", "Debounce window in milliseconds for Herdr status events", "1000")
+  .option("--tick-seconds <n>", "Seconds between safety checks and stall comparisons", "60")
+  .option("--once", "Run one check pass and exit")
+  .action(async (options: { stallMinutes?: string; debounceMs: string; tickSeconds: string; once?: boolean }) => {
+    const result = await runSupervisor({
+      stallMinutes: options.stallMinutes !== undefined ? Number(options.stallMinutes) : undefined,
+      debounceMs: Number(options.debounceMs),
+      tickMs: Number(options.tickSeconds) * 1000,
+      once: options.once,
+      log: (message) => console.error(`[herdr-jev supervise ${new Date().toISOString()}] ${message}`),
+    });
+    console.log(JSON.stringify(result));
   });
 
 program.command("effort <pane> <level>", { hidden: true })
@@ -1137,7 +1156,9 @@ program
   .option("--cross-harness <mode>", "Cross-harness delegation mode: disabled, auto, or peer mapping")
   .option("-p, --print", "Run non-interactively in inline mode (print output directly)")
   .option("--worktree [name]", "Create a sibling worktree for the subagent")
-  .action(async (promptText: string, options: { client?: string; target?: string; role: string; split?: boolean; tab?: boolean; name?: string; model?: string; effort?: string; sourcePane?: string; cwd?: string; direction?: string; crossHarness?: string; print?: boolean; worktree?: boolean | string; gitRunner?: any }) => {
+  .option("--decide <mode>", "Who answers the child's questions: yolo (the parent decides) or permission (the parent asks the user); defaults to the parent's own permission mode")
+  .action(async (promptText: string, options: { client?: string; target?: string; role: string; split?: boolean; tab?: boolean; name?: string; model?: string; effort?: string; sourcePane?: string; cwd?: string; direction?: string; crossHarness?: string; print?: boolean; worktree?: boolean | string; decide?: string; gitRunner?: any }) => {
+    if (options.decide !== undefined) assertDecideMode(options.decide);
     const { setupWorktree } = await import("./herdr/agents.js");
     const context = await resolveHerdrContext({ client: options.client, sourcePaneId: options.sourcePane });
     let finalCwd = options.cwd ?? context.cwd ?? process.cwd();
@@ -1167,6 +1188,10 @@ program
     if (options.tab && !isHerdr) throw new Error("A peer tab requires Herdr");
     const splitMode = options.tab || shouldSplitSubagents(options.split);
     if (options.name && (!isHerdr || !splitMode)) throw new Error("Stable peer names require a Herdr tab or split");
+    if (options.decide !== undefined && (!isHerdr || !splitMode)) throw new Error("--decide requires a Herdr tab or split");
+    const decision = splitMode && isHerdr
+      ? await resolveDecideMode({ explicit: options.decide, parentPane: context.sourcePaneId })
+      : undefined;
 
     if (splitMode) {
       if (!isHerdr) {
@@ -1192,6 +1217,7 @@ program
         triage, layout: options.tab ? "tab" : "split", sourcePaneId: context.sourcePaneId,
         agentName: options.name, reuseExisting: !!options.name,
         workspaceId: context.workspaceId, cwd: finalCwd,
+        ...(decision ? { supervision: { decide: decision.mode, objective: summarizeObjective(promptText) } } : {}),
       });
 
       if (!result.ok) {
@@ -1216,9 +1242,11 @@ program
       } catch (error) {
         console.error(`[herdr-jev] Worker bookkeeping failed: ${error instanceof Error ? error.message : String(error)}`);
       }
+      const supervisor = decision && callerPane ? await ensureSupervisorRunning() : undefined;
       console.log(`[herdr-jev] Subagent active in pane ${result.paneId} (${result.agentName})`);
       console.log(JSON.stringify({ ...result, ...(runId ? { runId } : {}), client: effectiveClient, model: stage.model, effort: nativeStageEffort(effectiveClient, stage.effort) ?? null,
-        recommendedEffort: stage.effort, effortApplied: nativeStageEffort(effectiveClient, stage.effort) !== undefined }));
+        recommendedEffort: stage.effort, effortApplied: nativeStageEffort(effectiveClient, stage.effort) !== undefined,
+        ...(decision ? { decide: decision.mode, decideSource: decision.source, ...(supervisor ? { supervisor } : {}) } : {}) }));
       await herdr.notify("Herdr-Jev", `Subagent spawned in pane ${result.paneId}`, "done");
       return;
     }

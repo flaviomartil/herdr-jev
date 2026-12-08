@@ -7,6 +7,8 @@ import { runAgentCaptured, launchStageInHerdr, nativeStageEffort } from "../herd
 import { createHerdrClient } from "../herdr/client.js";
 import { resolveHerdrContext } from "../herdr/context.js";
 import { resolvePeerStage, converseWithPeer } from "../herdr/peer.js";
+import { assertDecideMode, resolveDecideMode, summarizeObjective } from "../herdr/decide-mode.js";
+import { ensureSupervisorRunning } from "../herdr/supervisor.js";
 import type { ClientKind, RoleKind, TaskComplexity } from "../types/index.js";
 
 import { evaluateQuestions, evaluateConfidenceGate, type JevQuestion } from "../triage/evaluator.js";
@@ -74,6 +76,7 @@ const TOOLS = [
         sourcePaneId: { type: "string" },
         cwd: { type: "string" },
         agentName: { type: "string", description: "Stable peer name for retry recovery. Existing handles are retained without respawning or resubmitting prompts." },
+        decide: { type: "string", enum: ["yolo", "permission"], description: "Who answers the child's questions: yolo makes the parent decide from the objective, permission makes the parent ask the user. Defaults to the parent's own permission mode." },
         prompt: {
           type: "string",
           description: "The task or prompt for the subagent",
@@ -375,7 +378,12 @@ async function handleToolCall(name: string, args: any): Promise<string> {
     if (!["tab", "split", "captured"].includes(layout)) throw new Error("Invalid peer layout");
     if (args.agentName && layout === "captured") throw new Error("Stable peer names require a Herdr tab or split");
     if (layout !== "captured" && !isHerdr) throw new Error("Peer tabs and splits require Herdr; use layout captured explicitly");
+    if (args.decide !== undefined) {
+      assertDecideMode(args.decide, "decide");
+      if (layout === "captured") throw new Error("decide requires a Herdr tab or split");
+    }
     if (layout !== "captured") {
+      const decision = await resolveDecideMode({ explicit: args.decide, parentPane: context.sourcePaneId });
       const herdr = createHerdrClient();
       const res = await launchStageInHerdr({
         client: targetClient,
@@ -384,12 +392,15 @@ async function handleToolCall(name: string, args: any): Promise<string> {
         herdr,
         layout, triage, sourcePaneId: context.sourcePaneId, workspaceId: context.workspaceId, cwd: args.cwd ?? context.cwd,
         agentName: args.agentName, reuseExisting: !!args.agentName,
+        supervision: { decide: decision.mode, objective: summarizeObjective(args.prompt || "") },
       });
       if (!res.ok) {
         throw new Error(JSON.stringify(res));
       }
+      const supervisor = context.sourcePaneId ? await ensureSupervisorRunning() : undefined;
       return JSON.stringify({ ...res, client: targetClient, model: stage.model, effort: nativeStageEffort(targetClient, stage.effort) ?? null,
-        recommendedEffort: stage.effort, effortApplied: nativeStageEffort(targetClient, stage.effort) !== undefined });
+        recommendedEffort: stage.effort, effortApplied: nativeStageEffort(targetClient, stage.effort) !== undefined,
+        decide: decision.mode, decideSource: decision.source, ...(supervisor ? { supervisor } : {}) });
     }
 
     // Default inline / captured execution

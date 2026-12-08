@@ -20,6 +20,12 @@ The user supplies the task; the harness chooses whether collaboration is useful,
 5. Create a unique stable handle before submission and run `herdr-jev subagent "<bounded task>" --target <peer> --model <verified-model> --tab --name <handle>`, adding `--effort` only when supported. Use `--split --direction right` instead of `--tab` for a sibling pane. The source harness and cwd come from the caller, not a hardcoded client.
 6. Retain the returned `agentName`. Observe with `herdr-jev peer-read <agentName> --wait`; continue with `herdr-jev peer-message <agentName> "<follow-up>" --wait`. Reuse this native session for the conversation. Terminal snapshots and idle states are observations, not verified completion.
 
+### Child supervision
+
+Every tab or split opened with `herdr-jev subagent` (or MCP `herdr_spawn_subagent`) is supervised by a single `herdr-jev supervise` process per Herdr socket, started automatically with the first spawn unless `HERDR_JEV_SUPERVISE=0`. It tells the parent agent, as a normal turn delivered through the peer-message path, when the child asks a question, waits for an approval, hits an error, stays `working` with an unchanged pane for 20 minutes (`HERDR_JEV_STALL_MINUTES`) or finishes. Each notice states the state, one-line reason, the literal prompt and options, and the child's original objective. A busy parent receives it when it next becomes idle.
+
+Pass `--decide yolo|permission` (MCP `decide`); the default follows the parent's own bypass or YOLO mode and is reported as `decide` and `decideSource` in the spawn JSON. When a notice says `Decision mode: yolo`, decide from the objective yourself, answer with `herdr-jev peer-message <agentName> "<answer>"` (while the child is blocked on a native dialog use `herdr agent send-keys <agentName> <option number> enter`), never ask the user and do not stop until the objective is executed. When it says `Decision mode: permission`, ask the user and do not decide alone.
+
 ### Behavioral monitoring and automatic switching
 
 Inspect peer responses before each follow-up for actual provider quota exhaustion, rate limits, authentication expiry, blocked trust dialogs and transport uncertainty. Quoted errors inside a task, silence, an idle pane or a timeout alone are not evidence of exhausted quota.

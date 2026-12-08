@@ -6,6 +6,7 @@ import { dirname, join, resolve as resolvePath } from "node:path";
 import type { ClientKind, RoleKind, StageSpec, TriageDecision, ReasoningEffort } from "../types/index.js";
 import { classifyHerdrCommandFailure, classifyPaneBlock, createHerdrClient, isTestSafeBinary, looksLikeSelectionMenu, normalizePaneText, readHerdrObservedState, readHerdrStructuredState, type HerdrClient, type HerdrObservedState, type PaneBlockKind } from "./client.js";
 import { ANSI_PATTERN } from "./pane-text.js";
+import type { DecideMode } from "./decide-mode.js";
 import { isTestGuardActive, resolveStateDir } from "./state-dir.js";
 import { reserveHerdrHandle, claimHerdrSpawn, releaseHerdrSpawn } from "./reservation.js";
 import { takeOverStale } from "./notify.js";
@@ -211,9 +212,15 @@ export interface GridWorkerRecord {
   layout?: WorkerLayoutKind;
   gitDir?: string | null;
   settleAttempts?: number;
+  decide?: DecideMode;
+  objective?: string;
 }
 
 export type WorkerLayoutKind = "grid" | "split" | "tab";
+
+function workerDecideMode(value: unknown): DecideMode | undefined {
+  return value === "yolo" || value === "permission" ? value : undefined;
+}
 
 function workerLayoutKind(value: unknown): WorkerLayoutKind | undefined {
   return value === "grid" || value === "split" || value === "tab" ? value : undefined;
@@ -279,6 +286,8 @@ function parseGridFile(filePath: string): ParsedGridFile {
           ...(workerLayoutKind(rec.layout) ? { layout: workerLayoutKind(rec.layout) } : {}),
           ...(typeof rec.gitDir === "string" && rec.gitDir ? { gitDir: rec.gitDir } : {}),
           ...(Number.isInteger(rec.settleAttempts) && (rec.settleAttempts as number) > 0 ? { settleAttempts: rec.settleAttempts as number } : {}),
+          ...(workerDecideMode(rec.decide) ? { decide: workerDecideMode(rec.decide) } : {}),
+          ...(typeof rec.objective === "string" && rec.objective ? { objective: rec.objective } : {}),
         });
       }
     }
@@ -399,6 +408,8 @@ function toGridRecords(workers: ReadonlyArray<string | GridWorkerRecord>): GridW
               ...(workerLayoutKind(item.layout) ? { layout: workerLayoutKind(item.layout) } : {}),
               ...(item.gitDir ? { gitDir: item.gitDir } : {}),
               ...(item.settleAttempts && item.settleAttempts > 0 ? { settleAttempts: item.settleAttempts } : {}),
+              ...(workerDecideMode(item.decide) ? { decide: workerDecideMode(item.decide) } : {}),
+              ...(item.objective ? { objective: item.objective } : {}),
             },
       );
     }
@@ -1193,6 +1204,7 @@ type LaunchInput = {
   sourcePaneId?: string;
   workspaceId?: string;
   cwd?: string;
+  supervision?: { decide: DecideMode; objective: string };
   clock?: { now: () => number; sleep: (ms: number) => Promise<void> };
 };
 
@@ -1376,6 +1388,7 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
       forkSha: gitInfo.forkSha,
       ...(gitInfo.gitDir ? { gitDir: gitInfo.gitDir } : {}),
       layout: input.layout === "tab" ? "tab" : splitLayout === "grid" ? "grid" : "split",
+      ...(input.supervision ? { decide: input.supervision.decide, objective: input.supervision.objective } : {}),
     };
     try {
       updateGridWorkers(callerPaneId, (records) => [...records.filter((r) => r.paneId !== paneId), newRecord]);
@@ -1457,6 +1470,7 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
         jev_role: input.stage.role,
         jev_model: input.stage.model,
         jev_handle: agentName,
+        ...(input.supervision ? { jev_decide: input.supervision.decide } : {}),
       });
       if (!observed.ok) console.error(`Spawn metadata unavailable for ${paneId}: ${observed.stderr}`);
     } catch (error) { console.error(`Spawn metadata unavailable for ${paneId}: ${String(error)}`); }
