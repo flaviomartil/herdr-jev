@@ -1388,7 +1388,6 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
       forkSha: gitInfo.forkSha,
       ...(gitInfo.gitDir ? { gitDir: gitInfo.gitDir } : {}),
       layout: input.layout === "tab" ? "tab" : splitLayout === "grid" ? "grid" : "split",
-      ...(input.supervision ? { decide: input.supervision.decide, objective: input.supervision.objective } : {}),
     };
     try {
       updateGridWorkers(callerPaneId, (records) => [...records.filter((r) => r.paneId !== paneId), newRecord]);
@@ -1658,6 +1657,16 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
         commandText,
         direction: splitDirection,
       };
+    }
+  }
+
+  if (input.supervision && callerPaneId) {
+    const { decide, objective } = input.supervision;
+    try {
+      updateGridWorkers(callerPaneId, (records) => records.map((record) => (record.paneId === paneId ? { ...record, decide, objective } : record)));
+    } catch (error) {
+      trust.trackingError = errorText(error);
+      console.error(`[herdr-jev] Worker supervision unavailable for ${paneId}: ${trust.trackingError}`);
     }
   }
 

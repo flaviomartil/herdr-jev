@@ -99,6 +99,46 @@ describe("summarizeChildStop", () => {
     expect(summarizeChildStop({ text: real, nativeState: "idle" })?.state).toBe("error");
   });
 
+  test("a finished turn that lists fixed permissions is done, not an approval", () => {
+    const text = ["● Summary:", "1. Fixed file permissions on deploy.sh", "2. Added tests"].join("\n");
+    for (const nativeState of ["done", "idle"]) {
+      for (const withPrompt of [text, `${text}\n❯ `]) {
+        const summary = summarizeChildStop({ text: withPrompt, nativeState });
+        expect(summary?.state).toBe("done");
+        expect(summary?.options).toEqual([]);
+      }
+    }
+  });
+
+  test("an old error quoted earlier in a finished turn is not an error", () => {
+    const text = ["● The first run printed:", "Error: ENOENT foo.json", "I created the file and all 12 tests pass.", "❯ "].join("\n");
+    for (const nativeState of ["done", "idle"]) {
+      expect(summarizeChildStop({ text, nativeState })?.state).toBe("done");
+    }
+    const stopped = ["● Running", "Error: ENOENT foo.json", "❯ "].join("\n");
+    expect(summarizeChildStop({ text: stopped, nativeState: "idle" })?.state).toBe("error");
+  });
+
+  test("a stopped child is an approval only when a question sits directly above the option list that ends the output", () => {
+    const real = ["● Cleaning up.", "Do you want to proceed?", "❯ 1. Yes", "  2. No, and tell Claude what to do differently", "Enter to select · Esc to cancel"].join("\n");
+    const summary = summarizeChildStop({ text: real, nativeState: "idle" });
+    expect(summary?.state).toBe("approval");
+    expect(summary?.options).toEqual(["Yes", "No, and tell Claude what to do differently"]);
+    expect(summarizeChildStop({ text: "● Overwrite config.yml? (y/n)\n❯ ", nativeState: "idle" })?.state).toBe("approval");
+
+    const buried = ["Do you want to proceed?", "  1. Yes", "  2. No", "● I stopped there and wrote this note about the options."].join("\n");
+    expect(summarizeChildStop({ text: buried, nativeState: "done" })?.state).not.toBe("approval");
+
+    const separated = ["Do you want to proceed?", "(details are in the log above)", "  1. Yes", "  2. No"].join("\n");
+    expect(summarizeChildStop({ text: separated, nativeState: "done" })?.state).toBe("question");
+  });
+
+  test("bare approval words count only while the child is blocked", () => {
+    const text = ["● Plan ready.", "Approve the plan to continue?", "  1. Go", "  2. Stop"].join("\n");
+    expect(summarizeChildStop({ text, nativeState: "blocked" })?.state).toBe("approval");
+    expect(summarizeChildStop({ text, nativeState: "idle" })?.state).toBe("question");
+  });
+
   test("an unknown state with no strong signal reports nothing", () => {
     expect(summarizeChildStop({ text: "booting agent", nativeState: "unknown" })).toBeNull();
     expect(summarizeChildStop({ text: "booting agent", nativeState: "working" })).toBeNull();

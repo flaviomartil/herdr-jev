@@ -9,14 +9,15 @@ import {
   summarizeObjective,
 } from "../src/herdr/decide-mode.js";
 
-function fakeRun(options: { argv?: string[][]; screen?: string; fail?: boolean }): { run: RunCommand; calls: string[][] } {
+function fakeRun(options: { argv?: string[][]; groupId?: number; screen?: string; fail?: boolean }): { run: RunCommand; calls: string[][] } {
   const calls: string[][] = [];
   const run: RunCommand = async (argv) => {
     calls.push([...argv]);
     if (options.fail) return { ok: false, code: 1, stdout: "", stderr: "unavailable" };
     if (argv[1] === "pane" && argv[2] === "process-info") {
-      const processes = (options.argv ?? []).map((item, index) => ({ argv: item, pid: 100 + index }));
-      return { ok: true, code: 0, stdout: JSON.stringify({ result: { process_info: { foreground_processes: processes } } }), stderr: "" };
+      const processes = (options.argv ?? []).map((item, index) => ({ argv: item, name: (item[0] ?? "").split("/").pop(), pid: 100 + index }));
+      const info = { foreground_processes: processes, ...(options.groupId !== undefined ? { foreground_process_group_id: options.groupId } : {}) };
+      return { ok: true, code: 0, stdout: JSON.stringify({ result: { process_info: info } }), stderr: "" };
     }
     if (argv[1] === "agent" && argv[2] === "read") return { ok: true, code: 0, stdout: options.screen ?? "", stderr: "" };
     return { ok: false, code: 1, stdout: "", stderr: "unexpected" };
@@ -88,10 +89,43 @@ describe("resolveDecideMode", () => {
     expect((await resolveDecideMode({ parentPane: "w1:p1", run, env: { HERDR_JEV_BYPASS: "1" } })).mode).toBe("permission");
   });
 
-  test("an unreadable parent falls back to the explicit bypass env, else permission", async () => {
+  test("an unreadable parent is permission and the launch bypass env never turns it into yolo", async () => {
     const { run } = fakeRun({ fail: true });
-    expect(await resolveDecideMode({ parentPane: "w1:p1", run, env: { HERDR_JEV_BYPASS: "1" } })).toEqual({ mode: "yolo", source: "bypass-env" });
+    expect(await resolveDecideMode({ parentPane: "w1:p1", run, env: { HERDR_JEV_BYPASS: "1" } })).toEqual({ mode: "permission", source: "default" });
     expect(await resolveDecideMode({ parentPane: "w1:p1", run, env: {} })).toEqual({ mode: "permission", source: "default" });
-    expect(await resolveDecideMode({ parentPane: "w1:p1", run, env: { HERDR_JEV_BYPASS: "0" } })).toEqual({ mode: "permission", source: "default" });
+    expect(await resolveDecideMode({ run, env: { HERDR_JEV_BYPASS: "1" } })).toEqual({ mode: "permission", source: "default" });
+  });
+
+  test("a bypass flag on a tool the parent ran through its shell does not make the parent yolo", async () => {
+    const nested = ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "review this"];
+    const leader = ["claude", "--model", "opus"];
+    for (const argv of [[nested, leader], [leader, nested]]) {
+      const withGroup = fakeRun({ argv, groupId: argv.indexOf(leader) + 100 });
+      expect(await resolveDecideMode({ parentPane: "w1:p1", run: withGroup.run, env: {} })).toEqual({ mode: "permission", source: "default" });
+      const withoutGroup = fakeRun({ argv });
+      expect(await resolveDecideMode({ parentPane: "w1:p1", run: withoutGroup.run, env: {} })).toEqual({ mode: "permission", source: "default" });
+    }
+  });
+
+  test("the bypass flag counts when it is on the client leader even with other clients beneath it", async () => {
+    const { run } = fakeRun({ argv: [["codex", "exec", "task"], ["claude", "--dangerously-skip-permissions"]], groupId: 101 });
+    expect(await resolveDecideMode({ parentPane: "w1:p1", run, env: {} })).toEqual({ mode: "yolo", source: "parent-argv" });
+  });
+
+  test("a readable footer wins over the launch flags", async () => {
+    for (const screen of ["? for shortcuts", "  ⏵⏵ accept edits on (shift+tab to cycle)", "⏸ plan mode on (shift+tab to cycle)"]) {
+      const { run } = fakeRun({ argv: [["claude", "--dangerously-skip-permissions"]], screen });
+      expect(await resolveDecideMode({ parentPane: "w1:p1", run, env: {} })).toEqual({ mode: "permission", source: "default" });
+    }
+  });
+
+  test("bypass text in the conversation is not a footer", async () => {
+    const quoted = ["● The footer reads ⏵⏵ bypass permissions on when you enable it", "⏵⏵ bypass permissions on (shift+tab to cycle)", "● one", "● two", "● three", "● four", "● five", "● six", "? for shortcuts"].join("\n");
+    expect(screenIndicatesBypass(quoted)).toBe(false);
+    expect(screenIndicatesBypass("Claude said: bypass permissions on")).toBe(false);
+    const prose = fakeRun({ argv: [["claude"]], screen: ["we discussed that bypass permissions on is risky", "❯ "].join("\n") });
+    expect(await resolveDecideMode({ parentPane: "w1:p1", run: prose.run, env: {} })).toEqual({ mode: "permission", source: "default" });
+    const real = ["● done", "╭──────────╮", "│ >        │", "╰──────────╯", "  ⏵⏵ bypass permissions on (shift+tab to cycle)"].join("\n");
+    expect(screenIndicatesBypass(real)).toBe(true);
   });
 });

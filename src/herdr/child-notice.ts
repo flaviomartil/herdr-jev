@@ -1,6 +1,8 @@
 import type { ChildStopState, ChildSummary } from "./child-summary.js";
 import type { DecideMode } from "./decide-mode.js";
 
+export type HumanAlertOutcome = "alerted" | "cooldown" | "failed";
+
 export interface ChildNoticeInput {
   decide: DecideMode;
   childName: string;
@@ -8,6 +10,7 @@ export interface ChildNoticeInput {
   objective?: string | null;
   summary: ChildSummary;
   nativeState?: string | null;
+  humanAlert?: HumanAlertOutcome;
 }
 
 const HEADLINES: Record<ChildStopState, string> = {
@@ -52,12 +55,19 @@ function yoloInstructions(input: ChildNoticeInput): string[] {
   ];
 }
 
+function alertSentence(outcome: HumanAlertOutcome | undefined): string {
+  if (outcome === "alerted") return " The user was also alerted through the notification path.";
+  if (outcome === "cooldown") return " The notification path did not alert the user this time because a recent alert for this pane is still in its cooldown, so tell the user yourself.";
+  if (outcome === "failed") return " The notification path failed and the user was not alerted, so tell the user yourself.";
+  return "";
+}
+
 function permissionInstructions(input: ChildNoticeInput): string[] {
   const { childName, summary, nativeState } = input;
   const head = "Decision mode: permission.";
   if (NEEDS_ANSWER.has(summary.state)) {
     return [
-      `${head} Do not decide this alone. Ask the user and wait for their answer, then relay it to the child. The user was also alerted through the notification path.`,
+      `${head} Do not decide this alone. Ask the user and wait for their answer, then relay it to the child.${alertSentence(input.humanAlert)}`,
       ...answerCommands(childName, nativeState, summary.options).map((line) => line.replace("<your answer>", "<the user's answer>")),
     ];
   }

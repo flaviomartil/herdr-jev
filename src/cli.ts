@@ -89,7 +89,7 @@ import { watchPullRequest } from "./herdr/pr-watch.js";
 import { recordPush } from "./herdr/radar-receipts.js";
 import { reportProgress } from "./herdr/progress.js";
 import { assertDecideMode, resolveDecideMode, summarizeObjective } from "./herdr/decide-mode.js";
-import { ensureSupervisorRunning, runSupervisor } from "./herdr/supervisor.js";
+import { ensureSupervisorRunning, parseTickSeconds, runSupervisor } from "./herdr/supervisor.js";
 
 import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
@@ -249,13 +249,13 @@ program.command("supervise", { hidden: true })
   .description("Watch supervised child peers and tell their parent when they stop, stall or finish")
   .option("--stall-minutes <n>", "Minutes of unchanged pane output while working before a stall notice (default 20 or HERDR_JEV_STALL_MINUTES)")
   .option("--debounce-ms <ms>", "Debounce window in milliseconds for Herdr status events", "1000")
-  .option("--tick-seconds <n>", "Seconds between safety checks and stall comparisons", "60")
+  .option("--tick-seconds <n>", "Seconds between safety checks and stall comparisons (at least 5)", "60")
   .option("--once", "Run one check pass and exit")
   .action(async (options: { stallMinutes?: string; debounceMs: string; tickSeconds: string; once?: boolean }) => {
     const result = await runSupervisor({
       stallMinutes: options.stallMinutes !== undefined ? Number(options.stallMinutes) : undefined,
       debounceMs: Number(options.debounceMs),
-      tickMs: Number(options.tickSeconds) * 1000,
+      tickMs: parseTickSeconds(options.tickSeconds),
       once: options.once,
       log: (message) => console.error(`[herdr-jev supervise ${new Date().toISOString()}] ${message}`),
     });

@@ -9,6 +9,10 @@ function clipTitle(title) {
   return title.slice(0, MAX_TITLE_CHARS).replace(/\S+$/, '');
 }
 
+export function isParentDecided(person) {
+  return person?.jevDecide === 'yolo' || person?.jevBadge === 'needs-parent';
+}
+
 export function buildNotifyArgs(person, owner = officeOwner) {
   const cwd = typeof person.cwd === 'string' ? person.cwd : '';
   const project = cwd.split('/').pop() || 'Project';

@@ -26,7 +26,6 @@ const MAX_OPTION_CHARS = 120;
 const APPROVAL_CONTEXT_LINES = 3;
 const QUESTION_CONTEXT_LINES = 5;
 const ERROR_WINDOW_BLOCKED = 15;
-const ERROR_WINDOW_STOPPED = 8;
 const QUESTION_WINDOW_BLOCKED = 15;
 const QUESTION_WINDOW_STOPPED = 4;
 
@@ -36,11 +35,12 @@ const QUESTION_END = /[?？]["')\]`*_]*\s*$/;
 const OPTION_LINE = /^(?:[❯›>▶▸►]\s*)?\(?(\d{1,2}|[A-Ea-e])[.)]\s+(\S.*)$/;
 const INLINE_CHOICE = /[(\[](?:y\/n|y\/N|Y\/n|yes\/no)[)\]]/;
 
-const APPROVAL_TEXT: readonly RegExp[] = [
+const APPROVAL_BARE = /\b(?:approve|approval|permissions?)\b/i;
+
+const APPROVAL_STRICT: readonly RegExp[] = [
   /\bdo you want to (?:proceed|allow|make this edit|create|run|apply|overwrite|continue|delete|install)\b/i,
   /\bwould you like to (?:run|apply|proceed|allow|make)\b/i,
   /\ballow (?:this|once|always|the|command|tool|access|edits?)\b/i,
-  /\b(?:approve|approval|permissions?)\b/i,
   /don'?t ask again/i,
   /\byes,? (?:and )?(?:allow|proceed|always)\b/i,
   /\btrust (?:this|the) (?:folder|directory|files|project)\b/i,
@@ -48,6 +48,8 @@ const APPROVAL_TEXT: readonly RegExp[] = [
   /\bpress enter to (?:continue|confirm)\b/i,
   INLINE_CHOICE,
 ];
+
+const APPROVAL_TEXT: readonly RegExp[] = [APPROVAL_BARE, ...APPROVAL_STRICT];
 
 const APPROVAL_RULE = /permission|approval|trust/i;
 
@@ -153,6 +155,32 @@ function textIndicatesApproval(lines: readonly string[]): boolean {
   return APPROVAL_TEXT.some((pattern) => pattern.test(window));
 }
 
+function lastMeaningfulIndex(lines: readonly string[]): number {
+  let index = lines.length - 1;
+  while (index >= 0 && isFooter(lines[index]!)) index--;
+  return index;
+}
+
+interface PromptShape {
+  question: number;
+  inline: boolean;
+}
+
+function findPromptShape(lines: readonly string[], run: OptionRun | null): PromptShape | null {
+  const end = lastMeaningfulIndex(lines);
+  if (end < 0) return null;
+  if (INLINE_CHOICE.test(lines[end]!)) return { question: end, inline: true };
+  if (!run || lines.slice(run.last + 1).some((line) => !isFooter(line))) return null;
+  const question = run.first - 1;
+  if (question < 0 || OPTION_LINE.test(lines[question]!) || isFooter(lines[question]!) || !QUESTION_END.test(lines[question]!)) return null;
+  return { question, inline: false };
+}
+
+function promptIndicatesApproval(lines: readonly string[], shape: PromptShape, run: OptionRun | null): boolean {
+  const material = [lines[shape.question]!, ...(run && !shape.inline ? run.options : [])].join("\n");
+  return APPROVAL_STRICT.some((pattern) => pattern.test(material));
+}
+
 function findError(lines: readonly string[], window: number): number {
   const floor = Math.max(0, lines.length - window);
   for (let i = lines.length - 1; i >= floor; i--) {
@@ -223,9 +251,10 @@ export function summarizeChildStop(input: SummarizeChildInput): ChildSummary | n
     return { state: "question", reason: "Blocked on an input prompt Herdr could not read", text: last || null, options: [] };
   }
 
-  const error = findError(lines, ERROR_WINDOW_STOPPED);
-  if (error >= 0) return errorSummary(lines, error);
-  if ((run || inline) && approvalHit && !isFooter(lines[lines.length - 1] ?? "")) return approvalSummary(lines, run, inline);
+  const lastLine = lastMeaningfulIndex(lines);
+  if (lastLine >= 0 && isStrongError(lines[lastLine]!)) return errorSummary(lines, lastLine);
+  const shape = findPromptShape(lines, run);
+  if (shape && promptIndicatesApproval(lines, shape, run)) return approvalSummary(lines, shape.inline ? null : run, shape.inline);
   const question = findQuestionLine(lines, lines.length - 1, QUESTION_WINDOW_STOPPED);
   if (question >= 0) return questionSummary(lines, question, run, inline);
   if (settled && lines.length > 0) return doneSummary(lines, input.text);

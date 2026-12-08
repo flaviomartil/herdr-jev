@@ -61,6 +61,10 @@ export function isChromeLine(line: string): boolean {
   return CHROME_LINE_PATTERNS.some((pattern) => pattern.test(line));
 }
 
+const SPINNER_PREFIX = /^[✳✶✻✢✽✺✹✸✷·∙•◦*⠀-⣿◐◑◒◓⏺●]+\s+(?=\S)/;
+const ELAPSED_DURATION = /\b\d+(?:\.\d+)?\s?(?:ms|s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hrs|hours?)\b/gi;
+const ELAPSED_CLOCK = /\b\d{1,2}:\d{2}(?::\d{2})?\b/g;
+
 export function stableTextForHash(text: string): string {
   if (!text) return "";
   return text
@@ -68,7 +72,7 @@ export function stableTextForHash(text: string): string {
     .split(/\r\n|\r|\n/)
     .map((line) => line.trim())
     .filter((line) => line && !isChromeLine(line))
-    .map((line) => line.replace(/\d+/g, "#"))
+    .map((line) => line.replace(SPINNER_PREFIX, "").replace(ELAPSED_CLOCK, "<t>").replace(ELAPSED_DURATION, "<t>"))
     .join("\n");
 }
 

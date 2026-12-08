@@ -4,7 +4,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, write
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHerdrClient, createProcessCommandAdapter, readHerdrObservedState, type HerdrClient, type RunCommand } from "./client.js";
-import { buildParentNotice, shouldEscalateToHuman } from "./child-notice.js";
+import { buildParentNotice, shouldEscalateToHuman, type HumanAlertOutcome } from "./child-notice.js";
 import { summarizeChildStop, summarizeStall, summarySignature, type ChildStopState, type ChildSummary } from "./child-summary.js";
 import type { DecideMode } from "./decide-mode.js";
 import { HerdrWakeWatcher } from "./event-watcher.js";
@@ -19,9 +19,11 @@ import { isTestGuardActive, resolveStateDir } from "./state-dir.js";
 export const DEFAULT_STALL_MINUTES = 20;
 export const DEFAULT_TICK_MS = 60_000;
 export const DEFAULT_STALL_CHECK_MS = 120_000;
+export const MIN_TICK_SECONDS = 5;
 const READ_LINES = 80;
 const MAX_DELIVERY_ATTEMPTS = 12;
 const ATTENTION_TTL_MS = 3_600_000;
+const ATTENTION_REFRESH_MS = ATTENTION_TTL_MS / 2;
 const GLOBAL_WAKE_KEY = "__global__";
 const AGENT_HANDLE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 const NOT_FOUND = /agent_not_found|pane_not_found|\bnot[ _]found\b/i;
@@ -69,6 +71,9 @@ export interface ChildWatchState {
   outputChangedAt?: number;
   stallNotified?: boolean;
   attention?: string;
+  attentionState?: ChildStopState | "working";
+  attentionReason?: string;
+  attentionAt?: number;
   pending?: PendingNotice;
 }
 
@@ -76,6 +81,7 @@ export interface WatchStore {
   get(paneId: string): ChildWatchState | undefined;
   set(paneId: string, value: ChildWatchState): void;
   delete(paneId: string): void;
+  keys(): string[];
 }
 
 export function createMemoryWatchStore(): WatchStore {
@@ -84,6 +90,7 @@ export function createMemoryWatchStore(): WatchStore {
     get: (paneId) => map.get(paneId),
     set: (paneId, value) => { map.set(paneId, value); },
     delete: (paneId) => { map.delete(paneId); },
+    keys: () => [...map.keys()],
   };
 }
 
@@ -112,6 +119,7 @@ export function createFileWatchStore(path: string): WatchStore {
     get: (paneId) => map.get(paneId),
     set: (paneId, value) => { map.set(paneId, value); persist(); },
     delete: (paneId) => { if (map.delete(paneId)) persist(); },
+    keys: () => [...map.keys()],
   };
 }
 
@@ -122,7 +130,7 @@ export type DeliveryResult =
   | { status: "failed"; detail?: string };
 
 export type ParentDelivery = (parentPaneId: string, text: string) => Promise<DeliveryResult>;
-export type HumanEscalation = (child: SupervisedChild, summary: ChildSummary, nativeState: string) => Promise<void>;
+export type HumanEscalation = (child: SupervisedChild, summary: ChildSummary, nativeState: string) => Promise<HumanAlertOutcome>;
 
 const BUSY_PARENT = /Peer is (?:working|blocked|unknown)|draft_hold|Resolve repository trust|Resolve the selection menu/;
 const UNCERTAIN_SUBMISSION = /Message acknowledgement uncertain/;
@@ -144,7 +152,7 @@ export function createParentDelivery(herdr: HerdrClient): ParentDelivery {
 export function createHumanEscalation(run: RunCommand): HumanEscalation {
   return async (child, summary, nativeState) => {
     const reason = summary.state === "approval" ? "approval" : summary.state === "error" ? "error" : "question";
-    await handleNotifyCommand({
+    const result = await handleNotifyCommand({
       pane: child.paneId,
       project: child.cwd ? basename(child.cwd) : "child",
       attention: "now",
@@ -155,6 +163,8 @@ export function createHumanEscalation(run: RunCommand): HumanEscalation {
       reasonConfidence: 1,
       nativeStatus: nativeState,
     }, run);
+    if (result.sent) return "alerted";
+    return result.skippedReason === "cooldown" ? "cooldown" : "failed";
   };
 }
 
@@ -180,6 +190,7 @@ export class ChildSupervisor {
   private readonly stallMs: number;
   private readonly stallCheckMs: number;
   private lastStallCheckAt = Number.NEGATIVE_INFINITY;
+  private queue: Promise<void> = Promise.resolve();
 
   constructor(private readonly deps: SupervisorDeps) {
     this.run = deps.run;
@@ -197,38 +208,58 @@ export class ChildSupervisor {
     this.deps.log?.(message);
   }
 
-  async handleWake(keys: readonly string[]): Promise<void> {
+  private serialize<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(task, task);
+    this.queue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  handleWake(keys: readonly string[]): Promise<void> {
+    return this.serialize(() => this.wake(keys));
+  }
+
+  private async wake(keys: readonly string[]): Promise<void> {
     const everything = keys.includes(GLOBAL_WAKE_KEY);
     for (const child of this.deps.listChildren()) {
       try {
-        if (everything || keys.includes(child.paneId)) {
+        const childWoke = everything || keys.includes(child.paneId);
+        if (childWoke) {
           const state = await this.readState(child.paneId);
-          if (state === "gone") this.forget(child);
-          else if (state) await this.checkChild(child, state, false);
-        } else if (keys.includes(child.parentPaneId)) {
-          await this.flushPending(child);
+          if (state === "gone") {
+            this.forget(child);
+            continue;
+          }
+          if (state) await this.checkChild(child, state, false);
         }
+        if (childWoke || keys.includes(child.parentPaneId)) await this.flushPending(child);
       } catch (error) {
         this.log(`wake ${child.paneId}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
   }
 
-  async checkAll(states: ReadonlyMap<string, string>): Promise<void> {
-    for (const child of this.deps.listChildren()) {
-      const state = states.get(child.paneId);
-      if (!state) continue;
-      try {
-        await this.checkChild(child, state, true);
-        await this.flushPending(child);
-      } catch (error) {
-        this.log(`resync ${child.paneId}: ${error instanceof Error ? error.message : String(error)}`);
+  checkAll(states: ReadonlyMap<string, string>): Promise<void> {
+    return this.serialize(async () => {
+      for (const child of this.deps.listChildren()) {
+        const state = states.get(child.paneId);
+        if (!state) continue;
+        try {
+          await this.checkChild(child, state, true);
+          await this.flushPending(child);
+        } catch (error) {
+          this.log(`resync ${child.paneId}: ${error instanceof Error ? error.message : String(error)}`);
+        }
       }
-    }
+    });
   }
 
-  async tick(): Promise<void> {
+  tick(): Promise<void> {
+    return this.serialize(() => this.sweep());
+  }
+
+  private async sweep(): Promise<void> {
     const children = this.deps.listChildren();
+    this.dropUnlisted(children);
     if (children.length === 0) return;
     const states = await this.listStates();
     if (!states) return;
@@ -241,9 +272,17 @@ export class ChildSupervisor {
         await this.checkChild(child, state, true);
         if (state === "working" && stallDue) await this.checkStall(child);
         await this.flushPending(child);
+        await this.refreshAttention(child);
       } catch (error) {
         this.log(`tick ${child.paneId}: ${error instanceof Error ? error.message : String(error)}`);
       }
+    }
+  }
+
+  private dropUnlisted(children: readonly SupervisedChild[]): void {
+    const listed = new Set(children.map((child) => child.paneId));
+    for (const paneId of this.store.keys()) {
+      if (!listed.has(paneId)) this.store.delete(paneId);
     }
   }
 
@@ -294,13 +333,14 @@ export class ChildSupervisor {
   private async checkChild(child: SupervisedChild, state: string, fromTick: boolean): Promise<void> {
     const rec: ChildWatchState = { ...(this.store.get(child.paneId) ?? {}) };
     if (state === "working") {
+      const stalled = rec.stallNotified === true || rec.pending?.state === "stalled";
       rec.sawWorking = true;
       rec.nativeState = "working";
       rec.handledState = undefined;
       rec.lastSignature = undefined;
       if (rec.pending && rec.pending.state !== "stalled") rec.pending = undefined;
       this.store.set(child.paneId, rec);
-      await this.setAttention(child, "working", "");
+      if (!stalled) await this.setAttention(child, "working", "");
       return;
     }
     if (!SETTLED_STATES.has(state)) return;
@@ -361,6 +401,9 @@ export class ChildSupervisor {
     nativeState: string,
     signature: string,
   ): Promise<void> {
+    const humanAlert = shouldEscalateToHuman(child.decide, summary.state)
+      ? await this.escalateToHuman(child, summary, nativeState)
+      : undefined;
     const text = buildParentNotice({
       decide: child.decide,
       childName: child.handle,
@@ -368,20 +411,22 @@ export class ChildSupervisor {
       objective: child.objective,
       summary,
       nativeState,
+      ...(humanAlert ? { humanAlert } : {}),
     });
-    rec.pending = { signature, state: summary.state, text, since: this.now(), attempts: 0, humanNotified: false };
+    rec.pending = { signature, state: summary.state, text, since: this.now(), attempts: 0, humanNotified: humanAlert === "alerted" };
     this.store.set(child.paneId, rec);
     await this.setAttention(child, summary.state, summary.reason);
-    if (shouldEscalateToHuman(child.decide, summary.state)) {
-      try {
-        await this.deps.escalate(child, summary, nativeState);
-      } catch (error) {
-        this.log(`escalate ${child.paneId}: ${error instanceof Error ? error.message : String(error)}`);
-      }
-      const current = this.store.get(child.paneId);
-      if (current?.pending?.signature === signature) this.store.set(child.paneId, { ...current, pending: { ...current.pending, humanNotified: true } });
-    }
     await this.flushPending(child);
+  }
+
+  private async escalateToHuman(child: SupervisedChild, summary: ChildSummary, nativeState: string): Promise<HumanAlertOutcome> {
+    try {
+      const outcome = await this.deps.escalate(child, summary, nativeState);
+      return outcome === "alerted" || outcome === "cooldown" ? outcome : "failed";
+    } catch (error) {
+      this.log(`escalate ${child.paneId}: ${error instanceof Error ? error.message : String(error)}`);
+      return "failed";
+    }
   }
 
   private async flushPending(child: SupervisedChild): Promise<void> {
@@ -405,15 +450,24 @@ export class ChildSupervisor {
 
   private async setAttention(child: SupervisedChild, state: ChildStopState | "working", reason: string): Promise<void> {
     const attention = attentionToken(child.decide, state);
-    const rec = this.store.get(child.paneId) ?? {};
     const marker = `${attention}:${reason}`;
-    if (rec.attention === marker) return;
+    const before = this.store.get(child.paneId);
+    const now = this.now();
+    if (before?.attention === marker && before.attentionAt !== undefined && now - before.attentionAt < ATTENTION_REFRESH_MS) return;
     const clean = reason.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 100);
     const res = await this.run([
       this.herdr, "pane", "report-metadata", child.paneId, "--source", "herdr-jev", "--ttl-ms", String(ATTENTION_TTL_MS),
       "--token", `jev_attention=${attention}`, "--token", `jev_attention_reason=${clean}`,
     ]);
-    if (res.ok) this.store.set(child.paneId, { ...rec, attention: marker });
+    if (res.ok) {
+      this.store.set(child.paneId, { ...(this.store.get(child.paneId) ?? {}), attention: marker, attentionState: state, attentionReason: reason, attentionAt: now });
+    }
+  }
+
+  private async refreshAttention(child: SupervisedChild): Promise<void> {
+    const rec = this.store.get(child.paneId);
+    if (!rec?.attention || rec.attentionState === undefined) return;
+    await this.setAttention(child, rec.attentionState, rec.attentionReason ?? "");
   }
 }
 
@@ -433,6 +487,14 @@ export function resolveStallMinutes(value: string | number | undefined, env: Nod
   return Number.isFinite(candidate) && candidate > 0 ? candidate : DEFAULT_STALL_MINUTES;
 }
 
+export function parseTickSeconds(value: string | number | undefined): number {
+  if (value === undefined) return DEFAULT_TICK_MS;
+  const text = String(value).trim();
+  const seconds = text === "" ? Number.NaN : Number(text);
+  if (!Number.isFinite(seconds) || seconds < MIN_TICK_SECONDS) throw new Error(`Invalid --tick-seconds: a number of at least ${MIN_TICK_SECONDS} is required`);
+  return Math.round(seconds * 1000);
+}
+
 export interface SupervisorRunOptions {
   debounceMs?: number;
   tickMs?: number;
@@ -443,6 +505,7 @@ export interface SupervisorRunOptions {
 }
 
 export async function runSupervisor(options: SupervisorRunOptions = {}): Promise<{ status: string; tracked: string[]; children: number }> {
+  const tickMs = options.tickMs === undefined ? DEFAULT_TICK_MS : parseTickSeconds(options.tickMs / 1000);
   const env = options.env ?? process.env;
   const log = options.log ?? (() => undefined);
   let lock: FileLockHandle;
@@ -498,7 +561,6 @@ export async function runSupervisor(options: SupervisorRunOptions = {}): Promise
       return { status: "synced", tracked, children: listSupervisedChildren().length };
     }
 
-    const tickMs = options.tickMs ?? DEFAULT_TICK_MS;
     let stopped = false;
     const schedule = () => {
       if (stopped) return;

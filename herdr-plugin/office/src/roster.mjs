@@ -353,6 +353,8 @@ export class Roster {
           terminalId: a.terminal_id || null,
           foregroundCwd: a.foreground_cwd || a.cwd || '',
           revision: a.pane_revision || a.revision || 0,
+          jevDecide: typeof a.tokens?.jev_decide === 'string' ? a.tokens.jev_decide : null,
+          jevBadge: typeof a.tokens?.jev_attention === 'string' ? a.tokens.jev_attention : null,
         };
       })
       .sort((x, y) => seatKey(x, this.seats).localeCompare(seatKey(y, this.seats)));

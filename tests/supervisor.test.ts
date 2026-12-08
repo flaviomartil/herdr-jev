@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
 import type { HerdrClient, RunCommand } from "../src/herdr/client.js";
-import { buildParentNotice } from "../src/herdr/child-notice.js";
+import { buildParentNotice, type HumanAlertOutcome } from "../src/herdr/child-notice.js";
 import { summarizeChildStop } from "../src/herdr/child-summary.js";
 import { acquireFileLock } from "../src/herdr/file-lock.js";
-import { readGridWorkerRecords, updateGridWorkers, writeGridWorkers } from "../src/herdr/launcher.js";
+import { launchStageInHerdr, readGridWorkerRecords, updateGridWorkers, writeGridWorkers } from "../src/herdr/launcher.js";
+import { stableTextForHash } from "../src/herdr/pane-text.js";
 import {
   ChildSupervisor,
   attentionToken,
@@ -15,13 +17,14 @@ import {
   createParentDelivery,
   ensureSupervisorRunning,
   listSupervisedChildren,
+  parseTickSeconds,
   supervisorLockPath,
   type DeliveryResult,
   type HumanEscalation,
   type SupervisedChild,
   type WatchStore,
 } from "../src/herdr/supervisor.js";
-import { createTestStateDir } from "./helpers.js";
+import { createTempHome, createTestStateDir } from "./helpers.js";
 
 const MINUTE = 60_000;
 
@@ -63,6 +66,7 @@ function createFakeHerdr() {
       const pane = panes.get(target!);
       return pane?.rule ? ok(JSON.stringify({ matched_rule: { id: pane.rule }, state: pane.status })) : { ok: false, code: 1, stdout: "", stderr: "no rule" };
     }
+    if (group === "notification") return ok("{}");
     if (group === "pane" && action === "report-metadata") {
       const tokens: Record<string, string> = {};
       for (let i = 0; i < argv.length; i++) {
@@ -91,21 +95,35 @@ function child(overrides: Partial<SupervisedChild> = {}): SupervisedChild {
   };
 }
 
-function harness(options: { child?: SupervisedChild; store?: WatchStore; deliveryStatus?: () => DeliveryResult["status"] } = {}) {
+interface HarnessOptions {
+  child?: SupervisedChild;
+  children?: () => SupervisedChild[];
+  store?: WatchStore;
+  deliveryStatus?: () => DeliveryResult["status"];
+  beforeDeliver?: (call: number) => Promise<void>;
+  wrapRun?: (run: RunCommand) => RunCommand;
+  escalateWith?: () => Promise<HumanAlertOutcome>;
+}
+
+function harness(options: HarnessOptions = {}) {
   const fake = createFakeHerdr();
   const target = options.child ?? child();
   const delivered: Array<{ parent: string; text: string }> = [];
   const escalated: Array<{ state: string; paneId: string; nativeState: string }> = [];
   let clock = 1_000_000;
+  let deliveries = 0;
   const escalate: HumanEscalation = async (item, summary, nativeState) => {
     escalated.push({ state: summary.state, paneId: item.paneId, nativeState });
+    return options.escalateWith ? options.escalateWith() : "alerted";
   };
   const supervisor = new ChildSupervisor({
-    run: fake.run,
+    run: options.wrapRun ? options.wrapRun(fake.run) : fake.run,
     herdrBin: "herdr",
     store: options.store ?? createMemoryWatchStore(),
-    listChildren: () => [target],
+    listChildren: options.children ?? (() => [target]),
     deliver: async (parent, text) => {
+      deliveries += 1;
+      await options.beforeDeliver?.(deliveries);
       const status = options.deliveryStatus?.() ?? "delivered";
       if (status === "delivered") delivered.push({ parent, text });
       return { status } as DeliveryResult;
@@ -150,7 +168,7 @@ describe("notice text", () => {
   });
 
   test("permission tells the parent to ask the user and not decide alone", () => {
-    expect(buildParentNotice({ decide: "permission", childName: "claude-reviewer-1", childPane: "w1:p2", objective: "Review the migration plan", summary: question, nativeState: "idle" })).toBe([
+    expect(buildParentNotice({ decide: "permission", childName: "claude-reviewer-1", childPane: "w1:p2", objective: "Review the migration plan", summary: question, nativeState: "idle", humanAlert: "alerted" })).toBe([
       "[herdr-jev supervision] Child agent claude-reviewer-1 (pane w1:p2) asked a question.",
       "State: question",
       "Reason: Asks: Which database should the new service use?",
@@ -395,7 +413,7 @@ describe("stall detection", () => {
       run: fake.run, herdrBin: "herdr", store: createMemoryWatchStore(),
       listChildren: () => [child({ decide: "permission" })],
       deliver: async (_parent, text) => { delivered.push(text); return { status: "delivered" }; },
-      escalate: async (_item, summary) => { escalated.push(summary.state); },
+      escalate: async (_item, summary) => { escalated.push(summary.state); return "alerted"; },
       now: () => clock, stallMs: 5 * MINUTE, stallCheckMs: 1,
     });
     fake.panes.set("w1:p2", { status: "working", text: SPINNER(1) });
@@ -414,7 +432,7 @@ describe("stall detection", () => {
       run: fake.run, herdrBin: "herdr", store: createMemoryWatchStore(),
       listChildren: () => [child()],
       deliver: async () => ({ status: "delivered" }),
-      escalate: async () => undefined,
+      escalate: async () => "alerted",
       now: () => clock, stallMs: 20 * MINUTE, stallCheckMs: 2 * MINUTE,
     });
     fake.panes.set("w1:p2", { status: "working", text: SPINNER(1) });
@@ -512,5 +530,314 @@ describe("supervisor startup", () => {
     const spawnProcess = () => { throw new Error("must not spawn"); };
     expect(await ensureSupervisorRunning({ ...process.env, HERDR_JEV_SUPERVISE: "0" }, { spawnProcess })).toBe("disabled");
     expect(await ensureSupervisorRunning({ ...process.env })).toBe("disabled");
+  });
+});
+
+const ROOT = resolve(import.meta.dir, "..");
+const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+const SPINNER_TEXT = (seconds: number) => ["● Running the long migration", `✻ Working… (${seconds}s · esc to interrupt)`].join("\n");
+
+function deferred() {
+  let release!: () => void;
+  const promise = new Promise<void>((done) => { release = done; });
+  return { promise, release };
+}
+
+describe("serialized supervisor work", () => {
+  test("a tick that overlaps a wake does not deliver the same notice twice", async () => {
+    const gate = deferred();
+    const inFlight = deferred();
+    const h = harness({ beforeDeliver: async (call) => { if (call === 1) { inFlight.release(); await gate.promise; } } });
+    h.set("blocked", QUESTION_TEXT);
+    const wake = h.wake();
+    await inFlight.promise;
+    const tick = h.supervisor.tick();
+    await sleep(15);
+    gate.release();
+    await Promise.all([wake, tick]);
+    expect(h.delivered).toHaveLength(1);
+  });
+
+  test("a stall check that overlaps a wake does not wipe the notice the wake queued", async () => {
+    let status: DeliveryResult["status"] = "busy";
+    const gate = deferred();
+    const inFlight = deferred();
+    let reads = 0;
+    const h = harness({
+      deliveryStatus: () => status,
+      wrapRun: (run) => async (argv) => {
+        if (argv[1] === "agent" && argv[2] === "read" && ++reads === 1) { inFlight.release(); await gate.promise; }
+        return run(argv);
+      },
+    });
+    h.set("working", "● building");
+    const tick = h.supervisor.tick();
+    await inFlight.promise;
+    h.set("blocked", QUESTION_TEXT);
+    const wake = h.wake();
+    await sleep(15);
+    gate.release();
+    await Promise.all([tick, wake]);
+    status = "delivered";
+    await h.supervisor.handleWake(["w1:p1"]);
+    expect(h.delivered).toHaveLength(1);
+    expect(h.delivered[0]!.text).toContain("State: question");
+  });
+
+  test("a wake batch holding the child and its parent flushes the queued notice", async () => {
+    let status: DeliveryResult["status"] = "busy";
+    const h = harness({ deliveryStatus: () => status });
+    h.set("blocked", QUESTION_TEXT);
+    await h.wake();
+    expect(h.delivered).toHaveLength(0);
+    status = "delivered";
+    await h.supervisor.handleWake(["w1:p2", "w1:p1"]);
+    expect(h.delivered).toHaveLength(1);
+  });
+
+  test("a wake for the child alone and a global wake also flush a queued notice", async () => {
+    let status: DeliveryResult["status"] = "busy";
+    const h = harness({ deliveryStatus: () => status });
+    h.set("blocked", QUESTION_TEXT);
+    await h.wake();
+    status = "delivered";
+    await h.wake();
+    expect(h.delivered).toHaveLength(1);
+
+    const g = harness({ deliveryStatus: () => status });
+    status = "busy";
+    g.set("blocked", QUESTION_TEXT);
+    await g.supervisor.handleWake(["w1:p2"]);
+    status = "delivered";
+    await g.supervisor.handleWake(["__global__"]);
+    expect(g.delivered).toHaveLength(1);
+  });
+});
+
+describe("supervisor state hygiene", () => {
+  test("a tick drops stored state for children that are no longer listed", async () => {
+    const store = createMemoryWatchStore();
+    let listed = [child(), child({ paneId: "w1:p3", handle: "second" })];
+    const h = harness({ store, children: () => listed });
+    h.set("working", "● working");
+    h.fake.panes.set("w1:p3", { status: "working", text: "● working too" });
+    await h.supervisor.tick();
+    expect(store.keys().sort()).toEqual(["w1:p2", "w1:p3"]);
+    listed = [listed[1]!];
+    await h.supervisor.tick();
+    expect(store.keys()).toEqual(["w1:p3"]);
+    listed = [];
+    await h.supervisor.tick();
+    expect(store.keys()).toEqual([]);
+  });
+
+  test("the file store forgets the dropped keys on disk too", async () => {
+    const path = join(testEnv.stateDir, "supervise", "state.json");
+    let listed = [child()];
+    const h = harness({ store: createFileWatchStore(path), children: () => listed });
+    h.set("working", "● working");
+    await h.supervisor.tick();
+    expect(Object.keys(JSON.parse(readFileSync(path, "utf8")))).toEqual(["w1:p2"]);
+    listed = [];
+    await h.supervisor.tick();
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({});
+  });
+});
+
+describe("sidebar badge lifetime", () => {
+  test("a stalled badge stays until the pane output changes", async () => {
+    const h = harness();
+    h.set("working", SPINNER_TEXT(1));
+    await h.supervisor.tick();
+    h.advance(21 * MINUTE);
+    await h.supervisor.tick();
+    expect(h.delivered).toHaveLength(1);
+    expect(h.fake.metadata.at(-1)!.tokens.jev_attention).toBe("stalled");
+
+    h.advance(MINUTE);
+    await h.supervisor.tick();
+    h.advance(MINUTE);
+    await h.supervisor.tick();
+    expect(h.fake.metadata.at(-1)!.tokens.jev_attention).toBe("stalled");
+
+    h.advance(MINUTE);
+    h.set("working", ["● Edited src/b.ts", SPINNER_TEXT(5)].join("\n"));
+    await h.supervisor.tick();
+    expect(h.fake.metadata.at(-1)!.tokens.jev_attention).toBe("working");
+  });
+
+  test("a waiting badge is re-sent before its one hour lifetime ends", async () => {
+    const h = harness();
+    h.set("blocked", QUESTION_TEXT);
+    await h.wake();
+    const sent = () => h.fake.metadata.filter((entry) => entry.tokens.jev_attention === "needs-parent").length;
+    expect(sent()).toBe(1);
+    const call = h.fake.calls.find((argv) => argv[2] === "report-metadata")!;
+    expect(call[call.indexOf("--ttl-ms") + 1]).toBe("3600000");
+
+    h.advance(20 * MINUTE);
+    await h.supervisor.tick();
+    expect(sent()).toBe(1);
+    h.advance(15 * MINUTE);
+    await h.supervisor.tick();
+    expect(sent()).toBe(2);
+    h.advance(10 * MINUTE);
+    await h.supervisor.tick();
+    expect(sent()).toBe(2);
+    h.advance(25 * MINUTE);
+    await h.supervisor.tick();
+    expect(sent()).toBe(3);
+  });
+
+  test("a working badge is re-sent before its lifetime ends", async () => {
+    const h = harness();
+    for (let minute = 0; minute < 40; minute++) {
+      h.set("working", `● step ${minute}`);
+      await h.supervisor.tick();
+      h.advance(MINUTE);
+    }
+    expect(h.fake.metadata.filter((entry) => entry.tokens.jev_attention === "working").length).toBeGreaterThanOrEqual(2);
+    expect(h.delivered).toHaveLength(0);
+  });
+});
+
+describe("stall hash", () => {
+  test("progress counters are kept while spinners and elapsed times are folded", () => {
+    expect(stableTextForHash("Processed 1200/50000")).not.toBe(stableTextForHash("Processed 4800/50000"));
+    expect(stableTextForHash("✻ Pondering… (12s)")).toBe(stableTextForHash("✶ Pondering… (13s)"));
+    expect(stableTextForHash("Building 3m 12s")).toBe(stableTextForHash("Building 3m 41s"));
+    expect(stableTextForHash("[00:12:03] compiling")).toBe(stableTextForHash("[00:12:04] compiling"));
+    expect(stableTextForHash("Downloaded 12MB")).not.toBe(stableTextForHash("Downloaded 48MB"));
+  });
+
+  test("a child whose progress counter advances is never reported as stalled", async () => {
+    const h = harness();
+    for (let step = 0; step < 26; step++) {
+      h.set("working", `● Importing rows\nProcessed ${1200 + step * 700}/50000`);
+      await h.supervisor.tick();
+      h.advance(MINUTE);
+    }
+    expect(h.delivered).toHaveLength(0);
+  });
+});
+
+describe("human alert wording", () => {
+  const ask = (escalateWith: () => Promise<HumanAlertOutcome>) => {
+    const h = harness({ child: child({ decide: "permission" }), escalateWith });
+    h.set("blocked", QUESTION_TEXT);
+    return h;
+  };
+
+  test("claims the alert only when the notification really went out", async () => {
+    const h = ask(async () => "alerted");
+    await h.wake();
+    expect(h.delivered[0]!.text).toContain("The user was also alerted through the notification path.");
+  });
+
+  test("says so when the per pane cooldown suppressed the alert", async () => {
+    const h = ask(async () => "cooldown");
+    await h.wake();
+    expect(h.delivered[0]!.text).not.toContain("was also alerted");
+    expect(h.delivered[0]!.text).toContain("did not alert the user this time because a recent alert for this pane is still in its cooldown");
+  });
+
+  test("says so when the escalation failed or threw", async () => {
+    const failed = ask(async () => "failed");
+    await failed.wake();
+    expect(failed.delivered[0]!.text).not.toContain("was also alerted");
+    expect(failed.delivered[0]!.text).toContain("The notification path failed and the user was not alerted");
+
+    const thrown = ask(async () => { throw new Error("boom"); });
+    await thrown.wake();
+    expect(thrown.delivered[0]!.text).not.toContain("was also alerted");
+    expect(thrown.delivered[0]!.text).toContain("The notification path failed and the user was not alerted");
+  });
+
+  test("the real escalation reports alerted, then cooldown, and failed when the notification fails", async () => {
+    const previousHook = process.env.HERDR_JEV_NOTIFY_HOOK;
+    process.env.HERDR_JEV_NOTIFY_HOOK = "off";
+    try {
+      const fake = createFakeHerdr();
+      const summary = summarizeChildStop({ text: QUESTION_TEXT, nativeState: "blocked" })!;
+      const escalate = createHumanEscalation(fake.run);
+      expect(await escalate(child({ decide: "permission" }), summary, "blocked")).toBe("alerted");
+      expect(await escalate(child({ decide: "permission" }), summary, "blocked")).toBe("cooldown");
+
+      const broken = createHumanEscalation(async (argv) => (argv[1] === "notification" ? { ok: false, code: 1, stdout: "", stderr: "down" } : fake.run(argv)));
+      expect(await broken(child({ decide: "permission", paneId: "w1:p9" }), summary, "blocked")).toBe("failed");
+    } finally {
+      if (previousHook === undefined) delete process.env.HERDR_JEV_NOTIFY_HOOK;
+      else process.env.HERDR_JEV_NOTIFY_HOOK = previousHook;
+    }
+  });
+});
+
+describe("tick interval", () => {
+  test("requires a positive number of seconds with a sane minimum", () => {
+    expect(parseTickSeconds("60")).toBe(60_000);
+    expect(parseTickSeconds("5")).toBe(5_000);
+    expect(parseTickSeconds(undefined)).toBe(60_000);
+    for (const bad of ["0", "abc", "", "  ", "-3", "4", "NaN", "Infinity"]) {
+      expect(() => parseTickSeconds(bad)).toThrow("Invalid --tick-seconds");
+    }
+  });
+
+  test("the supervise command rejects a zero or non numeric interval instead of looping hot", () => {
+    for (const value of ["0", "abc"]) {
+      const result = spawnSync("bun", ["run", "src/cli.ts", "supervise", "--tick-seconds", value], {
+        cwd: ROOT,
+        encoding: "utf8",
+        timeout: 30_000,
+        env: { ...process.env, HOME: createTempHome(), HERDR_JEV_STATE_DIR: testEnv.stateDir, HERDR_JEV_TEST_GUARD: "1", AI_HARNESS_TEST_GUARD: "1", NO_COLOR: "1" },
+      });
+      expect(result.status).not.toBe(0);
+      expect(`${result.stdout}${result.stderr}`).toContain("Invalid --tick-seconds");
+    }
+  });
+});
+
+describe("spawn registration", () => {
+  test("the child is registered for supervision only after the launch is acknowledged", async () => {
+    const savedEnv = process.env.HERDR_ENV;
+    process.env.HERDR_ENV = "1";
+    const seen: Array<{ step: string; supervised: number }> = [];
+    let prompted = false;
+    const note = (step: string) => { seen.push({ step, supervised: listSupervisedChildren().length }); };
+    const done = ok("{}");
+    const client = {
+      splitCurrent: async () => { note("split"); return ok(JSON.stringify({ result: { pane: { pane_id: "pane-42" } } })); },
+      startAgent: async () => { note("start"); return done; },
+      reportSpawn: async () => done,
+      readAgent: async () => { note("read"); return ok(prompted ? "● supervised task text" : "❯ "); },
+      getAgent: async () => ok(JSON.stringify({ result: { agent: { agent_status: "idle", interactive_ready: true } } })),
+      prompt: async () => { note("prompt"); prompted = true; return done; },
+      waitFor: async () => done,
+      sendKeys: async () => done,
+      closePane: async () => done,
+      notify: async () => done,
+    } as unknown as HerdrClient;
+    let now = 0;
+    try {
+      const result = await launchStageInHerdr({
+        client: "claude",
+        stage: { role: "implementer", model: "sonnet-5", effort: "high", extraFlags: [], description: "synthetic" },
+        handoffPrompt: "supervised task text",
+        sourcePaneId: "parent-1",
+        agentName: `supervised-peer-${process.pid}`,
+        herdr: client,
+        cwd: testEnv.stateDir,
+        clock: { now: () => now, sleep: async (ms: number) => { now += ms; } },
+        supervision: { decide: "yolo", objective: "Review the plan" },
+      });
+      expect(result.ok).toBe(true);
+    } finally {
+      if (savedEnv === undefined) delete process.env.HERDR_ENV;
+      else process.env.HERDR_ENV = savedEnv;
+    }
+    expect(seen.map((entry) => entry.step)).toContain("prompt");
+    expect(seen.every((entry) => entry.supervised === 0)).toBe(true);
+    expect(listSupervisedChildren()).toEqual([
+      { paneId: "pane-42", parentPaneId: "parent-1", handle: `supervised-peer-${process.pid}`, decide: "yolo", objective: "Review the plan", cwd: testEnv.stateDir },
+    ]);
   });
 });

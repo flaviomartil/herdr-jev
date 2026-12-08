@@ -42,6 +42,7 @@ import { parseGauge, compactionNews } from './src/head.mjs';
 import { Graphics, graphicsLog } from './src/graphics.mjs';
 import { timeChart, attentionStrip } from './src/charts.mjs';
 import { classifyPanes, aggregateSwarmBadge, demoSwarmData } from './src/swarm.mjs';
+import { isParentDecided } from './src/notify-args.mjs';
 
 const argv = new Set(process.argv.slice(2));
 const DEMO = argv.has('--demo');
@@ -454,7 +455,7 @@ function applyJevData(people = roster.people) {
     }
     person.swarmBadge = aggregateSwarmBadge(subs);
     
-    if (!DEMO && person.kind !== 'human' && !person.isSubagent) {
+    if (!DEMO && person.kind !== 'human' && !person.isSubagent && !isParentDecided(person)) {
       const state = notifyState.get(person.id) || { rev: -1, attention: '', status: '', escalatedRev: -1, releasePending: false };
       const attentionNow = person.jevAttention === 'now';
       const blockedNow = person.status === 'blocked';
