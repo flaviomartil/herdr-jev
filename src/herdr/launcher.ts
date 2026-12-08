@@ -1469,7 +1469,6 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
         jev_role: input.stage.role,
         jev_model: input.stage.model,
         jev_handle: agentName,
-        ...(input.supervision ? { jev_decide: input.supervision.decide } : {}),
       });
       if (!observed.ok) console.error(`Spawn metadata unavailable for ${paneId}: ${observed.stderr}`);
     } catch (error) { console.error(`Spawn metadata unavailable for ${paneId}: ${String(error)}`); }
@@ -1662,11 +1661,19 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
 
   if (input.supervision && callerPaneId) {
     const { decide, objective } = input.supervision;
+    let supervised = false;
     try {
-      updateGridWorkers(callerPaneId, (records) => records.map((record) => (record.paneId === paneId ? { ...record, decide, objective } : record)));
+      const { after } = updateGridWorkers(callerPaneId, (records) => records.map((record) => (record.paneId === paneId ? { ...record, decide, objective } : record)));
+      supervised = after.some((record) => record.paneId === paneId && record.decide === decide);
     } catch (error) {
       trust.trackingError = errorText(error);
       console.error(`[herdr-jev] Worker supervision unavailable for ${paneId}: ${trust.trackingError}`);
+    }
+    if (supervised && herdr.reportSpawn) {
+      try {
+        const reported = await herdr.reportSpawn(paneId, { jev_decide: decide });
+        if (!reported.ok) console.error(`Supervision metadata unavailable for ${paneId}: ${reported.stderr}`);
+      } catch (error) { console.error(`Supervision metadata unavailable for ${paneId}: ${String(error)}`); }
     }
   }
 

@@ -259,10 +259,11 @@ export class ChildSupervisor {
 
   private async sweep(): Promise<void> {
     const children = this.deps.listChildren();
-    this.dropUnlisted(children);
-    if (children.length === 0) return;
+    if (children.length === 0 && this.store.keys().length === 0) return;
     const states = await this.listStates();
     if (!states) return;
+    this.dropUnlisted(children, states);
+    if (children.length === 0) return;
     const stallDue = this.now() - this.lastStallCheckAt >= this.stallCheckMs;
     if (stallDue) this.lastStallCheckAt = this.now();
     for (const child of children) {
@@ -279,10 +280,10 @@ export class ChildSupervisor {
     }
   }
 
-  private dropUnlisted(children: readonly SupervisedChild[]): void {
+  private dropUnlisted(children: readonly SupervisedChild[], states: ReadonlyMap<string, string>): void {
     const listed = new Set(children.map((child) => child.paneId));
     for (const paneId of this.store.keys()) {
-      if (!listed.has(paneId)) this.store.delete(paneId);
+      if (!listed.has(paneId) && !states.has(paneId)) this.store.delete(paneId);
     }
   }
 
@@ -457,7 +458,7 @@ export class ChildSupervisor {
     const clean = reason.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 100);
     const res = await this.run([
       this.herdr, "pane", "report-metadata", child.paneId, "--source", "herdr-jev", "--ttl-ms", String(ATTENTION_TTL_MS),
-      "--token", `jev_attention=${attention}`, "--token", `jev_attention_reason=${clean}`,
+      "--token", `jev_attention=${attention}`, "--token", `jev_attention_reason=${clean}`, "--token", `jev_decide=${child.decide}`,
     ]);
     if (res.ok) {
       this.store.set(child.paneId, { ...(this.store.get(child.paneId) ?? {}), attention: marker, attentionState: state, attentionReason: reason, attentionAt: now });

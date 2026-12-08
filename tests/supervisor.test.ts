@@ -624,11 +624,43 @@ describe("supervisor state hygiene", () => {
     await h.supervisor.tick();
     expect(store.keys().sort()).toEqual(["w1:p2", "w1:p3"]);
     listed = [listed[1]!];
+    h.fake.panes.delete("w1:p2");
     await h.supervisor.tick();
     expect(store.keys()).toEqual(["w1:p3"]);
     listed = [];
+    h.fake.panes.delete("w1:p3");
     await h.supervisor.tick();
     expect(store.keys()).toEqual([]);
+  });
+
+  test("a registry read that misses a live child does not drop its dedupe state", async () => {
+    const store = createMemoryWatchStore();
+    let listed = [child()];
+    const h = harness({ store, children: () => listed });
+    h.set("blocked", QUESTION_TEXT);
+    await h.wake();
+    expect(h.delivered).toHaveLength(1);
+
+    listed = [];
+    await h.supervisor.tick();
+    expect(store.keys()).toEqual(["w1:p2"]);
+
+    listed = [child()];
+    await h.supervisor.tick();
+    await h.wake();
+    expect(h.delivered).toHaveLength(1);
+
+    h.set("idle", DONE_TEXT);
+    h.fake.panes.set("w1:p2", { status: "working", text: "● working" });
+    await h.wake();
+    h.set("done", DONE_TEXT);
+    await h.wake();
+    listed = [];
+    await h.supervisor.tick();
+    listed = [child()];
+    await h.supervisor.tick();
+    await h.wake();
+    expect(h.delivered.filter((entry) => entry.text.includes("State: done"))).toHaveLength(1);
   });
 
   test("the file store forgets the dropped keys on disk too", async () => {
@@ -639,6 +671,7 @@ describe("supervisor state hygiene", () => {
     await h.supervisor.tick();
     expect(Object.keys(JSON.parse(readFileSync(path, "utf8")))).toEqual(["w1:p2"]);
     listed = [];
+    h.fake.panes.delete("w1:p2");
     await h.supervisor.tick();
     expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({});
   });
@@ -674,6 +707,7 @@ describe("sidebar badge lifetime", () => {
     expect(sent()).toBe(1);
     const call = h.fake.calls.find((argv) => argv[2] === "report-metadata")!;
     expect(call[call.indexOf("--ttl-ms") + 1]).toBe("3600000");
+    expect(h.fake.metadata.at(-1)!.tokens.jev_decide).toBe("yolo");
 
     h.advance(20 * MINUTE);
     await h.supervisor.tick();
@@ -681,6 +715,7 @@ describe("sidebar badge lifetime", () => {
     h.advance(15 * MINUTE);
     await h.supervisor.tick();
     expect(sent()).toBe(2);
+    expect(h.fake.metadata.at(-1)!.tokens.jev_decide).toBe("yolo");
     h.advance(10 * MINUTE);
     await h.supervisor.tick();
     expect(sent()).toBe(2);
@@ -797,47 +832,94 @@ describe("tick interval", () => {
 });
 
 describe("spawn registration", () => {
-  test("the child is registered for supervision only after the launch is acknowledged", async () => {
-    const savedEnv = process.env.HERDR_ENV;
-    process.env.HERDR_ENV = "1";
-    const seen: Array<{ step: string; supervised: number }> = [];
+  const stage = { role: "implementer", model: "sonnet-5", effort: "high", extraFlags: [], description: "synthetic" } as const;
+
+  function spawnClient(options: { promptResult?: () => ReturnType<typeof ok> | { ok: false; code: number; stdout: string; stderr: string }; deliverPrompt?: boolean } = {}) {
+    const steps: Array<{ step: string; supervised: number }> = [];
+    const reported: Array<{ tokens: Record<string, string>; supervisedAtReport: number }> = [];
     let prompted = false;
-    const note = (step: string) => { seen.push({ step, supervised: listSupervisedChildren().length }); };
+    const note = (step: string) => { steps.push({ step, supervised: listSupervisedChildren().length }); };
     const done = ok("{}");
     const client = {
       splitCurrent: async () => { note("split"); return ok(JSON.stringify({ result: { pane: { pane_id: "pane-42" } } })); },
       startAgent: async () => { note("start"); return done; },
-      reportSpawn: async () => done,
-      readAgent: async () => { note("read"); return ok(prompted ? "● supervised task text" : "❯ "); },
+      reportSpawn: async (_pane: string, tokens: Record<string, string>) => { reported.push({ tokens, supervisedAtReport: listSupervisedChildren().length }); return done; },
+      readAgent: async () => { note("read"); return ok(prompted && options.deliverPrompt !== false ? "● supervised task text" : "❯ "); },
       getAgent: async () => ok(JSON.stringify({ result: { agent: { agent_status: "idle", interactive_ready: true } } })),
-      prompt: async () => { note("prompt"); prompted = true; return done; },
+      prompt: async () => {
+        note("prompt");
+        const custom = options.promptResult?.();
+        if (custom) return custom;
+        prompted = true;
+        return done;
+      },
       waitFor: async () => done,
       sendKeys: async () => done,
       closePane: async () => done,
       notify: async () => done,
     } as unknown as HerdrClient;
+    return { client, steps, reported };
+  }
+
+  async function spawn(client: HerdrClient, name: string) {
+    const savedEnv = process.env.HERDR_ENV;
+    process.env.HERDR_ENV = "1";
     let now = 0;
     try {
-      const result = await launchStageInHerdr({
+      return await launchStageInHerdr({
         client: "claude",
-        stage: { role: "implementer", model: "sonnet-5", effort: "high", extraFlags: [], description: "synthetic" },
+        stage,
         handoffPrompt: "supervised task text",
         sourcePaneId: "parent-1",
-        agentName: `supervised-peer-${process.pid}`,
+        agentName: name,
         herdr: client,
         cwd: testEnv.stateDir,
         clock: { now: () => now, sleep: async (ms: number) => { now += ms; } },
         supervision: { decide: "yolo", objective: "Review the plan" },
       });
-      expect(result.ok).toBe(true);
     } finally {
       if (savedEnv === undefined) delete process.env.HERDR_ENV;
       else process.env.HERDR_ENV = savedEnv;
     }
-    expect(seen.map((entry) => entry.step)).toContain("prompt");
-    expect(seen.every((entry) => entry.supervised === 0)).toBe(true);
+  }
+
+  test("the child is registered for supervision only after the launch is acknowledged", async () => {
+    const { client, steps } = spawnClient();
+    const name = `supervised-peer-${process.pid}`;
+    const result = await spawn(client, name);
+    expect(result.ok).toBe(true);
+    expect(steps.map((entry) => entry.step)).toContain("prompt");
+    expect(steps.every((entry) => entry.supervised === 0)).toBe(true);
     expect(listSupervisedChildren()).toEqual([
-      { paneId: "pane-42", parentPaneId: "parent-1", handle: `supervised-peer-${process.pid}`, decide: "yolo", objective: "Review the plan", cwd: testEnv.stateDir },
+      { paneId: "pane-42", parentPaneId: "parent-1", handle: name, decide: "yolo", objective: "Review the plan", cwd: testEnv.stateDir },
     ]);
+  });
+
+  test("jev_decide is reported only together with the supervised record", async () => {
+    const { client, reported } = spawnClient();
+    const result = await spawn(client, `supervised-report-${process.pid}`);
+    expect(result.ok).toBe(true);
+    const withDecide = reported.filter((entry) => "jev_decide" in entry.tokens);
+    expect(withDecide).toHaveLength(1);
+    expect(withDecide[0]!.tokens).toEqual({ jev_decide: "yolo" });
+    expect(withDecide[0]!.supervisedAtReport).toBe(1);
+    expect(reported.filter((entry) => !("jev_decide" in entry.tokens))).toHaveLength(1);
+  });
+
+  test("a launch whose prompt was not observed leaves no jev_decide and no supervised record", async () => {
+    const { client, reported } = spawnClient({ deliverPrompt: false });
+    const result = await spawn(client, `supervised-pending-${process.pid}`);
+    expect(result.ok).toBe(false);
+    expect(result.promptPending).toBe(true);
+    expect(reported.some((entry) => "jev_decide" in entry.tokens)).toBe(false);
+    expect(listSupervisedChildren()).toEqual([]);
+  });
+
+  test("a launch whose prompt dispatch failed leaves no jev_decide and no supervised record", async () => {
+    const { client, reported } = spawnClient({ promptResult: () => ({ ok: false, code: 1, stdout: "", stderr: "dispatch refused" }) });
+    const result = await spawn(client, `supervised-failed-${process.pid}`);
+    expect(result.ok).toBe(false);
+    expect(reported.some((entry) => "jev_decide" in entry.tokens)).toBe(false);
+    expect(listSupervisedChildren()).toEqual([]);
   });
 });
