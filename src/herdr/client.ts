@@ -73,7 +73,7 @@ export interface HerdrClient {
   readPane?(paneId: string, lines?: number, format?: "plain" | "ansi"): Promise<HerdrCommandResult>;
   getAgent?(target: string): Promise<HerdrCommandResult>;
   sendKeys?(target: string, keys: readonly string[]): Promise<HerdrCommandResult>;
-  reportSpawn?(paneId: string, tokens: Record<string, string>): Promise<HerdrCommandResult>;
+  reportSpawn?(paneId: string, tokens: Record<string, string>, ttlMs?: number): Promise<HerdrCommandResult>;
   notify(title: string, body: string, sound?: string): Promise<HerdrCommandResult>;
 }
 
@@ -400,9 +400,9 @@ export function createHerdrClient(runCommand: RunCommand = createProcessCommandA
     paneProcessInfo(paneId) {
       return runCommand([herdrBin, "pane", "process-info", ...(paneId ? ["--pane", paneId] : ["--current"])]);
     },
-    reportSpawn(paneId, tokens) {
+    reportSpawn(paneId, tokens, ttlMs = 86_400_000) {
       return runCommand([herdrBin, "pane", "report-metadata", paneId, "--source", "herdr-jev",
-        "--ttl-ms", "86400000", ...Object.entries(tokens).flatMap(([key, value]) => ["--token", `${key}=${value}`])]);
+        "--ttl-ms", String(ttlMs), ...Object.entries(tokens).flatMap(([key, value]) => ["--token", `${key}=${value}`])]);
     },
     readAgent(target, lines = 40, source = "visible", format) {
       if (!Number.isInteger(lines) || lines < 1 || lines > 100000) throw new Error("Invalid terminal line limit");

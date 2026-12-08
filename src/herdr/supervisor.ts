@@ -9,7 +9,7 @@ import { summarizeChildStop, summarizeStall, summarySignature, type ChildStopSta
 import type { DecideMode } from "./decide-mode.js";
 import { HerdrWakeWatcher } from "./event-watcher.js";
 import { acquireFileLock, type FileLockHandle } from "./file-lock.js";
-import { readAllGridWorkerRecords } from "./launcher.js";
+import { ATTENTION_TTL_MS, readAllGridWorkerRecords } from "./launcher.js";
 import { handleNotifyCommand } from "./notify.js";
 import { converseWithPeer } from "./peer.js";
 import { stableTextForHash } from "./pane-text.js";
@@ -22,7 +22,6 @@ export const DEFAULT_STALL_CHECK_MS = 120_000;
 export const MIN_TICK_SECONDS = 5;
 const READ_LINES = 80;
 const MAX_DELIVERY_ATTEMPTS = 12;
-const ATTENTION_TTL_MS = 3_600_000;
 const ATTENTION_REFRESH_MS = ATTENTION_TTL_MS / 2;
 const GLOBAL_WAKE_KEY = "__global__";
 const AGENT_HANDLE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;

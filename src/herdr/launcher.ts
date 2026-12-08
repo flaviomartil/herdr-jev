@@ -216,6 +216,8 @@ export interface GridWorkerRecord {
   objective?: string;
 }
 
+export const ATTENTION_TTL_MS = 3_600_000;
+
 export type WorkerLayoutKind = "grid" | "split" | "tab";
 
 function workerDecideMode(value: unknown): DecideMode | undefined {
@@ -1671,7 +1673,7 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
     }
     if (supervised && herdr.reportSpawn) {
       try {
-        const reported = await herdr.reportSpawn(paneId, { jev_decide: decide });
+        const reported = await herdr.reportSpawn(paneId, { jev_decide: decide }, ATTENTION_TTL_MS);
         if (!reported.ok) console.error(`Supervision metadata unavailable for ${paneId}: ${reported.stderr}`);
       } catch (error) { console.error(`Supervision metadata unavailable for ${paneId}: ${String(error)}`); }
     }

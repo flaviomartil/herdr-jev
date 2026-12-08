@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
-import type { HerdrClient, RunCommand } from "../src/herdr/client.js";
+import { createHerdrClient, type HerdrClient, type RunCommand } from "../src/herdr/client.js";
 import { buildParentNotice, type HumanAlertOutcome } from "../src/herdr/child-notice.js";
 import { summarizeChildStop } from "../src/herdr/child-summary.js";
 import { acquireFileLock } from "../src/herdr/file-lock.js";
@@ -836,14 +836,14 @@ describe("spawn registration", () => {
 
   function spawnClient(options: { promptResult?: () => ReturnType<typeof ok> | { ok: false; code: number; stdout: string; stderr: string }; deliverPrompt?: boolean } = {}) {
     const steps: Array<{ step: string; supervised: number }> = [];
-    const reported: Array<{ tokens: Record<string, string>; supervisedAtReport: number }> = [];
+    const reported: Array<{ tokens: Record<string, string>; supervisedAtReport: number; ttlMs?: number }> = [];
     let prompted = false;
     const note = (step: string) => { steps.push({ step, supervised: listSupervisedChildren().length }); };
     const done = ok("{}");
     const client = {
       splitCurrent: async () => { note("split"); return ok(JSON.stringify({ result: { pane: { pane_id: "pane-42" } } })); },
       startAgent: async () => { note("start"); return done; },
-      reportSpawn: async (_pane: string, tokens: Record<string, string>) => { reported.push({ tokens, supervisedAtReport: listSupervisedChildren().length }); return done; },
+      reportSpawn: async (_pane: string, tokens: Record<string, string>, ttlMs?: number) => { reported.push({ tokens, supervisedAtReport: listSupervisedChildren().length, ttlMs }); return done; },
       readAgent: async () => { note("read"); return ok(prompted && options.deliverPrompt !== false ? "● supervised task text" : "❯ "); },
       getAgent: async () => ok(JSON.stringify({ result: { agent: { agent_status: "idle", interactive_ready: true } } })),
       prompt: async () => {
@@ -904,6 +904,21 @@ describe("spawn registration", () => {
     expect(withDecide[0]!.tokens).toEqual({ jev_decide: "yolo" });
     expect(withDecide[0]!.supervisedAtReport).toBe(1);
     expect(reported.filter((entry) => !("jev_decide" in entry.tokens))).toHaveLength(1);
+  });
+
+  test("jev_decide carries the one hour attention lifetime, the other spawn tokens keep one day", async () => {
+    const { client, reported } = spawnClient();
+    await spawn(client, `supervised-ttl-${process.pid}`);
+    expect(reported.find((entry) => "jev_decide" in entry.tokens)!.ttlMs).toBe(3_600_000);
+    expect(reported.find((entry) => !("jev_decide" in entry.tokens))!.ttlMs).toBeUndefined();
+
+    const calls: string[][] = [];
+    const real = createHerdrClient(async (argv) => { calls.push([...argv]); return ok("{}"); });
+    await real.reportSpawn!("w1:p2", { jev_decide: "yolo" }, 3_600_000);
+    await real.reportSpawn!("w1:p2", { jev_role: "implementer" });
+    const ttl = (argv: string[]) => argv[argv.indexOf("--ttl-ms") + 1];
+    expect(ttl(calls[0]!)).toBe("3600000");
+    expect(ttl(calls[1]!)).toBe("86400000");
   });
 
   test("a launch whose prompt was not observed leaves no jev_decide and no supervised record", async () => {
