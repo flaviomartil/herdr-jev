@@ -18,7 +18,7 @@ const LAUNCHER_HARNESSES: ReadonlyArray<{ client: ClientKind; model: string; fla
   { client: "claude", model: "sonnet-5", flag: "--dangerously-skip-permissions" },
   { client: "codex", model: "gpt-5.6-luna", flag: "--dangerously-bypass-approvals-and-sandbox" },
   { client: "antigravity", model: "gemini-3-8-flash", flag: "--dangerously-skip-permissions" },
-  { client: "kimi", model: "kimi-code/kimi-for-coding", flag: "--yolo" },
+  { client: "kimi", model: "kimi-code/kimi-for-coding", flag: "--auto" },
   { client: "opencode", model: "opencode-go/gpt-6-luna", flag: "--auto" },
 ];
 
@@ -26,7 +26,7 @@ const WORKER_HARNESSES: ReadonlyArray<{ cli: WorkerCli; model: string; flag: str
   { cli: "claude", model: "claude-haiku-5-5", flag: "--dangerously-skip-permissions" },
   { cli: "codex", model: "gpt-5-5", flag: "--dangerously-bypass-approvals-and-sandbox" },
   { cli: "agy", model: "gemini-flash", flag: "--dangerously-skip-permissions" },
-  { cli: "kimi", model: "kimi-code/kimi-for-coding", flag: "--yolo" },
+  { cli: "kimi", model: "kimi-code/kimi-for-coding", flag: "--auto" },
   { cli: "opencode", model: "opencode-go/gpt-6-luna", flag: "--auto" },
 ];
 

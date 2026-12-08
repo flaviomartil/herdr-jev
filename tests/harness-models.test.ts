@@ -42,7 +42,7 @@ function expectedFallbackArgv(): Array<[string, string[]]> {
     ["codex", ["codex", "--model", "gpt-5.6-luna", "-c", 'model_reasoning_effort="high"', "-c", "check_for_update_on_startup=false", CODEX_BYPASS]],
     ["antigravity", ["agy", "--model", "gemini-3.8-flash-high", CLAUDE_BYPASS]],
     ["kiro", ["kiro-cli", "chat", "--trust-all-tools", "--agent", "ai-harness", "--model", "kiro-model"]],
-    ["kimi", ["kimi", "-m", "kimi-model", "--yolo"]],
+    ["kimi", ["kimi", "-m", "kimi-model", "--auto"]],
   ];
 }
 
@@ -75,7 +75,7 @@ describe("bypass mode without a harness answer", () => {
     expect(buildInlineCommand("codex", stage("implementer", "gpt-5.6-luna"), "task")).toEqual(["codex", "--model", "gpt-5.6-luna", "-c", 'model_reasoning_effort="high"', "-c", "check_for_update_on_startup=false", CODEX_BYPASS, "task"]);
     expect(buildInlineCommand("codex", stage("advisor", "gpt-5.6-luna"), "task", true)).toEqual(["codex", "exec", "task", "--model", "gpt-5.6-luna", "-c", 'model_reasoning_effort="high"', CODEX_BYPASS]);
     expect(buildInlineCommand("antigravity", stage("advisor", "gemini-3-8-flash"), "task", true)).toEqual(["agy", "-p", "task", "--model", "gemini-3.8-flash-high", CLAUDE_BYPASS]);
-    expect(buildInlineCommand("kimi", stage("implementer", "kimi-model"), "task")).toEqual(["kimi", "-m", "kimi-model", "--yolo", "task"]);
+    expect(buildInlineCommand("kimi", stage("implementer", "kimi-model"), "task")).toEqual(["kimi", "-m", "kimi-model", "--auto", "task"]);
   });
 
   it("never gives the reviewer role bypass arguments and keeps its read-only adapters", () => {
@@ -118,7 +118,7 @@ describe("bypass mode without a harness answer", () => {
 
   it("publishes the built-in fallback values", () => {
     expect(builtinLaunchArgs()).toEqual({
-      bypass_args: { claude: [CLAUDE_BYPASS], codex: [CODEX_BYPASS], antigravity: [CLAUDE_BYPASS], kiro: ["--trust-all-tools"], kimi: ["--yolo"], opencode: ["--auto"] },
+      bypass_args: { claude: [CLAUDE_BYPASS], codex: [CODEX_BYPASS], antigravity: [CLAUDE_BYPASS], kiro: ["--trust-all-tools"], kimi: ["--auto"], opencode: ["--auto"] },
       readonly_args: { codex: ["--sandbox", "read-only"], claude: ["--tools", "Read,Glob,Grep"] },
     });
   });

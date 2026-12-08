@@ -942,7 +942,7 @@ const FALLBACK_BYPASS_ARGS: Readonly<Record<string, readonly string[]>> = {
   codex: ["--dangerously-bypass-approvals-and-sandbox"],
   antigravity: ["--dangerously-skip-permissions"],
   kiro: ["--trust-all-tools"],
-  kimi: ["--yolo"],
+  kimi: ["--auto"],
   opencode: ["--auto"],
 };
 

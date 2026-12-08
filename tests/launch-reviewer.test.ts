@@ -273,9 +273,9 @@ describe("a prompt or agent name starting with a dash is never an option", () =>
 describe("kimi uses the resolved model", () => {
   it("passes the resolved CLI id in the pane, interactive and print commands", () => {
     const planned = stage("implementer", "kimi-model", [], { cliModel: "kimi-resolved-id" });
-    expect(buildAgentCommand("kimi", planned)).toEqual(["kimi", "-m", "kimi-resolved-id", "--yolo"]);
-    expect(buildInlineCommand("kimi", planned, "task", false)).toEqual(["kimi", "-m", "kimi-resolved-id", "--yolo", "task"]);
-    expect(buildInlineCommand("kimi", planned, "task", true)).toEqual(["kimi", "-m", "kimi-resolved-id", "--yolo", "-p", "task"]);
+    expect(buildAgentCommand("kimi", planned)).toEqual(["kimi", "-m", "kimi-resolved-id", "--auto"]);
+    expect(buildInlineCommand("kimi", planned, "task", false)).toEqual(["kimi", "-m", "kimi-resolved-id", "--auto", "task"]);
+    expect(buildInlineCommand("kimi", planned, "task", true)).toEqual(["kimi", "-m", "kimi-resolved-id", "--auto", "-p", "task"]);
   });
 });
 

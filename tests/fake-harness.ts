@@ -53,7 +53,7 @@ const CATALOG = {
   codex: { bypass_args: ["--dangerously-bypass-approvals-and-sandbox"], readonly_args: ["--sandbox", "read-only"] },
   antigravity: { bypass_args: ["--dangerously-skip-permissions"], readonly_args: [] },
   kiro: { bypass_args: ["--trust-all-tools"], readonly_args: [] },
-  kimi: { bypass_args: ["--yolo"], readonly_args: [] },
+  kimi: { bypass_args: ["--auto"], readonly_args: [] },
 };
 
 function agy(model, effort) {
