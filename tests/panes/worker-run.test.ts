@@ -59,7 +59,7 @@ test("agy attaches the prompt with -p=, folds effort into the model, and skips p
   expect(claude.argv).toEqual(["claude", "-p", "--model", "claude-haiku-5-5", "--effort", "low", "--dangerously-skip-permissions"]);
   expect(claude.stdin).toBe("p");
   const kimi = buildInvocation({ cli: "kimi", model: "kimi-code/kimi-for-coding", prompt: "p" });
-  expect(kimi.argv).toEqual(["kimi", "-m", "kimi-code/kimi-for-coding", "--auto", "-p", "p"]);
+  expect(kimi.argv).toEqual(["kimi", "-m", "kimi-code/kimi-for-coding", "-p", "p"]);
   const opencode = buildInvocation({ cli: "opencode", model: "opencode-go/gpt-6-luna", prompt: "p" });
   expect(opencode.argv).toEqual(["opencode", "run", "--model", "opencode-go/gpt-6-luna", "--auto", "p"]);
 });

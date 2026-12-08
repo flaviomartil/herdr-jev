@@ -275,7 +275,7 @@ describe("kimi uses the resolved model", () => {
     const planned = stage("implementer", "kimi-model", [], { cliModel: "kimi-resolved-id" });
     expect(buildAgentCommand("kimi", planned)).toEqual(["kimi", "-m", "kimi-resolved-id", "--auto"]);
     expect(buildInlineCommand("kimi", planned, "task", false)).toEqual(["kimi", "-m", "kimi-resolved-id", "--auto", "task"]);
-    expect(buildInlineCommand("kimi", planned, "task", true)).toEqual(["kimi", "-m", "kimi-resolved-id", "--auto", "-p", "task"]);
+    expect(buildInlineCommand("kimi", planned, "task", true)).toEqual(["kimi", "-m", "kimi-resolved-id", "-p", "task"]);
   });
 });
 

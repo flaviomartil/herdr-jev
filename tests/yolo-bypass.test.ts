@@ -61,7 +61,8 @@ describe("YOLO / never-ask defaults across all 5 harnesses (launcher.ts)", () =>
           const st = makeStage(role, model);
           expect(buildAgentCommand(client, st)).toContain(flag);
           expect(buildInlineCommand(client, st, "audit acme-api", false)).toContain(flag);
-          expect(buildInlineCommand(client, st, "audit acme-api", true)).toContain(flag);
+          if (client === "kimi") expect(buildInlineCommand(client, st, "audit acme-api", true)).not.toContain(flag);
+          else expect(buildInlineCommand(client, st, "audit acme-api", true)).toContain(flag);
         }
       }
     }
@@ -109,7 +110,8 @@ describe("YOLO / never-ask defaults across all 5 harnesses (worker-run.ts)", () 
           { cli, model, prompt: "run synthetic suite" },
           { codexProfileExists: () => false, env },
         );
-        expect(inv.argv).toContain(flag);
+        if (cli === "kimi") expect(inv.argv).not.toContain(flag);
+        else expect(inv.argv).toContain(flag);
       }
     }
   });

@@ -1753,7 +1753,7 @@ export function buildInlineCommand(
     }
     case "kimi": {
       if (nonInteractive) {
-        return [bin, "-m", launch.model, ...launch.bypass, "-p", prompt, ...launch.readonly];
+        return [bin, "-m", launch.model, "-p", prompt, ...launch.readonly];
       }
       return [bin, "-m", launch.model, ...launch.bypass, prompt, ...launch.readonly];
     }

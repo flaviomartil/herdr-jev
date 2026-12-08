@@ -88,7 +88,7 @@ export function buildInvocation(input: InvocationInput, deps: InvocationDeps = {
   }
   if (input.cli === "kimi") {
     return {
-      argv: ["kimi", "-m", input.model, ...(yolo ? ["--auto"] : []), "-p", input.prompt],
+      argv: ["kimi", "-m", input.model, "-p", input.prompt],
     };
   }
   if (input.cli === "opencode") {
