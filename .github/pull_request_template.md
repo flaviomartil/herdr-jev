@@ -2,7 +2,7 @@
 
 <!-- One to three sentences: what this changes and why. -->
 
-Closes #<!-- issue number; please get assigned (comment /assign on the issue) before starting -->
+Closes #<!-- issue number; please get assigned (comment on the issue) before starting -->
 
 ## How to test
 

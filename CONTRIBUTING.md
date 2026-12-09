@@ -5,16 +5,16 @@ Thanks for being here! herdr-jev is built by people like you, and first-time con
 ## The short version
 
 1. Find an [unassigned good first issue](https://github.com/flaviomartil/herdr-jev/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee).
-2. Comment `/assign` (or just "can I work on this?"). A bot assigns you if it's free.
+2. Comment on the issue that you're taking it. A maintainer assigns you if it's free.
 3. Set up the project (below), make the change on a branch, and open a PR that says `Closes #<issue>`.
 4. A maintainer reviews within 3 days.
 
 ## Claiming issues
 
-- **Get assigned before you start.** Comment `/assign` on the issue. Unassigned PRs are reviewed, but if someone else holds the issue, theirs comes first.
-- **7 days to open a PR.** After that the issue is unassigned automatically so others can take it. A draft PR or a quick progress comment resets the clock.
+- **Get assigned before you start.** Comment on the issue that you're taking it. Unassigned PRs are reviewed, but if someone else holds the issue, theirs comes first.
+- **7 days to open a PR.** After that a maintainer may unassign it so others can take it. A draft PR or a quick progress comment resets the clock.
 - **At most 5 open issues at a time.** Done with one? Take the next.
-- **Can't finish?** Comment `/unassign`. No hard feelings, ever.
+- **Can't finish?** Say so on the issue and a maintainer frees it up. No hard feelings, ever.
 
 ## Setting up
 
@@ -24,11 +24,10 @@ You need [Bun](https://bun.sh) 1.x and git. Herdr, Claude Code and the other har
 git clone https://github.com/<your-username>/herdr-jev.git
 cd herdr-jev
 bun install
-cp .env.example .env
 bun run start -- --help
 ```
 
-`.env` only needs `TYPESAFE_API_KEY` if you want remote triage. Leave it empty and triage uses the local fallback.
+No `.env` is needed: without `TYPESAFE_API_KEY`, triage uses the local fallback. For remote triage, copy `.env.example` to `.env` and set a real key.
 
 Before you push:
 
@@ -58,7 +57,7 @@ Stuck on setup? Open an [issue](https://github.com/flaviomartil/herdr-jev/issues
 ## What reviewers look for
 
 - It solves the linked issue and nothing else.
-- It works: CI is green and you've tried it yourself.
+- It works: `bun run typecheck && bun test` passes locally, CI is green, and you've tried it yourself.
 - Tests cover the change, and they fail without it.
 - Code reads like the code around it.
 - You can explain every line.
@@ -75,4 +74,4 @@ Every merged contributor is credited in the release notes.
 
 ## Code of conduct
 
-Be kind. This project follows the [Code of Conduct](CODE_OF_CONDUCT.md); report problems to [GitHub private vulnerability reporting](https://github.com/flaviomartil/herdr-jev/security/advisories/new) for anything sensitive, or [@flaviomartil](https://github.com/flaviomartil) on GitHub.
+Be kind. This project follows the [Code of Conduct](CODE_OF_CONDUCT.md); report problems to [@flaviomartil](https://github.com/flaviomartil) on GitHub. For anything you'd rather not post publicly, use GitHub's [report content](https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam) option.

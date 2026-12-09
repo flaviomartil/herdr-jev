@@ -157,13 +157,12 @@ Herdr-Jev is a small TypeScript CLI with real users, and first-time contributors
 
 ### Your first PR
 
-No API keys needed: with `TYPESAFE_API_KEY` empty, triage runs on the local fallback.
+[Fork the repository](https://github.com/flaviomartil/herdr-jev/fork) first. No `.env` or API keys needed: without `TYPESAFE_API_KEY`, triage runs on the local fallback.
 
 ```bash
-git clone https://github.com/flaviomartil/herdr-jev.git
+git clone https://github.com/<your-username>/herdr-jev.git
 cd herdr-jev
 bun install
-cp .env.example .env
 bun run start -- --help
 ```
 
@@ -180,7 +179,7 @@ Then pick something small:
 ### How to contribute
 
 1. Find an [open issue](https://github.com/flaviomartil/herdr-jev/issues?q=is%3Aissue+is%3Aopen+no%3Aassignee) and comment that you're taking it.
-2. Fork, branch from `main`, make your change.
+2. Branch from `main` in your fork and make your change.
 3. Run `bun run typecheck && bun test` and open a PR that says `Closes #<issue>`.
 
 **[CONTRIBUTING.md](./CONTRIBUTING.md)** has setup, style and what reviewers look for.

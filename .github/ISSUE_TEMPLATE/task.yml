@@ -25,7 +25,7 @@ body:
       description: Files, functions or routes to read first.
       placeholder: |
         - `src/...`
-        - `test/...`
+        - `tests/...`
     validations:
       required: true
 
