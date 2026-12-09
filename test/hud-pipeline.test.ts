@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { groupRuns, ladderCells, runLadder, runRank } from "../src/hud/pipeline.js";
-import { renderHudFrame } from "../src/hud/render.js";
+import { HUD_MAX_PROJECT_GROUPS, hiddenProjectsLabel, renderHudFrame } from "../src/hud/render.js";
+import { SWARM_GRID_THRESHOLD } from "../src/herdr/swarm-grid.js";
 import { cycleTab, tabForKey } from "../src/hud/runner.js";
 import type { HudEvidenceEntry, HudRunEntry, HudState } from "../src/hud/state.js";
 
@@ -133,5 +134,18 @@ describe("hud agents tab on short terminals", () => {
     for (let i = 0; i < 5; i++) expect(frame).toContain(`r${i}`);
     expect(frame).not.toContain("▸ p0");
     expect(frame).toContain("p0");
+  });
+});
+
+describe("hud agents tab hidden projects", () => {
+  test("the project cap matches the Swarm Grid threshold (6)", () => {
+    expect(HUD_MAX_PROJECT_GROUPS).toBe(SWARM_GRID_THRESHOLD);
+    expect(HUD_MAX_PROJECT_GROUPS).toBe(6);
+  });
+
+  test("formats the hidden-projects line", () => {
+    expect(hiddenProjectsLabel(1)).toBe("+1 more project");
+    expect(hiddenProjectsLabel(2)).toBe("+2 more projects");
+    expect(hiddenProjectsLabel(0)).toBeNull();
   });
 });

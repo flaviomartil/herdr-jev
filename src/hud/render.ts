@@ -3,6 +3,20 @@ import { renderSwarmGridLines, SWARM_GRID_THRESHOLD, type SwarmAgentState, type 
 import { groupRuns, ladderCells, runLadder } from "./pipeline.js";
 import type { HudRunEntry, HudState } from "./state.js";
 
+/**
+ * Max project groups listed on the Agents tab; extra projects are reported as "+N more projects".
+ * Equal to the Swarm Grid threshold: above 6 agents the tab shows the Swarm Grid instead of this
+ * list, and at most 6 runs means at most 6 projects, so today `hiddenGroups` stays 0 here. The line
+ * is wired so a smaller cap (or a list that also counts sessions' projects) reports hidden projects.
+ */
+export const HUD_MAX_PROJECT_GROUPS = SWARM_GRID_THRESHOLD;
+
+/** `+N more project(s)` for projects past the cap, or null when every project is listed. */
+export function hiddenProjectsLabel(hiddenGroups: number): string | null {
+  if (hiddenGroups <= 0) return null;
+  return `+${hiddenGroups} more ${hiddenGroups === 1 ? "project" : "projects"}`;
+}
+
 export type HudTab = "agents" | "evidence" | "health";
 
 export interface RenderHudOptions {
@@ -237,8 +251,10 @@ function renderAgentsTab(state: HudState, width: number, maxRows: number, ansi: 
 
   const dot = colorize(" · ", TONE.rule, ansi);
   let used = 0;
-  const grouped = groupRuns(state.agents.runs, { maxGroups: SWARM_GRID_THRESHOLD });
-  const groupedLines = grouped.groups.reduce((n, g) => n + 1 + g.runs.length + (g.total > g.runs.length ? 1 : 0), 0);
+  const grouped = groupRuns(state.agents.runs, { maxGroups: HUD_MAX_PROJECT_GROUPS });
+  const moreLabel = hiddenProjectsLabel(grouped.hiddenGroups);
+  const moreProjects = moreLabel ? colorize(moreLabel, TONE.muted, ansi) : null;
+  const groupedLines = grouped.groups.reduce((n, g) => n + 1 + g.runs.length + (g.total > g.runs.length ? 1 : 0), 0) + (moreProjects ? 1 : 0);
   if (groupedLines > remaining - 1) {
     // Not enough rows for project headers: fall back to a flat list (same ordering) with the project inline.
     for (const group of grouped.groups) {
@@ -267,6 +283,10 @@ function renderAgentsTab(state: HudState, width: number, maxRows: number, ansi: 
         used += 1;
       }
     }
+  }
+  if (moreProjects) {
+    lines.push(moreProjects);
+    used += 1;
   }
 
   for (const session of state.agents.sessions) {
