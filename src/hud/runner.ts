@@ -48,7 +48,17 @@ export function parseHudInterval(raw?: number | string): number {
   return Math.floor(num);
 }
 
-export function tabForKey(key: string): HudTab | "quit" | null {
+const TAB_ORDER: readonly HudTab[] = ["agents", "evidence", "health"];
+
+/** Cycle tabs by offset (wraps). Used by h/l and Tab navigation. */
+export function cycleTab(current: HudTab, offset: number): HudTab {
+  const i = TAB_ORDER.indexOf(current);
+  return TAB_ORDER[(i + offset + TAB_ORDER.length * 8) % TAB_ORDER.length]!;
+}
+
+export function tabForKey(key: string): HudTab | "quit" | "prev" | "next" | null {
+  if (key === "h" || key === "H") return "prev";
+  if (key === "l" || key === "L" || key === "\t") return "next";
   if (key === "1") return "agents";
   if (key === "2") return "evidence";
   if (key === "3") return "health";
@@ -162,7 +172,7 @@ export async function runHud(options: HudRunnerOptions = {}): Promise<number> {
           return;
         }
         if (action) {
-          activeTab = action;
+          activeTab = action === "prev" ? cycleTab(activeTab, -1) : action === "next" ? cycleTab(activeTab, 1) : action;
           safeDraw();
         }
       }
