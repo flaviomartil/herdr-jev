@@ -1,0 +1,132 @@
+# contributor-magnet: self-serve issue claiming.
+#
+# Contributors comment "/assign" or ask in their own words ("can I work on this?",
+# "I'd like to take this") and get assigned if the issue is free. "/unassign" hands it back.
+# A per-person cap stops anyone from hoarding the backlog (during programs, single
+# contributors have held dozens of issues with no PRs). Maintainers are exempt from the cap.
+#
+# Pair with magnet-unassign-idle.yml, which frees issues that get no PR.
+
+name: Claim issues
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  issues: write
+
+concurrency:
+  # One run per issue at a time, so two quick "assign me" comments can't both win.
+  group: magnet-claim-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  claim:
+    if: ${{ !github.event.issue.pull_request && github.event.comment.user.type != 'Bot' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v9
+        env:
+          MAX_OPEN: "5" # open issues one contributor can hold at once
+          DAYS_LIMIT: "7" # days to open a PR (enforced by magnet-unassign-idle.yml)
+          ASSIGNED_LABEL: "" # optional, e.g. "status: assigned"
+          BLOCK_LABELS: "maintainer only,blocked,needs triage,wontfix" # can't be claimed
+          ONLY_LABELS: "" # optional, e.g. "good first issue,help wanted": claims allowed only on these
+          FIRST_TIMERS_LABEL: "first-timers-only" # reserved for people with no merged PR here
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const number = context.payload.issue.number;
+            const commenter = context.payload.comment.user.login;
+            const association = context.payload.comment.author_association;
+            const text = (context.payload.comment.body || '').toLowerCase().trim();
+            const list = (v) => (v || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+            const MAX_OPEN = Number(process.env.MAX_OPEN || 5);
+            const DAYS = Number(process.env.DAYS_LIMIT || 7);
+            const ASSIGNED_LABEL = process.env.ASSIGNED_LABEL;
+            const isMaintainer = ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(association);
+            const reply = (body) => github.rest.issues.createComment({ owner, repo, issue_number: number, body });
+
+            // Ignore quoted text so replies quoting "/assign" don't trigger.
+            const own = text.split('\n').filter((l) => !l.startsWith('>')).join('\n');
+
+            // ---- /unassign ----
+            if (/(^|\s)\/unassign\b/.test(own)) {
+              const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number: number });
+              const assignees = (issue.assignees || []).map((a) => a.login);
+              if (!assignees.includes(commenter)) return;
+              await github.rest.issues.removeAssignees({ owner, repo, issue_number: number, assignees: [commenter] });
+              if (ASSIGNED_LABEL && assignees.length === 1) {
+                await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name: ASSIGNED_LABEL }).catch(() => {});
+              }
+              await reply(`@${commenter} you're unassigned. Thanks for letting us know, this one is open for someone else now.`);
+              return;
+            }
+
+            // ---- claim intent ----
+            // Broad on purpose: exact-phrase lists miss most real requests.
+            const PATTERNS = [
+              /(^|\s)\/(assign|claim|take)\b/,
+              /\bassign(ed|ing)?\b[\s\S]{0,40}\b(me|this|it|myself)\b/,
+              /\b(me|this|it|myself)\b[\s\S]{0,25}\bassign(ed)?\b/,
+              /\bwork(ing)?\s+on\s+(this|it)\b/,
+              /\b(want|like|love|willing|happy|keen|glad|hoping)\s+to\s+(work|take|tackle|contribute|help|solve|fix|do)\b/,
+              /\b(let me|i can|i'?ll|i will|i'?d|i would|can i|may i|could i)\b[\s\S]{0,30}\b(work|take|tackle|handle|pick|solve|fix|do this)\b/,
+              /\binterested\s+in\s+(work|contribut|solv|this|tak|fix)/,
+              /\b(take|tackle|handle|pick)\s+(this|it|up)\b/,
+            ];
+            if (!PATTERNS.some((re) => re.test(own))) return;
+
+            // Read live state, not the webhook snapshot, to avoid double assignment.
+            const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number: number });
+            if (issue.state !== 'open') return;
+            const labels = issue.labels.map((l) => (typeof l === 'string' ? l : l.name).toLowerCase());
+
+            const blocked = list(process.env.BLOCK_LABELS).find((l) => labels.includes(l));
+            if (blocked && !isMaintainer) {
+              await reply(`@${commenter} this issue is labelled \`${blocked}\`, so it isn't open for claiming yet. Have a look at the [good first issues](https://github.com/${owner}/${repo}/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee) instead.`);
+              return;
+            }
+            const only = list(process.env.ONLY_LABELS);
+            if (only.length && !only.some((l) => labels.includes(l)) && !isMaintainer) {
+              await reply(`@${commenter} only issues labelled ${only.map((l) => `\`${l}\``).join(' or ')} can be claimed. A maintainer will pick this one up.`);
+              return;
+            }
+
+            const assignees = (issue.assignees || []).map((a) => a.login);
+            if (assignees.includes(commenter)) {
+              await reply(`@${commenter} you're already assigned. Open a PR when you're ready.`);
+              return;
+            }
+            if (assignees.length) {
+              await reply(`@${commenter} this one is taken by @${assignees.join(', @')}. If they go quiet for ${DAYS} days it opens up again. Meanwhile, here are [unassigned good first issues](https://github.com/${owner}/${repo}/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee).`);
+              return;
+            }
+
+            if (labels.includes((process.env.FIRST_TIMERS_LABEL || '').toLowerCase()) && !isMaintainer) {
+              const { data: merged } = await github.rest.search.issuesAndPullRequests({
+                q: `repo:${owner}/${repo} is:pr is:merged author:${commenter}`, per_page: 1,
+              });
+              if (merged.total_count > 0) {
+                await reply(`@${commenter} this one is saved for someone making their very first contribution here. Thanks for leaving it for them! Try a [help wanted](https://github.com/${owner}/${repo}/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22+no%3Aassignee) issue.`);
+                return;
+              }
+            }
+
+            if (!isMaintainer) {
+              const open = (await github.paginate(github.rest.issues.listForRepo, {
+                owner, repo, assignee: commenter, state: 'open', per_page: 100,
+              })).filter((i) => !i.pull_request);
+              if (open.length >= MAX_OPEN) {
+                const refs = open.slice(0, MAX_OPEN).map((i) => `#${i.number}`).join(', ');
+                await reply(`@${commenter} you already have ${open.length} open issues (${refs}). The limit is ${MAX_OPEN} at a time so everyone gets a turn. Finish one, or comment \`/unassign\` on it, then ask again.`);
+                return;
+              }
+            }
+
+            await github.rest.issues.addAssignees({ owner, repo, issue_number: number, assignees: [commenter] });
+            if (ASSIGNED_LABEL && !labels.includes(ASSIGNED_LABEL.toLowerCase())) {
+              await github.rest.issues.addLabels({ owner, repo, issue_number: number, labels: [ASSIGNED_LABEL] });
+            }
+            await reply(`Assigned to @${commenter}. You have **${DAYS} days** to open a PR (link it with \`Closes #${number}\`). Need more time? Just comment here. Can't finish? Comment \`/unassign\`.`);

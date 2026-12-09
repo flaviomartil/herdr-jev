@@ -1,0 +1,122 @@
+# contributor-magnet: free up issues claimed by people who went quiet.
+#
+# Daily. For every outside contributor assigned to an open issue:
+#   - day REMIND_AFTER: one friendly reminder
+#   - day DAYS_LIMIT: unassign, unless they opened a PR or commented since (that resets the clock)
+# Maintainers and collaborators are never unassigned.
+#
+# It reads assignment events directly instead of relying on a status label: label-based
+# bots silently miss every issue someone assigned by hand without the label.
+
+name: Unassign idle claims
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # daily 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: magnet-unassign-idle
+  cancel-in-progress: false
+
+jobs:
+  unassign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v9
+        env:
+          DAYS_LIMIT: "7"
+          REMIND_AFTER: "5" # set to 0 to skip reminders
+          EXEMPT_LABELS: "pinned,in progress,blocked"
+          ASSIGNED_LABEL: "" # removed on unassign if you use one with magnet-claim.yml
+          DRY_RUN: "false" # "true" logs what would happen without touching issues
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const DAY = 864e5;
+            const LIMIT = Number(process.env.DAYS_LIMIT || 7);
+            const REMIND = Number(process.env.REMIND_AFTER || 0);
+            const DRY = process.env.DRY_RUN === 'true';
+            const exempt = (process.env.EXEMPT_LABELS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+            const now = Date.now();
+            const permCache = new Map();
+
+            async function isTeam(login) {
+              if (!permCache.has(login)) {
+                let level = 'none';
+                try {
+                  const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username: login });
+                  level = data.permission;
+                } catch {}
+                permCache.set(login, ['admin', 'maintain', 'write'].includes(level));
+              }
+              return permCache.get(login);
+            }
+
+            const issues = (await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: 'open', assignee: '*', per_page: 100,
+            })).filter((i) => !i.pull_request);
+
+            for (const issue of issues) {
+              const labels = issue.labels.map((l) => (typeof l === 'string' ? l : l.name).toLowerCase());
+              if (labels.some((l) => exempt.includes(l))) continue;
+
+              const [events, timeline, comments] = await Promise.all([
+                github.paginate('GET /repos/{owner}/{repo}/issues/{issue_number}/events', { owner, repo, issue_number: issue.number, per_page: 100 }),
+                github.paginate('GET /repos/{owner}/{repo}/issues/{issue_number}/timeline', { owner, repo, issue_number: issue.number, per_page: 100 }),
+                github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: issue.number, per_page: 100 }),
+              ]);
+
+              for (const login of issue.assignees.map((a) => a.login)) {
+                if (await isTeam(login)) continue;
+
+                const assigned = events
+                  .filter((e) => e.event === 'assigned' && e.assignee?.login === login)
+                  .map((e) => Date.parse(e.created_at));
+                if (!assigned.length) continue;
+                const since = Math.max(...assigned);
+
+                // An open or merged PR by them that references the issue: leave them alone.
+                const hasPR = timeline.some((e) => {
+                  if (e.event !== 'cross-referenced') return false;
+                  const src = e.source?.issue;
+                  if (!src?.pull_request || src.user?.login !== login) return false;
+                  return src.state === 'open' || Boolean(src.pull_request.merged_at);
+                });
+                if (hasPR) continue;
+
+                // Their own comments after assignment count as "still on it".
+                const lastWord = comments
+                  .filter((c) => c.user?.login === login && Date.parse(c.created_at) > since)
+                  .map((c) => Date.parse(c.created_at));
+                const clock = Math.max(since, ...lastWord);
+                const idleDays = (now - clock) / DAY;
+
+                const reminder = `<!-- magnet:remind ${login} ${since} -->`;
+                const reminded = comments.some((c) => (c.body || '').includes(reminder));
+
+                if (idleDays >= LIMIT) {
+                  core.info(`#${issue.number}: unassign ${login} (${idleDays.toFixed(1)} days idle)`);
+                  if (DRY) continue;
+                  await github.rest.issues.removeAssignees({ owner, repo, issue_number: issue.number, assignees: [login] });
+                  if (process.env.ASSIGNED_LABEL && issue.assignees.length === 1) {
+                    await github.rest.issues.removeLabel({ owner, repo, issue_number: issue.number, name: process.env.ASSIGNED_LABEL }).catch(() => {});
+                  }
+                  await github.rest.issues.createComment({
+                    owner, repo, issue_number: issue.number,
+                    body: `@${login} it's been ${LIMIT} days without a PR or an update, so I've unassigned you to let someone else pick this up. No problem at all, and if you're still working on it, comment here and ask to be assigned again.`,
+                  });
+                } else if (REMIND && idleDays >= REMIND && !reminded) {
+                  core.info(`#${issue.number}: remind ${login}`);
+                  if (DRY) continue;
+                  await github.rest.issues.createComment({
+                    owner, repo, issue_number: issue.number,
+                    body: `${reminder}\nHey @${login}, how's this going? If you're stuck, ask here and we'll help. Without a PR or an update in ${Math.ceil(LIMIT - idleDays)} more day(s), the issue opens up for others. Opening a draft PR early is a great way to get feedback.`,
+                  });
+                }
+              }
+            }
