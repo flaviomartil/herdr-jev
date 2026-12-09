@@ -293,7 +293,7 @@ A child opened with `subagent --tab|--split` (or MCP `herdr_spawn_subagent` with
 
 #### HUD Agents tab: project groups, run ladder, and keys
 
-- **Project groups**: runs are grouped by working directory (`▸ project  1 running · 1 failed · 1 done`). Projects with live work come first; inside a project, running runs sort before waiting/blocked, then finished ones. The tab caps itself at 4 projects × 4 runs and says how many were hidden (`+2 more`, `+1 more project`).
+- **Project groups**: runs are grouped by working directory (`▸ project  1 running · 1 failed · 1 done`). Projects with live work come first; inside a project, running runs sort before waiting/blocked, then finished ones. The tab caps itself at 6 projects × 4 runs (`HUD_MAX_PROJECT_GROUPS`, equal to the Swarm Grid threshold) and says how many were hidden: `+N more` under a project for runs past the per-project cap, and `+1 more project` / `+N more projects` after the list for projects past the project cap. Above 6 agents the tab switches to the Swarm Grid instead.
 - **Run ladder**: every run row ends in a 4-rung meter, `▰▰▰▱ 3/4`: `started` → `working` (tool calls seen) → `verified` (a passing `test`/`lint`/`build` receipt) → `done`. A run that failed, or whose only receipts are failing ones, renders the meter in the error tone. The ladder is derived at render time from existing run events and receipts, so `hud --json` is unchanged.
 - **Keys**: `1` / `2` / `3` jump to a tab, `h` / `l` or `Tab` cycle tabs (wraps), `q` quits. A one-line glyph legend sits above the footer when there is room.
 
