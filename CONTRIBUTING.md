@@ -5,16 +5,16 @@ Thanks for being here! herdr-jev is built by people like you, and first-time con
 ## The short version
 
 1. Find an [unassigned good first issue](https://github.com/flaviomartil/herdr-jev/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee).
-2. Comment on the issue that you're taking it. A maintainer assigns you if it's free.
+2. Comment `/assign` on the issue. You're assigned automatically if it's free.
 3. Set up the project (below), make the change on a branch, and open a PR that says `Closes #<issue>`.
 4. A maintainer reviews within 3 days.
 
 ## Claiming issues
 
-- **Get assigned before you start.** Comment on the issue that you're taking it. Unassigned PRs are reviewed, but if someone else holds the issue, theirs comes first.
-- **7 days to open a PR.** After that a maintainer may unassign it so others can take it. A draft PR or a quick progress comment resets the clock.
+- **Get assigned before you start.** Comment `/assign` (or ask in your own words, like "can I work on this?") and a bot assigns you if the issue is free. Unassigned PRs are reviewed, but if someone else holds the issue, theirs comes first.
+- **7 days to open a PR.** The bot reminds you on day 5 and unassigns you on day 7 if there is no linked PR, so others can take it. A draft PR or a quick progress comment resets the clock.
 - **At most 5 open issues at a time.** Done with one? Take the next.
-- **Can't finish?** Say so on the issue and a maintainer frees it up. No hard feelings, ever.
+- **Can't finish?** Comment `/unassign` and it goes back to the pool. No hard feelings, ever.
 
 ## Setting up
 
