@@ -1,0 +1,60 @@
+name: Task (maintainers)
+description: A scoped piece of work for contributors to pick up
+title: ""
+labels: ["help wanted"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For maintainers and mentors writing work for contributors. Everyone else, please use Bug report or Feature request.
+
+        A good task lets a stranger start in 10 minutes: say what, why, where to look and how we'll know it's done.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What and why
+      description: What needs doing and why it matters, in plain words.
+    validations:
+      required: true
+
+  - type: textarea
+    id: where
+    attributes:
+      label: Where to start
+      description: Files, functions or routes to read first.
+      placeholder: |
+        - `src/...`
+        - `test/...`
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Done when
+      value: |
+        - [ ]
+        - [ ] Tests added or updated
+        - [ ] Lint and tests pass
+    validations:
+      required: true
+
+  - type: dropdown
+    id: difficulty
+    attributes:
+      label: Difficulty
+      options:
+        - "level: beginner (docs, copy, small fixes)"
+        - "level: intermediate (bug fixes, tests, small features)"
+        - "level: advanced (larger features, refactors)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: hints
+    attributes:
+      label: Hints
+      description: Gotchas, related code, links to similar past PRs.
+    validations:
+      required: false

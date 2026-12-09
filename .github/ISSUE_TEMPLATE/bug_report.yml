@@ -1,0 +1,62 @@
+name: Bug report
+description: Something is broken or behaves differently than documented
+title: "[Bug]: "
+labels: ["type: bug", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please [search existing issues](https://github.com/flaviomartil/herdr-jev/issues?q=is%3Aissue) first; duplicates get closed.
+
+        Found a security problem? Don't open an issue. [Report it privately](https://github.com/flaviomartil/herdr-jev/security/advisories/new).
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      value: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Release, commit or deployment where you saw it.
+    validations:
+      required: false
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: OS, browser or runtime and version
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Remove anything private (tokens, emails) first.
+      render: shell
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Want to fix it?
+      options:
+        - label: I'd like to work on this. I'll comment `/assign` once a maintainer confirms the bug.

@@ -1,0 +1,78 @@
+# Contributing to herdr-jev
+
+Thanks for being here! herdr-jev is built by people like you, and first-time contributors are genuinely welcome. This guide gets you from zero to a merged pull request.
+
+## The short version
+
+1. Find an [unassigned good first issue](https://github.com/flaviomartil/herdr-jev/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee).
+2. Comment `/assign` (or just "can I work on this?"). A bot assigns you if it's free.
+3. Set up the project (below), make the change on a branch, and open a PR that says `Closes #<issue>`.
+4. A maintainer reviews within 3 days.
+
+## Claiming issues
+
+- **Get assigned before you start.** Comment `/assign` on the issue. Unassigned PRs are reviewed, but if someone else holds the issue, theirs comes first.
+- **7 days to open a PR.** After that the issue is unassigned automatically so others can take it. A draft PR or a quick progress comment resets the clock.
+- **At most 5 open issues at a time.** Done with one? Take the next.
+- **Can't finish?** Comment `/unassign`. No hard feelings, ever.
+
+## Setting up
+
+You need [Bun](https://bun.sh) 1.x and git. Herdr, Claude Code and the other harnesses are optional: `status`, `pin`, `models`, `statusline`, `hud` and inline `subagent` runs work standalone.
+
+```bash
+git clone https://github.com/<your-username>/herdr-jev.git
+cd herdr-jev
+bun install
+cp .env.example .env
+bun run start -- --help
+```
+
+`.env` only needs `TYPESAFE_API_KEY` if you want remote triage. Leave it empty and triage uses the local fallback.
+
+Before you push:
+
+```bash
+bun run typecheck && bun test
+```
+
+Stuck on setup? Open an [issue](https://github.com/flaviomartil/herdr-jev/issues/new/choose). Setup questions mean the docs need work, so they're always welcome.
+
+## Making the change
+
+- Branch from `main`: `git checkout -b fix/123-short-description`.
+- Keep the PR to its issue. Unrelated cleanups go in their own PR.
+- Add or update tests for behaviour changes.
+- For visible changes, add before and after screenshots.
+- Commit messages: `type: short summary` (for example `fix: handle empty config`). Types: feat, fix, docs, test, refactor, perf, ci, chore.
+
+## Issue labels
+
+| Label | What it means |
+|---|---|
+| `good first issue` | Small and well scoped, with pointers to the files involved |
+| `help wanted` | Bigger work we'd love help with |
+| `first-timers-only` | Saved for someone's very first contribution here |
+| `level: beginner` / `intermediate` / `advanced` | How much context the work needs |
+
+## What reviewers look for
+
+- It solves the linked issue and nothing else.
+- It works: CI is green and you've tried it yourself.
+- Tests cover the change, and they fail without it.
+- Code reads like the code around it.
+- You can explain every line.
+
+We merge what makes the project better for its users. Sometimes that means a polite "not right now" for a working change that doesn't fit; it's never a judgement of you.
+
+## AI policy
+
+AI-assisted code is welcome. You are the author: read, understand and test every line before you open the PR, and be ready to explain it in review.
+
+## Recognition
+
+Every merged contributor is credited in the release notes.
+
+## Code of conduct
+
+Be kind. This project follows the [Code of Conduct](CODE_OF_CONDUCT.md); report problems to [GitHub private vulnerability reporting](https://github.com/flaviomartil/herdr-jev/security/advisories/new) for anything sensitive, or [@flaviomartil](https://github.com/flaviomartil) on GitHub.
