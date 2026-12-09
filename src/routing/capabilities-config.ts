@@ -333,7 +333,7 @@ export async function resolveCapabilityPlan(options: ResolveCapabilityPlanOption
   }
 
   // --- Resolve MCPs: CLI > .herdr-jev.json > Jev suggestions > minimal core ---
-  const alwaysOn = projectConfig?.mcp?.alwaysOn?.length
+  const alwaysOn = projectConfig?.mcp?.alwaysOn !== undefined
     ? [...projectConfig.mcp.alwaysOn]
     : [...MINIMAL_CORE_MCPS];
   const projectExcludedMcps = new Set(projectConfig?.mcp?.exclude ?? []);
@@ -527,13 +527,14 @@ export function compileClientCapabilityLaunch(options: {
       flags.push("--disable-slash-commands");
     } else if (options.plan.skills.mode === "filtered") {
       if (options.plan.skills.selected.length === 0) {
-        flags.push("--disable-slash-commands");
+        notes.push("claude_user_skills_preserved_for_hooks");
       } else {
         const digest = shortHash(JSON.stringify({ client: "claude", skills: options.plan.skills.selected, cwd: options.plan.cwd }));
         const addDirRoot = join(outDir, `claude-skills-${digest}`);
         skillsDir = join(addDirRoot, ".claude", "skills");
         buildFilteredSkillSymlinkDir(skillsDir, options.plan.skills.selected, options.plan.skills.available);
-        flags.push("--setting-sources", "local", "--add-dir", addDirRoot);
+        flags.push("--add-dir", addDirRoot);
+        notes.push("claude_user_skills_preserved_for_hooks");
       }
     }
     return { client: base, flags, env, notes, ...(profilePath ? { profilePath } : {}), ...(skillsDir ? { skillsDir } : {}) };

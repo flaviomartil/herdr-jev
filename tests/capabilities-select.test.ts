@@ -308,6 +308,20 @@ test("resolves precedence: CLI flags > .herdr-jev.json (upward discovery) > Jev/
   expect(ignoredPlan.projectConfigPath).toBeNull();
   expect(ignoredPlan.client).toBe("claude");
   expect(ignoredPlan.mcp.selected).toEqual([...MINIMAL_CORE_MCPS]);
+
+  // 5) Explicit empty alwaysOn: [] in .herdr-jev.json is respected (not overridden by MINIMAL_CORE_MCPS)
+  saveProjectCapabilityConfig(repoRoot, {
+    version: 1,
+    mcp: { mode: "core", alwaysOn: [] },
+  });
+  const emptyAlwaysOnPlan = await resolveCapabilityPlan({
+    cwd: nestedCwd,
+    homeDir,
+    mcpProfilesPath: profilesPath,
+    useJev: false,
+  });
+  expect(emptyAlwaysOnPlan.mcp.alwaysOn).toEqual([]);
+  expect(emptyAlwaysOnPlan.mcp.selected).toEqual([]);
 });
 
 test("interactive selector supports fzf (CTRL-S save + ESC cancel) and pure-TTY fallback", async () => {
@@ -386,18 +400,30 @@ test("compiles per-client flags/env for claude, codex, opencode, kimi, and agy",
     useJev: false,
   });
 
-  // 1) Claude: --mcp-config <file> --strict-mcp-config + --setting-sources local --add-dir <skillsDir>
+  // 1) Claude: --mcp-config <file> --strict-mcp-config + --add-dir <skillsDir> (keeps user hooks/settings active)
   const claude = compileClientCapabilityLaunch({ client: "claude", plan, homeDir, outDir });
   expect(claude.flags).toContain("--strict-mcp-config");
   expect(claude.flags).toContain("--mcp-config");
-  expect(claude.flags).toContain("--setting-sources");
-  expect(claude.flags).toContain("local");
+  expect(claude.flags).not.toContain("--setting-sources");
   expect(claude.flags).toContain("--add-dir");
+  expect(claude.notes).toContain("claude_user_skills_preserved_for_hooks");
   expect(claude.profilePath && existsSync(claude.profilePath)).toBe(true);
   const parsedProfile = JSON.parse(readFileSync(claude.profilePath!, "utf8"));
   expect(Object.keys(parsedProfile.mcpServers)).toEqual(["context-mode", "headroom", "ruflo-memory", "learning-loop", "playwright"]);
   expect(claude.skillsDir && existsSync(join(claude.skillsDir, "iron-law-debug"))).toBe(true);
   expect(lstatSync(join(claude.skillsDir!, "proj-release")).isSymbolicLink()).toBe(true);
+
+  // Filtered mode with 0 selected skills must NOT emit --disable-slash-commands
+  const emptyFilteredPlan = await resolveCapabilityPlan({
+    cwd,
+    homeDir,
+    mcpProfilesPath: profilesPath,
+    skillsCsv: "",
+    useJev: false,
+  });
+  const claudeEmptySkills = compileClientCapabilityLaunch({ client: "claude", plan: emptyFilteredPlan, homeDir, outDir });
+  expect(claudeEmptySkills.flags).not.toContain("--disable-slash-commands");
+  expect(claudeEmptySkills.notes).toContain("claude_user_skills_preserved_for_hooks");
 
   // 2) Codex: disables unselected MCP servers via -c mcp_servers.<id>.enabled=false
   const codex = compileClientCapabilityLaunch({ client: "codex", plan, homeDir, outDir });
