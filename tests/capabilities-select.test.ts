@@ -199,7 +199,19 @@ test("unifies all 6 MCP sources + ai-harness-core mcp-profiles.yml without expos
   mkdirSync(cwd, { recursive: true });
   const { profilesPath } = seedFixtureWorkspace(homeDir, cwd);
 
-  const policy = loadMcpProfilesPolicy(homeDir);
+  const prevRoot = process.env.AI_HARNESS_ROOT;
+  const prevCorePath = process.env.AI_HARNESS_CORE_PATH;
+  let policy: ReturnType<typeof loadMcpProfilesPolicy>;
+  try {
+    delete process.env.AI_HARNESS_ROOT;
+    delete process.env.AI_HARNESS_CORE_PATH;
+    policy = loadMcpProfilesPolicy(homeDir);
+  } finally {
+    if (prevRoot === undefined) delete process.env.AI_HARNESS_ROOT;
+    else process.env.AI_HARNESS_ROOT = prevRoot;
+    if (prevCorePath === undefined) delete process.env.AI_HARNESS_CORE_PATH;
+    else process.env.AI_HARNESS_CORE_PATH = prevCorePath;
+  }
   expect([...policy.core]).toEqual(["context-mode", "headroom", "ruflo-memory", "learning-loop"]);
   expect(policy.tagServers.get("browser")).toContain("playwright");
   expect(policy.tagServers.get("postgres")).toContain("postgres-mcp");
@@ -661,10 +673,12 @@ test("CLI capabilities select, --help flags, and MCP herdr_filter_capabilities r
   // 4) MCP tool herdr_filter_capabilities includes recommendedMcpFlags
   const prevHome = process.env.HOME;
   const prevHarnessRoot = process.env.AI_HARNESS_ROOT;
+  const prevCorePath = process.env.AI_HARNESS_CORE_PATH;
   const prevState = process.env.HERDR_JEV_STATE_DIR;
   try {
     process.env.HOME = homeDir;
     process.env.AI_HARNESS_ROOT = join(homeDir, "projects", "personal", "ai-harness-core");
+    delete process.env.AI_HARNESS_CORE_PATH;
     process.env.HERDR_JEV_STATE_DIR = stateDir;
     const raw = await handleToolCall("herdr_filter_capabilities", {
       query: "debug postgres database query",
@@ -684,6 +698,8 @@ test("CLI capabilities select, --help flags, and MCP herdr_filter_capabilities r
     else process.env.HOME = prevHome;
     if (prevHarnessRoot === undefined) delete process.env.AI_HARNESS_ROOT;
     else process.env.AI_HARNESS_ROOT = prevHarnessRoot;
+    if (prevCorePath === undefined) delete process.env.AI_HARNESS_CORE_PATH;
+    else process.env.AI_HARNESS_CORE_PATH = prevCorePath;
     if (prevState === undefined) delete process.env.HERDR_JEV_STATE_DIR;
     else process.env.HERDR_JEV_STATE_DIR = prevState;
   }
