@@ -18,12 +18,12 @@ Thanks for being here! herdr-jev is built by people like you, and first-time con
 
 ## Setting up
 
-You need [Bun](https://bun.sh) 1.x and git. Herdr, Claude Code and the other harnesses are optional: `status`, `pin`, `models`, `statusline`, `hud` and inline `subagent` runs work standalone.
+You need [Bun](https://bun.sh) 1.2 or newer and git. Herdr is optional: `status`, `pin`, `models`, `statusline` and `hud` work standalone. Inline `subagent` runs also skip Herdr but need the agent CLI you pick (for example `claude`) on your `PATH`.
 
 ```bash
 git clone https://github.com/<your-username>/herdr-jev.git
 cd herdr-jev
-bun install
+bun install --frozen-lockfile
 bun run start -- --help
 ```
 

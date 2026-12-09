@@ -162,7 +162,7 @@ Herdr-Jev is a small TypeScript CLI with real users, and first-time contributors
 ```bash
 git clone https://github.com/<your-username>/herdr-jev.git
 cd herdr-jev
-bun install
+bun install --frozen-lockfile
 bun run start -- --help
 ```
 
@@ -170,15 +170,15 @@ Then pick something small:
 
 | Area | Where | Example |
 |---|---|---|
-| Statusline themes | `src/statusline/render.ts` | Add a color theme to `STATUSLINE_THEMES` |
-| Local triage | `src/triage/model-classifier.ts` | Improve the offline heuristic for a task type it gets wrong |
+| Statusline themes | `src/statusline/render.ts` | Add a theme name to `STATUSLINE_THEMES`, its palette to `THEMES`, and recognize it in `normalizeStatusLineTheme` |
+| Local triage | `src/triage/client.ts` | Improve `createDeterministicFallback` for a task type it gets wrong |
 | Adapters | `adapters/` | Fix or extend the OpenCode or Codex adapter |
 | Docs | `docs/reference.md` | Answer a question people keep asking |
 | Tests | `tests/` | Cover an untested helper |
 
 ### How to contribute
 
-1. Find an [open issue](https://github.com/flaviomartil/herdr-jev/issues?q=is%3Aissue+is%3Aopen+no%3Aassignee) and comment that you're taking it.
+1. Find an [open issue](https://github.com/flaviomartil/herdr-jev/issues?q=is%3Aissue+is%3Aopen+no%3Aassignee), comment that you'd like to take it, and wait for a maintainer to assign you.
 2. Branch from `main` in your fork and make your change.
 3. Run `bun run typecheck && bun test` and open a PR that says `Closes #<issue>`.
 

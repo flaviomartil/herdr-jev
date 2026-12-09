@@ -1,6 +1,5 @@
 name: Task (maintainers)
 description: A scoped piece of work for contributors to pick up
-title: ""
 labels: ["help wanted"]
 body:
   - type: markdown
@@ -33,10 +32,10 @@ body:
     id: acceptance
     attributes:
       label: Done when
-      value: |
-        - [ ]
+      placeholder: |
+        - [ ] The behavior you expect
         - [ ] Tests added or updated
-        - [ ] Lint and tests pass
+        - [ ] Type checking and tests pass
     validations:
       required: true
 
