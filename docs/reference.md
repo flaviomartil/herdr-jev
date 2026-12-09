@@ -291,6 +291,18 @@ A child opened with `subagent --tab|--split` (or MCP `herdr_spawn_subagent` with
 | `adapter install <target> [--dry-run]` | Installs native harness adapters (e.g. `opencode` plugin to `~/.config/opencode/plugins/herdr-jev.js`). |
 | `daily [--json] [--md] [--plain] [--project <name>] [--since <iso>] [--write]` | Deterministic end-of-day summary per agent (`<stateDir>/daily/YYYY-MM-DD.md`, mode `0600`). See [daily.md](daily.md). |
 
+#### HUD Agents tab: project groups, run ladder, and keys
+
+- **Project groups**: runs are grouped by working directory (`▸ project  1 running · 1 failed · 1 done`). Projects with live work come first; inside a project, running runs sort before waiting/blocked, then finished ones. The tab caps itself at 4 projects × 4 runs and says how many were hidden (`+2 more`, `+1 more project`).
+- **Run ladder**: every run row ends in a 4-rung meter, `▰▰▰▱ 3/4`: `started` → `working` (tool calls seen) → `verified` (a passing `test`/`lint`/`build` receipt) → `done`. A run that failed, or whose only receipts are failing ones, renders the meter in the error tone. The ladder is derived at render time from existing run events and receipts, so `hud --json` is unchanged.
+- **Keys**: `1` / `2` / `3` jump to a tab, `h` / `l` or `Tab` cycle tabs (wraps), `q` quits. A one-line glyph legend sits above the footer when there is room.
+
+<p align="center">
+  <img src="screenshots/hud-agents-ladder.png" alt="HUD Agents tab grouped by project with per-run ▰▰▰▱ ladder meters and a glyph legend" width="760" />
+</p>
+
+> These HUD ideas (project-grouped queue with running-first ordering and row caps, a fixed-length pipeline ladder shown as `reached/total`, a documented single-width glyph vocabulary, and h/l navigation) were inspired by the terminal dashboard of [Pilot](https://github.com/qf-studio/pilot) (BSL 1.1). Only the ideas were adapted; the implementation is original and no Pilot code or assets are included.
+
 ### Standup, Inbox PR Alerts, Notify & Classify-Pane
 
 - **`standup`**: Sends daily instructions from `standup.md` to eligible `idle`/`done` panes (`--file`, `--dry-run`, `--yes`, `--auto`, `--force`, `--pane`, `--json`). Variables: `{{date}}`, `{{project}}`, `{{branch}}`, `{{agent}}`. See [standup.md](standup.md).

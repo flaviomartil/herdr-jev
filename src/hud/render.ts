@@ -1,6 +1,7 @@
 import { basename } from "node:path";
 import { renderSwarmGridLines, SWARM_GRID_THRESHOLD, type SwarmAgentState, type SwarmGridAgent } from "../herdr/swarm-grid.js";
-import type { HudState } from "./state.js";
+import { groupRuns, ladderCells, runLadder } from "./pipeline.js";
+import type { HudRunEntry, HudState } from "./state.js";
 
 export type HudTab = "agents" | "evidence" | "health";
 
@@ -132,6 +133,28 @@ function renderHeader(state: HudState, tab: HudTab, width: number, ansi: boolean
   return [truncateLine(top, width), divider];
 }
 
+function renderRunRow(run: HudRunEntry, state: HudState, ansi: boolean, now: number, dot: string, project?: string): string {
+  const glyph = run.state === "running"
+    ? colorize("●", TONE.running, ansi)
+    : run.state === "done"
+      ? colorize("✓", TONE.verified, ansi)
+      : run.state === "failed" || run.state === "timeout"
+        ? colorize("✗", TONE.error, ansi)
+        : colorize("○", TONE.muted, ansi);
+  const ladder = runLadder(run, state.evidence);
+  const meterTone = ladder.failed ? TONE.error : ladder.muted ? TONE.rule : ladder.reached >= ladder.total ? TONE.verified : TONE.running;
+  const meter = colorize(`${ladderCells(ladder.reached, ladder.total)} ${ladder.reached}/${ladder.total}`, meterTone, ansi);
+  const parts = [
+    `${project ? "" : "  "}${glyph} ${colorize(run.harness.padEnd(8), run.state === "running" ? TONE.primary : TONE.text, ansi)} ${run.runId}`,
+    ...(project ? [colorize(project, TONE.muted, ansi)] : []),
+    meter,
+    colorize(run.model ?? "-", TONE.muted, ansi),
+    colorize(formatAge(run.lastEventAt, now), TONE.muted, ansi),
+    ...(run.lastActivity ? [colorize(run.lastActivity, TONE.text, ansi)] : []),
+  ];
+  return parts.join(dot);
+}
+
 function renderAgentsTab(state: HudState, width: number, maxRows: number, ansi: boolean, now: number): string[] {
   const lines: string[] = [];
   lines.push(colorize("Harnesses", TONE.accent, ansi));
@@ -203,7 +226,7 @@ function renderAgentsTab(state: HudState, width: number, maxRows: number, ansi: 
     return lines;
   }
 
-  const remaining = Math.max(2, maxRows - lines.length);
+  const remaining = Math.max(2, maxRows - lines.length - 1);
   lines.push("");
   lines.push(colorize("Recent runs and sessions", TONE.accent, ansi));
 
@@ -214,27 +237,36 @@ function renderAgentsTab(state: HudState, width: number, maxRows: number, ansi: 
 
   const dot = colorize(" · ", TONE.rule, ansi);
   let used = 0;
-  for (const run of state.agents.runs) {
-    if (used >= remaining - 1) break;
-    const glyph = run.state === "running"
-      ? colorize("●", TONE.running, ansi)
-      : run.state === "done"
-        ? colorize("✓", TONE.verified, ansi)
-        : run.state === "failed" || run.state === "timeout"
-          ? colorize("✗", TONE.error, ansi)
-          : colorize("○", TONE.muted, ansi);
-    const dir = run.cwd ? basename(run.cwd) : "-";
-    const model = run.model ?? "-";
-    const age = formatAge(run.lastEventAt, now);
-    const parts = [
-      `${glyph} ${colorize(run.harness.padEnd(8), run.state === "running" ? TONE.primary : TONE.text, ansi)} ${run.runId}`,
-      colorize(model, TONE.muted, ansi),
-      colorize(dir, TONE.muted, ansi),
-      colorize(age, TONE.muted, ansi),
-      ...(run.lastActivity ? [colorize(run.lastActivity, TONE.text, ansi)] : []),
-    ];
-    lines.push(truncateLine(parts.join(dot), width));
-    used += 1;
+  const grouped = groupRuns(state.agents.runs, { maxGroups: SWARM_GRID_THRESHOLD });
+  const groupedLines = grouped.groups.reduce((n, g) => n + 1 + g.runs.length + (g.total > g.runs.length ? 1 : 0), 0);
+  if (groupedLines > remaining - 1) {
+    // Not enough rows for project headers: fall back to a flat list (same ordering) with the project inline.
+    for (const group of grouped.groups) {
+      for (const run of group.runs) {
+        if (used >= remaining - 1) break;
+        lines.push(truncateLine(renderRunRow(run, state, ansi, now, dot, group.name), width));
+        used += 1;
+      }
+    }
+  } else {
+    for (const group of grouped.groups) {
+      const counts = [
+        group.running > 0 ? colorize(`${group.running} running`, TONE.running, ansi) : "",
+        group.failed > 0 ? colorize(`${group.failed} failed`, TONE.error, ansi) : "",
+        group.done > 0 ? colorize(`${group.done} done`, TONE.muted, ansi) : "",
+      ].filter(Boolean).join(dot);
+      lines.push(truncateLine(`${colorize("▸", TONE.accent, ansi)} ${colorize(group.name, TONE.primary, ansi)}${counts ? `  ${counts}` : ""}`, width));
+      used += 1;
+      for (const run of group.runs) {
+        lines.push(truncateLine(renderRunRow(run, state, ansi, now, dot), width));
+        used += 1;
+      }
+      const hidden = group.total - group.runs.length;
+      if (hidden > 0) {
+        lines.push(colorize(`    +${hidden} more`, TONE.muted, ansi));
+        used += 1;
+      }
+    }
   }
 
   for (const session of state.agents.sessions) {
@@ -258,6 +290,10 @@ function renderAgentsTab(state: HudState, width: number, maxRows: number, ansi: 
     used += 1;
   }
 
+  // Glyph legend (semantic single-width marks, no emoji), only when there is room.
+  if (lines.length < maxRows) {
+    lines.push(truncateLine(colorize("● running  ◐ recoverable  ! attention  ✓ done  ✗ failed  ○ idle  ▰▱ started→working→verified→done", TONE.rule, ansi), width));
+  }
   return lines;
 }
 
@@ -357,7 +393,7 @@ export function renderHudFrame(state: HudState, options: RenderHudOptions = {}):
   const footer = [
     colorize("─".repeat(width), TONE.rule, ansi),
     truncateLine(
-      colorize(`1 Agents · 2 Evidence · 3 Health · q quit  (${state.generatedAt})`, TONE.muted, ansi),
+      colorize(`1 Agents · 2 Evidence · 3 Health · h/l or tab switch · q quit  (${state.generatedAt})`, TONE.muted, ansi),
       width,
     ),
   ];
