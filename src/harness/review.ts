@@ -501,6 +501,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewReport> {
   const reviewerClient = reviewer.stage.client ?? options.client;
   const deleted = files.filter((file) => !existsSync(join(changed.root, file)));
   const reference = base && changed.mergeBase ? `${promptRef(base, changed.mergeBase)} (merge base ${changed.mergeBase.slice(0, 12)})` : base;
+  const binding = changed.mergeBase ? ["--review-base", changed.mergeBase, "--review-workspace"] : [];
   const commands = scopes.map((scope) => reviewerCommand(reviewerClient, reviewer.stage, judgePrompt(scope, reference, ranges, deleted)));
   report.reviewer = { source: reviewer.source, client: reviewerClient, model: launchedModel(commands[0]!, reviewer.stage.cliModel ?? reviewer.stage.model), effort: reviewer.stage.effort };
 
@@ -512,7 +513,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewReport> {
   const processes = createHarnessProcessScope();
   const release = guardShutdown(dir, processes);
   try {
-    return await execute({ options: { ...options, cwd }, report, scopes, commands, verifyArgv, dir, env, timeoutMs, reviewer, reviewerClient, reference, ranges, deleted, processes });
+    return await execute({ options: { ...options, cwd }, report, scopes, commands, verifyArgv, dir, env, timeoutMs, reviewer, reviewerClient, reference, ranges, deleted, binding, processes });
   } catch (error) {
     try { await terminateHarnessProcesses(processes); } catch {}
     throw error;
@@ -614,11 +615,12 @@ interface Execution {
   reference: string | null;
   ranges: LineRanges;
   deleted: string[];
+  binding: string[];
   processes: HarnessProcessScope;
 }
 
 async function execute(run: Execution): Promise<ReviewReport> {
-  const { options, report, dir, env, timeoutMs, reviewer, reviewerClient, reference, ranges, deleted, verifyArgv, processes } = run;
+  const { options, report, dir, env, timeoutMs, reviewer, reviewerClient, reference, ranges, deleted, verifyArgv, binding, processes } = run;
   let { scopes } = run;
   const verifyFile = join(dir, "verify-command.json");
   writeSecret(verifyFile, JSON.stringify(verifyArgv));
@@ -626,7 +628,7 @@ async function execute(run: Execution): Promise<ReviewReport> {
 
   let scoped = true;
   let verify = await harnessProbeAsync<{ status?: string }>(["review-verify", ...identity, "--command-json", verifyFile,
-    "--scopes", scopes.map((scope) => scope.name).join(",")], { timeout: 11 * 60_000, acceptNonZeroJson: true, env, scope: processes });
+    "--scopes", scopes.map((scope) => scope.name).join(","), ...binding], { timeout: 11 * 60_000, acceptNonZeroJson: true, env, scope: processes });
   if (!verify.ok && SCOPE_OPTION_UNSUPPORTED.test(verify.error ?? "")) {
     scoped = false;
     scopes = [{ name: "default", files: [...new Set(scopes.flatMap((scope) => scope.files))], changed: [...new Set(scopes.flatMap((scope) => scope.changed ?? scope.files))] }];
