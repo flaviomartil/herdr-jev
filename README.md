@@ -34,6 +34,9 @@ herdr-jev setup --schedule
 
 > **Works standalone too:** No Herdr or AI-Harness installation is required to use `status`, `pin`, `models`, `statusline`, `hud`, or inline `subagent` runs.
 
+> **No API key needed to try it:** without `TYPESAFE_API_KEY`, triage and routing use a local heuristic. See [Trying herdr-jev without an API key](CONTRIBUTING.md#trying-herdr-jev-without-an-api-key).
+
+
 ---
 
 ## 4-Tier Model Matrix & Cross-Harness Pinning
