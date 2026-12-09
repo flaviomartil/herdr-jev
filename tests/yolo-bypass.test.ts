@@ -68,6 +68,17 @@ describe("YOLO / never-ask defaults across all 5 harnesses (launcher.ts)", () =>
     }
   });
 
+  it("treats only recognised on values as on, so a typo or an unknown value turns bypass off", () => {
+    for (const on of ["1", "true", "ON", " yes ", ""]) {
+      process.env.HERDR_JEV_BYPASS = on;
+      expect(bypassEnabled()).toBe(true);
+    }
+    for (const off of ["0", "false", "off", "no", "n", "f", "disabled", "none", "nope", "2"]) {
+      process.env.HERDR_JEV_BYPASS = off;
+      expect(bypassEnabled()).toBe(false);
+    }
+  });
+
   it("cleanly opts out of YOLO bypass across all 5 harnesses when HERDR_JEV_BYPASS=0", () => {
     process.env.HERDR_JEV_BYPASS = "0";
     expect(bypassEnabled()).toBe(false);
