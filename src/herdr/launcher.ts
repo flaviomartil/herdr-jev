@@ -966,8 +966,12 @@ const FALLBACK_READONLY_ARGS: Readonly<Record<string, readonly string[]>> = {
 
 const CATALOG_CLIENTS: ReadonlySet<string> = new Set(["claude", "codex", "antigravity", "kimi"]);
 
+// Unset keeps the documented default (on). Any value that is not a recognised "on"
+// value turns bypass off, so a typo such as `n` or `disabled` never grants it.
+const BYPASS_ON_VALUES: readonly string[] = ["", "1", "true", "on", "yes"];
+
 export function bypassEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return !["0", "false", "off", "no"].includes((env.HERDR_JEV_BYPASS ?? "").trim().toLowerCase());
+  return BYPASS_ON_VALUES.includes((env.HERDR_JEV_BYPASS ?? "").trim().toLowerCase());
 }
 
 interface LaunchProfile {
