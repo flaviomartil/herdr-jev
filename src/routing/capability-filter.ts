@@ -22,6 +22,7 @@ export interface McpEntry {
   tags: string[];
   core: boolean;
   type: string;
+  sources?: string[];
 }
 
 export interface RankedSkill {
@@ -40,6 +41,7 @@ export interface RankedMcp {
   description: string;
   tags: string[];
   core: boolean;
+  sources?: string[];
   score: number;
   jevScore: number | null;
   lexicalScore: number;
@@ -167,6 +169,7 @@ export function discoverSkills(cwd: string, homeDir: string, overrideDirs?: stri
     : [
         { path: join(cwd, ".agents", "skills"), scope: "project" },
         { path: join(cwd, ".claude", "skills"), scope: "project" },
+        { path: join(cwd, ".agents", "project-skills"), scope: "project" },
         { path: join(homeDir, ".agents", "skills"), scope: "global" },
         { path: join(homeDir, ".agents", "project-skills"), scope: "global" },
       ];
@@ -179,9 +182,16 @@ export function discoverSkills(cwd: string, homeDir: string, overrideDirs?: stri
   return [...byId.values()];
 }
 
-function parseMcpProfilesYaml(content: string): { core: Set<string>; serverTags: Map<string, string[]> } {
+export interface McpProfilesPolicy {
+  core: Set<string>;
+  serverTags: Map<string, string[]>;
+  tagServers: Map<string, string[]>;
+}
+
+function parseMcpProfilesYaml(content: string): McpProfilesPolicy {
   const core = new Set<string>();
   const serverTags = new Map<string, string[]>();
+  const tagServers = new Map<string, string[]>();
   let section: "none" | "core" | "tags" = "none";
   let currentTag = "";
   for (const rawLine of content.split(/\r?\n/)) {
@@ -199,44 +209,188 @@ function parseMcpProfilesYaml(content: string): { core: Set<string>; serverTags:
       const itemM = /^\s*-\s*(\S+)\s*$/.exec(line);
       if (itemM && currentTag) {
         const list = serverTags.get(itemM[1]) ?? [];
-        list.push(currentTag);
+        if (!list.includes(currentTag)) list.push(currentTag);
         serverTags.set(itemM[1], list);
+        const serversForTag = tagServers.get(currentTag) ?? [];
+        if (!serversForTag.includes(itemM[1])) serversForTag.push(itemM[1]);
+        tagServers.set(currentTag, serversForTag);
       }
     }
   }
-  return { core, serverTags };
+  return { core, serverTags, tagServers };
 }
 
-export function discoverMcps(homeDir: string, mcpConfigPath?: string, mcpProfilesPath?: string): McpEntry[] {
-  const cfgPath = mcpConfigPath ?? join(homeDir, ".config", "ai-harness", "mcp.json");
-  if (!existsSync(cfgPath)) return [];
-  let servers: Record<string, any> = {};
-  try {
-    const parsed = JSON.parse(readFileSync(cfgPath, "utf8"));
-    servers = parsed?.servers ?? parsed?.mcpServers ?? {};
-  } catch {
-    return [];
-  }
+export function resolveMcpProfilesPath(homeDir: string, mcpProfilesPath?: string): string | undefined {
+  if (mcpProfilesPath) return existsSync(mcpProfilesPath) ? mcpProfilesPath : undefined;
   const envHarnessRoot = process.env.AI_HARNESS_ROOT?.trim() || process.env.AI_HARNESS_CORE_PATH?.trim();
-  const profPath = mcpProfilesPath ?? [
+  const candidates = [
     envHarnessRoot ? join(envHarnessRoot, "catalog", "mcp-profiles.yml") : "",
     join(homeDir, ".config", "ai-harness", "mcp-profiles.yml"),
+    join(homeDir, "projects", "personal", "ai-harness-core", "catalog", "mcp-profiles.yml"),
     join(homeDir, "projects", "ai-harness-core", "catalog", "mcp-profiles.yml"),
-  ].find((candidate) => candidate.length > 0 && existsSync(candidate));
-  const { core, serverTags } = profPath && existsSync(profPath)
-    ? parseMcpProfilesYaml(readFileSync(profPath, "utf8"))
-    : { core: new Set<string>(), serverTags: new Map<string, string[]>() };
+  ];
+  return candidates.find((candidate) => candidate.length > 0 && existsSync(candidate));
+}
 
-  return Object.entries(servers).map(([id, spec]) => {
+export function loadMcpProfilesPolicy(homeDir: string, mcpProfilesPath?: string): McpProfilesPolicy {
+  const profPath = resolveMcpProfilesPath(homeDir, mcpProfilesPath);
+  if (!profPath) return { core: new Set(), serverTags: new Map(), tagServers: new Map() };
+  try {
+    return parseMcpProfilesYaml(readFileSync(profPath, "utf8"));
+  } catch {
+    return { core: new Set(), serverTags: new Map(), tagServers: new Map() };
+  }
+}
+
+function readJsonSafe(filePath: string): Record<string, any> | null {
+  if (!existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseCodexTomlMcpServers(tomlText: string): Record<string, any> {
+  if (typeof Bun !== "undefined" && Bun.TOML) {
+    try {
+      const parsed = Bun.TOML.parse(tomlText) as Record<string, any>;
+      const servers = parsed?.mcp_servers;
+      if (servers && typeof servers === "object" && !Array.isArray(servers)) return servers;
+    } catch {}
+  }
+  const found: Record<string, any> = {};
+  for (const line of tomlText.split(/\r?\n/)) {
+    const m = /^\s*\[mcp_servers\.([^\].\s]+|"[^"]+")\]\s*(?:#.*)?$/.exec(line);
+    if (m) {
+      const name = m[1].replace(/^"|"$/g, "");
+      if (name) found[name] = {};
+    }
+  }
+  return found;
+}
+
+export function readCodexConfiguredServers(homeDir: string): Record<string, any> {
+  const configPath = join(homeDir, ".codex", "config.toml");
+  if (!existsSync(configPath)) return {};
+  try {
+    return parseCodexTomlMcpServers(readFileSync(configPath, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+export function readOpenCodeConfiguredServers(homeDir: string): Record<string, any> {
+  const data = readJsonSafe(join(homeDir, ".config", "opencode", "opencode.json"));
+  const mcp = data?.mcp;
+  return mcp && typeof mcp === "object" && !Array.isArray(mcp) ? mcp : {};
+}
+
+export function readAiHarnessConfiguredServers(homeDir: string): Record<string, any> {
+  const data = readJsonSafe(join(homeDir, ".config", "ai-harness", "mcp.json"));
+  const servers = data?.servers ?? data?.mcpServers;
+  return servers && typeof servers === "object" && !Array.isArray(servers) ? servers : {};
+}
+
+export function readClaudeConfiguredServers(homeDir: string, cwd?: string): Record<string, any> {
+  const data = readJsonSafe(join(homeDir, ".claude.json"));
+  const globalServers = data?.mcpServers;
+  const projectServers = cwd ? data?.projects?.[cwd]?.mcpServers : undefined;
+  const merged: Record<string, any> = {};
+  if (globalServers && typeof globalServers === "object" && !Array.isArray(globalServers)) {
+    Object.assign(merged, globalServers);
+  }
+  if (projectServers && typeof projectServers === "object" && !Array.isArray(projectServers)) {
+    Object.assign(merged, projectServers);
+  }
+  return merged;
+}
+
+function sanitizeServerType(spec: unknown): string {
+  if (!spec || typeof spec !== "object" || Array.isArray(spec)) return "stdio";
+  const record = spec as Record<string, unknown>;
+  if (typeof record.type === "string" && record.type) return record.type;
+  if (typeof record.url === "string" && record.url) return "http";
+  return "stdio";
+}
+
+function serverToolHint(spec: unknown): string {
+  if (!spec || typeof spec !== "object" || Array.isArray(spec)) return "";
+  const record = spec as Record<string, unknown>;
+  if (typeof record.description === "string" && record.description.trim()) {
+    return record.description.trim().slice(0, 140);
+  }
+  if (typeof record.command === "string" && record.command.trim()) {
+    return `cmd:${basename(record.command.trim())}`;
+  }
+  if (Array.isArray(record.command) && typeof record.command[0] === "string") {
+    return `cmd:${basename(record.command[0])}`;
+  }
+  if (typeof record.url === "string" && record.url.trim()) {
+    try {
+      return `url:${new URL(record.url.trim()).host}`;
+    } catch {
+      return "remote";
+    }
+  }
+  return "";
+}
+
+export function discoverMcps(homeDir: string, mcpConfigPath?: string, mcpProfilesPath?: string, cwd?: string): McpEntry[] {
+  const merged = new Map<string, { type: string; sources: string[]; hint: string }>();
+  const addSource = (source: string, servers: Record<string, any> | null | undefined) => {
+    if (!servers || typeof servers !== "object" || Array.isArray(servers)) return;
+    for (const [id, spec] of Object.entries(servers)) {
+      if (!id || id.startsWith("_")) continue;
+      const existing = merged.get(id);
+      const hint = serverToolHint(spec);
+      const type = sanitizeServerType(spec);
+      if (existing) {
+        if (!existing.sources.includes(source)) existing.sources.push(source);
+        if (!existing.hint && hint) existing.hint = hint;
+        if (existing.type === "stdio" && type !== "stdio") existing.type = type;
+      } else {
+        merged.set(id, { type, sources: [source], hint });
+      }
+    }
+  };
+
+  if (mcpConfigPath) {
+    const explicit = readJsonSafe(mcpConfigPath);
+    addSource("custom", explicit?.servers ?? explicit?.mcpServers);
+  } else {
+    const aiHarness = readJsonSafe(join(homeDir, ".config", "ai-harness", "mcp.json"));
+    addSource("ai-harness", aiHarness?.servers ?? aiHarness?.mcpServers);
+    addSource("claude", readClaudeConfiguredServers(homeDir, cwd));
+    addSource("codex", readCodexConfiguredServers(homeDir));
+    addSource("opencode", readOpenCodeConfiguredServers(homeDir));
+    const kimi = readJsonSafe(join(homeDir, ".kimi", "mcp.json"));
+    addSource("kimi", kimi?.mcpServers ?? kimi?.servers);
+    const gemini = readJsonSafe(join(homeDir, ".gemini", "config", "mcp_config.json"));
+    addSource("gemini", gemini?.mcpServers ?? gemini?.servers);
+  }
+
+  if (merged.size === 0) return [];
+  const { core, serverTags } = loadMcpProfilesPolicy(homeDir, mcpProfilesPath);
+
+  return [...merged.entries()].map(([id, meta]) => {
     const tags = serverTags.get(id) ?? [];
-    const baseDesc = MCP_FALLBACK_DESCRIPTIONS[id]
-      ?? `MCP server "${id}"${tags.length ? ` (tags: ${tags.join(", ")})` : ""}`;
+    const parts: string[] = [];
+    const known = MCP_FALLBACK_DESCRIPTIONS[id];
+    parts.push(known ?? `MCP server "${id}"`);
+    if (meta.hint && !known) parts.push(`(${meta.hint})`);
+    if (tags.length) parts.push(`[tags: ${tags.join(", ")}]`);
+    if (meta.sources.length && !meta.sources.every((s) => s === "custom")) {
+      parts.push(`[clients: ${meta.sources.join(",")}]`);
+    }
     return {
       id,
-      description: tags.length && !baseDesc.includes("tags:") ? `${baseDesc} [tags: ${tags.join(", ")}]` : baseDesc,
+      description: parts.join(" "),
       tags,
       core: core.has(id),
-      type: String(spec?.type ?? "stdio"),
+      type: meta.type,
+      sources: meta.sources,
     };
   });
 }
@@ -324,6 +478,7 @@ export async function filterCapabilitiesWithJev(options: FilterCapabilitiesOptio
         description: m.entry.description,
         tags: m.entry.tags,
         core: m.entry.core,
+        ...(m.entry.sources ? { sources: m.entry.sources } : {}),
         score: m.lex,
         jevScore: null,
         lexicalScore: m.lex,
@@ -434,6 +589,7 @@ export async function filterCapabilitiesWithJev(options: FilterCapabilitiesOptio
           description: m.entry.description,
           tags: m.entry.tags,
           core: m.entry.core,
+          ...(m.entry.sources ? { sources: m.entry.sources } : {}),
           score: combined,
           jevScore,
           lexicalScore: m.lex,

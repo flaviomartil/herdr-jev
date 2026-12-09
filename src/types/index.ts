@@ -45,6 +45,11 @@ export interface StageSpec {
   client?: ClientKind;
   cliModel?: string;
   allExhausted?: boolean;
+  capabilityLaunch?: {
+    flags: string[];
+    env?: Record<string, string>;
+    notes?: string[];
+  };
 }
 
 export interface PipelinePlan {
