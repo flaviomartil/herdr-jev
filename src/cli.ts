@@ -103,11 +103,12 @@ loadEnvFile(join(homedir(), ".config/herdr/.env"));
 if (!isTestGuardActive()) loadEnvFile(join(import.meta.dir, "../.env"));
 
 const program = new Command();
+const packageVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
 program
   .name("herdr-jev")
   .description("Jev-driven multi-model triage, cross-harness delegation, and Radar overview")
-  .version("0.1.0")
+  .version(packageVersion)
   .addHelpText("after", '\nRun "herdr-jev commands" to list all internal and plumbing commands.\n');
 
 function isDoneWakeHint(hint: WakeEventHint): boolean {

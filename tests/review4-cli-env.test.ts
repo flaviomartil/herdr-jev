@@ -14,7 +14,7 @@ beforeEach(() => {
   cpSync(join(repository, "src"), join(root, "src"), { recursive: true });
   cpSync(join(repository, "config"), join(root, "config"), { recursive: true });
   symlinkSync(join(repository, "node_modules"), join(root, "node_modules"));
-  writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module" }));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module", version: "0.0.0-test" }));
   writeFileSync(join(root, ".env"), `${marker}=loaded\n`);
   writeFileSync(join(root, "probe.ts"), `process.on("exit", () => { process.stderr.write("probe:" + String(process.env.${marker}) + "\\n"); });\n`);
   mkdirSync(join(root, "home"));
