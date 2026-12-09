@@ -14,6 +14,7 @@ import type { ClientKind, RoleKind, TaskComplexity } from "../types/index.js";
 import { evaluateQuestions, evaluateConfidenceGate, type JevQuestion } from "../triage/evaluator.js";
 import { checkExecutionGuard, verifyContractAdvisory, checkSignalSufficiency } from "../orchestration/execution-guard.js";
 import { filterCapabilitiesWithJev, type CapabilityKind } from "../routing/capability-filter.js";
+import { compileClientCapabilityLaunch, resolveCapabilityPlan } from "../routing/capabilities-config.js";
 
 interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -280,13 +281,17 @@ const TOOLS = [
           type: "number",
           description: "Max items per category to return (1-20, default: 5)",
         },
+        client: {
+          type: "string",
+          description: "Optional target client (claude, codex, opencode, kimi, agy) for recommendedMcpFlags",
+        },
       },
       required: ["query"],
     },
   },
 ];
 
-async function handleToolCall(name: string, args: any): Promise<string> {
+export async function handleToolCall(name: string, args: any): Promise<string> {
   if (name === "herdr_plan") {
     const context = await resolveHerdrContext({ client: args.client, model: args.model,
       availableModels: args.availableModels, sourcePaneId: args.sourcePaneId });
@@ -343,13 +348,44 @@ async function handleToolCall(name: string, args: any): Promise<string> {
   }
 
   if (name === "herdr_filter_capabilities") {
+    const query = String(args.query || "");
+    const cwd = typeof args.cwd === "string" ? args.cwd : undefined;
+    const kind = (args.kind === "skills" || args.kind === "mcps" ? args.kind : "both") as CapabilityKind;
+    const limit = typeof args.limit === "number" ? args.limit : 5;
     const res = await filterCapabilitiesWithJev({
-      query: String(args.query || ""),
-      cwd: typeof args.cwd === "string" ? args.cwd : undefined,
-      kind: (args.kind === "skills" || args.kind === "mcps" ? args.kind : "both") as CapabilityKind,
-      limit: typeof args.limit === "number" ? args.limit : 5,
+      query,
+      cwd,
+      kind,
+      limit,
     });
-    return JSON.stringify(res, null, 2);
+    const clientArg = typeof args.client === "string" && args.client.trim() ? (args.client.trim() as ClientKind) : undefined;
+    const plan = await resolveCapabilityPlan({
+      query,
+      cwd,
+      client: clientArg,
+      limit,
+      prefetchedJev: res,
+      useJev: false,
+    });
+    const compiled = compileClientCapabilityLaunch({
+      client: plan.client,
+      plan,
+    });
+    return JSON.stringify(
+      {
+        ...res,
+        recommendedMcpFlags: {
+          client: compiled.client,
+          flags: compiled.flags,
+          env: compiled.env,
+          mcps: plan.mcp.selected,
+          skills: plan.skills.selected,
+          notes: compiled.notes,
+        },
+      },
+      null,
+      2,
+    );
   }
 
   if (name === "herdr_clink") {

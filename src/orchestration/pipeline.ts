@@ -7,10 +7,11 @@ import { createHerdrClient, readHerdrObservedState, requiresTrustConfirmation } 
 import { resolveStateDir } from "../herdr/state-dir.js";
 import { availableDelegationClients, type CrossHarnessConfig } from "../delegation/cross-harness.js";
 import { isModelExhausted } from "../config/catalog.js";
-import type { PipelinePlan, StageSpec } from "../types/index.js";
+import type { ClientKind, PipelinePlan, StageSpec } from "../types/index.js";
 import { assertRunId, retryableStages } from "./run-history.js";
 import type { ConsultDeps, CouncilAlongside } from "../council/command.js";
 import { runSettlingPhase } from "./settling.js";
+import { compileClientCapabilityLaunch, type ResolvedCapabilityPlan } from "../routing/capabilities-config.js";
 
 interface RunOptions {
   stagePreflight?: (stage: StageSpec) => Promise<boolean>;
@@ -35,6 +36,7 @@ interface RunOptions {
   verifyTimeoutMs?: number;
   settleBudgetMs?: number;
   settleMaxTurns?: number;
+  capabilityPlan?: ResolvedCapabilityPlan;
 }
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -115,9 +117,28 @@ async function continueRun(run: any, task: string, options: RunOptions) {
       if (entry.state === "verified") continue;
       if (entry.state === "failed" && !options.fromFailed) break;
       const stageClient: string = entry.client ?? run.client;
+      const compiledCapability = options.capabilityPlan
+        ? compileClientCapabilityLaunch({
+            client: stageClient as ClientKind,
+            plan: options.capabilityPlan,
+          })
+        : undefined;
+      const capabilityLaunch =
+        compiledCapability &&
+        (compiledCapability.flags.length > 0 ||
+          Object.keys(compiledCapability.env).length > 0 ||
+          compiledCapability.notes.length > 0)
+          ? {
+              flags: compiledCapability.flags,
+              ...(Object.keys(compiledCapability.env).length > 0 ? { env: compiledCapability.env } : {}),
+              ...(compiledCapability.notes.length > 0 ? { notes: compiledCapability.notes } : {}),
+            }
+          : undefined;
       const stage: StageSpec = { role: entry.role, client: stageClient, model: entry.model, ...(typeof entry.cliModel === "string" && entry.cliModel ? { cliModel: entry.cliModel } : {}), effort: entry.effort ?? "standard",
         extraFlags: entry.effort ? stageClient === "codex" ? ["-c", `model_reasoning_effort="${entry.effort}"`]
-          : stageClient === "claude" ? ["--effort", entry.effort] : [] : [], description: "AI Harness canonical stage" };
+          : stageClient === "claude" ? ["--effort", entry.effort] : [] : [],
+        ...(capabilityLaunch ? { capabilityLaunch } : {}),
+        description: "AI Harness canonical stage" };
       if (stage.role === "reviewer" && entry.state === "queued" && !options.verifyCommandJson) break;
       const peerAllowed = () => !isModelExhausted(stageClient, stage.model) && !isModelExhausted(stageClient, stage.cliModel ?? stage.model)
         && (stageClient === run.client || availableDelegationClients(run.client, options.crossHarness).includes(stageClient));

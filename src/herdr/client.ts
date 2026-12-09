@@ -41,10 +41,10 @@ export type HerdrObservedState = HerdrAgentState | "pending" | "timeout";
 const HERDR_COMPLETION_STATES: readonly HerdrCompletionState[] = ["done", "blocked", "unknown"];
 
 export interface HerdrClient {
-  splitCurrent(options?: { direction?: "right" | "down"; paneId?: string; cwd?: string; ratio?: number }): Promise<HerdrCommandResult>;
+  splitCurrent(options?: { direction?: "right" | "down"; paneId?: string; cwd?: string; ratio?: number; env?: Record<string, string> }): Promise<HerdrCommandResult>;
   paneLayout?(paneId?: string): Promise<HerdrCommandResult>;
   listPanes?(): Promise<HerdrCommandResult>;
-  createTab?(options: { label: string; cwd: string; workspaceId?: string }): Promise<HerdrCommandResult>;
+  createTab?(options: { label: string; cwd: string; workspaceId?: string; env?: Record<string, string> }): Promise<HerdrCommandResult>;
   startAgent(input: {
     name: string;
     kind: "claude" | "codex" | "cursor" | "opencode" | "agy" | "kimi" | "kiro";
@@ -292,6 +292,7 @@ export function createHerdrClient(runCommand: RunCommand = createProcessCommandA
 
   return {
     splitCurrent(options) {
+      const extraEnv = Object.entries(options?.env ?? {}).flatMap(([key, value]) => ["--env", `${key}=${value}`]);
       return runCommand([
         herdrBin,
         "pane",
@@ -302,6 +303,7 @@ export function createHerdrClient(runCommand: RunCommand = createProcessCommandA
         ...(options?.ratio === undefined ? [] : ["--ratio", String(options.ratio)]),
         "--cwd",
         options?.cwd ?? process.cwd(),
+        ...extraEnv,
         "--no-focus",
       ]);
     },
@@ -312,6 +314,7 @@ export function createHerdrClient(runCommand: RunCommand = createProcessCommandA
       return runCommand([herdrBin, "pane", "list"]);
     },
     createTab(options) {
+      const extraEnv = Object.entries(options.env ?? {}).flatMap(([key, value]) => ["--env", `${key}=${value}`]);
       return runCommand([
         herdrBin,
         "tab",
@@ -327,6 +330,7 @@ export function createHerdrClient(runCommand: RunCommand = createProcessCommandA
         "CLAUDE_CODE_SESSION_ID=",
         "--env",
         "CODEX_THREAD_ID=",
+        ...extraEnv,
         "--no-focus",
       ]);
     },

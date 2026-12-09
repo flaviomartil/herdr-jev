@@ -83,6 +83,77 @@ import { acquireFileLock, type FileLockHandle } from "./herdr/file-lock.js";
 import { resolveHerdrSocketPath } from "./herdr/socket.js";
 import { createHash } from "node:crypto";
 import { resolveStateDir } from "./herdr/state-dir.js";
+import {
+  applyInteractiveOutcomeToPlan,
+  buildProjectConfigFromPlan,
+  compileClientCapabilityLaunch,
+  formatShellFlagsSummary,
+  loadProjectCapabilityConfig,
+  resolveCapabilityPlan,
+  runInteractiveCapabilityPicker,
+  saveProjectCapabilityConfig,
+  type ResolvedCapabilityPlan,
+} from "./routing/capabilities-config.js";
+
+interface CapabilityCliOptions {
+  pick?: boolean;
+  mcp?: string;
+  mcpTags?: string;
+  skills?: string;
+  allMcps?: boolean;
+  allSkills?: boolean;
+  projectConfig?: boolean;
+}
+
+async function resolveCliCapabilitySelection(params: {
+  query: string;
+  cwd: string;
+  client: ClientKind;
+  options: CapabilityCliOptions;
+}): Promise<{ plan: ResolvedCapabilityPlan | null; cancelled: boolean }> {
+  const { query, cwd, client, options } = params;
+  const hasExplicitFlags = Boolean(
+    options.pick ||
+      options.mcp !== undefined ||
+      options.mcpTags !== undefined ||
+      options.skills !== undefined ||
+      options.allMcps ||
+      options.allSkills,
+  );
+  const noProjectConfig = options.projectConfig === false;
+  const hasProjectConfig = !noProjectConfig && Boolean(loadProjectCapabilityConfig(cwd));
+  if (!hasExplicitFlags && !hasProjectConfig) {
+    return { plan: null, cancelled: false };
+  }
+
+  let plan = await resolveCapabilityPlan({
+    query,
+    cwd,
+    client,
+    mcpCsv: options.mcp,
+    mcpTagsCsv: options.mcpTags,
+    skillsCsv: options.skills,
+    allMcps: options.allMcps,
+    allSkills: options.allSkills,
+    noProjectConfig,
+  });
+
+  if (options.pick) {
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+      throw new Error("--pick requires an interactive TTY (or pass --mcp / --skills / --all-mcps / --all-skills)");
+    }
+    const outcome = await runInteractiveCapabilityPicker(plan);
+    if (outcome.cancelled) {
+      return { plan: null, cancelled: true };
+    }
+    plan = applyInteractiveOutcomeToPlan(plan, outcome);
+    if (outcome.saveRequested) {
+      saveProjectCapabilityConfig(cwd, buildProjectConfigFromPlan(plan));
+    }
+  }
+
+  return { plan, cancelled: false };
+}
 import { changeEffort } from "./herdr/effort.js";
 import { historyCommand, previewSession, sessionPicker } from "./herdr/sessions.js";
 import { watchPullRequest } from "./herdr/pr-watch.js";
@@ -934,13 +1005,27 @@ program
   .option("-d, --direction <direction>", "Split layout: auto (grid), grid, right, or down", "auto")
   .option("--cross-harness <mode>", "Cross-harness delegation mode: disabled, auto, or peer mapping")
   .option("--council <mode>", "Consult the review council beside the reviewer stage: off or auto (gated by the Jev triage, the diff hash and the cooldown); advisory only", "off")
-  .action(async (task: string, options: { client?: string; triad?: boolean; split?: boolean; tab?: boolean; sourcePane?: string; cwd?: string; wait?: boolean; direction?: string; crossHarness?: string; model?: string; availableModels?: string; timeoutMs: string; verifyCommandJson?: string; council?: string }) => {
+  .option("--pick", "Open interactive MCP & skill selector before launching")
+  .option("--mcp <csv>", "Comma-separated MCP server IDs to enable")
+  .option("--mcp-tags <csv>", "Comma-separated capability tags (e.g. browser,postgres,deploy)")
+  .option("--skills <csv>", "Comma-separated skill IDs to load")
+  .option("--all-mcps", "Disable MCP filtering and keep all configured MCPs")
+  .option("--all-skills", "Disable skill filtering and keep all installed skills")
+  .option("--no-project-config", "Ignore .herdr-jev.json project capability config")
+  .action(async (task: string, options: { client?: string; triad?: boolean; split?: boolean; tab?: boolean; sourcePane?: string; cwd?: string; wait?: boolean; direction?: string; crossHarness?: string; model?: string; availableModels?: string; timeoutMs: string; verifyCommandJson?: string; council?: string; pick?: boolean; mcp?: string; mcpTags?: string; skills?: string; allMcps?: boolean; allSkills?: boolean; projectConfig?: boolean }) => {
     const council = parsePipelineCouncilMode(options.council);
     const context = await resolveHerdrContext({ client: options.client, model: options.model,
       availableModels: options.availableModels?.split(",").filter(Boolean), sourcePaneId: options.sourcePane });
     const client = context.client as ClientKind;
     if (options.split === false) throw new Error("Use --tab or --split for supervised routing; subagent --no-split supports inline execution.");
     if (options.tab && options.split) throw new Error("Choose --tab or --split, not both.");
+    const targetCwd = options.cwd ?? context.cwd ?? process.cwd();
+    const capabilitySelection = await resolveCliCapabilitySelection({ query: task, cwd: targetCwd, client, options });
+    if (capabilitySelection.cancelled) {
+      console.log("[herdr-jev] Capability selection cancelled.");
+      process.exitCode = 1;
+      return;
+    }
     console.log(`\n[herdr-jev] Triaging task: "${task}"...`);
 
     const triage = await triageTaskWithJev(task);
@@ -954,6 +1039,7 @@ program
       layout: options.tab ? "tab" : "split", sourcePaneId: context.sourcePaneId, workspaceId: context.workspaceId, cwd: options.cwd ?? context.cwd,
       wait: options.wait, timeoutMs: Number(options.timeoutMs), direction: options.direction as SplitDirectionOption,
       verifyCommandJson: options.verifyCommandJson, council,
+      ...(capabilitySelection.plan ? { capabilityPlan: capabilitySelection.plan } : {}),
     });
     console.log(JSON.stringify(result, null, 2));
     if ("error" in result || ("mode" in result && result.mode === "direct") ||
@@ -1157,7 +1243,14 @@ program
   .option("-p, --print", "Run non-interactively in inline mode (print output directly)")
   .option("--worktree [name]", "Create a sibling worktree for the subagent")
   .option("--decide <mode>", "Who answers the child's questions: yolo (the parent decides) or permission (the parent asks the user); defaults to the parent's own permission mode")
-  .action(async (promptText: string, options: { client?: string; target?: string; role: string; split?: boolean; tab?: boolean; name?: string; model?: string; effort?: string; sourcePane?: string; cwd?: string; direction?: string; crossHarness?: string; print?: boolean; worktree?: boolean | string; decide?: string; gitRunner?: any }) => {
+  .option("--pick", "Open interactive MCP & skill selector before launching")
+  .option("--mcp <csv>", "Comma-separated MCP server IDs to enable")
+  .option("--mcp-tags <csv>", "Comma-separated capability tags (e.g. browser,postgres,deploy)")
+  .option("--skills <csv>", "Comma-separated skill IDs to load")
+  .option("--all-mcps", "Disable MCP filtering and keep all configured MCPs")
+  .option("--all-skills", "Disable skill filtering and keep all installed skills")
+  .option("--no-project-config", "Ignore .herdr-jev.json project capability config")
+  .action(async (promptText: string, options: { client?: string; target?: string; role: string; split?: boolean; tab?: boolean; name?: string; model?: string; effort?: string; sourcePane?: string; cwd?: string; direction?: string; crossHarness?: string; print?: boolean; worktree?: boolean | string; decide?: string; gitRunner?: any; pick?: boolean; mcp?: string; mcpTags?: string; skills?: string; allMcps?: boolean; allSkills?: boolean; projectConfig?: boolean }) => {
     if (options.decide !== undefined) assertDecideMode(options.decide);
     const { setupWorktree } = await import("./herdr/agents.js");
     const context = await resolveHerdrContext({ client: options.client, sourcePaneId: options.sourcePane });
@@ -1181,8 +1274,28 @@ program
 
     const sourceClient = context.client as ClientKind;
     const role = (options.role || "researcher") as RoleKind;
-    const { client: effectiveClient, stage, triage } = await resolvePeerStage({ prompt: promptText, source: sourceClient,
+    const { client: effectiveClient, stage: resolvedStage, triage } = await resolvePeerStage({ prompt: promptText, source: sourceClient,
       target: options.target, role, model: options.model, effort: options.effort, crossHarness: options.crossHarness });
+    const capabilitySelection = await resolveCliCapabilitySelection({ query: promptText, cwd: finalCwd, client: effectiveClient, options });
+    if (capabilitySelection.cancelled) {
+      console.log("[herdr-jev] Capability selection cancelled.");
+      process.exitCode = 1;
+      return;
+    }
+    let stage = resolvedStage;
+    if (capabilitySelection.plan) {
+      const compiled = compileClientCapabilityLaunch({ client: effectiveClient, plan: capabilitySelection.plan });
+      if (compiled.flags.length > 0 || Object.keys(compiled.env).length > 0 || compiled.notes.length > 0) {
+        stage = {
+          ...resolvedStage,
+          capabilityLaunch: {
+            flags: compiled.flags,
+            ...(Object.keys(compiled.env).length > 0 ? { env: compiled.env } : {}),
+            ...(compiled.notes.length > 0 ? { notes: compiled.notes } : {}),
+          },
+        };
+      }
+    }
     const isHerdr = process.env.HERDR_ENV === "1";
     if (options.tab && options.split !== undefined) throw new Error("Choose --tab or --split/--no-split");
     if (options.tab && !isHerdr) throw new Error("A peer tab requires Herdr");
@@ -2201,6 +2314,152 @@ program
       for (const m of res.mcps) {
         console.log(`  - ${m.id} (score=${m.score}, jev=${m.jevScore ?? "n/a"}${m.tags.length ? `, tags=${m.tags.join(",")}` : ""}): ${m.description}`);
       }
+    }
+  });
+
+const capabilitiesCmd = program
+  .command("capabilities", { hidden: true })
+  .description("Select, save, and compile on-demand MCP servers and skills for a project or task");
+
+capabilitiesCmd
+  .command("select")
+  .description("Interactively or deterministically select MCPs and skills and emit client flags")
+  .option("--task <text>", "Task query for Jev capability ranking")
+  .option("--cwd <dir>", "Project directory for .herdr-jev.json and local skills", process.cwd())
+  .option("-c, --client <client>", "Target client: claude, codex, opencode, kimi, agy")
+  .option("--save-project", "Save resolved selection to <cwd>/.herdr-jev.json")
+  .option("--print-flags", "Print shell-ready client CLI flags and env summary")
+  .option("--json", "Output resolved capability plan and compiled flags as JSON")
+  .option("--no-project-config", "Ignore .herdr-jev.json project capability config")
+  .option("--mcp <csv>", "Comma-separated MCP server IDs to enable")
+  .option("--mcp-tags <csv>", "Comma-separated capability tags (e.g. browser,postgres,deploy)")
+  .option("--skills <csv>", "Comma-separated skill IDs to load")
+  .option("--all-mcps", "Disable MCP filtering and keep all configured MCPs")
+  .option("--all-skills", "Disable skill filtering and keep all installed skills")
+  .option("--no-jev", "Skip Jev API call and use fast local lexical ranking only")
+  .action(async (options: {
+    task?: string;
+    cwd?: string;
+    client?: string;
+    saveProject?: boolean;
+    printFlags?: boolean;
+    json?: boolean;
+    projectConfig?: boolean;
+    mcp?: string;
+    mcpTags?: string;
+    skills?: string;
+    allMcps?: boolean;
+    allSkills?: boolean;
+    jev?: boolean;
+  }) => {
+    const cwd = options.cwd ?? process.cwd();
+    let plan = await resolveCapabilityPlan({
+      query: options.task,
+      cwd,
+      client: options.client as ClientKind | undefined,
+      mcpCsv: options.mcp,
+      mcpTagsCsv: options.mcpTags,
+      skillsCsv: options.skills,
+      allMcps: options.allMcps,
+      allSkills: options.allSkills,
+      noProjectConfig: options.projectConfig === false,
+      useJev: options.jev !== false,
+    });
+
+    let shouldSave = Boolean(options.saveProject);
+    const interactiveAllowed = !options.json && !options.printFlags && Boolean(process.stdin.isTTY && process.stdout.isTTY);
+    if (interactiveAllowed) {
+      const outcome = await runInteractiveCapabilityPicker(plan);
+      if (outcome.cancelled) {
+        console.error("[herdr-jev] Capability selection cancelled.");
+        process.exitCode = 1;
+        return;
+      }
+      plan = applyInteractiveOutcomeToPlan(plan, outcome);
+      if (outcome.saveRequested) shouldSave = true;
+    }
+
+    const savedProjectConfigPath = shouldSave
+      ? saveProjectCapabilityConfig(cwd, buildProjectConfigFromPlan(plan))
+      : undefined;
+
+    const compiled = compileClientCapabilityLaunch({
+      client: plan.client,
+      plan,
+    });
+
+    const recommendedMcpFlags = {
+      client: compiled.client,
+      flags: compiled.flags,
+      env: compiled.env,
+      mcps: plan.mcp.selected,
+      skills: plan.skills.selected,
+      notes: compiled.notes,
+      shellSummary: formatShellFlagsSummary(compiled),
+      ...(compiled.profilePath ? { profilePath: compiled.profilePath } : {}),
+      ...(compiled.skillsDir ? { skillsDir: compiled.skillsDir } : {}),
+    };
+
+    if (options.json) {
+      console.log(
+        JSON.stringify(
+          {
+            cwd: plan.cwd,
+            client: plan.client,
+            source: plan.source,
+            projectConfigPath: savedProjectConfigPath ?? plan.projectConfigPath,
+            mcp: {
+              mode: plan.mcp.mode,
+              selected: plan.mcp.selected,
+              alwaysOn: plan.mcp.alwaysOn,
+              onDemand: plan.mcp.onDemand,
+              tags: plan.mcp.tags,
+              excluded: plan.mcp.excluded,
+            },
+            skills: {
+              mode: plan.skills.mode,
+              selected: plan.skills.selected,
+              pinned: plan.skills.pinned,
+              suggested: plan.skills.suggested,
+              excluded: plan.skills.excluded,
+              maxAuto: plan.skills.maxAuto,
+            },
+            recommendedMcpFlags,
+            ...(savedProjectConfigPath ? { savedProjectConfigPath } : {}),
+          },
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+
+    if (options.printFlags) {
+      if (recommendedMcpFlags.shellSummary) {
+        console.log(recommendedMcpFlags.shellSummary);
+      }
+      if (savedProjectConfigPath) {
+        console.error(`[herdr-jev] Saved ${savedProjectConfigPath}`);
+      }
+      if (compiled.notes.length > 0) {
+        console.error(`[herdr-jev] Notes: ${compiled.notes.join("; ")}`);
+      }
+      return;
+    }
+
+    console.log(`[capabilities] client=${plan.client} source=${plan.source} cwd=${plan.cwd}`);
+    if (savedProjectConfigPath) {
+      console.log(`  saved: ${savedProjectConfigPath}`);
+    } else if (plan.projectConfigPath) {
+      console.log(`  config: ${plan.projectConfigPath}`);
+    }
+    console.log(`  mcps (${plan.mcp.mode}): ${plan.mcp.selected.join(", ") || "(none)"}`);
+    console.log(`  skills (${plan.skills.mode}): ${plan.skills.selected.join(", ") || "(none)"}`);
+    if (recommendedMcpFlags.shellSummary) {
+      console.log(`  flags: ${recommendedMcpFlags.shellSummary}`);
+    }
+    if (compiled.notes.length > 0) {
+      console.log(`  notes: ${compiled.notes.join("; ")}`);
     }
   });
 
