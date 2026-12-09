@@ -37,6 +37,40 @@ bun run typecheck && bun test
 
 Stuck on setup? Open an [issue](https://github.com/flaviomartil/herdr-jev/issues/new/choose). Setup questions mean the docs need work, so they're always welcome.
 
+## Trying herdr-jev without an API key
+
+No API keys are needed to set up, run the tests, or try the everyday commands. The only optional key is `TYPESAFE_API_KEY`, used by the TypeSafe Jev triage service. Without it (and without `TYPESAFE_VAULT_ENTRY`), herdr-jev falls back to a deterministic local heuristic with no network call.
+
+```bash
+bun run start -- status                              # shows "TypeSafe API Key  Fallback · deterministic local"
+bun run start -- triage "fix a typo in the README" --json   # "rawAnswers": { "fallback": true, "reason": "missing-api-key" }
+```
+
+**Works without a key**
+
+| Command | What happens without a key |
+|---|---|
+| `triage <task>` | Local keyword heuristic. Confidence is fixed at 50%, and the JSON output says `"fallback": true` |
+| `route-turn` | Local heuristic; the `why` list says `fallback triggered: missing_key` |
+| `mcp-profile` | Uses the fallback triage (`"fallback": true` in `--json`) |
+| `filter-capabilities` | Lexical ranking (`source=lexical-fallback (missing_key)`) |
+| `status`, `models`, `pin`, `statusline`, `hud`, `agents`, `detect` | Don't call TypeSafe at all |
+| `bun test`, `bun run typecheck` | Tests use fakes and the test guard, so no key is needed |
+
+To see the Jev Office with sample data, run `node herdr-plugin/office/office.mjs --demo` (a fake roster, no Herdr server needed; this is demo mode, not related to the key).
+
+**Needs a key**
+
+These stop with a `missing_key` result instead of falling back:
+
+- `diff-gate`: prints `status=error ... reason=missing_key` and exits with code 2.
+- `classify-pane`: prints a `JevError` stack trace (tracked in #26).
+- The Review Council's Jev scoring (`council`): its summary reports `missing_key: TYPESAFE_API_KEY is not set ...` instead of scoring the findings. The reviews themselves come from the agent CLIs (`codex`, `kimi`, `antigravity`), so they need those CLIs installed and logged in.
+
+**Adding a key**
+
+Copy `.env.example` to `.env` and set `TYPESAFE_API_KEY`, or set `TYPESAFE_VAULT_ENTRY` to read it from `vault get`.
+
 ## Making the change
 
 - Branch from `main`: `git checkout -b fix/123-short-description`.
