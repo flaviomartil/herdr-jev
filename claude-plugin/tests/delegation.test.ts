@@ -208,6 +208,31 @@ test('delegation: harness_delegate emits delegation-telemetry-record and passes 
   })
 })
 
+test('delegation: an external review pane starts with --role reviewer so the worker launches read-only', opts, async ($, on) => {
+  const seen = setup(on)
+  seen.runHook = async (argv) => {
+    if (argv[0] === 'sh') return { exitCode: 0, stdout: '/bin/codex', stderr: '' }
+    if (argv[1] === 'panes' && argv[2] === 'start') {
+      return { exitCode: 0, stdout: JSON.stringify({ runId: 'r1', status: 'started', host: 'background', paneId: null, eventsFile: '/tmp/r1.jsonl' }), stderr: '' }
+    }
+    return undefined
+  }
+  await start($)
+  await call($, 'harness_delegate', {
+    tasks: [
+      { task: 'Review the parser diff', class: 'review', prefer: 'codex', cwd: '/home/user/projects/acme/api' },
+      { task: 'Find config', class: 'explore', prefer: 'codex', cwd: '/home/user/projects/beta/app' },
+    ],
+  })
+  const starts = seen.runs.filter(argv => argv[1] === 'panes' && argv[2] === 'start')
+  const review = starts.find(argv => argv.some(arg => arg.startsWith('review-')))
+  const explore = starts.find(argv => argv.some(arg => arg.startsWith('explore-')))
+  expect(review).toBeDefined()
+  expect(review![review!.indexOf('--role') + 1]).toBe('reviewer')
+  expect(explore).toBeDefined()
+  expect(explore).not.toContain('--role')
+})
+
 test('delegation: fan-out of >= 4 tasks refuses only when quota >= 95% or wait lockout is active, while < 4 and 92% proceed', { options: { delegation: true, failover: true }, timeoutMs: 20_000 }, async ($, on) => {
   resetWait()
   resetFailover()
