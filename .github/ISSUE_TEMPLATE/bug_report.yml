@@ -59,4 +59,4 @@ body:
     attributes:
       label: Want to fix it?
       options:
-        - label: I'd like to work on this. I'll comment `/assign` once a maintainer confirms the bug.
+        - label: I'd like to work on this. I'll comment on the issue once a maintainer confirms the bug.
