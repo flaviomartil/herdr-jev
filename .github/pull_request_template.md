@@ -16,7 +16,7 @@ Closes #<!-- issue number; please get assigned (comment on the issue) before sta
 ## Checklist
 
 - [ ] I was assigned to the linked issue before I started
-- [ ] Lint and tests pass locally (`bun run typecheck && bun test`)
+- [ ] Type checking and tests pass locally (`bun run typecheck && bun test`)
 - [ ] Tests added or updated where it makes sense
 - [ ] I can explain every line of this change (AI tools are fine; see the [AI policy](https://github.com/flaviomartil/herdr-jev/blob/main/CONTRIBUTING.md#ai-policy))
 
