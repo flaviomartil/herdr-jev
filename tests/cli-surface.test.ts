@@ -38,6 +38,20 @@ function runBin(args: string[], env: NodeJS.ProcessEnv, input?: string) {
 }
 
 describe("simplified human CLI surface and herdr-plugin.toml", () => {
+  test("--version prints the package.json version", () => {
+    const root = mkdtempSync(join(tmpdir(), "jev-cli-version-"));
+    try {
+      const env = makeIsolatedEnv(root);
+      const result = runCli(["--version"], env);
+      const { version } = JSON.parse(readFileSync(join(REPO_DIR, "package.json"), "utf8"));
+
+      expect(result.status).toBe(0);
+      expect(result.stdout.trim()).toBe(version);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("herdr-jev --help shows only the 8 everyday commands while hidden plumbing commands still run", () => {
     const root = mkdtempSync(join(tmpdir(), "jev-cli-surface-"));
     try {
