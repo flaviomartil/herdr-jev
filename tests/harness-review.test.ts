@@ -132,6 +132,22 @@ describe("review through the harness", () => {
     expect(formatReviewReport(report)).toContain("Status: ready");
   });
 
+  it("binds the harness verification to the merge base of the reviewed change so the gate pins the same files", async () => {
+    install("contract", { FAKE_PROFILE: "1" });
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "feature work");
+    const mergeBase = git(repo, "rev-parse", "main");
+    const report = await runReview({ cwd: repo, client: "codex", session: "s-bind", base: "main", scopes: "core=src;docs=docs" });
+    expect(report.status).toBe("ready");
+    const verify = harness!.callsFor("review-verify")[0]!;
+    expect(verify[verify.indexOf("--review-base") + 1]).toBe(mergeBase);
+    expect(verify).toContain("--review-workspace");
+    for (const judge of harness!.callsFor("review-judge")) {
+      expect(judge).not.toContain("--review-base");
+      expect(judge).not.toContain("--review-workspace");
+    }
+  });
+
   it("prints changes_required exactly as the harness reports it and carries the stored findings", async () => {
     install("contract", { FAKE_PROFILE: "1", FAKE_VERDICTS: "docs=CHANGES_REQUIRED" });
     const report = await runReview({ cwd: repo, client: "codex", session: "s-2", scopes: "core=src;docs=docs" });
