@@ -147,6 +147,54 @@ Small batches (`1–3` active workers) render as expanded **Hero Arc Cards** wit
 
 ---
 
+## For contributors
+
+Herdr-Jev is a small TypeScript CLI with real users, and first-time contributors are welcome.
+
+- **A stack worth learning.** TypeScript on Bun, terminal UIs, and integrations with Claude Code, Codex, Antigravity, Kimi and OpenCode.
+- **Fun problems.** Model triage, quota failover, Powerline statuslines and live agent dashboards, not only CRUD.
+- **People who review.** Every PR gets a review within 3 days. Look for [`good first issue`](https://github.com/flaviomartil/herdr-jev/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee) and [`help wanted`](https://github.com/flaviomartil/herdr-jev/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22+no%3Aassignee).
+
+### Your first PR
+
+No API keys needed: with `TYPESAFE_API_KEY` empty, triage runs on the local fallback.
+
+```bash
+git clone https://github.com/flaviomartil/herdr-jev.git
+cd herdr-jev
+bun install
+cp .env.example .env
+bun run start -- --help
+```
+
+Then pick something small:
+
+| Area | Where | Example |
+|---|---|---|
+| Statusline themes | `src/statusline/render.ts` | Add a color theme to `STATUSLINE_THEMES` |
+| Local triage | `src/triage/model-classifier.ts` | Improve the offline heuristic for a task type it gets wrong |
+| Adapters | `adapters/` | Fix or extend the OpenCode or Codex adapter |
+| Docs | `docs/reference.md` | Answer a question people keep asking |
+| Tests | `tests/` | Cover an untested helper |
+
+### How to contribute
+
+1. Find an [open issue](https://github.com/flaviomartil/herdr-jev/issues?q=is%3Aissue+is%3Aopen+no%3Aassignee) and comment that you're taking it.
+2. Fork, branch from `main`, make your change.
+3. Run `bun run typecheck && bun test` and open a PR that says `Closes #<issue>`.
+
+**[CONTRIBUTING.md](./CONTRIBUTING.md)** has setup, style and what reviewers look for.
+
+## Contributors
+
+Thanks to everyone who has shipped to Herdr-Jev.
+
+<a href="https://github.com/flaviomartil/herdr-jev/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=flaviomartil/herdr-jev" alt="Herdr-Jev contributors" />
+</a>
+
+---
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
