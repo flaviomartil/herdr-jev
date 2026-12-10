@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createFakeHerdr } from "./helpers.ts";
+import { createFakeHerdr, windowsShim } from "./helpers.ts";
 import { handleNotifyCommand, takeOverStale, updateEscalations } from "../src/herdr/notify.ts";
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -214,7 +214,7 @@ test("round 2 finding 6: the release command prints its JSON result when the boo
     ...process.env,
     HOME: fakeHome,
     HERDR_JEV_STATE_DIR: stateDir,
-    HERDR_BIN_PATH: bin,
+    HERDR_BIN_PATH: windowsShim(bin),
     HERDR_JEV_NOTIFY_HOOK: "off",
   };
   const res = spawnSync(process.execPath, [CLI, "notify", "--release", "--pane", "w1:r6", "--json"], { env, encoding: "utf-8", timeout: 60_000 });

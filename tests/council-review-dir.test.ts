@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildReviewPatch, createReviewWorktree, isSecretLikePath } from "../src/council/review-dir.js";
 import { git, gitRaw, makeRepo, writeIn } from "./council-helpers.js";
-import { createTestStateDir } from "./helpers.js";
+import { createTestStateDir, POSIX_MODES } from "./helpers.js";
 
 let repo: string;
 let state: { stateDir: string; cleanup: () => void };
@@ -196,8 +196,8 @@ describe("council review directory", () => {
   it("uses mode 0700 for the directories", async () => {
     writeIn(repo, "src/a.ts", "export const a = 2;\n");
     const worktree = await createReviewWorktree(await buildReviewPatch(repo), "kimi", state.stateDir);
-    expect(statSync(worktree.path).mode & 0o777).toBe(0o700);
-    expect(statSync(join(state.stateDir, "council")).mode & 0o777).toBe(0o700);
+    if (POSIX_MODES) expect(statSync(worktree.path).mode & 0o777).toBe(0o700);
+    if (POSIX_MODES) expect(statSync(join(state.stateDir, "council")).mode & 0o777).toBe(0o700);
     await worktree.remove();
   });
 

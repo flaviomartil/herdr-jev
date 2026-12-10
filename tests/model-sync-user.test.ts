@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { POSIX_MODES } from "./helpers.js";
 import {
   formatUserSyncReport,
   parseKimiConfig,
@@ -162,8 +163,8 @@ max_context = 128000
       // models.local.json written with strict 0600 permissions inside 0700 dir.
       const localPath = resolveModelsLocalPath(configDir);
       expect(existsSync(localPath)).toBe(true);
-      expect(statSync(configDir).mode & 0o777).toBe(0o700);
-      expect(statSync(localPath).mode & 0o777).toBe(0o600);
+      if (POSIX_MODES) expect(statSync(configDir).mode & 0o777).toBe(0o700);
+      if (POSIX_MODES) expect(statSync(localPath).mode & 0o777).toBe(0o600);
 
       // OpenCode fell back cleanly without failing sync; Codex surfaced stale profile warning.
       const opencodeDisc = first.discoveries.find((d) => d.client === "opencode");

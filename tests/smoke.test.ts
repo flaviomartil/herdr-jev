@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
+import { prependPath } from "./helpers.js";
 
 const fastCliScript = `#!/usr/bin/env node
 const args = process.argv.slice(2);
@@ -102,7 +103,7 @@ process.exit(0);
   try {
     const env = {
       ...process.env,
-      PATH: `${tempBinDir}:${process.env.PATH}`,
+      PATH: prependPath(tempBinDir, process.env.PATH),
       HERDR_BIN_PATH: fakeHerdr,
       HERDR_JEV_CLI: fakeCli,
       SMOKE_LIVE_JEV: "0",
@@ -160,7 +161,7 @@ process.exit(0);
   try {
     const env = {
       ...process.env,
-      PATH: `${tempBinDir}:${process.env.PATH}`,
+      PATH: prependPath(tempBinDir, process.env.PATH),
       HERDR_BIN_PATH: fakeHerdr,
       HERDR_JEV_CLI: fakeCli,
       SMOKE_LIVE_JEV: "0",
@@ -190,7 +191,7 @@ test("smoke.sh prints skip and exits 0 when Herdr is unreachable", () => {
   try {
     const env = {
       ...process.env,
-      PATH: `${tempBinDir}:${process.env.PATH}`,
+      PATH: prependPath(tempBinDir, process.env.PATH),
       HERDR_BIN_PATH: fakeHerdr,
       HERDR_JEV_CLI: fakeCli,
       SMOKE_LIVE_JEV: "0",

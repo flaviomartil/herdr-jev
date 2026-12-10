@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ProcessOutput, SpawnedProcess, SpawnFn, SpawnOptions } from "../src/council/spawn.js";
+import { prependPath } from "./helpers.js";
 
 setDefaultTimeout(30000);
 
@@ -126,7 +127,7 @@ export function privatePath(dir: string, behaviours: Partial<Record<"codex" | "k
   }
   stub("vault", "exit 1");
   return {
-    path: `${bin}:${process.env.PATH ?? ""}`,
+    path: prependPath(bin, process.env.PATH ?? ""),
     reached: () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []),
   };
 }

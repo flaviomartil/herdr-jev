@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resetHarnessCaches } from "../src/harness/bridge.js";
+import { prependPath, windowsShim } from "./helpers.js";
 
 export type FakeHarnessMode = "contract" | "unknown" | "legacy";
 
@@ -298,10 +299,11 @@ export function createFakeHarness(mode: FakeHarnessMode = "contract", extraEnv: 
   const script = join(bin, "ai-harness");
   writeFileSync(script, SCRIPT, { mode: 0o755 });
   chmodSync(script, 0o755);
+  windowsShim(script);
   const log = join(dir, "calls.jsonl");
   writeFileSync(log, "");
   const previous = new Map<string, string | undefined>();
-  const env: Record<string, string> = { PATH: `${bin}:${process.env.PATH ?? ""}`, AI_HARNESS_ROOT: root, FAKE_HARNESS_DIR: dir, FAKE_HARNESS_MODE: mode, ...extraEnv };
+  const env: Record<string, string> = { PATH: prependPath(bin, process.env.PATH ?? ""), AI_HARNESS_ROOT: root, FAKE_HARNESS_DIR: dir, FAKE_HARNESS_MODE: mode, ...extraEnv };
   for (const [key, value] of Object.entries(env)) {
     previous.set(key, process.env[key]);
     process.env[key] = value;

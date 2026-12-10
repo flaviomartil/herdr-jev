@@ -1,5 +1,15 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { resolveBaseClientKind } from "./aliases.js";
@@ -188,16 +198,49 @@ function sanitizePin(raw: unknown): RoutingPin | null {
   };
 }
 
-function readJsonObject(path: string): Record<string, unknown> | null {
-  if (!existsSync(path)) return null;
+type JsonFileRead =
+  | { kind: "missing" }
+  | { kind: "ok"; value: Record<string, unknown> }
+  | { kind: "corrupt"; error: string };
+
+function readJsonFile(path: string): JsonFileRead {
+  let text: string;
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf-8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
+    text = readFileSync(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { kind: "missing" };
+    return { kind: "corrupt", error: (err as Error).message };
   }
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return { kind: "ok", value: parsed as Record<string, unknown> };
+    }
+    return { kind: "corrupt", error: "not a JSON object" };
+  } catch (err) {
+    return { kind: "corrupt", error: (err as Error).message };
+  }
+}
+
+const warnedCorrupt = new Set<string>();
+
+/** Missing means "no config"; an unreadable file is also ignored, but never silently. */
+function readJsonObject(path: string): Record<string, unknown> | null {
+  const read = readJsonFile(path);
+  if (read.kind === "ok") return read.value;
+  if (read.kind === "corrupt" && !warnedCorrupt.has(path)) {
+    warnedCorrupt.add(path);
+    process.stderr.write(`herdr-jev: ignoring unreadable config ${path} (${read.error}); it is kept and backed up before the next write\n`);
+  }
+  return null;
+}
+
+/** Copy an unreadable config aside so a rewrite cannot destroy what was in it. */
+function backupIfCorrupt(path: string): void {
+  if (readJsonFile(path).kind !== "corrupt") return;
+  const backup = `${path}.corrupt-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+  copyFileSync(path, backup);
+  process.stderr.write(`herdr-jev: saved the unreadable ${path} to ${backup} before rewriting it\n`);
 }
 
 export function loadModelsLocal(configDir?: string): ModelsLocalCatalog | null {
@@ -355,7 +398,10 @@ export function saveRoutingConfig(cfg: RoutingConfig, configDir?: string): void 
         }
       : {}),
   };
-  writeAtomicJson(resolveRoutingConfigPath(configDir), payload);
+  const target = resolveRoutingConfigPath(configDir);
+  assertNotSymlink(target);
+  backupIfCorrupt(target);
+  writeAtomicJson(target, payload);
 }
 
 export function resolveModelAlias(client: ClientKind, modelOrAlias: string, configDir?: string): string {

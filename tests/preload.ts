@@ -1,3 +1,4 @@
+import { setDefaultTimeout } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,3 +12,7 @@ process.env.HERDR_JEV_STATE_DIR = mkdtempSync(join(tmpdir(), "herdr-jev-test-sta
 process.env.HERDR_JEV_CONFIG_DIR = mkdtempSync(join(tmpdir(), "herdr-jev-test-config-"));
 process.env.HERDR_JEV_TEST_GUARD = '1';
 process.env.AI_HARNESS_TEST_GUARD = '1';
+
+// Process start-up is several times slower on Windows (every fake CLI goes through cmd.exe
+// and sh), so the 5 s default turns slow-but-passing tests into timeouts there.
+if (process.platform === "win32") setDefaultTimeout(30_000);

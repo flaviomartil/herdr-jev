@@ -17,7 +17,7 @@ import { resolveClaudeModel, runAgentInline, runAgentCaptured } from "../src/her
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createFakeHerdr, createTempHome } from "./helpers.js";
+import { createFakeHerdr, createTempHome, windowsShim, tempHomeEnv } from "./helpers.js";
 
 test("1", async () => {
   let gitArgs: string[][] = [];
@@ -49,9 +49,9 @@ test("3", async () => {
   const fakeDir = realpathSync(tmpdir());
   const fakeHerdr = createFakeHerdr(fakeDir);
   const oldBin = process.env.HERDR_BIN_PATH;
-  process.env.HERDR_BIN_PATH = fakeHerdr;
+  process.env.HERDR_BIN_PATH = windowsShim(fakeHerdr);
   try {
-    const client = createHerdrClient(createProcessCommandAdapter({ env: { ...process.env, HERDR_BIN_PATH: fakeHerdr } }));
+    const client = createHerdrClient(createProcessCommandAdapter({ env: { ...process.env, HERDR_BIN_PATH: windowsShim(fakeHerdr) } }));
     const res = await client.prompt({ target: "t1", text: "- item" });
     expect(res.ok).toBe(true);
   } finally {
@@ -152,7 +152,7 @@ test("finding 1: argv builder propagates blocked states and dry run", () => {
   };
   const argv = buildNotifyArgs(person);
   const child = spawnSync("bun", ["src/cli.ts", ...argv, "--dry-run"], {
-    env: { ...process.env, HOME: createTempHome(), HERDR_JEV_ESCALATE_BLOCKED: "1" },
+    env: { ...process.env, ...tempHomeEnv(), HERDR_JEV_ESCALATE_BLOCKED: "1" },
     encoding: "utf-8"
   });
   expect(child.status).toBe(0);

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync, unlinkSync
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
-import { createTempHome } from "./helpers.js";
+import { createTempHome, windowsShim, tempHomeEnv } from "./helpers.js";
 import { lastMeaningfulLine, redactSecrets } from "../src/herdr/pane-text.js";
 import {
   buildDailyReport,
@@ -577,9 +577,9 @@ process.exit(0);
   try {
     const env = {
       ...process.env,
-      HERDR_BIN_PATH: fakeHerdr,
+      HERDR_BIN_PATH: windowsShim(fakeHerdr),
       HERDR_JEV_STATE_DIR: tempState,
-      HOME: createTempHome(),
+      ...tempHomeEnv(),
     };
     delete env.HERDR_PANE_ID;
 
@@ -1006,10 +1006,10 @@ process.exit(0);
   try {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
-      HERDR_BIN_PATH: fakeHerdr,
+      HERDR_BIN_PATH: windowsShim(fakeHerdr),
       HERDR_PLUGIN_ID: "herdr-jev",
       HERDR_PLUGIN_STATE_DIR: tempState,
-      HOME: createTempHome(),
+      ...tempHomeEnv(),
     };
     delete env.HERDR_JEV_STATE_DIR;
     delete env.HERDR_PANE_ID;

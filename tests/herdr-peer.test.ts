@@ -6,7 +6,10 @@ import { converseWithPeer, resolvePeerStage } from "../src/herdr/peer.js";
 import type { HerdrClient } from "../src/herdr/client.js";
 import { readHerdrObservedState, createHerdrClient, createProcessCommandAdapter, requiresTrustConfirmation, classifyHerdrCommandFailure } from "../src/herdr/client.js";
 import { buildAgentCommand, buildInlineCommand, formatHerdrAgentName, nativeStageEffort, writeGridWorkers } from "../src/herdr/launcher.js";
-import { createTestStateDir, assertNoRealHomeStateLeaks, createTempHome } from "./helpers.js";
+import { createTestStateDir, assertNoRealHomeStateLeaks, createTempHome, prependPath, windowsShim, tempHomeEnv } from "./helpers.js";
+
+// Peer reservations run flock(1), which only Linux ships by default.
+const flockOnly = test.skipIf(process.platform !== "linux");
 
 let testEnv: { stateDir: string; cleanup: () => void };
 
@@ -121,7 +124,7 @@ test("peer reply waits accept native idle without changing canonical completion 
   expect(commands.at(-1)).toContain("visible");
 });
 
-test("process exit releases a peer reservation", async () => {
+flockOnly("process exit releases a peer reservation", async () => {
   const pane = `crash-peer-${process.pid}`;
   const module = new URL("../src/herdr/peer.ts", import.meta.url).pathname;
   const code = `import {converseWithPeer} from ${JSON.stringify(module)};
@@ -158,7 +161,7 @@ test("explicit peer preserves another harness, exact model and effort", async ()
   await expect(resolvePeerStage({ source: "codex", target: "missing", prompt: "hello" })).rejects.toThrow("Unknown peer harness");
 });
 
-test("conversation reuses the peer handle and rejects overlapping turns", async () => {
+flockOnly("conversation reuses the peer handle and rejects overlapping turns", async () => {
   let state = "done";
   const messages: string[] = [];
   const ok = (stdout: string) => ({ ok: true, code: 0, stdout, stderr: "" });
@@ -174,7 +177,7 @@ test("conversation reuses the peer handle and rejects overlapping turns", async 
   expect(messages.length).toBe(1);
 });
 
-test("simultaneous turns through different handles reserve the same pane", async () => {
+flockOnly("simultaneous turns through different handles reserve the same pane", async () => {
   let finish!: () => void;
   let started!: () => void;
   const start = new Promise<void>(resolve => { started = resolve; });
@@ -194,7 +197,7 @@ test("simultaneous turns through different handles reserve the same pane", async
   finally { finish(); await first; }
 });
 
-test("blocked and unknown replies are not reported as completed answers", async () => {
+flockOnly("blocked and unknown replies are not reported as completed answers", async () => {
   const ok = (stdout: string) => ({ ok: true, code: 0, stdout, stderr: "" });
   for (const state of ["blocked", "unknown"]) {
     const herdr = {
@@ -208,7 +211,7 @@ test("blocked and unknown replies are not reported as completed answers", async 
   }
 });
 
-test("broadcast fan-out sends sequentially to tracked grid workers and prunes dead panes", async () => {
+flockOnly("broadcast fan-out sends sequentially to tracked grid workers and prunes dead panes", async () => {
   const dir = mkdtempSync(join(tmpdir(), "herdr-fanout-"));
   const savedStateDir = process.env.HERDR_JEV_STATE_DIR;
   process.env.HERDR_JEV_STATE_DIR = dir;
@@ -254,7 +257,7 @@ test("broadcast fan-out sends sequentially to tracked grid workers and prunes de
   }
 });
 
-test("broadcast honors --wait waiting on each peer with shared timeout", async () => {
+flockOnly("broadcast honors --wait waiting on each peer with shared timeout", async () => {
   const dir = mkdtempSync(join(tmpdir(), "herdr-wait-"));
   const savedStateDir = process.env.HERDR_JEV_STATE_DIR;
   process.env.HERDR_JEV_STATE_DIR = dir;
@@ -296,7 +299,7 @@ test("broadcast honors --wait waiting on each peer with shared timeout", async (
   }
 });
 
-test("broadcast excludes specified handles by name and paneId", async () => {
+flockOnly("broadcast excludes specified handles by name and paneId", async () => {
   const dir = mkdtempSync(join(tmpdir(), "herdr-exclude-"));
   const savedStateDir = process.env.HERDR_JEV_STATE_DIR;
   process.env.HERDR_JEV_STATE_DIR = dir;
@@ -333,7 +336,7 @@ test("broadcast excludes specified handles by name and paneId", async () => {
   }
 });
 
-test("broadcast collects per-peer results on partial failure", async () => {
+flockOnly("broadcast collects per-peer results on partial failure", async () => {
   const dir = mkdtempSync(join(tmpdir(), "herdr-partial-fail-"));
   const savedStateDir = process.env.HERDR_JEV_STATE_DIR;
   process.env.HERDR_JEV_STATE_DIR = dir;
@@ -380,7 +383,7 @@ test("mutual exclusivity of target and --all", async () => {
 test("peer-message CLI enforces mutual exclusivity of <agent> and --all", async () => {
   const cliPath = join(import.meta.dir, "../src/cli.ts");
   const child = Bun.spawn([process.execPath, "run", cliPath, "peer-message", "worker-1", "hello", "--all"], {
-    env: { ...process.env, HOME: createTempHome() },
+    env: { ...process.env, ...tempHomeEnv() },
     stderr: "pipe",
     stdout: "pipe",
   });
@@ -390,7 +393,7 @@ test("peer-message CLI enforces mutual exclusivity of <agent> and --all", async 
   expect(stderr).toContain("Cannot specify both <agent> and --all");
 });
 
-test("peer-message CLI exits code 1 if any worker send was not acknowledged", async () => {
+flockOnly("peer-message CLI exits code 1 if any worker send was not acknowledged", async () => {
   const dir = mkdtempSync(join(tmpdir(), "herdr-cli-fail-"));
   const binDir = join(dir, "bin");
   mkdirSync(binDir, { recursive: true });
@@ -429,11 +432,11 @@ process.exit(1);
   const child = Bun.spawn([process.execPath, "run", cliPath, "peer-message", "--all", "hello"], {
     env: {
       ...process.env,
-      PATH: `${binDir}:${process.env.PATH}`,
-      HERDR_BIN_PATH: mockHerdr,
+      PATH: prependPath(binDir, process.env.PATH),
+      HERDR_BIN_PATH: windowsShim(mockHerdr),
       HERDR_JEV_STATE_DIR: stateDir,
       HERDR_PANE_ID: callerPane,
-      HOME: createTempHome(),
+      ...tempHomeEnv(),
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -449,7 +452,7 @@ process.exit(1);
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("peer-message CLI exits code 0 when all workers acknowledge", async () => {
+flockOnly("peer-message CLI exits code 0 when all workers acknowledge", async () => {
   const dir = mkdtempSync(join(tmpdir(), "herdr-cli-ok-"));
   const binDir = join(dir, "bin");
   mkdirSync(binDir, { recursive: true });
@@ -481,11 +484,11 @@ process.exit(1);
   const child = Bun.spawn([process.execPath, "run", cliPath, "peer-message", "--all", "hello"], {
     env: {
       ...process.env,
-      PATH: `${binDir}:${process.env.PATH}`,
-      HERDR_BIN_PATH: mockHerdr,
+      PATH: prependPath(binDir, process.env.PATH),
+      HERDR_BIN_PATH: windowsShim(mockHerdr),
       HERDR_JEV_STATE_DIR: stateDir,
       HERDR_PANE_ID: callerPane,
-      HOME: createTempHome(),
+      ...tempHomeEnv(),
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -501,7 +504,7 @@ process.exit(1);
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("broadcast includes --tab workers via listPanes and reconciles moved terminalId", async () => {
+flockOnly("broadcast includes --tab workers via listPanes and reconciles moved terminalId", async () => {
   const dir = mkdtempSync(join(tmpdir(), "herdr-tab-fanout-"));
   const savedStateDir = process.env.HERDR_JEV_STATE_DIR;
   process.env.HERDR_JEV_STATE_DIR = dir;
@@ -556,7 +559,7 @@ test("broadcast includes --tab workers via listPanes and reconciles moved termin
   }
 });
 
-test("converseWithPeer holds on human draft in ANSI prompt box and allows faint placeholder", async () => {
+flockOnly("converseWithPeer holds on human draft in ANSI prompt box and allows faint placeholder", async () => {
   const ok = (stdout: string) => ({ ok: true, code: 0, stdout, stderr: "" });
   let promptCalls = 0;
 
@@ -583,7 +586,7 @@ test("converseWithPeer holds on human draft in ANSI prompt box and allows faint 
   expect(promptCalls).toBe(1);
 });
 
-test("converseWithPeer reports classified error category when prompt fails", async () => {
+flockOnly("converseWithPeer reports classified error category when prompt fails", async () => {
   const ok = (stdout: string) => ({ ok: true, code: 0, stdout, stderr: "" });
   const herdr = {
     getAgent: async () => ok(JSON.stringify({ result: { agent: { pane_id: "err-pane", agent_status: "idle" } } })),
@@ -596,7 +599,7 @@ test("converseWithPeer reports classified error category when prompt fails", asy
   );
 });
 
-test("broadcastPeerMessage propagates fail-closed caller resolution in HERDR_ENV=1 and excludes by record.handle", async () => {
+flockOnly("broadcastPeerMessage propagates fail-closed caller resolution in HERDR_ENV=1 and excludes by record.handle", async () => {
   const savedHerdrEnv = process.env.HERDR_ENV;
   const savedPaneId = process.env.HERDR_PANE_ID;
   const savedSourcePaneId = process.env.HERDR_JEV_SOURCE_PANE_ID;
@@ -640,7 +643,7 @@ test("broadcastPeerMessage propagates fail-closed caller resolution in HERDR_ENV
   }
 });
 
-test("converseWithPeer scopes prompt box marker detection using agent clientKind", async () => {
+flockOnly("converseWithPeer scopes prompt box marker detection using agent clientKind", async () => {
   const ok = (stdout: string) => ({ ok: true, code: 0, stdout, stderr: "" });
   let promptCalls = 0;
   const claudePeer = {

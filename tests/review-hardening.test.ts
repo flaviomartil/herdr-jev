@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { harnessCommand, harnessModelResolve, harnessProbeAsync, hasExhaustedUsageQuota, readUsageQuota, resetHarnessCaches, resolveHarnessDelegation } from "../src/harness/bridge.js";
 import { assignScopes, buildJudgePrompt, deriveScopes, detectVerifyCommand, formatReviewReport, judgeProbeTimeoutMs, listChangedFiles, parseScopes, printable, runReview, splitOversizedScopes } from "../src/harness/review.js";
 import { createFakeHarness, fakeHarnessCommands, type FakeHarness, type FakeHarnessMode } from "./fake-harness.js";
-import { assertNoRealHomeStateLeaks, createTempHome, createTestStateDir } from "./helpers.js";
+import { assertNoRealHomeStateLeaks, createTempHome, createTestStateDir, prependPath, windowsShim, POSIX_MODES, tempHomeEnv } from "./helpers.js";
 
 let testEnv: { stateDir: string; cleanup: () => void };
 let harness: FakeHarness | undefined;
@@ -88,7 +88,7 @@ describe("finding 1: declared scopes cannot leave changed files unjudged", () =>
     install("contract", { FAKE_PROFILE: "1", FAKE_VERDICTS: "uncovered=CHANGES_REQUIRED" });
     const cli = resolve(import.meta.dir, "../src/cli.ts");
     const result = spawnSync(process.execPath, [cli, "review", "--client", "codex", "--json", "--scopes", "docs=README.md", "--session", "gate-cli"],
-      { encoding: "utf8", cwd: repo, timeout: 120_000, env: { ...process.env, HOME: createTempHome(), HERDR_ENV: "0", TYPESAFE_API_KEY: "" } });
+      { encoding: "utf8", cwd: repo, timeout: 120_000, env: { ...process.env, ...tempHomeEnv(), HERDR_ENV: "0", TYPESAFE_API_KEY: "" } });
     expect(result.status).toBe(1);
     expect(JSON.parse(result.stdout).status).toBe("changes_required");
   });
@@ -283,7 +283,7 @@ describe("finding 9 and minor: probes and old-harness detection", () => {
     const parent = join(testEnv.stateDir, "review");
     mkdirSync(parent, { recursive: true, mode: 0o755 });
     await runReview({ cwd: repo, client: "codex", session: "files-1", scopes: "core=src" });
-    expect(fakeHarnessCommands(harness!).map((entry) => entry.mode)).toEqual([0o600, 0o600]);
+    if (POSIX_MODES) expect(fakeHarnessCommands(harness!).map((entry) => entry.mode)).toEqual([0o600, 0o600]);
     expect(readdirSync(parent).filter((name) => name.startsWith("files-1"))).toEqual([]);
   });
 
@@ -467,7 +467,7 @@ if (args[0] === "agent" && args[1] === "read") { console.log("busy"); process.ex
 process.exit(1);
 `, { mode: 0o755 });
     const cli = resolve(import.meta.dir, "../src/cli.ts");
-    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HERDR_BIN_PATH: herdr, HERDR_JEV_STATE_DIR: join(dir, "state"), HERDR_PANE_ID: "caller", HOME: createTempHome() };
+    const env = { ...process.env, PATH: prependPath(bin, process.env.PATH), HERDR_BIN_PATH: windowsShim(herdr), HERDR_JEV_STATE_DIR: join(dir, "state"), HERDR_PANE_ID: "caller", ...tempHomeEnv() };
     const result = spawnSync(process.execPath, [cli, "peer-message", "w2", "hello"], { encoding: "utf8", env, timeout: 60_000 });
     expect(result.status).toBe(1);
     const lines = result.stderr.trim().split("\n");
@@ -479,7 +479,7 @@ process.exit(1);
 
   it("reports missing arguments the same way", () => {
     const cli = resolve(import.meta.dir, "../src/cli.ts");
-    const result = spawnSync(process.execPath, [cli, "peer-message"], { encoding: "utf8", timeout: 60_000, env: { ...process.env, HOME: createTempHome(), HERDR_ENV: "0" } });
+    const result = spawnSync(process.execPath, [cli, "peer-message"], { encoding: "utf8", timeout: 60_000, env: { ...process.env, ...tempHomeEnv(), HERDR_ENV: "0" } });
     expect(result.status).toBe(1);
     expect(JSON.parse(result.stderr.trim()).error).toContain("required");
   });

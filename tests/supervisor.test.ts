@@ -24,7 +24,10 @@ import {
   type SupervisedChild,
   type WatchStore,
 } from "../src/herdr/supervisor.js";
-import { createTempHome, createTestStateDir } from "./helpers.js";
+import { createTempHome, createTestStateDir, tempHomeEnv } from "./helpers.js";
+
+// Peer reservations run flock(1), which only Linux ships by default.
+const flockOnly = test.skipIf(process.platform !== "linux");
 
 const MINUTE = 60_000;
 
@@ -480,7 +483,7 @@ describe("registry and delivery plumbing", () => {
     expect(sent).toEqual([]);
   });
 
-  test("delivery submits to an idle parent exactly once", async () => {
+  flockOnly("delivery submits to an idle parent exactly once", async () => {
     const sent: string[] = [];
     const herdr = {
       getAgent: async () => ok(JSON.stringify({ result: { agent: { pane_id: "w1:p1", agent: "claude", agent_status: "idle" } } })),
@@ -823,7 +826,7 @@ describe("tick interval", () => {
         cwd: ROOT,
         encoding: "utf8",
         timeout: 30_000,
-        env: { ...process.env, HOME: createTempHome(), HERDR_JEV_STATE_DIR: testEnv.stateDir, HERDR_JEV_TEST_GUARD: "1", AI_HARNESS_TEST_GUARD: "1", NO_COLOR: "1" },
+        env: { ...process.env, ...tempHomeEnv(), HERDR_JEV_STATE_DIR: testEnv.stateDir, HERDR_JEV_TEST_GUARD: "1", AI_HARNESS_TEST_GUARD: "1", NO_COLOR: "1" },
       });
       expect(result.status).not.toBe(0);
       expect(`${result.stdout}${result.stderr}`).toContain("Invalid --tick-seconds");

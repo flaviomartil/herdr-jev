@@ -46,7 +46,7 @@ export interface ScheduleOptions {
 
 export interface ScheduleActionResult {
   ok: boolean;
-  backend: SchedulerBackend;
+  backend: SchedulerBackend | "unsupported";
   installed: boolean;
   changed: boolean;
   paths: string[];
@@ -68,6 +68,8 @@ export const SYSTEMD_TIMER_NAME = "herdr-jev-models-sync.timer";
 export const LAUNCHD_LABEL = "com.herdr-jev.models-sync";
 export const CRONTAB_BEGIN = "# BEGIN herdr-jev-models-sync";
 export const CRONTAB_END = "# END herdr-jev-models-sync";
+export const WINDOWS_SCHEDULE_UNSUPPORTED =
+  "Daily sync scheduling is not supported on Windows; use Task Scheduler or WSL to run 'herdr-jev models sync --quiet' daily.";
 
 export function defaultSchedulerDeps(env: NodeJS.ProcessEnv = process.env): SchedulerDeps {
   const home = env.HOME?.trim() || homedir();
@@ -293,6 +295,9 @@ export function installModelsSyncSchedule(
   options: ScheduleOptions = {},
   deps: SchedulerDeps = defaultSchedulerDeps(),
 ): ScheduleActionResult {
+  if (!options.backend && deps.platform === "win32") {
+    return { ok: false, backend: "unsupported", installed: false, changed: false, paths: [], command: "", message: WINDOWS_SCHEDULE_UNSUPPORTED };
+  }
   const backend = options.backend ?? detectSchedulerBackend(deps);
   const bin = resolveBinaryPath(deps, options.binaryPath);
   const command = `${bin} models sync --quiet`;

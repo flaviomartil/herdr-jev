@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { join, resolve, dirname } from "node:path";
 import { homedir } from "node:os";
 import { isTestSafeBinary } from "../herdr/client.js";
+import { killChildTree, SPAWN_DETACHED } from "../herdr/process-tree.js";
 import { isTestGuardActive } from "../herdr/state-dir.js";
 
 export interface HarnessBridgeStatus {
@@ -366,10 +367,7 @@ const STDERR_LIMIT_BYTES = 1024 * 1024;
 const defaultScope = createHarnessProcessScope();
 
 function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
-  try {
-    if (child.pid === undefined) throw new Error("no_pid");
-    process.kill(-child.pid, signal);
-  } catch { try { child.kill(signal); } catch {} }
+  killChildTree(child, signal);
 }
 
 function tracked(scope: HarnessProcessScope, child: ChildProcess): boolean {
@@ -474,7 +472,7 @@ export function harnessProbeAsync<T = any>(args: string[], options: ProbeOptions
   if (scope.stopped) return Promise.resolve({ ok: false, error: "harness_interrupted" });
   const grace = options.killGraceMs ?? HARNESS_KILL_GRACE_MS;
   return new Promise((resolvePromise) => {
-    const child = spawn(argv[0]!, argv.slice(1), { stdio: ["ignore", "pipe", "pipe"], env: options.env ?? process.env, detached: true });
+    const child = spawn(argv[0]!, argv.slice(1), { stdio: ["ignore", "pipe", "pipe"], env: options.env ?? process.env, detached: SPAWN_DETACHED, windowsHide: true });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let stdoutBytes = 0;

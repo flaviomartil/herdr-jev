@@ -7,7 +7,7 @@ import { reviewExcludedEnv } from "../src/config/env-file.js";
 import { harnessProbe, harnessProbeAsync, hasExhaustedUsageQuota, readUsageQuota, resolveHarnessDelegation } from "../src/harness/bridge.js";
 import { MAX_CONCURRENT_JUDGES, detectVerifyCommand, formatReviewReport, listChangedFiles, parseScopes, assignScopes, runReview, type ReviewReport } from "../src/harness/review.js";
 import { createFakeHarness, fakeHarnessCommands, fakeJudgeEvents, type FakeHarness, type FakeHarnessMode } from "./fake-harness.js";
-import { assertNoRealHomeStateLeaks, createTempHome, createTestStateDir } from "./helpers.js";
+import { assertNoRealHomeStateLeaks, createTempHome, createTestStateDir, POSIX_SIGNALS, tempHomeEnv } from "./helpers.js";
 
 const CLI = resolve(import.meta.dir, "../src/cli.ts");
 const ESC = String.fromCharCode(27);
@@ -46,7 +46,7 @@ function install(mode: FakeHarnessMode = "contract", env: Record<string, string>
 }
 
 function cliEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  return { ...process.env, HOME: createTempHome(), HERDR_ENV: "0", TYPESAFE_API_KEY: "", ...extra };
+  return { ...process.env, ...tempHomeEnv(), HERDR_ENV: "0", TYPESAFE_API_KEY: "", ...extra };
 }
 
 function reviewRoot(): string {
@@ -161,7 +161,7 @@ describe("blocking 3: signals and exit stop the harness process groups and remov
   const exitCodes = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 } as const;
 
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-    it(`${signal} on the CLI kills the detached judge group and leaves no command files`, async () => {
+    it.skipIf(!POSIX_SIGNALS)(`${signal} on the CLI kills the detached judge group and leaves no command files`, async () => {
       install("contract", { FAKE_HANG: "review-judge" });
       const child = spawn(process.execPath, [CLI, "review", "--client", "codex", "--json", "--scopes", "core=src", "--session", `sig-${signal}`], { cwd: repo, env: cliEnv(), stdio: ["ignore", "pipe", "pipe"] });
       const closed = new Promise<{ code: number | null; signal: string | null }>((done) => child.on("close", (code, sig) => done({ code, signal: sig })));

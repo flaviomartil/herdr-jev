@@ -1,8 +1,8 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createTestStateDir } from "../helpers";
-import { appendEvent, readEvents, summarize } from "../../src/panes/events";
+import { appendEvent, readEvents, stateRoot, summarize } from "../../src/panes/events";
 import { createHost, detectHost, processCmd } from "../../src/panes/host";
 import * as manager from "../../src/panes/manager";
 import { main } from "../../src/panes/cli";
@@ -52,7 +52,8 @@ test("herdr adapter splits in the same tab, titles the pane and runs the worker 
   expect(run).toContain("panes pump");
 });
 
-test("tmux adapter uses split-window in the current pane and titles it", async () => {
+// On Windows the fake tmux runs through a cmd.exe shim, which mangles the quoted sh -c line.
+test.skipIf(process.platform === "win32")("tmux adapter uses split-window in the current pane and titles it", async () => {
   const e = env({ TMUX: "/tmp/tmux-1/default,1,0", TMUX_PANE: "%0" });
   const result = await manager.start(ctxFor(e), { runId: id(), name: "bea", cli: "agy", model: "gemini-flash", prompt: "t", cwd: work });
   expect(result).toMatchObject({ status: "started", host: "tmux", title: "bea · agy" });
@@ -313,4 +314,24 @@ test("buildLine accepts kimi and opencode worker CLIs and rejects unknown CLIs",
   expect(opencodeLine).toContain("--model 'opencode-go/gpt-6-luna'");
 
   expect(() => manager.buildLine(ctx, { ...baseEntry, cli: "bogus" as never }, false)).toThrow("invalid cli: bogus");
+});
+
+test("the default worker bin is a real path on every OS", () => {
+  const bin = manager.workerBin({ env: {}, cmd: (argv, o) => processCmd(argv, o) });
+  expect(existsSync(bin)).toBe(true);
+  expect(bin.endsWith(join("bin", "herdr-jev.js"))).toBe(true);
+});
+
+test("a missing registry is empty, but an unreadable one is never overwritten", async () => {
+  const e = env();
+  const ctx = ctxFor(e);
+  expect(manager.list(ctx)).toEqual([]);
+  const file = join(stateRoot(e), "panes", "registry.json");
+  mkdirSync(join(stateRoot(e), "panes"), { recursive: true });
+  const corrupt = '{"entries":{"keep-me":{"runId":"keep-me","status":"active"';
+  writeFileSync(file, corrupt);
+  await expect(manager.start(ctx, { runId: id(), cli: "codex", model: "luna", prompt: "t", cwd: work, host: "background" })).rejects.toThrow(/unreadable/);
+  await expect(manager.pump(ctx)).rejects.toThrow(/unreadable/);
+  expect(() => manager.list(ctx)).toThrow(/unreadable/);
+  expect(readFileSync(file, "utf8")).toBe(corrupt);
 });

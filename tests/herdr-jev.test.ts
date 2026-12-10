@@ -27,8 +27,8 @@ import {
   writeAutoConfigEnv,
   type DetectedHarness,
 } from "../src/discovery/harness-detector.js";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 
@@ -214,8 +214,17 @@ describe("Herdr Pane Parser & Agent Naming", () => {
   });
 });
 
+// Only meaningful on a machine with an ai-harness-core checkout (or ai-harness on PATH).
+const harnessHome = process.env.HOME || homedir();
+const hasHarnessCheckout = Boolean(
+  process.env.AI_HARNESS_ROOT ||
+    process.env.AI_HARNESS_CORE_PATH ||
+    Bun.which("ai-harness") ||
+    ["projects/ai-harness-core", ".ai-harness", ".local/share/ai-harness"].some((dir) => existsSync(join(harnessHome, dir, "package.json"))),
+);
+
 describe("AI-Harness Bridge", () => {
-  it("detects ai-harness-core repository", () => {
+  it.skipIf(!hasHarnessCheckout)("detects ai-harness-core repository", () => {
     const status = checkHarnessStatus();
     expect(status.available).toBe(true);
     expect(status.harnessPath).toContain("ai-harness-core");

@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { killChildTree, SPAWN_DETACHED } from "../herdr/process-tree.js";
 import { HerdrSocketClient, HerdrSocketError, resolveHerdrSocketPath } from "../herdr/socket.js";
 
 export type HostKind = "herdr" | "tmux" | "ghostty" | "background";
@@ -48,7 +49,7 @@ export const processCmd: Cmd = (argv, opts) =>
       resolve({ ok: false, stdout: "", stderr: "missing command" });
       return;
     }
-    const child = spawn(bin, args, { cwd: opts?.cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(bin, args, { cwd: opts?.cwd, detached: SPAWN_DETACHED, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let stdoutBytes = 0;
@@ -56,14 +57,7 @@ export const processCmd: Cmd = (argv, opts) =>
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      if (child.pid) {
-        try {
-          process.kill(-child.pid, "SIGKILL");
-          return;
-        } catch {
-        }
-      }
-      child.kill("SIGKILL");
+      killChildTree(child, "SIGKILL");
     }, 15_000);
     child.stdout.on("data", (c: Buffer) => {
       stdoutBytes = appendCapped(stdoutChunks, stdoutBytes, c, MAX_CMD_OUTPUT_BYTES);

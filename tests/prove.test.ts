@@ -5,7 +5,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { formatProveReport, isTestPath, MAX_PROVE_TIMEOUT_MS, readCommandJson, readProcessStat, runProve } from "../src/harness/prove.js";
-import { createTempHome } from "./helpers.js";
+import { createTempHome, prependPath } from "./helpers.js";
 
 let repo: string;
 let extra: string[];
@@ -973,7 +973,7 @@ describe("runProve workspace creation", () => {
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 500);
     const started = Date.now();
-    const report = await withEnv({ PATH: `${dir}:${process.env.PATH}` }, () => runProve({ cwd: repo, testCommand: TEST_COMMAND, signal: controller.signal }));
+    const report = await withEnv({ PATH: prependPath(dir, process.env.PATH) }, () => runProve({ cwd: repo, testCommand: TEST_COMMAND, signal: controller.signal }));
     expect(Date.now() - started).toBeLessThan(15000);
     expect(report.verdict).toBe("error");
     expect(report.reason).toBe("aborted");
@@ -985,7 +985,7 @@ describe("runProve workspace creation", () => {
     write("tests/check.sh", check("2"));
     const dir = fakeGit();
     const started = Date.now();
-    const report = await withEnv({ PATH: `${dir}:${process.env.PATH}` }, () => runProve({ cwd: repo, testCommand: TEST_COMMAND, timeoutMs: 1000 }));
+    const report = await withEnv({ PATH: prependPath(dir, process.env.PATH) }, () => runProve({ cwd: repo, testCommand: TEST_COMMAND, timeoutMs: 1000 }));
     expect(Date.now() - started).toBeLessThan(15000);
     expect(report.verdict).toBe("error");
     expect(report.reason).toContain("workspace_timeout");

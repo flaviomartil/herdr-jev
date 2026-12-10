@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readOverview } from "../src/herdr/overview.js";
 import { focusRadarPane, radarKey, radarRows, renderRadar } from "../src/herdr/radar.js";
+import { windowsShim } from "./helpers.js";
 
 const now = 1_000_000;
 const report = { terminalId: "t1", sessionId: "s1", agent: "codex", cwd: "/one", activity: "Ready", percent: 100, reason: "review", reportedAt: now, inbox: null };
@@ -70,7 +71,7 @@ test("interactive falls back to existing plain overview when redirected", async 
     const fake = join(root, "fake-herdr");
     writeFileSync(fake, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({ result: { snapshot } })}'\n`);
     chmodSync(fake, 0o755);
-    const env = { ...process.env, HOME: root, HERDR_BIN_PATH: fake, HERDR_JEV_STATE_DIR: root, HERDR_JEV_TEST_GUARD: "", AI_HARNESS_TEST_GUARD: "" };
+    const env = { ...process.env, HOME: root, HERDR_BIN_PATH: windowsShim(fake), HERDR_JEV_STATE_DIR: root, HERDR_JEV_TEST_GUARD: "", AI_HARNESS_TEST_GUARD: "" };
     const invoke = async (args: string[]) => {
       const child = Bun.spawn([process.execPath, "run", "src/cli.ts", "overview", ...args], { env, stdout: "pipe", stderr: "pipe" });
       const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);

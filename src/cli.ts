@@ -447,7 +447,9 @@ program
           message: "Dry run: daily sync schedule was not modified.",
         };
       } else {
-        scheduleResult = installModelsSyncSchedule({ backend });
+        const installed = installModelsSyncSchedule({ backend });
+        if (!installed.ok) process.exitCode = 1;
+        scheduleResult = installed;
       }
     }
 

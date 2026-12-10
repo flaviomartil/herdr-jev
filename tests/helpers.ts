@@ -1,7 +1,63 @@
-import { mkdtempSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
-import { join } from "node:path";
+import { basename, delimiter, extname, join } from "node:path";
 import { expect } from "bun:test";
+
+/** NTFS has no POSIX permission bits: 0600/0700 checks only mean something elsewhere. */
+export const POSIX_MODES = process.platform !== "win32";
+// Windows cannot deliver a catchable signal to another process: kill() ends it at once, so signal handlers never run.
+export const POSIX_SIGNALS = process.platform !== "win32";
+
+/**
+ * Prepend a directory of fake binaries to a PATH value, with the platform's separator. On
+ * Windows, the shebang scripts already in it get their `.cmd` shims (see windowsShim).
+ */
+export function prependPath(dir: string, path: string | undefined = process.env.PATH): string {
+  shimDir(dir);
+  return path ? `${dir}${delimiter}${path}` : dir;
+}
+
+/** Write Windows shims for every extensionless shebang script in `dir`. No-op elsewhere. */
+export function shimDir(dir: string): void {
+  if (process.platform !== "win32" || !existsSync(dir)) return;
+  for (const name of readdirSync(dir)) {
+    const file = join(dir, name);
+    if (extname(name) || !statSync(file).isFile()) continue;
+    if (readFileSync(file, "utf8").startsWith("#!")) windowsShim(file);
+  }
+}
+
+/**
+ * Windows neither runs an extensionless shebang script nor finds one on PATH. There, write a
+ * `<file>.cmd` next to the script that runs it with its interpreter, and return that path.
+ * Elsewhere return the script itself.
+ */
+export function windowsShim(file: string): string {
+  if (process.platform !== "win32" || !existsSync(file) || file.endsWith(".cmd")) return file;
+  const shebang = /^#!\s*(\S+)(?:[ \t]+(\S+))?/.exec(readFileSync(file, "utf8"));
+  const prog = shebang ? (basename(shebang[1]!) === "env" && shebang[2] ? shebang[2] : shebang[1]!) : "sh";
+  const name = basename(prog).replace(/\.exe$/i, "");
+  const runner = name === "sh" || name === "bash" ? name : name === "node" || name === "bun" ? `"${process.execPath}"` : `"${prog}"`;
+  writeFileSync(`${file}.cmd`, `@${runner} "%~dp0${basename(file)}" %*\r\n`);
+  return `${file}.cmd`;
+}
+
+/** Write an executable fake binary (with its Windows shim) and return the path to run it by. */
+export function writeFakeBin(file: string, body: string): string {
+  writeFileSync(file, body);
+  chmodSync(file, 0o755);
+  return windowsShim(file);
+}
+
+/** HOME for POSIX code, USERPROFILE for os.homedir() on Windows. */
+export function homeEnv(home: string): { HOME: string; USERPROFILE: string } {
+  return { HOME: home, USERPROFILE: home };
+}
+
+/** A fresh temporary home directory, as both HOME and USERPROFILE. */
+export function tempHomeEnv(): { HOME: string; USERPROFILE: string } {
+  return homeEnv(createTempHome());
+}
 
 export function createTestStateDir(): { stateDir: string; cleanup: () => void } {
   const stateDir = mkdtempSync(join(tmpdir(), "herdr-jev-test-state-"));
@@ -82,5 +138,5 @@ process.exit(0);
 `;
   writeFileSync(fakeHerdr, script, "utf8");
   chmodSync(fakeHerdr, 0o755);
-  return fakeHerdr;
+  return windowsShim(fakeHerdr);
 }

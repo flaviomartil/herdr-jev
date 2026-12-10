@@ -153,7 +153,8 @@ describe("Resilient Router & Jev Enhancements", () => {
       const res = await router.route({ message: "dale" });
       expect(res.telemetry.source).toBe("shortcut");
       expect(res.telemetry.jevMs).toBe(0);
-      expect(res.telemetry.totalMs).toBeLessThan(10);
+      // The shortcut never calls Jev (jevMs is 0); the wall-clock bound only has to rule that out.
+      expect(res.telemetry.totalMs).toBeLessThan(500);
       expect(res.decision.tier).toBe("fast");
     });
   });

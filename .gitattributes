@@ -1,0 +1,11 @@
+# Keep LF everywhere, also on Windows checkouts (core.autocrlf=true): shell scripts,
+# shebang files and the test fixtures break with CRLF.
+* text=auto eol=lf
+
+*.png binary
+*.gif binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.woff binary
+*.woff2 binary

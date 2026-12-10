@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { windowsShim } from "./helpers.js";
 import { join } from "node:path";
 
 export function writeRecorder(dir: string, name: string): { bin: string; log: string } {
@@ -10,7 +11,7 @@ appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "
 console.log("recorded");
 `, { mode: 0o755 });
   chmodSync(bin, 0o755);
-  return { bin, log };
+  return { bin: windowsShim(bin), log };
 }
 
 export function readJsonLines(path: string): string[][] {
@@ -47,7 +48,7 @@ if (group === "pane" && action === "layout") {
 process.exit(0);
 `, { mode: 0o755 });
   chmodSync(bin, 0o755);
-  return { bin, log };
+  return { bin: windowsShim(bin), log };
 }
 
 export function ensureDir(path: string): string {

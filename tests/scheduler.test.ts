@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { POSIX_MODES } from "./helpers.js";
 import {
   CRONTAB_BEGIN,
   CRONTAB_END,
@@ -14,6 +15,7 @@ import {
   SYSTEMD_SERVICE_NAME,
   SYSTEMD_TIMER_NAME,
   type SchedulerDeps,
+  WINDOWS_SCHEDULE_UNSUPPORTED,
 } from "../src/scheduler/models-sync.js";
 
 function createFakeDeps(
@@ -71,7 +73,7 @@ describe("daily models sync scheduler", () => {
       const timerPath = join(dir, ".config", "systemd", "user", SYSTEMD_TIMER_NAME);
       expect(existsSync(servicePath)).toBe(true);
       expect(existsSync(timerPath)).toBe(true);
-      expect(statSync(servicePath).mode & 0o777).toBe(0o600);
+      if (POSIX_MODES) expect(statSync(servicePath).mode & 0o777).toBe(0o600);
       expect(readFileSync(servicePath, "utf8")).toContain("ExecStart=/usr/local/bin/herdr-jev models sync --quiet");
       expect(readFileSync(timerPath, "utf8")).toContain("OnCalendar=daily");
       expect(readFileSync(timerPath, "utf8")).toContain("RandomizedDelaySec=30m");
@@ -195,6 +197,22 @@ describe("daily models sync scheduler", () => {
     }
   });
 
+  test("refuses to install on Windows instead of falling back to crontab", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jev-sched-win-"));
+    try {
+      const { deps, calls } = createFakeDeps(dir, { platform: "win32", which: () => null });
+      const res = installModelsSyncSchedule({}, deps);
+      expect(res.ok).toBe(false);
+      expect(res.installed).toBe(false);
+      expect(res.backend).toBe("unsupported");
+      expect(res.message).toBe(WINDOWS_SCHEDULE_UNSUPPORTED);
+      expect(res.message).toContain("Task Scheduler or WSL");
+      expect(calls).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("defaultSchedulerDeps.write writes 0600 atomically inside 0700 dir and refuses symlinks", () => {
     const dir = mkdtempSync(join(tmpdir(), "jev-sched-atomic-"));
     try {
@@ -202,8 +220,8 @@ describe("daily models sync scheduler", () => {
       const unitDir = join(dir, "units");
       const targetFile = join(unitDir, "test.service");
       deps.write(targetFile, "[Unit]\n", 0o600);
-      expect(statSync(unitDir).mode & 0o777).toBe(0o700);
-      expect(statSync(targetFile).mode & 0o777).toBe(0o600);
+      if (POSIX_MODES) expect(statSync(unitDir).mode & 0o777).toBe(0o700);
+      if (POSIX_MODES) expect(statSync(targetFile).mode & 0o777).toBe(0o600);
       expect(readFileSync(targetFile, "utf8")).toBe("[Unit]\n");
 
       const outside = join(dir, "outside.txt");

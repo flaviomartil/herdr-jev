@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { withFileLock } from "../herdr/file-lock.js";
 import { HerdrSocketClient, resolveHerdrSocketPath } from "../herdr/socket.js";
 import { appendEvent, isFinished, readEvents, runDir, safeRunId, stateRoot, summarize } from "./events.js";
@@ -54,13 +55,21 @@ export interface Ctx {
 const registryFile = (ctx: Ctx) => join(stateRoot(ctx.env), "panes", "registry.json");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// Only a missing file means "no runs yet". Any other read or parse error throws, so the
+// locked read-modify-write callers can never overwrite a registry they could not read.
 function readRegistry(ctx: Ctx): Registry {
+  const file = registryFile(ctx);
+  let parsed: any;
   try {
-    const parsed = JSON.parse(readFileSync(registryFile(ctx), "utf8"));
-    return { max: typeof parsed.max === "number" ? parsed.max : undefined, entries: parsed.entries ?? {}, tabs: parsed.tabs ?? {} };
-  } catch {
-    return { entries: {}, tabs: {} };
+    parsed = JSON.parse(readFileSync(file, "utf8"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { entries: {}, tabs: {} };
+    throw new Error(`panes registry ${file} is unreadable (${(err as Error).message}); not touching it. Move it aside to reset the registry.`);
   }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`panes registry ${file} is not a JSON object; not touching it. Move it aside to reset the registry.`);
+  }
+  return { max: typeof parsed.max === "number" ? parsed.max : undefined, entries: parsed.entries ?? {}, tabs: parsed.tabs ?? {} };
 }
 
 function writeRegistry(ctx: Ctx, reg: Registry): void {
@@ -81,7 +90,7 @@ const isLive = (ctx: Ctx, entry: Entry): boolean => entry.status === "active" &&
 const hostOf = (ctx: Ctx, entry: Entry): PaneHost => createHost(entry.host, ctx.env, ctx.cmd);
 
 export function workerBin(ctx: Ctx): string {
-  return ctx.bin ?? ctx.env.HERDR_JEV_BIN ?? join(dirname(new URL(import.meta.url).pathname), "..", "..", "bin", "herdr-jev.js");
+  return ctx.bin ?? ctx.env.HERDR_JEV_BIN ?? fileURLToPath(new URL("../../bin/herdr-jev.js", import.meta.url));
 }
 
 const ALLOWED_WORKER_CLIS = new Set<string>(["codex", "agy", "claude", "kimi", "opencode"]);

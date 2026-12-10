@@ -173,7 +173,8 @@ test("F-04: parseQuotaPercent rejects '7d 14h' and parses valid percent strings"
   expect(parseQuotaPercent(80)).toBe(80);
 });
 
-test("F-08: stalled child in pollJevOverview is killed by timeout and jevPolling is reset", () => {
+// Windows has no SIGTERM handler to run: a kill there ends the child at once, so "KILLED" is never written.
+test.skipIf(process.platform === "win32")("F-08: stalled child in pollJevOverview is killed by timeout and jevPolling is reset", () => {
   const officeScript = resolve(import.meta.dir, "../herdr-plugin/office/office.mjs");
   const mockScript = resolve(import.meta.dir, `../.test-stalled-${Date.now()}.mjs`);
   const killLog = resolve(import.meta.dir, `../.test-kill-log-${Date.now()}.tmp`);
@@ -184,24 +185,26 @@ test("F-08: stalled child in pollJevOverview is killed by timeout and jevPolling
   );
   chmodSync(mockScript, 0o755);
 
-  const res = spawnSync("node", [officeScript], {
-    env: {
-      ...process.env,
-      HERDR_OFFICE_TEST_POLL: "1",
-      HERDR_JEV_TIMEOUT_MS: "300",
-      HERDR_JEV_BIN: mockScript,
-      KILL_LOG: killLog,
-    },
-    encoding: "utf8",
-  });
+  try {
+    const res = spawnSync("node", [officeScript], {
+      env: {
+        ...process.env,
+        HERDR_OFFICE_TEST_POLL: "1",
+        HERDR_JEV_TIMEOUT_MS: "300",
+        HERDR_JEV_BIN: mockScript,
+        KILL_LOG: killLog,
+      },
+      encoding: "utf8",
+    });
 
-  expect(res.status).toBe(0);
-  expect(res.stdout).toContain('"polled":true');
-  const logged = readFileSync(killLog, "utf8").trim();
-  expect(logged).toBe("KILLED");
-
-  try { unlinkSync(mockScript); } catch {}
-  try { unlinkSync(killLog); } catch {}
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain('"polled":true');
+    const logged = readFileSync(killLog, "utf8").trim();
+    expect(logged).toBe("KILLED");
+  } finally {
+    try { unlinkSync(mockScript); } catch {}
+    try { unlinkSync(killLog); } catch {}
+  }
 });
 
 test("narrow-width shows hint and wide does not", () => {

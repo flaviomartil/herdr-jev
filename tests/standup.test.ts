@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync, statSync } from "node:fs";
+import { POSIX_MODES } from "./helpers.js";
 import {
   parseStandupFile,
   planStandup,
@@ -923,9 +924,9 @@ test("Finding 7: standup redacts and truncates failure reason and sets 0700 and 
     const dateIso = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
     const stateFile = join(tempDir, "standup", `${dateIso}.auto.json`);
     const stat = statSync(stateFile);
-    expect(stat.mode & 0o777).toBe(0o600);
+    if (POSIX_MODES) expect(stat.mode & 0o777).toBe(0o600);
     const dirStat = statSync(join(tempDir, "standup"));
-    expect(dirStat.mode & 0o777).toBe(0o700);
+    if (POSIX_MODES) expect(dirStat.mode & 0o777).toBe(0o700);
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }

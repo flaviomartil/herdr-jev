@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { scrubbedEnv } from "../src/council/env.js";
 import { councilScope } from "../src/council/scope.js";
 import { defaultSpawn, findTimeoutCommand } from "../src/council/spawn.js";
+import { POSIX_SIGNALS, prependPath } from "./helpers.js";
 
 function alive(pid: number): boolean {
   try {
@@ -113,7 +114,7 @@ describe("council default spawn", () => {
     writeFileSync(join(bin, "membertool"), "#!/bin/sh\necho found\n");
     chmodSync(join(bin, "membertool"), 0o755);
     const saved = process.env.PATH;
-    process.env.PATH = `${join(repoDir, "node_modules/.bin")}:${bin}:${saved}`;
+    process.env.PATH = prependPath(join(repoDir, "node_modules/.bin"), prependPath(bin, saved));
     try {
       const out = await defaultSpawn(["membertool"], { cwd: dir, repoRoots: [repoDir] }).result;
       expect(out.exitCode).toBe(0);
@@ -149,7 +150,7 @@ describe("council default spawn", () => {
     const savedHome = process.env.HOME;
     const savedPath = process.env.PATH;
     process.env.HOME = dir;
-    process.env.PATH = `${join(dir, "bin")}:${savedPath}`;
+    process.env.PATH = prependPath(join(dir, "bin"), savedPath);
     try {
       const out = await defaultSpawn(["/usr/bin/env"], { cwd: dir, repoRoots: [dir] }).result;
       const lines = out.stdout.split("\n");
@@ -220,7 +221,7 @@ const hasTimeout = findTimeoutCommand() !== undefined;
 
 describe("council process scope", () => {
   for (const signalName of ["SIGTERM", "SIGINT", "SIGHUP", "SIGQUIT"] as const) {
-    it(`kills members, removes review directories and exits on ${signalName}`, async () => {
+    it.skipIf(!POSIX_SIGNALS)(`kills members, removes review directories and exits on ${signalName}`, async () => {
       const { child, exited } = launch("scope", signalName);
       expect(await until(() => existsSync(join(dir, "ready")))).toBe(true);
       expect(existsSync(join(dir, "review-dir"))).toBe(true);
@@ -259,7 +260,7 @@ describe("council process scope", () => {
     }
   }, 30000);
 
-  it("still exits on SIGTERM when another guard is registered in the same process", async () => {
+  it.skipIf(!POSIX_SIGNALS)("still exits on SIGTERM when another guard is registered in the same process", async () => {
     const { child, exited } = launch("both", "SIGTERM");
     expect(await until(() => existsSync(join(dir, "ready")))).toBe(true);
     const other = Number(readFileSync(join(dir, "pid2"), "utf8").trim());

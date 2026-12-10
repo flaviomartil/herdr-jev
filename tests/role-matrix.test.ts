@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { resetHarnessCaches } from "../src/harness/bridge.js";
 import { resolveRoleMatrix } from "../src/pipelines/roles.js";
 import { createFakeHarness, type FakeHarness } from "./fake-harness.js";
-import { createTempHome } from "./helpers.js";
+import { createTempHome, tempHomeEnv } from "./helpers.js";
 
 let harness: FakeHarness | undefined;
 
@@ -48,7 +48,7 @@ describe("role matrix", () => {
   it("prints the matrix as JSON from models list --json", async () => {
     harness = createFakeHarness("contract");
     const proc = Bun.spawn([process.execPath, "run", "src/cli.ts", "models", "list", "--json", "--client", "claude"], {
-      cwd: new URL("..", import.meta.url).pathname, env: { ...process.env, HOME: createTempHome() }, stdout: "pipe", stderr: "pipe",
+      cwd: new URL("..", import.meta.url).pathname, env: { ...process.env, ...tempHomeEnv() }, stdout: "pipe", stderr: "pipe",
     });
     const stdout = await new Response(proc.stdout).text();
     expect(await proc.exited).toBe(0);

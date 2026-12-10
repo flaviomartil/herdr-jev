@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { spawnSync } from "node:child_process";
 import { resolveConfigDir, resolveConfigDirs } from "../src/herdr/state-dir.js";
-import { createTempHome } from "./helpers.js";
+import { createTempHome, homeEnv } from "./helpers.js";
 
 const repo = join(import.meta.dir, "..");
 
@@ -65,7 +65,7 @@ describe("test suite never touches the real configuration directory", () => {
     const home = createTempHome();
     const realConfig = seedRealLookingConfig(home);
     const before = snapshot(realConfig);
-    const env: Record<string, string | undefined> = { ...process.env, HOME: home, XDG_CONFIG_HOME: undefined };
+    const env: Record<string, string | undefined> = { ...process.env, ...homeEnv(home), XDG_CONFIG_HOME: undefined };
     for (const key of Object.keys(env)) {
       if (key.startsWith("HERDR_JEV_") || key === "AI_HARNESS_TEST_GUARD") delete env[key];
     }

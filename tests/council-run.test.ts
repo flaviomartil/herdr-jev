@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCouncil } from "../src/council/run.js";
 import { fakeSpawn, git, gitRaw, makeRepo, ok, writeIn } from "./council-helpers.js";
-import { createTestStateDir } from "./helpers.js";
+import { createTestStateDir, POSIX_MODES } from "./helpers.js";
 
 let repo: string;
 let state: { stateDir: string; cleanup: () => void };
@@ -101,7 +101,7 @@ describe("runCouncil", () => {
     expect(prompt).toContain("src/auth/credentials.ts");
     expect(prompt).not.toContain("hunter2");
     expect(prompt).not.toContain("RSADATA");
-    expect(mode).toBe(0o600);
+    if (POSIX_MODES) expect(mode).toBe(0o600);
     expect(listing).not.toContain(".env");
     expect(listing).not.toContain("id_rsa");
     expect(status).not.toContain(".env");

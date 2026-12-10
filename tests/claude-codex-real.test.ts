@@ -3,6 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { prependPath, POSIX_MODES } from "./helpers.js";
 import {
   FILTER,
   RUNNER,
@@ -63,7 +64,7 @@ function run(argv: readonly string[], init: RunInit = {}, extraEnv: Record<strin
   return new Promise(resolve => {
     const child = spawn(argv[0] as string, argv.slice(1), {
       cwd: init.cwd ?? repo,
-      env: cleanEnv({ PATH: `${bin}:${process.env.PATH ?? ""}`, CODEX_HOME: join(root, "codexhome"), ...extraEnv, ...(init.env ?? {}) }),
+      env: cleanEnv({ PATH: prependPath(bin, process.env.PATH ?? ""), CODEX_HOME: join(root, "codexhome"), ...extraEnv, ...(init.env ?? {}) }),
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
@@ -180,6 +181,9 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+// These launcher tests rely on Linux process groups, setsid and /proc/<pid>/stat.
+const linuxOnly = test.skipIf(process.platform !== "linux");
+
 const HANG = `cat >/dev/null
 echo '{"type":"thread.started","thread_id":"t"}'
 sleep 600 &
@@ -187,7 +191,7 @@ sleep 601 &
 echo $$ > "$STUB_PIDS"
 wait`;
 
-test("SCRIPTS.kill stops every process of the launched group under the system sh", async () => {
+linuxOnly("SCRIPTS.kill stops every process of the launched group under the system sh", async () => {
   stub("codex", HANG);
   const runDir = join(root, "run1");
   const started = await start(runDir, "600", ["codex"], { STUB_PIDS: join(root, "pids") });
@@ -230,7 +234,7 @@ test("SCRIPTS.kill refuses pids that are not a real group", async () => {
   }
 });
 
-test("SCRIPTS.kill with pid 0 or 1 signals nothing and leaves a live bystander alone", async () => {
+linuxOnly("SCRIPTS.kill with pid 0 or 1 signals nothing and leaves a live bystander alone", async () => {
   const bystander = spawn("sleep", ["300"], { detached: true, stdio: "ignore" });
   bystander.unref();
   const pid = String(bystander.pid);
@@ -246,7 +250,7 @@ test("SCRIPTS.kill with pid 0 or 1 signals nothing and leaves a live bystander a
   }
 });
 
-test("SCRIPTS.kill skips a live group whose leader start time differs and kills it when it matches", async () => {
+linuxOnly("SCRIPTS.kill skips a live group whose leader start time differs and kills it when it matches", async () => {
   stub("codex", HANG);
   const runDir = join(root, "run-stamp");
   const started = await start(runDir, "600", ["codex"], { STUB_PIDS: join(root, "pids") });
@@ -276,7 +280,7 @@ async function orphanGroup(cwd: string): Promise<string> {
   return pgid;
 }
 
-test("SCRIPTS.kill with the leader gone signals nothing when no member runs inside the work directory", async () => {
+linuxOnly("SCRIPTS.kill with the leader gone signals nothing when no member runs inside the work directory", async () => {
   const work = join(root, "run-work");
   const elsewhere = join(root, "elsewhere");
   mkdirSync(work);
@@ -294,7 +298,7 @@ test("SCRIPTS.kill with the leader gone signals nothing when no member runs insi
   expect(alive(pgid)).toBe(true);
 }, 30000);
 
-test("SCRIPTS.kill with the leader gone stops a group whose member runs inside the work directory", async () => {
+linuxOnly("SCRIPTS.kill with the leader gone stops a group whose member runs inside the work directory", async () => {
   const work = join(root, "run-work2");
   mkdirSync(join(work, "sub"), { recursive: true });
   const pgid = await orphanGroup(join(work, "sub"));
@@ -315,7 +319,7 @@ test("SCRIPTS.start reports the launcher start time, which matches /proc", async
   expect(stamp(started.stdout)).toBe(fromProc);
 });
 
-test("the launcher passes argv literally and never evaluates it", async () => {
+linuxOnly("the launcher passes argv literally and never evaluates it", async () => {
   stub("codex", `cat >/dev/null
 printf '%s\\n' "$@" > "$STUB_ARGS"`);
   const runDir = join(root, "run3");
@@ -330,7 +334,7 @@ printf '%s\\n' "$@" > "$STUB_ARGS"`);
   expect(args[1]).toBe("two words");
 }, 30000);
 
-test("the launcher scrubs git variables, OLDPWD and variables holding the repo path, and sets PWD and TMPDIR", async () => {
+linuxOnly("the launcher scrubs git variables, OLDPWD and variables holding the repo path, and sets PWD and TMPDIR", async () => {
   stub("codex", `cat >/dev/null
 { env | sort; pwd; } > "$STUB_ENV"`);
   const runDir = join(root, "run4");
@@ -358,7 +362,7 @@ test("the launcher scrubs git variables, OLDPWD and variables holding the repo p
   expect(env).toContain(`TMPDIR=${join(runDir, "tmp")}`);
 }, 30000);
 
-test("a stale lease makes the detached launcher kill its own group", async () => {
+linuxOnly("a stale lease makes the detached launcher kill its own group", async () => {
   stub("codex", HANG);
   const runDir = join(root, "run5");
   const started = await start(runDir, "600", ["codex"], { STUB_PIDS: join(root, "pids") });
@@ -371,7 +375,7 @@ test("a stale lease makes the detached launcher kill its own group", async () =>
   expect(await waitGone(pgid, 15000)).toBe(true);
 }, 40000);
 
-test("the max runtime ends a run whose children outlive the codex process", async () => {
+linuxOnly("the max runtime ends a run whose children outlive the codex process", async () => {
   stub("codex", HANG);
   const runDir = join(root, "run6");
   const started = await start(runDir, "1", ["codex"], { STUB_PIDS: join(root, "pids") });
@@ -436,7 +440,7 @@ function snapshot(): Record<string, string> {
   };
 }
 
-test("a stub codex that edits files and rewrites git state in its cwd leaves the real repository untouched and yields a patch", async () => {
+linuxOnly("a stub codex that edits files and rewrites git state in its cwd leaves the real repository untouched and yields a patch", async () => {
   stub("codex", EDIT);
   const before = snapshot();
   const store = new Map<string, AgentState>();
@@ -463,7 +467,7 @@ test("a stub codex that edits files and rewrites git state in its cwd leaves the
   const patchLine = text.split("\n").find(line => line.startsWith("Patch (mode 0600): ")) ?? "";
   const patch = patchLine.slice("Patch (mode 0600): ".length);
   expect(patch.startsWith(join(state, "codex-patches"))).toBe(true);
-  expect(statSync(patch).mode & 0o777).toBe(0o600);
+  if (POSIX_MODES) expect(statSync(patch).mode & 0o777).toBe(0o600);
   const body = readFileSync(patch, "utf8");
   expect(body).toContain("+changed");
   expect(body).toContain("fresh.txt");
@@ -483,7 +487,7 @@ test("a stub codex that edits files and rewrites git state in its cwd leaves the
   expect(store.get("agent-real")?.run).toBeNull();
 }, 60000);
 
-test("the exported directory holds exactly one commit and nothing from the real repository history", async () => {
+linuxOnly("the exported directory holds exactly one commit and nothing from the real repository history", async () => {
   git(repo, "rm", "-q", "sub/b.txt");
   git(repo, "commit", "-q", "-m", "drop b");
   writeFileSync(join(repo, "a.txt"), "uncommitted\n");
@@ -516,7 +520,7 @@ printf '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}\\
   expect(readFileSync(join(repo, "a.txt"), "utf8")).toBe("uncommitted\n");
 }, 60000);
 
-test("filter drivers are disabled on export: the copy holds the stored blob, is clean, and the patch has only Codex changes", async () => {
+linuxOnly("filter drivers are disabled on export: the copy holds the stored blob, is clean, and the patch has only Codex changes", async () => {
   git(repo, "config", "filter.fake.smudge", "tr a-z A-Z");
   git(repo, "config", "filter.fake.clean", "tr A-Z a-z");
   git(repo, "config", "filter.fake.required", "true");
