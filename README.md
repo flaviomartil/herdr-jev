@@ -195,6 +195,14 @@ Thanks to everyone who has shipped to Herdr-Jev.
   <img src="https://contrib.rocks/image?repo=flaviomartil/herdr-jev" alt="Herdr-Jev contributors" />
 </a>
 
+| Contributor | Contributions |
+|---|---|
+| [@flaviomartil](https://github.com/flaviomartil) | Creator and maintainer |
+| [@Git-of-abhay](https://github.com/Git-of-abhay) | CLI `--version` from package.json ([#30](https://github.com/flaviomartil/herdr-jev/pull/30)), office rooms tests ([#32](https://github.com/flaviomartil/herdr-jev/pull/32)) |
+| [@GiovanneMartil](https://github.com/GiovanneMartil) | Fail-closed `HERDR_JEV_BYPASS` parsing ([#38](https://github.com/flaviomartil/herdr-jev/pull/38)) |
+
+Shipped a PR? Open another one adding yourself to this table.
+
 ---
 
 ## License
