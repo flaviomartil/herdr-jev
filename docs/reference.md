@@ -188,6 +188,12 @@ Placeholders like `<CLIENT>` are upper-cased client names with non-alphanumeric 
 | `HERDR_JEV_EXCLUDE_CLIENTS` | unset | Comma-separated clients excluded from `detect` recommendations and routed execution stages. |
 | `HERDR_JEV_TEST_GUARD` | unset | `1` blocks real Herdr mutations and real agent launches (used by `tests/preload.ts`). |
 | `HERDR_JEV_CLI` | `bun src/cli.ts` | Command `scripts/smoke.sh` runs instead of the checkout CLI. |
+| `HERDR_JEV_STATUSLINE_STYLE` | `powerline` | Statusline shape: `arc` (`hairline`), `minimal` (`compact`), or `powerline` (`pill`, `capsule`). Input is trimmed and case-insensitive; unknown values use `powerline`. Caller `style` option, then saved `state.style`, takes priority over the environment value. |
+| `HERDR_JEV_STATUSLINE_THEME` | `arc` | Statusline palette: `tokyo-night` (`tokyonight`), `catppuccin` (`catppuccin-mocha`, `mocha`), `rose-pine` (`rosepine`), `nord`, `dark` (`neutral`), or `arc` (fallback). Input is trimmed and case-insensitive; underscores are treated as hyphens. Caller `theme` option, then saved `state.theme`, takes priority over the environment value. |
+| `HERDR_JEV_STATUSLINE_CAPS` | `powerline` | Segment caps: `round` (`rounded`, `pill`, `capsule`), `minimal` (`flat`, `none`), or `powerline` (fallback). Input is trimmed and case-insensitive. Caller `caps` option, then saved `state.caps`, takes priority over the environment value. |
+| `HERDR_JEV_STATUSLINE_HUD` | `auto` (`off` when style is `minimal`) | HUD mode: `on` (`always`, `1`, `true`), `off` (`never`, `0`, `false`), or `auto` for any other value. Input is trimmed and case-insensitive. Caller `hud` option, then saved `state.hud`, takes priority over the environment value. |
+| `HERDR_JEV_STATUSLINE_ASCII` | off | ASCII-only output: `1`, `true`, `yes`, or `on` enables; `0`, `false`, `no`, or `off` disables. Input is trimmed and case-insensitive; empty or unrecognized values act as unset (off by default). Caller `ascii` option, then saved `state.ascii`, takes priority over the environment value. |
+| `HERDR_JEV_STATUSLINE_COLOR` | default terminal color depth | Set to `256` (case-insensitive after trimming) to use 256-color ANSI codes; every other value uses the normal color codes. This variable only selects color depth and is read directly from the environment; caller options and saved state do not override it. Color enablement is controlled separately by caller `noColor`, saved `state.noColor`, and terminal color detection. |
 
 ### Related Variables
 
