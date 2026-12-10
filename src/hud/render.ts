@@ -152,7 +152,7 @@ function renderRunRow(run: HudRunEntry, state: HudState, ansi: boolean, now: num
     ? colorize("●", TONE.running, ansi)
     : run.state === "done"
       ? colorize("✓", TONE.verified, ansi)
-      : run.state === "failed" || run.state === "timeout"
+      : run.state === "failed" || run.state === "timeout" || run.state === "interrupted"
         ? colorize("✗", TONE.error, ansi)
         : colorize("○", TONE.muted, ansi);
   const ladder = runLadder(run, state.evidence);
@@ -261,6 +261,12 @@ function renderAgentsTab(state: HudState, width: number, maxRows: number, ansi: 
       for (const run of group.runs) {
         if (used >= remaining - 1) break;
         lines.push(truncateLine(renderRunRow(run, state, ansi, now, dot, group.name), width));
+        used += 1;
+      }
+      // Runs past the per-project cap are still reported in the flat layout.
+      const hidden = group.total - group.runs.length;
+      if (hidden > 0 && used < remaining - 1) {
+        lines.push(colorize(`    +${hidden} more`, TONE.muted, ansi));
         used += 1;
       }
     }

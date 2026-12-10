@@ -28,11 +28,19 @@ export interface RunLadder {
 const FAILED_STATES = new Set(["failed", "timeout", "interrupted"]);
 
 export function runLadder(run: HudRunEntry, evidence: readonly HudEvidenceEntry[]): RunLadder {
-  const receipts = evidence.filter((e) => e.runId === run.runId && e.kind !== "run");
-  const verified = receipts.some((e) => e.status === "pass");
-  const failedReceipt = receipts.some((e) => e.status === "fail");
+  // Only the latest receipt of each kind counts, so a later failing test overrides an earlier pass
+  // (and a later pass clears an earlier failure). On equal timestamps the later entry wins.
+  const latestByKind = new Map<string, HudEvidenceEntry>();
+  for (const e of evidence) {
+    if (e.runId !== run.runId || e.kind === "run") continue;
+    const prev = latestByKind.get(e.kind);
+    if (!prev || e.timestamp >= prev.timestamp) latestByKind.set(e.kind, e);
+  }
+  const latest = [...latestByKind.values()];
+  const verified = latest.length > 0 && latest.every((e) => e.status === "pass");
+  const failedReceipt = latest.some((e) => e.status === "fail");
   const done = run.state === "done";
-  const failed = FAILED_STATES.has(run.state) || (failedReceipt && !verified);
+  const failed = FAILED_STATES.has(run.state) || failedReceipt;
 
   let reached = 1;
   if (run.toolCount > 0 || verified || done) reached = 2;
