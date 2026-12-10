@@ -195,11 +195,13 @@ Thanks to everyone who has shipped to Herdr-Jev.
   <img src="https://contrib.rocks/image?repo=flaviomartil/herdr-jev" alt="Herdr-Jev contributors" />
 </a>
 
-| Contributor | Contributions |
-|---|---|
-| [@flaviomartil](https://github.com/flaviomartil) | Creator and maintainer |
-| [@Git-of-abhay](https://github.com/Git-of-abhay) | CLI `--version` from package.json ([#30](https://github.com/flaviomartil/herdr-jev/pull/30)), office rooms tests ([#32](https://github.com/flaviomartil/herdr-jev/pull/32)) |
-| [@GiovanneMartil](https://github.com/GiovanneMartil) | Fail-closed `HERDR_JEV_BYPASS` parsing ([#38](https://github.com/flaviomartil/herdr-jev/pull/38)) |
+<table>
+  <tr>
+    <td align="center" valign="top" width="180"><a href="https://github.com/flaviomartil"><img src="https://wsrv.nl/?url=github.com/flaviomartil.png&w=200&h=200&fit=cover&mask=circle" width="80" alt="flaviomartil"/><br/><sub><b>@flaviomartil</b></sub></a><br/><sub>Creator and maintainer</sub></td>
+    <td align="center" valign="top" width="180"><a href="https://github.com/Git-of-abhay"><img src="https://wsrv.nl/?url=github.com/Git-of-abhay.png&w=200&h=200&fit=cover&mask=circle" width="80" alt="Git-of-abhay"/><br/><sub><b>@Git-of-abhay</b></sub></a><br/><sub><code>--version</code> from package.json (<a href="https://github.com/flaviomartil/herdr-jev/pull/30">#30</a>), office rooms tests (<a href="https://github.com/flaviomartil/herdr-jev/pull/32">#32</a>)</sub></td>
+    <td align="center" valign="top" width="180"><a href="https://github.com/GiovanneMartil"><img src="https://wsrv.nl/?url=github.com/GiovanneMartil.png&w=200&h=200&fit=cover&mask=circle" width="80" alt="GiovanneMartil"/><br/><sub><b>@GiovanneMartil</b></sub></a><br/><sub>Fail-closed <code>HERDR_JEV_BYPASS</code> parsing (<a href="https://github.com/flaviomartil/herdr-jev/pull/38">#38</a>)</sub></td>
+  </tr>
+</table>
 
 Shipped a PR? Open another one adding yourself to this table.
 
