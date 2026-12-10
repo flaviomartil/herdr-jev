@@ -1,3 +1,6 @@
+/* eslint-disable security/detect-non-literal-fs-filename --
+ * Paths are the user's own home/harness config locations (mcp-profiles.yml, client MCP configs)
+ * built from fixed file names; there is no untrusted path input. */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { homedir } from "node:os";
@@ -84,7 +87,7 @@ const STOPWORDS = new Set([
   "are", "not", "all", "use", "run", "get", "set", "new", "our", "sua", "seu", "como", "fazer",
 ]);
 
-const MCP_FALLBACK_DESCRIPTIONS: Record<string, string> = {
+const MCP_FALLBACK_DESCRIPTIONS: Readonly<Partial<Record<string, string>>> = {
   "ruflo-memory": "Persistent cross-session memory store and semantic recall for lessons, facts, decisions, and architecture.",
   "context-mode": "Sandboxed code execution, batch command runner, and large-output indexing to save context tokens.",
   "headroom": "Context compression and output pruning to keep long sessions compact.",
@@ -242,7 +245,11 @@ export function loadMcpProfilesPolicy(homeDir: string, mcpProfilesPath?: string)
   }
 }
 
-function readJsonSafe(filePath: string): Record<string, any> | null {
+export function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function readJsonSafe(filePath: string): Record<string, unknown> | null {
   if (!existsSync(filePath)) return null;
   try {
     const parsed = JSON.parse(readFileSync(filePath, "utf8"));
@@ -252,16 +259,17 @@ function readJsonSafe(filePath: string): Record<string, any> | null {
   }
 }
 
-function parseCodexTomlMcpServers(tomlText: string): Record<string, any> {
+function parseCodexTomlMcpServers(tomlText: string): Record<string, unknown> {
   if (typeof Bun !== "undefined" && Bun.TOML) {
     try {
-      const parsed = Bun.TOML.parse(tomlText) as Record<string, any>;
-      const servers = parsed?.mcp_servers;
-      if (servers && typeof servers === "object" && !Array.isArray(servers)) return servers;
+      const parsed = Bun.TOML.parse(tomlText) as Record<string, unknown>;
+      const servers = asRecord(parsed.mcp_servers);
+      if (servers) return servers;
     } catch {}
   }
-  const found: Record<string, any> = {};
+  const found: Record<string, unknown> = {};
   for (const line of tomlText.split(/\r?\n/)) {
+    // eslint-disable-next-line security/detect-unsafe-regex -- safe-regex flags the optional trailing `# comment`; measured linear (100k chars < 1 ms)
     const m = /^\s*\[mcp_servers\.([^\].\s]+|"[^"]+")\]\s*(?:#.*)?$/.exec(line);
     if (m) {
       const name = m[1].replace(/^"|"$/g, "");
@@ -271,7 +279,7 @@ function parseCodexTomlMcpServers(tomlText: string): Record<string, any> {
   return found;
 }
 
-export function readCodexConfiguredServers(homeDir: string): Record<string, any> {
+export function readCodexConfiguredServers(homeDir: string): Record<string, unknown> {
   const configPath = join(homeDir, ".codex", "config.toml");
   if (!existsSync(configPath)) return {};
   try {
@@ -281,23 +289,21 @@ export function readCodexConfiguredServers(homeDir: string): Record<string, any>
   }
 }
 
-export function readOpenCodeConfiguredServers(homeDir: string): Record<string, any> {
+export function readOpenCodeConfiguredServers(homeDir: string): Record<string, unknown> {
   const data = readJsonSafe(join(homeDir, ".config", "opencode", "opencode.json"));
-  const mcp = data?.mcp;
-  return mcp && typeof mcp === "object" && !Array.isArray(mcp) ? mcp : {};
+  return asRecord(data?.mcp) ?? {};
 }
 
-export function readAiHarnessConfiguredServers(homeDir: string): Record<string, any> {
+export function readAiHarnessConfiguredServers(homeDir: string): Record<string, unknown> {
   const data = readJsonSafe(join(homeDir, ".config", "ai-harness", "mcp.json"));
-  const servers = data?.servers ?? data?.mcpServers;
-  return servers && typeof servers === "object" && !Array.isArray(servers) ? servers : {};
+  return asRecord(data?.servers ?? data?.mcpServers) ?? {};
 }
 
-export function readClaudeConfiguredServers(homeDir: string, cwd?: string): Record<string, any> {
+export function readClaudeConfiguredServers(homeDir: string, cwd?: string): Record<string, unknown> {
   const data = readJsonSafe(join(homeDir, ".claude.json"));
   const globalServers = data?.mcpServers;
-  const projectServers = cwd ? data?.projects?.[cwd]?.mcpServers : undefined;
-  const merged: Record<string, any> = {};
+  const projectServers = cwd ? asRecord(asRecord(data?.projects)?.[cwd])?.mcpServers : undefined;
+  const merged: Record<string, unknown> = {};
   if (globalServers && typeof globalServers === "object" && !Array.isArray(globalServers)) {
     Object.assign(merged, globalServers);
   }
@@ -339,7 +345,7 @@ function serverToolHint(spec: unknown): string {
 
 export function discoverMcps(homeDir: string, mcpConfigPath?: string, mcpProfilesPath?: string, cwd?: string): McpEntry[] {
   const merged = new Map<string, { type: string; sources: string[]; hint: string }>();
-  const addSource = (source: string, servers: Record<string, any> | null | undefined) => {
+  const addSource = (source: string, servers: Record<string, unknown> | null | undefined) => {
     if (!servers || typeof servers !== "object" || Array.isArray(servers)) return;
     for (const [id, spec] of Object.entries(servers)) {
       if (!id || id.startsWith("_")) continue;
@@ -358,17 +364,17 @@ export function discoverMcps(homeDir: string, mcpConfigPath?: string, mcpProfile
 
   if (mcpConfigPath) {
     const explicit = readJsonSafe(mcpConfigPath);
-    addSource("custom", explicit?.servers ?? explicit?.mcpServers);
+    addSource("custom", asRecord(explicit?.servers ?? explicit?.mcpServers));
   } else {
     const aiHarness = readJsonSafe(join(homeDir, ".config", "ai-harness", "mcp.json"));
-    addSource("ai-harness", aiHarness?.servers ?? aiHarness?.mcpServers);
+    addSource("ai-harness", asRecord(aiHarness?.servers ?? aiHarness?.mcpServers));
     addSource("claude", readClaudeConfiguredServers(homeDir, cwd));
     addSource("codex", readCodexConfiguredServers(homeDir));
     addSource("opencode", readOpenCodeConfiguredServers(homeDir));
     const kimi = readJsonSafe(join(homeDir, ".kimi", "mcp.json"));
-    addSource("kimi", kimi?.mcpServers ?? kimi?.servers);
+    addSource("kimi", asRecord(kimi?.mcpServers ?? kimi?.servers));
     const gemini = readJsonSafe(join(homeDir, ".gemini", "config", "mcp_config.json"));
-    addSource("gemini", gemini?.mcpServers ?? gemini?.servers);
+    addSource("gemini", asRecord(gemini?.mcpServers ?? gemini?.servers));
   }
 
   if (merged.size === 0) return [];

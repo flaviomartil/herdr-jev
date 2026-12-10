@@ -1,3 +1,6 @@
+/* eslint-disable security/detect-non-literal-fs-filename --
+ * Every path here is derived from the user's own cwd/home/state dir plus fixed file names
+ * (.herdr-jev.json, .mcp.json, discovered skill dirs); there is no untrusted path input. */
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
@@ -25,6 +28,7 @@ import {
   readClaudeConfiguredServers,
   readCodexConfiguredServers,
   readOpenCodeConfiguredServers,
+  asRecord,
   type FilterCapabilitiesResult,
   type McpEntry,
   type SkillEntry,
@@ -502,7 +506,7 @@ export function compileClientCapabilityLaunch(options: {
     if (options.plan.mcp.mode !== "all") {
       const claudeServers = readClaudeConfiguredServers(homeDir, options.plan.cwd);
       const harnessServers = readAiHarnessConfiguredServers(homeDir);
-      let projectMcpServers: Record<string, any> = {};
+      let projectMcpServers: Record<string, unknown> = {};
       const projectMcpPath = join(options.plan.cwd, ".mcp.json");
       if (existsSync(projectMcpPath)) {
         try {
@@ -512,7 +516,7 @@ export function compileClientCapabilityLaunch(options: {
           }
         } catch {}
       }
-      const selectedServers: Record<string, any> = {};
+      const selectedServers: Record<string, unknown> = {};
       for (const id of options.plan.mcp.selected) {
         if (Object.hasOwn(projectMcpServers, id)) selectedServers[id] = projectMcpServers[id];
         else if (Object.hasOwn(claudeServers, id)) selectedServers[id] = claudeServers[id];
@@ -570,10 +574,10 @@ export function compileClientCapabilityLaunch(options: {
       const mcpOverride: Record<string, { enabled: boolean }> = {};
       for (const name of allNames) {
         if (!keep.has(name)) mcpOverride[name] = { enabled: false };
-        else if (ocServers[name]?.enabled === false) mcpOverride[name] = { enabled: true };
+        else if (asRecord(ocServers[name])?.enabled === false) mcpOverride[name] = { enabled: true };
       }
       if (Object.keys(mcpOverride).length > 0) {
-        let existing: Record<string, any> = {};
+        let existing: Record<string, unknown> = {};
         const rawExisting = options.existingEnv?.OPENCODE_CONFIG_CONTENT;
         if (rawExisting) {
           try {
@@ -634,7 +638,7 @@ export function compileClientCapabilityLaunch(options: {
 }
 
 export interface PickerItem {
-  token: string;
+  pickerKey: string;
   kind: "mcp" | "skill";
   group: "core" | "on-demand" | "skill";
   id: string;
@@ -652,7 +656,7 @@ export function buildPickerItems(plan: ResolvedCapabilityPlan): PickerItem[] {
     const meta = plan.mcp.available.find((m) => m.id === id);
     const desc = meta?.description ?? "minimal core MCP";
     items.push({
-      token: `mcp:${id}`,
+      pickerKey: `mcp:${id}`,
       kind: "mcp",
       group: "core",
       id,
@@ -668,7 +672,7 @@ export function buildPickerItems(plan: ResolvedCapabilityPlan): PickerItem[] {
     const sel = selectedMcps.has(mcp.id);
     const tagNote = mcp.tags.length ? ` (${mcp.tags.join(",")})` : "";
     items.push({
-      token: `mcp:${mcp.id}`,
+      pickerKey: `mcp:${mcp.id}`,
       kind: "mcp",
       group: "on-demand",
       id: mcp.id,
@@ -686,7 +690,7 @@ export function buildPickerItems(plan: ResolvedCapabilityPlan): PickerItem[] {
   for (const skill of skillsSorted) {
     const sel = selectedSkills.has(skill.id);
     items.push({
-      token: `skill:${skill.id}`,
+      pickerKey: `skill:${skill.id}`,
       kind: "skill",
       group: "skill",
       id: skill.id,
@@ -725,6 +729,7 @@ async function defaultTtyPicker(items: PickerItem[]): Promise<InteractivePickerO
   }
   const state = items.map((item) => ({ ...item }));
   let cursor = 0;
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- Node types say `rows: number`, but it is undefined at runtime when stdout is not a TTY
   const pageSize = Math.max(8, Math.min(20, (stdout.rows ?? 24) - 6));
 
   const render = () => {
@@ -775,8 +780,9 @@ async function defaultTtyPicker(items: PickerItem[]): Promise<InteractivePickerO
         render();
         return;
       }
-      if (key === " " && state[cursor]) {
-        state[cursor]!.selected = !state[cursor]!.selected;
+      const current = state.at(cursor);
+      if (key === " " && current) {
+        current.selected = !current.selected;
         render();
         return;
       }
@@ -839,7 +845,7 @@ export async function runInteractiveCapabilityPicker(
     return (deps.runTty ?? defaultTtyPicker)(items);
   }
 
-  const rows = items.map((item) => `${item.token}\t${item.label}`);
+  const rows = items.map((item) => `${item.pickerKey}\t${item.label}`);
   const fzfResult = deps.runFzf
     ? deps.runFzf(rows)
     : spawnSync(
@@ -873,9 +879,9 @@ export async function runInteractiveCapabilityPicker(
   const pickedMcps: string[] = [];
   const pickedSkills: string[] = [];
   for (const line of pickedLines) {
-    const token = line.split("\t")[0]?.trim() ?? "";
-    if (token.startsWith("mcp:")) pickedMcps.push(token.slice(4));
-    else if (token.startsWith("skill:")) pickedSkills.push(token.slice(6));
+    const pickerKey = line.split("\t")[0]?.trim() ?? "";
+    if (pickerKey.startsWith("mcp:")) pickedMcps.push(pickerKey.slice(4));
+    else if (pickerKey.startsWith("skill:")) pickedSkills.push(pickerKey.slice(6));
   }
 
   const selectedMcps = uniqueOrdered([plan.mcp.alwaysOn, plan.mcp.selected, pickedMcps]);
