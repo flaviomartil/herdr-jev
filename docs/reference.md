@@ -154,7 +154,7 @@ Placeholders like `<CLIENT>` are upper-cased client names with non-alphanumeric 
 | Variable | Default | Meaning |
 | :--- | :--- | :--- |
 | `HERDR_JEV_DEADLINE_MS` | `1000` | Strict deadline in ms for Jev queries (falls back to `HARNESS_ROUTER_DEADLINE_MS`). `herdr-jev calibrate -w` writes a calibrated value. |
-| `HERDR_JEV_BYPASS` | `1` (on) | Auto-approve permissions across `claude`, `codex`, `agy`, `kimi`, and `opencode` for non-reviewer roles. Set `0`, `false`, `off`, or `no` to ask interactively. |
+| `HERDR_JEV_BYPASS` | `1` (on) | Auto-approve permissions across `claude`, `codex`, `agy`, `kimi`, and `opencode` for non-reviewer roles. Set `0`, `false`, `off`, or `no` to ask interactively; any value other than `1`, `true`, `on` or `yes` is also treated as off. |
 | `HERDR_JEV_AUTO_TRUST` | `1` (on) | Auto-confirm repository trust dialogs when approved by Harness `policy-check`. Set `0`, `false`, `off`, or `no` to disable. |
 | `HERDR_JEV_ALLOW_ALIASES` | off | Security gate enabling custom client aliases and binary overrides (`1`, `true`, `yes`, `on`). |
 | `HERDR_JEV_ENABLE_ALIASES` | off | Fallback alias gate read when `HERDR_JEV_ALLOW_ALIASES` is unset. |

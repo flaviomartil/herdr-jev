@@ -966,8 +966,12 @@ const FALLBACK_READONLY_ARGS: Readonly<Record<string, readonly string[]>> = {
 
 const CATALOG_CLIENTS: ReadonlySet<string> = new Set(["claude", "codex", "antigravity", "kimi"]);
 
+// Unset keeps the documented default (on). Any value that is not a recognised "on"
+// value turns bypass off, so a typo such as `n` or `disabled` never grants it.
+const BYPASS_ON_VALUES: readonly string[] = ["", "1", "true", "on", "yes"];
+
 export function bypassEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return !["0", "false", "off", "no"].includes((env.HERDR_JEV_BYPASS ?? "").trim().toLowerCase());
+  return BYPASS_ON_VALUES.includes((env.HERDR_JEV_BYPASS ?? "").trim().toLowerCase());
 }
 
 interface LaunchProfile {
@@ -1099,28 +1103,29 @@ export function buildAgentCommand(client: ClientKind, stage: StageSpec): string[
   const base = resolveBaseClientKind(client);
   const bin = resolveClientExecutable(client);
   const launch = prepareLaunch(client, stage, base === "kiro" ? kiroTrustFlags(stage) : []);
+  const capFlags = stage.capabilityLaunch?.flags ?? [];
   switch (base) {
     case "claude": {
       if ([...launch.bypass, ...launch.flags].includes("--dangerously-skip-permissions") && !launch.flags.some((flag) => /^--settings(?:=|$)/.test(flag))) {
         launch.flags.push("--settings", '{"skipDangerousModePermissionPrompt":true}');
       }
-      return [bin, "--model", launch.model, ...launch.flags, ...launch.bypass, ...launch.readonly];
+      return [bin, "--model", launch.model, ...launch.flags, ...capFlags, ...launch.bypass, ...launch.readonly];
     }
     case "codex":
     case "antigravity": {
-      return [bin, "--model", launch.model, ...launch.flags, ...(base === "codex" ? ["-c", "check_for_update_on_startup=false"] : []), ...launch.bypass, ...launch.readonly];
+      return [bin, "--model", launch.model, ...launch.flags, ...capFlags, ...(base === "codex" ? ["-c", "check_for_update_on_startup=false"] : []), ...launch.bypass, ...launch.readonly];
     }
     case "cursor": {
       return [bin, "--model", stage.model];
     }
     case "opencode": {
-      return [bin, "--model", launch.model, ...launch.bypass, ...launch.flags, ...launch.readonly];
+      return [bin, "--model", launch.model, ...launch.bypass, ...launch.flags, ...capFlags, ...launch.readonly];
     }
     case "kimi": {
-      return [bin, "-m", launch.model, ...launch.bypass, ...launch.flags, ...launch.readonly];
+      return [bin, "-m", launch.model, ...launch.bypass, ...launch.flags, ...capFlags, ...launch.readonly];
     }
     case "kiro": {
-      return [bin, "chat", ...kiroTrustFlags(stage), "--agent", "ai-harness", "--model", stage.model, ...launch.flags, ...launch.readonly];
+      return [bin, "chat", ...kiroTrustFlags(stage), "--agent", "ai-harness", "--model", stage.model, ...launch.flags, ...capFlags, ...launch.readonly];
     }
   }
 }
@@ -1363,9 +1368,10 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
   }
 
   // 1. Split current pane with resolved direction
+  const splitEnv = input.stage.capabilityLaunch?.env;
   const split = input.layout === "tab"
-    ? await herdr.createTab?.({ label: agentName, cwd: workerCwd, workspaceId: input.workspaceId })
-    : await herdr.splitCurrent({ direction: splitDirection, paneId: splitPaneId, ratio: splitRatio, cwd: launchCwd });
+    ? await herdr.createTab?.({ label: agentName, cwd: workerCwd, workspaceId: input.workspaceId, ...(splitEnv ? { env: splitEnv } : {}) })
+    : await herdr.splitCurrent({ direction: splitDirection, paneId: splitPaneId, ratio: splitRatio, cwd: launchCwd, ...(splitEnv ? { env: splitEnv } : {}) });
   if (!split) { releaseFence(); return { ok: false, ackStatus: "rejected", error: "Tab creation unavailable", commandText }; }
   if (!split.ok) {
     const splitAck = classifyHerdrCommandFailure(split);
@@ -1760,37 +1766,38 @@ export function buildInlineCommand(
   const base = resolveBaseClientKind(client);
   const bin = resolveClientExecutable(client);
   const launch = prepareLaunch(client, stage, base === "kiro" ? kiroTrustFlags(stage) : []);
+  const capFlags = stage.capabilityLaunch?.flags ?? [];
   const prompt = optionSafe(promptText);
   switch (base) {
     case "claude": {
-      if (nonInteractive) return [bin, "-p", prompt, "--model", launch.model, ...launch.flags, ...launch.bypass, ...launch.readonly];
+      if (nonInteractive) return [bin, "-p", prompt, "--model", launch.model, ...launch.flags, ...capFlags, ...launch.bypass, ...launch.readonly];
       if ([...launch.bypass, ...launch.flags].includes("--dangerously-skip-permissions") && !launch.flags.some((flag) => /^--settings(?:=|$)/.test(flag))) {
         launch.flags.push("--settings", '{"skipDangerousModePermissionPrompt":true}');
       }
-      return [bin, "--model", launch.model, ...launch.flags, ...launch.bypass, prompt, ...launch.readonly];
+      return [bin, "--model", launch.model, ...launch.flags, ...capFlags, ...launch.bypass, prompt, ...launch.readonly];
     }
     case "codex": {
-      if (nonInteractive) return [bin, "exec", prompt, "--model", launch.model, ...launch.flags, ...launch.bypass, ...launch.readonly];
-      return [bin, "--model", launch.model, ...launch.flags, "-c", "check_for_update_on_startup=false", ...launch.bypass, prompt, ...launch.readonly];
+      if (nonInteractive) return [bin, "exec", prompt, "--model", launch.model, ...launch.flags, ...capFlags, ...launch.bypass, ...launch.readonly];
+      return [bin, "--model", launch.model, ...launch.flags, ...capFlags, "-c", "check_for_update_on_startup=false", ...launch.bypass, prompt, ...launch.readonly];
     }
     case "antigravity": {
-      return [bin, nonInteractive ? "-p" : "-i", prompt, "--model", launch.model, ...launch.flags, ...launch.bypass, ...launch.readonly];
+      return [bin, nonInteractive ? "-p" : "-i", prompt, "--model", launch.model, ...launch.flags, ...capFlags, ...launch.bypass, ...launch.readonly];
     }
     case "cursor": {
       return [bin, "--model", stage.model, prompt];
     }
     case "opencode": {
-      if (nonInteractive) return [bin, "run", "--model", launch.model, ...launch.bypass, ...launch.flags, prompt, ...launch.readonly];
-      return [bin, "--model", launch.model, ...launch.bypass, ...launch.flags, prompt, ...launch.readonly];
+      if (nonInteractive) return [bin, "run", "--model", launch.model, ...launch.bypass, ...launch.flags, ...capFlags, prompt, ...launch.readonly];
+      return [bin, "--model", launch.model, ...launch.bypass, ...launch.flags, ...capFlags, prompt, ...launch.readonly];
     }
     case "kimi": {
       if (nonInteractive) {
-        return [bin, "-m", launch.model, "-p", prompt, ...launch.readonly];
+        return [bin, "-m", launch.model, ...capFlags, "-p", prompt, ...launch.readonly];
       }
-      return [bin, "-m", launch.model, ...launch.bypass, prompt, ...launch.readonly];
+      return [bin, "-m", launch.model, ...launch.bypass, ...capFlags, prompt, ...launch.readonly];
     }
     case "kiro": {
-      return [bin, "chat", ...kiroTrustFlags(stage), "--agent", "ai-harness", "--model", stage.model, ...launch.flags, ...(nonInteractive ? ["--no-interactive"] : []), prompt, ...launch.readonly];
+      return [bin, "chat", ...kiroTrustFlags(stage), "--agent", "ai-harness", "--model", stage.model, ...launch.flags, ...capFlags, ...(nonInteractive ? ["--no-interactive"] : []), prompt, ...launch.readonly];
     }
   }
 }
@@ -1820,9 +1827,10 @@ export function runAgentInline(input: {
   }
 
   try {
+    const extraEnv = input.stage.capabilityLaunch?.env;
     const result = spawnSync(args[0], args.slice(1), {
       stdio: "inherit",
-      env: process.env,
+      env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
     });
 
     const exitCode = result.status;
@@ -1872,7 +1880,7 @@ export function runAgentCaptured(input: {
       maxBuffer: 10 * 1024 * 1024,
       timeout: input.timeoutMs ?? 120000,
       cwd: input.cwd ?? process.cwd(),
-      env: process.env,
+      env: input.stage.capabilityLaunch?.env ? { ...process.env, ...input.stage.capabilityLaunch.env } : process.env,
     });
 
     const exitCode = result.status;
