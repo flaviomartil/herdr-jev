@@ -149,3 +149,58 @@ describe("hud agents tab hidden projects", () => {
     expect(hiddenProjectsLabel(0)).toBeNull();
   });
 });
+
+describe("hud run ladder receipt order", () => {
+  const at = (runId: string, status: "pass" | "fail", ts: number, kind: HudEvidenceEntry["kind"] = "test") => ({
+    ...receipt(runId, status, kind),
+    timestamp: ts,
+  });
+
+  test("a later failing receipt of the same kind overrides an earlier pass", () => {
+    // Evidence is stored newest first, so feed it in both orders to prove the result follows timestamps.
+    const newestFirst = [at("a", "fail", NOW), at("a", "pass", NOW - 5000)];
+    const oldestFirst = [at("a", "pass", NOW - 5000), at("a", "fail", NOW)];
+    for (const evidence of [newestFirst, oldestFirst]) {
+      const ladder = runLadder(run({ runId: "a", toolCount: 2 }), evidence);
+      expect(ladder.reached).toBe(2);
+      expect(ladder.label).toBe("working");
+      expect(ladder.failed).toBe(true);
+    }
+  });
+
+  test("a later passing receipt of the same kind clears an earlier failure", () => {
+    const ladder = runLadder(run({ runId: "a", toolCount: 2 }), [at("a", "pass", NOW), at("a", "fail", NOW - 5000)]);
+    expect(ladder.reached).toBe(3);
+    expect(ladder.label).toBe("verified");
+    expect(ladder.failed).toBe(false);
+  });
+
+  test("is verified only when the latest receipt of every kind passed", () => {
+    const mixed = runLadder(run({ runId: "a", toolCount: 2 }), [at("a", "pass", NOW, "test"), at("a", "fail", NOW - 1000, "lint")]);
+    expect(mixed.reached).toBe(2);
+    expect(mixed.failed).toBe(true);
+    const allPass = runLadder(run({ runId: "a", toolCount: 2 }), [at("a", "pass", NOW, "test"), at("a", "fail", NOW - 3000, "lint"), at("a", "pass", NOW - 1000, "lint")]);
+    expect(allPass.reached).toBe(3);
+    expect(allPass.failed).toBe(false);
+  });
+});
+
+describe("hud agents tab glyphs and flat overflow", () => {
+  test("an interrupted run uses the failed glyph from the legend", () => {
+    const frame = renderHudFrame(state([run({ runId: "int-1", state: "interrupted" })]), { tab: "agents", ansi: false, now: NOW, height: 30 });
+    const row = frame.split("\n").find((l) => l.includes("int-1"))!;
+    expect(row).toContain("✗");
+    expect(row).not.toContain("○");
+  });
+
+  test("the flat fallback still reports runs past the per-project cap with '+N more'", () => {
+    const runs = Array.from({ length: 6 }, (_, i) => run({ runId: `r${i}`, cwd: "/w/alpha", lastEventAt: NOW - i }));
+    const tall = renderHudFrame(state(runs), { tab: "agents", ansi: false, now: NOW, height: 60 });
+    expect(tall).toContain("▸ alpha");
+    expect(tall).toContain("+2 more");
+    const short = renderHudFrame(state(runs), { tab: "agents", ansi: false, now: NOW, height: 13 });
+    expect(short).not.toContain("▸ alpha");
+    expect(short).toContain("alpha");
+    expect(short).toContain("+2 more");
+  });
+});
