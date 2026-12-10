@@ -3,6 +3,30 @@ import { normalizePaneClassification, classifyPaneText } from "../src/triage/pan
 import blockedRaw from "./fixtures/jev-classify-raw-blocked.json";
 import workingRaw from "./fixtures/jev-classify-raw-working.json";
 import type { ResilientJevClient } from "../src/triage/jev-client.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+
+test("classify-pane reports missing_key without leaking a stack trace", () => {
+  const home = mkdtempSync(join(tmpdir(), "herdr-jev-classify-"));
+  try {
+    const cli = join(import.meta.dir, "../src/cli.ts");
+    const env = { ...process.env, HOME: home, TYPESAFE_API_KEY: "", TYPESAFE_VAULT_ENTRY: "", HERDR_JEV_TEST_GUARD: "1" };
+    delete (env as NodeJS.ProcessEnv).TYPESAFE_API_KEY;
+    delete (env as NodeJS.ProcessEnv).TYPESAFE_VAULT_ENTRY;
+    const result = spawnSync(process.execPath, [cli, "classify-pane", "--json"], {
+      cwd: join(import.meta.dir, ".."), env, input: JSON.stringify({ paneText: "pane", agent: "codex", status: "working" }),
+      encoding: "utf8", timeout: 30000,
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout)).toEqual({ status: "error", reason: "missing_key" });
+    expect(result.stdout).not.toContain("    at ");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test("normalizePaneClassification correctly flattens Jev raw answers", () => {
   const blocked = normalizePaneClassification(blockedRaw);
