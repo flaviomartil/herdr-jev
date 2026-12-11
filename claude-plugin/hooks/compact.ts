@@ -22,12 +22,12 @@ const MAX_PINS = 8
 const TERMINAL_TASK_STATES: ReadonlySet<HarnessTaskState> = new Set(['done', 'approved', 'verified'])
 const EMPTY_ODD: OddView = { repo: '', current: null, features: [], phase: null }
 
-const planAtom = atom({ plugin: 'harness', key: 'plan' } as const, null as HarnessPlan | null)
-const delegationsAtom = atom({ plugin: 'harness', key: 'delegations' } as const, [] as DelegationRow[], { shape: 'delegations-1' })
-const activityAtom = atom({ plugin: 'harness', key: 'activity' } as const, {} as Record<string, Activity>, { shape: 'activity-1' })
-const externalAtom = atom({ plugin: 'harness', key: 'external' } as const, {} as Record<string, HarnessExternalRow>)
-const workersAtom = atom({ plugin: 'harness', key: 'workers' } as const, {} as Record<string, HarnessWorkerRow>)
-const oddAtom = atom({ plugin: 'harness', key: 'odd' } as const, EMPTY_ODD, { shape: 'odd-1' })
+const planAtom = atom({ plugin: 'herdr-jev', key: 'plan' } as const, null as HarnessPlan | null)
+const delegationsAtom = atom({ plugin: 'herdr-jev', key: 'delegations' } as const, [] as DelegationRow[], { shape: 'delegations-1' })
+const activityAtom = atom({ plugin: 'herdr-jev', key: 'activity' } as const, {} as Record<string, Activity>, { shape: 'activity-1' })
+const externalAtom = atom({ plugin: 'herdr-jev', key: 'external' } as const, {} as Record<string, HarnessExternalRow>)
+const workersAtom = atom({ plugin: 'herdr-jev', key: 'workers' } as const, {} as Record<string, HarnessWorkerRow>)
+const oddAtom = atom({ plugin: 'herdr-jev', key: 'odd' } as const, EMPTY_ODD, { shape: 'odd-1' })
 
 const ANSI_MULTILINE_RE = new RegExp(
   [

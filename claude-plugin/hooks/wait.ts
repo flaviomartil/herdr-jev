@@ -6,7 +6,7 @@ export type WaitReason = 'quota' | 'overload'
 export type WaitInfo = { model: string; reason: WaitReason; until: number | null }
 export type WaitView = { text: string; until: number | null }
 
-export const waitAtom = atom({ plugin: 'harness', key: 'wait' } as const, null as WaitView | null)
+export const waitAtom = atom({ plugin: 'herdr-jev', key: 'wait' } as const, null as WaitView | null)
 
 const PROBE_MS = [60_000, 120_000, 300_000, 600_000, 900_000]
 const DEFAULT_MAX_MINUTES = 360

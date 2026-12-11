@@ -5,8 +5,8 @@ import type { DelegationRow } from '../types'
 export const ROSTER_KEY = 'jev.roster'
 const ROSTER_CAP = 500
 
-export const delegationsAtom = atom({ plugin: 'harness', key: 'delegations' } as const, [], { shape: 'delegations-1' })
-export const rosterIdsAtom = atom({ plugin: 'harness', key: 'rosterIds' } as const, {}, { shape: 'roster-1' })
+export const delegationsAtom = atom({ plugin: 'herdr-jev', key: 'delegations' } as const, [], { shape: 'delegations-1' })
+export const rosterIdsAtom = atom({ plugin: 'herdr-jev', key: 'rosterIds' } as const, {}, { shape: 'roster-1' })
 
 export async function publishDelegations($: EngineInterface, rows: DelegationRow[]): Promise<void> {
   await update($, delegationsAtom, () => rows)

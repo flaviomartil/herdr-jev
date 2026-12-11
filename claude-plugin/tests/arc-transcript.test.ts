@@ -72,7 +72,7 @@ test('arc-transcript: Spinner renders shimmer + live TurnStepThinkingChunk snipp
     const next = await stream.next()
     if (next.done) break
   }
-  expect(seen.state.get('harness.arcThinking')).toMatchObject({
+  expect(seen.state.get('herdr-jev.arcThinking')).toMatchObject({
     text: 'Checking rate-limit middleware bounds',
   })
 
@@ -81,7 +81,7 @@ test('arc-transcript: Spinner renders shimmer + live TurnStepThinkingChunk snipp
 
   // Terminal uses Client shimmer island
   const termUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'Spinner',
     requestId: 'main',
@@ -93,7 +93,7 @@ test('arc-transcript: Spinner renders shimmer + live TurnStepThinkingChunk snipp
 
   // Desktop renders vector Svg icon + Client shimmer island
   const deskUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'desktop',
     component: 'Spinner',
     requestId: 'main',
@@ -105,7 +105,7 @@ test('arc-transcript: Spinner renders shimmer + live TurnStepThinkingChunk snipp
 
   // VS Code falls back to static shimmer text with live thinking snippet and 0:03 timer
   const vscodeUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'vscode',
     component: 'Spinner',
     requestId: 'main',
@@ -123,10 +123,10 @@ test('arc-transcript: Spinner renders shimmer + live TurnStepThinkingChunk snipp
     durationMs: 3000,
     isAborted: false,
   })
-  expect(seen.state.get('harness.arcThinking')).toBeNull()
+  expect(seen.state.get('herdr-jev.arcThinking')).toBeNull()
 
   const afterComplete = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'vscode',
     component: 'Spinner',
     requestId: 'main',
@@ -142,7 +142,7 @@ test('arc-transcript: Spinner renders shimmer + live TurnStepThinkingChunk snipp
     const next = await stream2.next()
     if (next.done) break
   }
-  expect(seen.state.get('harness.arcThinking')).not.toBeNull()
+  expect(seen.state.get('herdr-jev.arcThinking')).not.toBeNull()
   await $.turn.complete({
     turnId: 'turn-think-2',
     reason: 'aborted',
@@ -150,7 +150,7 @@ test('arc-transcript: Spinner renders shimmer + live TurnStepThinkingChunk snipp
     durationMs: 200,
     isAborted: true,
   })
-  expect(seen.state.get('harness.arcThinking')).toBeNull()
+  expect(seen.state.get('herdr-jev.arcThinking')).toBeNull()
 })
 
 test('arc-transcript: ToolUse / ToolGroup / ToolResult timeline rows show 0.9s âœ“ âŒ„ timing, click-to-expand disclosure, and Desktop Svg icon', async ($, on) => {
@@ -173,7 +173,7 @@ test('arc-transcript: ToolUse / ToolGroup / ToolResult timeline rows show 0.9s â
 
   // Terminal ToolUse row with 0.9s âœ“ âŒ„ and click-to-expand input/output
   const ui = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'ToolUse',
     requestId: 'tu-read-1',
@@ -203,7 +203,7 @@ test('arc-transcript: ToolUse / ToolGroup / ToolResult timeline rows show 0.9s â
 
   // Desktop ToolUse renders vector Svg step icon
   const deskUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'desktop',
     component: 'ToolUse',
     requestId: 'tu-read-1',
@@ -222,7 +222,7 @@ test('arc-transcript: ToolUse / ToolGroup / ToolResult timeline rows show 0.9s â
 
   // Errored ToolUse renders semantic red âœ—
   const errUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'ToolUse',
     requestId: 'tu-err-1',
@@ -241,7 +241,7 @@ test('arc-transcript: ToolUse / ToolGroup / ToolResult timeline rows show 0.9s â
 
   // isExpanded passes through so ctrl+o shows native full view
   const expandedUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'ToolUse',
     requestId: 'tu-read-1',
@@ -260,7 +260,7 @@ test('arc-transcript: ToolUse / ToolGroup / ToolResult timeline rows show 0.9s â
 
   // ToolGroup renders stacked vertical rail timeline with clickable disclosure
   const groupUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'ToolGroup',
     requestId: 'grp-1',
@@ -308,7 +308,7 @@ test('arc-transcript: ToolUse / ToolGroup / ToolResult timeline rows show 0.9s â
 
   // ToolResult folds away duplicate output for a skinned ToolUse, but surfaces errors clearly
   const foldedRes = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'ToolResult',
     requestId: 'tu-read-1',
@@ -323,7 +323,7 @@ test('arc-transcript: ToolUse / ToolGroup / ToolResult timeline rows show 0.9s â
   await foldedRes.unmount()
 
   const errRes = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'ToolResult',
     requestId: 'tu-err-res',
@@ -349,7 +349,7 @@ test('arc-transcript: TurnDuration, CodeBlock, and read-only Ask preview obey v2
 
   // TurnDuration
   const durUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'TurnDuration',
     requestId: 'td-1',
@@ -360,7 +360,7 @@ test('arc-transcript: TurnDuration, CodeBlock, and read-only Ask preview obey v2
 
   // CodeBlock passes through while streaming (isClosed: false) and wraps with Arc border when closed
   const openBlock = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'CodeBlock',
     requestId: 'cb-open',
@@ -370,7 +370,7 @@ test('arc-transcript: TurnDuration, CodeBlock, and read-only Ask preview obey v2
   await openBlock.unmount()
 
   const closedBlock = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'CodeBlock',
     requestId: 'cb-closed',
@@ -383,7 +383,7 @@ test('arc-transcript: TurnDuration, CodeBlock, and read-only Ask preview obey v2
 
   // Ask prepends calm read-only preview strictly above native consent (zero Buttons, zero Client)
   const askUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'Ask',
     requestId: 'site:ask:ask-1',
@@ -457,11 +457,11 @@ test('arc-transcript: post-turn Placed collapsible multi-file ArcDiffCard expand
 
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({
-      plugin: 'harness',
+      plugin: 'herdr-jev',
       surface,
       component: 'Placed',
       requestId: 'placed:arc-diff-1',
-      props: { id: 'arc-diff-1', plugin: 'harness' },
+      props: { id: 'arc-diff-1', plugin: 'herdr-jev' },
     })
 
     // Collapsed by default
@@ -492,11 +492,11 @@ test('arc-transcript: post-turn Placed collapsible multi-file ArcDiffCard expand
 
   // Dismiss hides the placed card
   const dismissUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'Placed',
     requestId: 'placed:arc-diff-1',
-    props: { id: 'arc-diff-1', plugin: 'harness' },
+    props: { id: 'arc-diff-1', plugin: 'herdr-jev' },
   })
   await dismissUi.press({ key: 'arc-diff-dismiss-arc-diff-1' })
   expect(await dismissUi.find({ type: 'engine' })).toBeDefined()
@@ -522,7 +522,7 @@ test('arc-transcript: /jev skin [off|pane|full|dark|light], session.start theme 
   expect(hooks.openedArgs.at(-1)).toMatchObject({ id: 'jev', backgroundColor: '#111113' })
 
   const tasksUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'Pane',
     requestId: 'jev',
@@ -548,7 +548,7 @@ test('arc-transcript: /jev skin [off|pane|full|dark|light], session.start theme 
   const paneOut = await runJev($, 'skin pane')
   expect(paneOut.text).toMatch(/pane/)
   const spinnerInPane = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'Spinner',
     requestId: 'main',
@@ -574,7 +574,7 @@ test('arc-transcript: /jev skin [off|pane|full|dark|light], session.start theme 
   const fullOut = await runJev($, 'skin full')
   expect(fullOut.text).toMatch(/full/)
   const spinnerInFull = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'Spinner',
     requestId: 'main',
@@ -610,7 +610,7 @@ test('arc-transcript: auto-yields transcript hooks, session theme, and Placed di
 
   // Transcript hooks gracefully yield to claude-skins by default
   const spin = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'Spinner',
     requestId: 'main',
@@ -620,7 +620,7 @@ test('arc-transcript: auto-yields transcript hooks, session theme, and Placed di
   await spin.unmount()
 
   const tool = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'ToolUse',
     requestId: 'tu-yield',
@@ -637,7 +637,7 @@ test('arc-transcript: auto-yields transcript hooks, session theme, and Placed di
   await tool.unmount()
 
   const code = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'CodeBlock',
     requestId: 'cb-yield',
@@ -665,7 +665,7 @@ test('arc-transcript: auto-yields transcript hooks, session theme, and Placed di
   await runJev($, 'skin full')
   expect(hooks.themeSets.length).toBeGreaterThanOrEqual(1)
   const forcedSpin = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'Spinner',
     requestId: 'main',
@@ -684,11 +684,11 @@ test('arc-transcript: auto-yields transcript hooks, session theme, and Placed di
   })
   expect(hooks.placedIds).toEqual(['arc-diff-1'])
   const placedUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'Placed',
     requestId: 'placed:arc-diff-1',
-    props: { id: 'arc-diff-1', plugin: 'harness' },
+    props: { id: 'arc-diff-1', plugin: 'herdr-jev' },
   })
   expect(await placedUi.find({ type: 'Box', key: 'arc-placed-collapsed-arc-diff-1' })).toBeDefined()
   await placedUi.unmount()
@@ -745,13 +745,13 @@ test('arc-transcript: redacts secrets and strips ANSI/bidi control chars across 
     const step = await stream.next()
     if (step.done) break
   }
-  const thinkingState = seen.state.get('harness.arcThinking') as { text: string } | null
+  const thinkingState = seen.state.get('herdr-jev.arcThinking') as { text: string } | null
   expect(thinkingState?.text).toContain('Inspecting auth Bearer [REDACTED] ok')
   expect(thinkingState?.text).not.toContain('topsecret987654')
   expect(thinkingState?.text).not.toMatch(/\x1b|\[31m|\u202e/)
 
   const spinUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'vscode',
     component: 'Spinner',
     requestId: 'sec',
@@ -763,7 +763,7 @@ test('arc-transcript: redacts secrets and strips ANSI/bidi control chars across 
 
   // 2. ToolUse label + expanded drawer redact Bash command and output secrets & strip ANSI
   const toolUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'ToolUse',
     requestId: 'call-sec-1',
@@ -786,7 +786,7 @@ test('arc-transcript: redacts secrets and strips ANSI/bidi control chars across 
 
   // 3. Ask preview redacts command & reason and strips ANSI
   const askUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'Ask',
     requestId: 'site:ask:sec-1',
@@ -813,18 +813,18 @@ test('arc-transcript: redacts secrets and strips ANSI/bidi control chars across 
     isAborted: false,
   })
   expect(hooks.placedIds).toEqual(['arc-diff-1'])
-  const storedCards = seen.state.get('harness.arcDiffCards') as Record<string, { files: Array<{ diff: string }> }>
+  const storedCards = seen.state.get('herdr-jev.arcDiffCards') as Record<string, { files: Array<{ diff: string }> }>
   const storedDiff = storedCards?.['arc-diff-1']?.files[0]?.diff ?? ''
   expect(storedDiff).toContain('[REDACTED]')
   expect(storedDiff).not.toContain(syntheticToken)
   expect(storedDiff).not.toMatch(/\x1b|\[32m/)
 
   const placedUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'Placed',
     requestId: 'placed:arc-diff-1',
-    props: { id: 'arc-diff-1', plugin: 'harness' },
+    props: { id: 'arc-diff-1', plugin: 'herdr-jev' },
   })
   await placedUi.press({ key: 'arc-diff-expand-arc-diff-1' })
   expect(await placedUi.find({ type: 'Code', text: /\[REDACTED\]/ })).toBeDefined()
@@ -843,7 +843,7 @@ test('arc-transcript: auto-yields when skins.skin state reports another active s
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
 
   const spin = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'Spinner',
     requestId: 'main',

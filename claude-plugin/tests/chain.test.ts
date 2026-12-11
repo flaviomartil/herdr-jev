@@ -6,7 +6,7 @@ import { finish, wire } from './support'
 const opts = { options: { delegation: true, failover: true } }
 const start = ($: Engine) => $.session.start({ cwd: '/work/demo', surface: 'terminal', isInteractive: true })
 const call = ($: Engine, tool: string, input: Record<string, unknown>) =>
-  $.tool.call({ tool: `mcp__harness__${tool}`, tool_use_id: `t-${tool}`, ...input } as never)
+  $.tool.call({ tool: `mcp__herdr-jev__${tool}`, tool_use_id: `t-${tool}`, ...input } as never)
 
 function arrange(on: Parameters<typeof wire>[0], files: Record<string, string> = {}, locked: string[] = []) {
   resetDelegation()
@@ -42,7 +42,7 @@ test('chain: a cheap task starts on claude haiku xhigh and falls to codex luna w
   const { seen, starts } = arrange(on)
   await start($)
   await delegate($, 'Find where routes live')
-  expect(seen.spawns[0]!.subagentType).toBe('harness:haiku-xhigh')
+  expect(seen.spawns[0]!.subagentType).toBe('herdr-jev:haiku-xhigh')
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 'x', reason: 'error', agentId: 'agent-1' } as never)
   await seen.clock.advance(5)
   expect(flag(starts[0]!, '--cli')).toBe('codex')
@@ -75,7 +75,7 @@ test('chain: all external targets exhausted falls to the claude haiku subagent',
   const waiting = call($, 'harness_wait', { runIds: [id] })
   for (let i = 0; i < 200 && seen.spawns.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 20))
   expect(seen.spawns).toHaveLength(1)
-  expect(seen.spawns[0]!.subagentType).toBe('harness:haiku-xhigh')
+  expect(seen.spawns[0]!.subagentType).toBe('herdr-jev:haiku-xhigh')
   await finish($, 'agent-1', 'found by haiku')
   const done = JSON.parse(String((await waiting).result)) as { results: { state: string; result: string }[] }
   expect(done.results[0]).toMatchObject({ state: 'done', result: 'found by haiku' })
@@ -97,7 +97,7 @@ test('chain: a claude first step falls to codex when its turn fails', opts, asyn
   const { seen, starts } = arrange(on)
   await start($)
   await delegate($, 'Fix the parser bug')
-  expect(seen.spawns[0]!.subagentType).toBe('harness:sonnet-xhigh')
+  expect(seen.spawns[0]!.subagentType).toBe('herdr-jev:sonnet-xhigh')
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 'x', reason: 'error', agentId: 'agent-1' } as never)
   await seen.clock.advance(5)
   expect(flag(starts[0]!, '--cli')).toBe('codex')

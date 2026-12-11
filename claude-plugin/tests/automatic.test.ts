@@ -62,7 +62,7 @@ test('main human turn persists ownership before engine start and duplicate turns
 test('internal prompts, slash commands and subagent turns never dispatch', { options: { autoDelegate: true } }, async ($, on) => {
   const seen = wire(on)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  for (const [text, origin] of [['internal', { kind: 'plugin', name: 'harness' }], ['/harness', { kind: 'composer' }], ['', { kind: 'composer' }]] as const) {
+  for (const [text, origin] of [['internal', { kind: 'plugin', name: 'herdr-jev' }], ['/harness', { kind: 'composer' }], ['', { kind: 'composer' }]] as const) {
     await $.prompt.submit({ text, origin } as never)
     await $.turn.start({ text, turnId: text })
   }
@@ -81,7 +81,7 @@ test('identical internal and human prompts retain their submission order', { opt
   const seen = wire(on)
   seen.runHook = async argv => argv[1] === 'mod-route' ? { exitCode: 0, stdout: JSON.stringify(response('working')), stderr: '' } : undefined
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  await $.prompt.submit({ text: initial.task, origin: { kind: 'plugin', name: 'harness' } } as never)
+  await $.prompt.submit({ text: initial.task, origin: { kind: 'plugin', name: 'herdr-jev' } } as never)
   await $.prompt.submit({ text: initial.task, origin: { kind: 'composer' } } as never)
   await $.turn.start({ text: initial.task, turnId: 'internal' })
   await seen.clock.advance(1)
@@ -166,13 +166,13 @@ test('an accepted consult cannot be overwritten by an earlier status response', 
     return argv[1] === 'mod-route' ? { exitCode: 0, stdout: JSON.stringify(response('working')), stderr: '' } : undefined
   }
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', tool_use_id: 'held-status' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', tool_use_id: 'held-status' } as never)
   await seen.clock.advance(1)
   await settle()
   await $.session.end({ reason: 'exit', sessionId: 'sess-1' } as never)
   seen.saved.set('harness:auto:sess-1:current', { ...initial, id: ID, state: 'consult_ready', consultReport: 'Recommendation' })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
-  await $.tool.call({ tool: 'mcp__harness__harness_delegate', tool_use_id: 'accept-during-status' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_delegate', tool_use_id: 'accept-during-status' } as never)
   release()
   await settle()
   expect(seen.saved.get('harness:auto:sess-1:current')).toMatchObject({ state: 'planning', consultReviewed: true })
@@ -196,7 +196,7 @@ test('an existing manual plan waits while automatic implementation is active', {
   seen.saved.set('harness:auto:sess-1:current', { ...initial, id: ID, state: 'working' })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
   const before = seen.spawns.length
-  const result = await $.tool.call({ tool: 'mcp__harness__harness_run', tool_use_id: 'manual-run' } as never)
+  const result = await $.tool.call({ tool: 'mcp__herdr-jev__harness_run', tool_use_id: 'manual-run' } as never)
   expect(String(result.result)).toContain('Automatic delegation working')
   expect(seen.spawns).toHaveLength(before)
 });
@@ -212,7 +212,7 @@ test('manual UI run and rerun respect automatic ownership', { options: { autoRun
   seen.saved.set('harness:auto:sess-1:current', { ...initial, id: ID, state: 'working' })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
   const before = seen.spawns.length
-  const pane = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'jev', props: PANE_PROPS })
+  const pane = await $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'Pane', requestId: 'jev', props: PANE_PROPS })
   await pane.press({ key: 'tab-tasks' })
   await pane.press({ key: 'run-ready' })
   await pane.press({ key: `fold-${id}` })
@@ -238,7 +238,7 @@ test('a Claude consult may specify its model without an optional cliModel', { op
 for (const rejected of ['register', 'spawn']) test(`a rejected consult ${rejected} fails visibly without stranding the queue`, { options: { autoDelegate: true } }, async ($, on) => {
   const seen = wire(on)
   if (rejected === 'register') seen.failRegister = true
-  else seen.denySpawn = ['harness:consultant']
+  else seen.denySpawn = ['herdr-jev:consultant']
   seen.runHook = async argv => argv[1] === 'mod-route'
     ? { exitCode: 0, stdout: JSON.stringify({ mode: 'consult', id: ID, target: { client: 'claude', model: 'claude-fable-5-1' } }), stderr: '' } : undefined
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
@@ -270,7 +270,7 @@ test('an uncertain consult spawn remains fenced during recovery', { options: { a
   await settle()
   expect(seen.saved.get('harness:auto:sess-1:current')).toMatchObject({ state: 'unknown', reason: 'consult_dispatch_unconfirmed' })
   const before = seen.spawns.length
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', tool_use_id: 'uncertain-consult' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', tool_use_id: 'uncertain-consult' } as never)
   await seen.clock.advance(1)
   await settle()
   expect(seen.spawns).toHaveLength(before)
@@ -336,7 +336,7 @@ test('verification cancelled before its timer persists and resumes with the same
   seen.runHook = async argv => argv[1] === 'mod-collect'
     ? { exitCode: 0, stdout: JSON.stringify(response('verified')), stderr: '' } : undefined
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', verify: true, tool_use_id: 'persist-verify' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', verify: true, tool_use_id: 'persist-verify' } as never)
   await $.session.end({ reason: 'exit', sessionId: 'sess-1' } as never)
   expect(seen.saved.get('harness:auto:sess-1:current')).toMatchObject({ verifyRequested: true })
   expect(seen.runs.some(argv => argv[1] === 'mod-collect')).toBe(false)
@@ -361,7 +361,7 @@ test('restoring an interrupted verification observes until a fresh explicit reco
   await seen.clock.advance(1)
   await settle()
   expect(seen.runs.some(argv => argv[1] === 'mod-collect' && argv.includes('--wait'))).toBe(false)
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', verify: true, tool_use_id: 'reconcile-interrupted' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', verify: true, tool_use_id: 'reconcile-interrupted' } as never)
   await seen.clock.advance(1)
   await settle()
   expect(seen.runs.filter(argv => argv[1] === 'mod-collect' && argv.includes('--wait'))).toHaveLength(1)
@@ -375,14 +375,14 @@ test('plan mode observes a queued implementation and permits recovery after leav
     : argv[1] === 'mod-collect' ? { exitCode: 0, stdout: JSON.stringify(response('working')), stderr: '' } : undefined
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
   await $.classic.UserPromptSubmit({ permission_mode: 'plan' } as never)
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', verify: true, tool_use_id: 'plan-recovery' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', verify: true, tool_use_id: 'plan-recovery' } as never)
   await seen.clock.advance(1)
   await settle()
   expect(seen.runs.some(argv => argv[1] === 'mod-status')).toBe(true)
   expect(seen.runs.some(argv => argv[1] === 'mod-collect')).toBe(false)
   expect(seen.saved.get('harness:auto:sess-1:current')).toMatchObject({ state: 'unknown' })
   await $.classic.UserPromptSubmit({ permission_mode: 'bypassPermissions' } as never)
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', verify: true, tool_use_id: 'bypass-recovery' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', verify: true, tool_use_id: 'bypass-recovery' } as never)
   await seen.clock.advance(1)
   await settle()
   expect(seen.runs.filter(argv => argv[1] === 'mod-collect' && argv.includes('--wait'))).toHaveLength(1)
@@ -395,12 +395,12 @@ test('plan mode prevents ordinary collection from submitting a pending implement
     ? { exitCode: 0, stdout: JSON.stringify(response('working')), stderr: '' } : undefined
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
   await $.classic.UserPromptSubmit({ permission_mode: 'plan' } as never)
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', tool_use_id: 'plan-pending-prompt' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', tool_use_id: 'plan-pending-prompt' } as never)
   await seen.clock.advance(1)
   await settle()
   expect(seen.runs.some(argv => argv[1] === 'mod-collect')).toBe(false)
   await $.classic.UserPromptSubmit({ permission_mode: 'bypassPermissions' } as never)
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', tool_use_id: 'bypass-pending-prompt' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', tool_use_id: 'bypass-pending-prompt' } as never)
   await seen.clock.advance(1)
   await settle()
   expect(seen.runs.filter(argv => argv[1] === 'mod-collect')).toHaveLength(1)
@@ -412,7 +412,7 @@ test('explicit reconciliation resumes a recorded queued implementation and retai
     ? { exitCode: 0, stdout: JSON.stringify(response('queued')), stderr: '' }
     : argv[1] === 'mod-collect' ? { exitCode: 0, stdout: JSON.stringify(response('working')), stderr: '' } : undefined
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', verify: true, tool_use_id: 'resume-queued' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', verify: true, tool_use_id: 'resume-queued' } as never)
   await seen.clock.advance(1)
   await settle()
   expect(seen.runs.filter(argv => argv[1] === 'mod-collect' && argv.includes('--wait'))).toHaveLength(1)
@@ -426,7 +426,7 @@ test('declining a completed consult releases the next queued request', { options
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
   await $.prompt.submit({ text: 'next task', origin: { kind: 'composer' } } as never)
   await $.turn.start({ text: 'next task', turnId: 'next-task' })
-  await $.tool.call({ tool: 'mcp__harness__harness_delegate', accept: false, tool_use_id: 'decline-consult' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_delegate', accept: false, tool_use_id: 'decline-consult' } as never)
   await seen.clock.advance(1)
   await settle()
   expect(seen.saved.get('harness:auto:sess-1:current')).toMatchObject({ turn: 'next-task', state: 'direct' })
@@ -444,7 +444,7 @@ test('losing an accepted consult dispatch response never launches the consultant
     return undefined
   }
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
-  await $.tool.call({ tool: 'mcp__harness__harness_delegate', tool_use_id: 'accept-consult' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_delegate', tool_use_id: 'accept-consult' } as never)
   await seen.clock.advance(1)
   await settle()
   expect(seen.saved.get('harness:auto:sess-1:current')).toMatchObject({ state: 'unknown', consultReviewed: true })
@@ -466,11 +466,11 @@ test('accepting a consult persists before its dispatch timer and survives sessio
     return undefined
   }
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
-  await $.tool.call({ tool: 'mcp__harness__harness_delegate', tool_use_id: 'accept-before-exit' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_delegate', tool_use_id: 'accept-before-exit' } as never)
   expect(seen.saved.get('harness:auto:sess-1:current')).toMatchObject({ state: 'planning', consultReviewed: true })
   await $.session.end({ reason: 'exit', sessionId: 'sess-1' } as never)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', tool_use_id: 'recover-accepted-consult' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', tool_use_id: 'recover-accepted-consult' } as never)
   await seen.clock.advance(1)
   await settle()
   expect(seen.runs.filter(argv => argv[1] === 'mod-route')).toHaveLength(1)
@@ -489,7 +489,7 @@ test('a headless verification request during planning runs after the pending dis
     return undefined
   }
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', verify: true, tool_use_id: 'verify-before-dispatch' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', verify: true, tool_use_id: 'verify-before-dispatch' } as never)
   for (let i = 0; i < 3; i++) { await seen.clock.advance(1); await settle() }
   expect(seen.saved.get('harness:auto:sess-1:current')).toMatchObject({ state: 'verified' })
   expect(seen.runs.filter(argv => argv[1] === 'mod-route')).toHaveLength(1)
@@ -508,7 +508,7 @@ test('explicit verification collects the run ID recovered in the same headless c
     return undefined
   }
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', verify: true, tool_use_id: 'recover-and-verify' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', verify: true, tool_use_id: 'recover-and-verify' } as never)
   await seen.clock.advance(1)
   await settle()
   expect(seen.saved.get('harness:auto:sess-1:current')).toMatchObject({ id: ID, state: 'verified' })
@@ -565,11 +565,11 @@ test('explicit collection while working does not consume the later verification 
   seen.runHook = async argv => argv[1] === 'mod-collect'
     ? { exitCode: 0, stdout: JSON.stringify(response(++calls === 1 ? 'working' : calls === 2 ? 'reported' : 'verified')), stderr: '' } : undefined
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', verify: true, tool_use_id: 'early-collect' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', verify: true, tool_use_id: 'early-collect' } as never)
   await seen.clock.advance(1)
   await settle()
   expect(seen.saved.get('harness:auto:sess-1:current')).toMatchObject({ state: 'working' })
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', verify: true, tool_use_id: 'finish-collect' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', verify: true, tool_use_id: 'finish-collect' } as never)
   await seen.clock.advance(1)
   await settle()
   expect(calls).toBe(3)
@@ -671,7 +671,7 @@ test('restored queued work dispatches with its captured repository and advisor m
   seen.runHook = async argv => argv[1] === 'mod-collect' ? { exitCode: 0, stdout: JSON.stringify(response('verified')), stderr: '' }
     : argv[1] === 'mod-route' ? { exitCode: 0, stdout: JSON.stringify({ mode: 'direct', reason: 'simple_work' }), stderr: '' } : undefined
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', tool_use_id: 'finish-active' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', tool_use_id: 'finish-active' } as never)
   await seen.clock.advance(1)
   await settle()
   await seen.clock.advance(1)
@@ -741,7 +741,7 @@ test('clearing into a new session never restores the old session atom', { option
   await $.session.end({ reason: 'clear', sessionId: 'sess-1' } as never)
   seen.sessionId = 'new-session'
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
-  const status = await $.tool.call({ tool: 'mcp__harness__harness_status', tool_use_id: 'new-status' } as never)
+  const status = await $.tool.call({ tool: 'mcp__herdr-jev__harness_status', tool_use_id: 'new-status' } as never)
   expect(status.result).toContain('No harness plan.')
   expect(seen.saved.get('harness:auto:sess-1:current')).toMatchObject({ state: 'working' })
 });
@@ -757,10 +757,10 @@ test('verification requested during a headless collection runs after that collec
     return { exitCode: 0, stdout: JSON.stringify(response(calls === 1 ? 'reported' : 'verified')), stderr: '' }
   }
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', tool_use_id: 'poll' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', tool_use_id: 'poll' } as never)
   await seen.clock.advance(1)
   await settle()
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', verify: true, tool_use_id: 'pending-verify' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', verify: true, tool_use_id: 'pending-verify' } as never)
   release()
   await settle()
   await seen.clock.advance(1)
@@ -779,14 +779,14 @@ test('manual collection schedules long verification outside the tool hook and de
     return { exitCode: 0, stdout: JSON.stringify(response('verified')), stderr: '' }
   }
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
-  const out = await $.tool.call({ tool: 'mcp__harness__harness_collect', verify: true, tool_use_id: 'collect' } as never)
+  const out = await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', verify: true, tool_use_id: 'collect' } as never)
   expect(out.result).toContain('Collection scheduled')
   expect(out.result).toContain('returned')
   expect(seen.runs.some(argv => argv[1] === 'mod-collect')).toBe(false)
   await seen.clock.advance(1)
   await settle()
   expect(seen.saved.get('harness:auto:sess-1:current')).toMatchObject({ state: 'verifying' })
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', verify: true, tool_use_id: 'duplicate' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', verify: true, tool_use_id: 'duplicate' } as never)
   expect(seen.runs.filter(argv => argv[1] === 'mod-collect')).toHaveLength(1)
   release()
   await settle()

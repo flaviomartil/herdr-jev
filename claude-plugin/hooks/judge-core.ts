@@ -33,7 +33,7 @@ export type SpawnLike = { subagentType?: string; model?: string; prompt: string;
 export type SpawnFix = { subagentType?: string; model?: string; prompt: string; changed: boolean; notes: string[] };
 
 export const PASSO_0 = "Passo 0: localizar e seguir as skills que cobrem a tarefa; reportar quais usou.";
-export const AGENT_PREFIX = "harness:";
+export const AGENT_PREFIX = "herdr-jev:";
 export const DEFAULT_MODELS: Models = {
   claude: { haiku: "claude-haiku-5-5", sonnet: "claude-sonnet-5-5", opus: "claude-opus-5-5", fable: "claude-fable-5-2" },
   codex: { luna: "gpt-6-luna", terra: "gpt-6.1-terra", sol: "gpt-6.2-sol", astra: "gpt-6.2-astra" },
@@ -297,7 +297,7 @@ export function isRegisteredType(name: string | undefined): boolean {
   return REGISTERED_PAIRS.some(pair => agentTypeFor(pair.tier, pair.effort) === name);
 }
 
-const TYPE_RE = /^harness:(haiku|sonnet|opus|fable)-(low|medium|high|xhigh|max)$/;
+const TYPE_RE = /^herdr-jev:(haiku|sonnet|opus|fable)-(low|medium|high|xhigh|max)$/;
 
 function currentOf(s: SpawnLike): { tier: ClaudeTier; effort?: Effort; harness: boolean } | null {
   const hit = TYPE_RE.exec(s.subagentType ?? "");
@@ -436,8 +436,8 @@ export function enforceSpawn(s: SpawnLike, models: Models = DEFAULT_MODELS): Spa
       notes.push(`${want.class}: ${cur.tier}${cur.effort ? `-${cur.effort}` : ""} -> ${target.tier}-${target.effort}`);
     }
   }
-  const effectiveIsHaiku = subagentType?.startsWith("harness:haiku-")
-    || (/haiku/.test((model ?? "").toLowerCase()) && !subagentType?.startsWith("harness:sonnet-") && !subagentType?.startsWith("harness:opus-"));
+  const effectiveIsHaiku = subagentType?.startsWith("herdr-jev:haiku-")
+    || (/haiku/.test((model ?? "").toLowerCase()) && !subagentType?.startsWith("herdr-jev:sonnet-") && !subagentType?.startsWith("herdr-jev:opus-"));
   if (effectiveIsHaiku) {
     const guarded = guardHaikuBrief(prompt);
     if (guarded.compacted) {

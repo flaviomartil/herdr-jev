@@ -119,7 +119,7 @@ test('natural prompt.submit routing: direct injects nothing, delegate injects ca
   expect(block).toContain('fallback: claude sonnet quota tight')
   expect(block).toContain('Reviewer: claude/claude-opus-5-5 (high)')
   expect(block).toContain('harness_delegate')
-  expect((seen.state.get('harness.scope') as { turn?: string[] })?.turn).toContain('claude-api')
+  expect((seen.state.get('herdr-jev.scope') as { turn?: string[] })?.turn).toContain('claude-api')
 
   // 3. Slash command skips route-turn entirely
   const beforeSlash = seen.runs.filter(argv => argv[1] === 'route-turn').length
@@ -240,7 +240,7 @@ test('/jev pin, /jev pins, /jev unpin persist routing.json (0o600), render calm 
 
   // Empty pins -> no Pinned line in /jev pane
   expect((await runJev('pins')).text).toContain('No routing pins set')
-  const emptyPane = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'jev', props: PANE_PROPS })
+  const emptyPane = await $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'Pane', requestId: 'jev', props: PANE_PROPS })
   expect(await emptyPane.find({ type: 'Text', text: /^Pinned:/ })).toBeUndefined()
   await emptyPane.unmount()
 
@@ -259,7 +259,7 @@ test('/jev pin, /jev pins, /jev unpin persist routing.json (0o600), render calm 
   expect((await runJev('pins')).text).toContain('claude.implementer -> codex/gpt-6-luna (xhigh)')
 
   // Pane shows 1 subtle dim line when pin is active
-  const pinnedPane = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'jev', props: PANE_PROPS })
+  const pinnedPane = await $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'Pane', requestId: 'jev', props: PANE_PROPS })
   const pinnedText = await pinnedPane.find({ type: 'Text', text: 'Pinned: implementer -> codex/gpt-6-luna · xhigh' })
   expect(pinnedText).toBeDefined()
   expect(pinnedText?.props.dimColor).toBe(true)
@@ -267,7 +267,7 @@ test('/jev pin, /jev pins, /jev unpin persist routing.json (0o600), render calm 
 
   // harness_delegate honors pin even with failover: false
   const delegated = await $.tool.call({
-    tool: 'mcp__harness__harness_delegate',
+    tool: 'mcp__herdr-jev__harness_delegate',
     tool_use_id: 'd-pin',
     tasks: [{ task: 'Implement pagination in api.ts' }],
   } as never)
@@ -286,7 +286,7 @@ test('/jev pin, /jev pins, /jev unpin persist routing.json (0o600), render calm 
   // Unpin clears routing.json and removes pane indicator
   expect((await runJev('unpin implementer')).text).toBe('Unpinned claude.implementer.')
   expect(JSON.parse(files.get(routingPath)!).pins).toEqual({})
-  const clearedPane = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'jev', props: PANE_PROPS })
+  const clearedPane = await $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'Pane', requestId: 'jev', props: PANE_PROPS })
   expect(await clearedPane.find({ type: 'Text', text: /^Pinned:/ })).toBeUndefined()
   await clearedPane.unmount()
 })
@@ -313,7 +313,7 @@ test('delegation accepts kimi and opencode workers and reads models.local.json o
   await start($)
 
   const res = await $.tool.call({
-    tool: 'mcp__harness__harness_delegate',
+    tool: 'mcp__herdr-jev__harness_delegate',
     tool_use_id: 'd-5cli',
     tasks: [
       { task: 'Implement sync handler', prefer: 'kimi' },
@@ -478,12 +478,12 @@ test('wildcard pins (*.implementer, *.bulk, *.reader) work in lookupPin, formatP
   }
   await start($)
 
-  const pane = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'jev', props: PANE_PROPS })
+  const pane = await $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'Pane', requestId: 'jev', props: PANE_PROPS })
   expect(await pane.find({ type: 'Text', text: 'Pinned: *.implementer -> codex/gpt-6-luna · xhigh' })).toBeDefined()
   await pane.unmount()
 
   const res = await $.tool.call({
-    tool: 'mcp__harness__harness_delegate',
+    tool: 'mcp__herdr-jev__harness_delegate',
     tool_use_id: 'd-wild',
     tasks: [{ task: 'Implement wildcard cache' }],
   } as never)

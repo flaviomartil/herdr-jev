@@ -209,7 +209,7 @@ test('failover: a prompt the mod itself sends keeps the wait', on_, async ($, on
   await step($, 't1')
   await fail($, 't1')
   await seen.clock.advance(5)
-  await $.prompt.submit({ text: 'worker result', origin: { kind: 'plugin', name: 'harness' } } as never)
+  await $.prompt.submit({ text: 'worker result', origin: { kind: 'plugin', name: 'herdr-jev' } } as never)
   expect(await say($, 'wait')).toContain('back in')
   expect(seen.toasts.some(text => text.includes('Wait for opus'))).toBe(false)
 })

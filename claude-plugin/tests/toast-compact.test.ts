@@ -277,7 +277,7 @@ test('toast: hook callers (activity, terminate, workers) route through centraliz
   // terminate.buildExternalPorts().notify washes secrets + ANSI + bounds <= 220
   const fakeTok = ['s', 'k-ant-codexsecret987654321'].join('')
   const ports = buildExternalPorts(fakeEngine, 'sess-1')
-  ports.notify(`\x1b[31mharness:codex stopped.\x1b[0m leaked ${fakeTok} at /Users/bob/src ${'z'.repeat(300)}`)
+  ports.notify(`\x1b[31mherdr-jev:codex stopped.\x1b[0m leaked ${fakeTok} at /Users/bob/src ${'z'.repeat(300)}`)
   expect(calls).toHaveLength(2)
   expect(calls[1]!.text).not.toContain('\x1b')
   expect(calls[1]!.text).not.toContain('codexsecret987654321')
@@ -517,8 +517,8 @@ test('compact: handleSessionCompact rewrites instructions, respects skip/precomp
   resetCompactState()
   const plan = makePlan(['running', 'proposed'])
   const stateMap = new Map<string, unknown>([
-    ['harness.plan', plan],
-    ['harness.odd', { shape: 'odd-1', value: { repo: 'demo', current: 'auth', features: [{ name: 'auth', path: '/tmp/auth.md', done: 1, total: 3, percent: 33 }], phase: 'implement' } }],
+    ['herdr-jev.plan', plan],
+    ['herdr-jev.odd', { shape: 'odd-1', value: { repo: 'demo', current: 'auth', features: [{ name: 'auth', path: '/tmp/auth.md', done: 1, total: 3, percent: 33 }], phase: 'implement' } }],
   ])
   const fakeEngine = {
     state: {
@@ -692,6 +692,6 @@ test('integration: delegation Haiku brief warning toast honors toastMode off', {
   on('fs.read', () => ({ value: '' }))
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   const warnBrief = `Passo 0: seguir skills aplicaveis.\n\nFind config: ${'d'.repeat(160_000)}`
-  await $.agent.spawn({ subagentType: 'harness:haiku-xhigh', model: 'haiku', prompt: warnBrief, description: 'find config' } as never)
+  await $.agent.spawn({ subagentType: 'herdr-jev:haiku-xhigh', model: 'haiku', prompt: warnBrief, description: 'find config' } as never)
   expect(seen.toasts).toEqual([])
 })

@@ -10,9 +10,9 @@ import { arcPaneBg, normalizeArcPalette, normalizeArcSkinMode } from './arc-them
 import { describeTool } from './plan'
 import { redactSecrets } from './receipts'
 
-const jevHintAtom = atom({ plugin: 'harness', key: 'jevHint' } as const, '')
-const arcSkinAtom = atom({ plugin: 'harness', key: 'arcSkin' } as const, null as ArcSkinMode | null)
-const arcPaletteAtom = atom({ plugin: 'harness', key: 'arcPalette' } as const, null as ArcPaletteMode | null)
+const jevHintAtom = atom({ plugin: 'herdr-jev', key: 'jevHint' } as const, '')
+const arcSkinAtom = atom({ plugin: 'herdr-jev', key: 'arcSkin' } as const, null as ArcSkinMode | null)
+const arcPaletteAtom = atom({ plugin: 'herdr-jev', key: 'arcPalette' } as const, null as ArcPaletteMode | null)
 
 export const JEV_PANE_ID = 'jev'
 export const HINT_TEXT = 'Run /jev to inspect'

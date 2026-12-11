@@ -3,7 +3,7 @@ import { liveEnabled } from './activity'
 import { maybeAutoOpen } from './activity-hooks'
 import { crewNow, ensureCrewTimers, recordParent, setProgress, setWaiting } from './pane-crew'
 
-export const PROGRESS_TOOL = /^mcp__harness__harness_progress$/
+export const PROGRESS_TOOL = /^mcp__herdr-jev__harness_progress$/
 
 export const autoOpenAny = (options: PluginOptions): boolean =>
   options.autoOpenMode === 'any' || options.autoOpenMode === 'always'

@@ -1,13 +1,13 @@
 {
   "name": "herdr-jev",
-  "owner": { "name": "flaviomartil" },
+  "owner": { "name": "flaviomartil", "email": "flaviomartil5@gmail.com" },
   "description": "Herdr-Jev marketplace for Claude Code mods and multi-model orchestration",
   "plugins": [
     {
-      "name": "harness",
+      "name": "herdr-jev",
       "source": "./claude-plugin",
       "description": "Claude mod for shared Herdr-Jev delegation and result telemetry",
-      "version": "0.8.5"
+      "version": "0.9.0"
     }
   ]
 }

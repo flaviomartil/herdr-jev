@@ -23,7 +23,7 @@ export type Held = { status: GateStatus; dir: string | null; here?: boolean }
 const STATUS_TIMEOUT_MS = 5000
 const GIT_TIMEOUT_MS = 2000
 
-const reviewIdsAtom = atom({ plugin: 'harness', key: 'reviewIds' } as const, {})
+const reviewIdsAtom = atom({ plugin: 'herdr-jev', key: 'reviewIds' } as const, {})
 
 const ADVICE =
   'Review after committing: commit, then run `herdr-jev review`, address the findings, then open the PR; or tell the user the PR is unreviewed.'

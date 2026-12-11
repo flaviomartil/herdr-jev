@@ -302,7 +302,7 @@ test('plugin integration: register.tsx records Edit/Write taint paths on bash re
   await $.tool.call({ tool: 'Edit', file_path: `${CWD}/test/foo.test.ts`, old_string: 'a', new_string: 'b' })
   await $.tool.call({ tool: 'Bash', command: 'bun test' })
 
-  const afterFirst = (seen.state.get('harness.evidence') as EvidenceEntry[] | undefined) ?? []
+  const afterFirst = (seen.state.get('herdr-jev.evidence') as EvidenceEntry[] | undefined) ?? []
   expect(afterFirst).toHaveLength(1)
   expect(afterFirst[0]?.taints).toEqual(['edited-tests'])
 
@@ -310,7 +310,7 @@ test('plugin integration: register.tsx records Edit/Write taint paths on bash re
   await $.turn.start({ turnId: 'turn-taint-2', text: 'clean verification' } as never)
   await $.tool.call({ tool: 'Bash', command: 'bun test' })
 
-  const afterSecond = (seen.state.get('harness.evidence') as EvidenceEntry[] | undefined) ?? []
+  const afterSecond = (seen.state.get('herdr-jev.evidence') as EvidenceEntry[] | undefined) ?? []
   expect(afterSecond).toHaveLength(2)
   expect(afterSecond[1]?.taints).toBeUndefined()
 })

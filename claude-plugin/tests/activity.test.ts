@@ -10,9 +10,9 @@ import { CWD, PANE_PROPS, wire } from './support'
 
 const live = { options: { delegation: true } }
 const start = ($: Engine) => $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-const jevUi = ($: Engine) => $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, title: 'Jev' } })
+const jevUi = ($: Engine) => $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, title: 'Jev' } })
 
-const acts = (seen: { state: Map<string, unknown> }): Record<string, Activity> => ((): Record<string, Activity> => { const raw = seen.state.get('harness.activity') as { shape?: string; value?: Record<string, Activity> } | undefined; return (raw?.shape === undefined ? raw : raw.value) as Record<string, Activity> ?? {} })()
+const acts = (seen: { state: Map<string, unknown> }): Record<string, Activity> => ((): Record<string, Activity> => { const raw = seen.state.get('herdr-jev.activity') as { shape?: string; value?: Record<string, Activity> } | undefined; return (raw?.shape === undefined ? raw : raw.value) as Record<string, Activity> ?? {} })()
 const flush = (seen: { clock: { advance: (ms: number) => Promise<void> } }) => seen.clock.advance(300)
 
 function setup(on: Parameters<typeof wire>[0]) {
@@ -49,7 +49,7 @@ test('activity: percent only when real, otherwise step counter', live, async ($,
   expect(await ui.find({ type: 'Text', text: /\d+%/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: '· starting' })).toBeDefined()
   await ui.unmount()
-  await $.tool.call({ tool: 'mcp__harness__harness_step', tool_use_id: 'p1', done: 1, total: 4, note: 'reading', agentId: 's' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_step', tool_use_id: 'p1', done: 1, total: 4, note: 'reading', agentId: 's' } as never)
   await flush(seen)
   expect(percentOf(acts(seen).s)).toBe(25)
   ui = await jevUi($)
@@ -92,7 +92,7 @@ test('activity: external run tail is read by cursor, only new bytes', { options:
   }
   on('fs.stat', () => ({ value: { kind: 'file', size: new TextEncoder().encode(body).length, mtimeMs: 0, isLink: false } }))
   await start($)
-  await $.tool.call({ tool: 'mcp__harness__harness_delegate', tool_use_id: 'd', tasks: [{ task: 'Find a', prefer: 'codex' }] } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_delegate', tool_use_id: 'd', tasks: [{ task: 'Find a', prefer: 'codex' }] } as never)
   await seen.clock.advance(1100)
   await flush(seen)
   expect(Object.values(acts(seen)).some(a => a.line === 'one')).toBe(true)
@@ -107,17 +107,17 @@ test('activity: external run tail is read by cursor, only new bytes', { options:
 test('activity: delegation opens the jev pane once, a user close is respected, narrow terminal shows a hint', live, async ($, on) => {
   const seen = setup(on)
   await start($)
-  await $.tool.call({ tool: 'mcp__harness__harness_delegate', tool_use_id: 'd1', tasks: [{ task: 'Find the config' }] } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_delegate', tool_use_id: 'd1', tasks: [{ task: 'Find the config' }] } as never)
   expect(seen.opened.filter(id => id === 'jev')).toHaveLength(1)
   await $.command.run({ command: 'jev', args: 'close', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as never)
-  await $.tool.call({ tool: 'mcp__harness__harness_delegate', tool_use_id: 'd2', tasks: [{ task: 'Find the other' }] } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_delegate', tool_use_id: 'd2', tasks: [{ task: 'Find the other' }] } as never)
   expect(seen.opened.filter(id => id === 'jev')).toHaveLength(1)
 })
 
 test('activity: autoOpenPane off never opens', { options: { delegation: true, autoOpenPane: false } }, async ($, on) => {
   const seen = setup(on)
   await start($)
-  await $.tool.call({ tool: 'mcp__harness__harness_delegate', tool_use_id: 'd1', tasks: [{ task: 'Find the config' }] } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_delegate', tool_use_id: 'd1', tasks: [{ task: 'Find the config' }] } as never)
   await $.tool.call({ tool: 'Agent', tool_use_id: 'ag', prompt: 'x' } as never)
   expect(seen.opened).not.toContain('jev')
 })
@@ -131,7 +131,7 @@ test('activity: Agent spawn opens the pane', live, async ($, on) => {
 
 test('activity: redraws are throttled to 4 per second and the log is a ring buffer', live, async ($, on) => {
   const seen = setup(on)
-  const sets = () => seen.sets['harness.activity'] ?? 0
+  const sets = () => seen.sets['herdr-jev.activity'] ?? 0
   await start($)
   await $.tool.call({ tool: 'Read', tool_use_id: 'w', file_path: '/a', agentId: 't' } as never)
   const base = sets()
@@ -185,7 +185,7 @@ test('activity: a slow tail read is not applied twice by overlapping ticks', { o
   })
   const tails = externalTail(seen, on, () => body, () => held)
   await start($)
-  await $.tool.call({ tool: 'mcp__harness__harness_delegate', tool_use_id: 'd', tasks: [{ task: 'Find a', prefer: 'codex' }] } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_delegate', tool_use_id: 'd', tasks: [{ task: 'Find a', prefer: 'codex' }] } as never)
   await seen.clock.advance(3500)
   expect(tails).toHaveLength(1)
   release()
@@ -200,7 +200,7 @@ test('activity: a huge chunk without a newline advances the cursor', { options: 
   const body = 'x'.repeat(300_000)
   const tails = externalTail(seen, on, () => body)
   await start($)
-  await $.tool.call({ tool: 'mcp__harness__harness_delegate', tool_use_id: 'd', tasks: [{ task: 'Find a', prefer: 'codex' }] } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_delegate', tool_use_id: 'd', tasks: [{ task: 'Find a', prefer: 'codex' }] } as never)
   await seen.clock.advance(3500)
   expect(tails).toHaveLength(1)
   expect(tails[0]).toBe('+37857')

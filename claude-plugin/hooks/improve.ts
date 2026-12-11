@@ -10,8 +10,8 @@ import { shadowEntry, shadowLine, trimShadow } from './shadow-core'
 export const improveEnabled = (options: PluginOptions): boolean => options.improve === true
 export const routerMode = (options: PluginOptions): 'external' | 'harness' => (options.router === 'harness' ? 'harness' : 'external')
 
-export const proposalsAtom = atom({ plugin: 'harness', key: 'proposals' } as const, [], { shape: 'proposals-1' })
-export const expandedAtom = atom({ plugin: 'harness', key: 'proposalExpanded' } as const, '')
+export const proposalsAtom = atom({ plugin: 'herdr-jev', key: 'proposals' } as const, [], { shape: 'proposals-1' })
+export const expandedAtom = atom({ plugin: 'herdr-jev', key: 'proposalExpanded' } as const, '')
 
 const FAILED_LINES = 4000
 const SECRET_PROP_RE =
@@ -161,7 +161,7 @@ export const visibleProposals = (rows: readonly ProposalRow[]) => visible(rows a
 export async function recordShadow($: EngineInterface, options: PluginOptions, e: Record<string, unknown>): Promise<void> {
   if (routerMode(options) !== 'external') return
   const kind = typeof e.subagent_type === 'string' ? e.subagent_type : undefined
-  if (kind?.startsWith('harness:') === true) return
+  if (kind?.startsWith('herdr-jev:') === true) return
   const prompt = typeof e.prompt === 'string' ? e.prompt : ''
   if (prompt.length === 0) return
   const w = await whereOf($)

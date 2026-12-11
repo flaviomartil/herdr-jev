@@ -5,7 +5,7 @@ import { resetModPane } from '../hooks/mod-pane'
 import { CWD, PANE_PROPS, makePlan, wire } from './support'
 
 const jevUi = ($: Engine) =>
-  $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, title: 'Jev' } })
+  $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, title: 'Jev' } })
 
 const runJev = ($: Engine, args: string) =>
   $.command.run({ command: 'jev', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as never)
@@ -63,13 +63,13 @@ test('jev pane renders 4 Arc tabs with live badges, filters evidence with Select
 
   // Filter evidence via SDK Select
   expect(await ui.find({ type: 'Select', key: 'ev-filter' })).toBeDefined()
-  await $.ui.select({ plugin: 'harness', key: 'ev-filter', value: 'fail' })
+  await $.ui.select({ plugin: 'herdr-jev', key: 'ev-filter', value: 'fail' })
   const evButtonsFail = (await ui.findAll({ type: 'Button' })).map(b => String(b.props.label ?? ''))
   expect(evButtonsFail.some(l => /\[test\] bun test/.test(l))).toBe(false)
   expect(evButtonsFail.some(l => /\[lint\] bun run typecheck FAIL/.test(l))).toBe(true)
-  await $.ui.select({ plugin: 'harness', key: 'ev-filter', value: 'all' })
+  await $.ui.select({ plugin: 'herdr-jev', key: 'ev-filter', value: 'all' })
 
-  const evidence = seen.state.get('harness.evidence') as { id: string }[]
+  const evidence = seen.state.get('herdr-jev.evidence') as { id: string }[]
   await ui.press({ key: `ev-btn-${evidence[1]?.id}` })
   expect(await ui.find({ type: 'Text', text: /command: bun run typecheck FAIL/ })).toBeDefined()
   const outCode = await ui.find({ type: 'Code' })
@@ -88,7 +88,7 @@ test('jev pane renders 4 Arc tabs with live badges, filters evidence with Select
   expect(await ui.find({ type: 'Text', text: 'Build tabbed pane' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Add receipts module' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Wire tabs UI' })).toBeDefined()
-  await ui.press({ key: `fold-${(seen.state.get('harness.plan') as { tasks: { id: string }[] }).tasks[1]?.id}` })
+  await ui.press({ key: `fold-${(seen.state.get('herdr-jev.plan') as { tasks: { id: string }[] }).tasks[1]?.id}` })
   expect(await ui.find({ type: 'Text', text: /after hp-/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /bun run typecheck/ })).toBeDefined()
   await ui.unmount()
@@ -104,11 +104,11 @@ test('/jev subcommands switch tabs and return fallback text when unplaced', { ti
   })
 
   expect(await runJev($, 'evidence')).toMatchObject({ text: 'Jev pane opened (evidence).' })
-  expect(seen.state.get('harness.jevTab')).toBe('evidence')
+  expect(seen.state.get('herdr-jev.jevTab')).toBe('evidence')
   expect(await runJev($, 'tasks')).toMatchObject({ text: 'Jev pane opened (tasks).' })
-  expect(seen.state.get('harness.jevTab')).toBe('tasks')
+  expect(seen.state.get('herdr-jev.jevTab')).toBe('tasks')
   expect(await runJev($, 'agents')).toMatchObject({ text: 'Jev pane opened (agents).' })
-  expect(seen.state.get('harness.jevTab')).toBe('agents')
+  expect(seen.state.get('herdr-jev.jevTab')).toBe('agents')
 
   seen.unplaced = true
   const evText = await runJev($, 'evidence')

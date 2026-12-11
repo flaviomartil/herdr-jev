@@ -207,7 +207,7 @@ export function wire(on: On, extra: { model?: string; session?: string; store?: 
   on('tool.register', (_$, e) => {
     seen.descriptions.set(e.name, e.description)
     seen.registered.push(`tool:${e.name}`)
-    return { value: { tool: `mcp__harness__${e.name}` } }
+    return { value: { tool: `mcp__herdr-jev__${e.name}` } }
   })
   on('command.register', (_$, e) => ({ value: { command: e.name } }))
   on('agent.register', (_$, e) => {
@@ -220,7 +220,7 @@ export function wire(on: On, extra: { model?: string; session?: string; store?: 
       tools: e.tools,
       disallowedTools: e.disallowedTools,
     })
-    return { value: { agent: `harness:${e.name}` } }
+    return { value: { agent: `herdr-jev:${e.name}` } }
   })
   on('agent.list', () => {
     if (seen.failList) throw new Error('list down')
@@ -228,7 +228,7 @@ export function wire(on: On, extra: { model?: string; session?: string; store?: 
     value: seen.alive.map(one => ({
       id: one.id,
       description: '',
-      type: one.type ?? 'harness:implementer',
+      type: one.type ?? 'herdr-jev:implementer',
       status: one.status as 'running',
     })),
     }
@@ -325,9 +325,9 @@ export async function settle(): Promise<void> {
   for (let index = 0; index < 200; index += 1) await Promise.resolve()
 }
 
-export const PLAN_TOOL = 'mcp__harness__harness_plan'
-export const RUN_TOOL = 'mcp__harness__harness_run'
-export const STATUS_TOOL = 'mcp__harness__harness_status'
+export const PLAN_TOOL = 'mcp__herdr-jev__harness_plan'
+export const RUN_TOOL = 'mcp__herdr-jev__harness_run'
+export const STATUS_TOOL = 'mcp__herdr-jev__harness_status'
 
 export type PlanArgs = {
   objective: string
@@ -345,15 +345,15 @@ export async function runTask($: Engine, taskId?: string): Promise<string> {
 }
 
 export function planState(seen: Seen): HarnessPlan | null {
-  return (seen.state.get('harness.plan') as HarnessPlan | null | undefined) ?? null
+  return (seen.state.get('herdr-jev.plan') as HarnessPlan | null | undefined) ?? null
 }
 
 export function workersState(seen: Seen): Record<string, HarnessWorkerRow> {
-  return (seen.state.get('harness.workers') as Record<string, HarnessWorkerRow> | undefined) ?? {}
+  return (seen.state.get('herdr-jev.workers') as Record<string, HarnessWorkerRow> | undefined) ?? {}
 }
 
 export function asksState(seen: Seen): HarnessHumanAsk[] {
-  return (seen.state.get('harness.needsYou') as HarnessHumanAsk[] | undefined) ?? []
+  return (seen.state.get('herdr-jev.needsYou') as HarnessHumanAsk[] | undefined) ?? []
 }
 
 export async function finish(

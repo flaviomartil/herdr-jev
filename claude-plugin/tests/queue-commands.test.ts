@@ -124,7 +124,7 @@ test('an item removed while a collection holds an older copy of the run stays re
     return undefined
   }
   await start($)
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', tool_use_id: 'collect-1' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', tool_use_id: 'collect-1' } as never)
   await drive(seen)
   expect(collecting).toBe(true)
 

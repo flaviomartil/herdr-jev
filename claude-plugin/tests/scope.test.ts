@@ -92,7 +92,7 @@ test('agentReason keeps built-ins, harness agents, project agents and the allowl
   const always = ['software-engineer']
   expect(agentReason('Explore', 'built-in', always)).toBe('built-in')
   expect(agentReason('PlanChecker', 'userSettings', always)).toBe('built-in')
-  expect(agentReason('harness:reviewer', 'plugin', always)).toBe('harness')
+  expect(agentReason('herdr-jev:reviewer', 'plugin', always)).toBe('harness')
   expect(agentReason('mine', 'projectSettings', always)).toBe('project')
   expect(agentReason('software-engineer', 'userSettings', always)).toBe('always')
   expect(agentReason('unused-agent', 'userSettings', always)).toBeNull()
@@ -157,7 +157,7 @@ test('a failing skill-select marks the scope partial and hides no skill', async 
   await start($)
   await settle()
   expect(await listing($)).toBe(LISTING)
-  expect(seen.state.get('harness.scope')).toMatchObject({ status: 'partial' })
+  expect(seen.state.get('herdr-jev.scope')).toMatchObject({ status: 'partial' })
   expect(seen.logs.some(line => line.includes('skill-select unavailable'))).toBe(true)
   expect(seen.logs.filter(line => line.includes('skill-select unavailable'))).toHaveLength(1)
   await listing($)
@@ -248,11 +248,11 @@ test('the scope resets on clear and resume', async ($, on) => {
   await start($)
   await settle()
   await listing($)
-  expect(seen.state.get('harness.scope')).toMatchObject({ status: 'ready' })
+  expect(seen.state.get('herdr-jev.scope')).toMatchObject({ status: 'ready' })
   seen.failSelect = true
   await $.classic.SessionStart({ source: 'clear' } as never)
   await settle()
-  expect(seen.state.get('harness.scope')).toMatchObject({ status: 'partial' })
+  expect(seen.state.get('herdr-jev.scope')).toMatchObject({ status: 'partial' })
   expect(await listing($)).toBe(LISTING)
 })
 
@@ -269,7 +269,7 @@ test('the pane has a folded Scope section that lists kept items with reasons on 
   await listing($)
 
   for (const surface of ['terminal', 'desktop'] as const) {
-    const ui = await $.ui.mount({ plugin: 'harness', surface, component: 'Pane', requestId: 'jev', props: PANE_PROPS })
+    const ui = await $.ui.mount({ plugin: 'herdr-jev', surface, component: 'Pane', requestId: 'jev', props: PANE_PROPS })
     await ui.press({ key: 'tab-tasks' })
     const heading = await ui.find({ type: 'Text', text: /^Scope · enforce · \d+ of \d+ skills · \d+ of \d+ agents$/ })
     expect(heading).toBeDefined()

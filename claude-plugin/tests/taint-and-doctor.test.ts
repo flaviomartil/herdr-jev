@@ -27,7 +27,7 @@ import type { EvidenceEntry } from '../types'
 import { CWD, PANE_PROPS, wire } from './support'
 
 const jevUi = ($: Engine) =>
-  $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, title: 'Jev' } })
+  $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, title: 'Jev' } })
 
 const makeReceipt = (overrides: Partial<EvidenceEntry> = {}): EvidenceEntry => ({
   id: 'ev-1',
@@ -368,7 +368,7 @@ test('EvidenceTab renders subtle amber taint badges and DoctorTab surfaces risky
   expect(taintBadge).toBeDefined()
   expect(taintBadge?.props.color).toBe('warning')
 
-  const evidence = seen.state.get('harness.evidence') as EvidenceEntry[]
+  const evidence = seen.state.get('herdr-jev.evidence') as EvidenceEntry[]
   expect(evidence).toHaveLength(3)
   expect(evidence[0]?.taints).toBeUndefined()
   expect(evidence[1]?.taints).toEqual(['narrowed-verifier', 'edited-tests'])

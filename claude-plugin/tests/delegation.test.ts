@@ -8,7 +8,7 @@ import { finish, wire } from './support'
 const opts = { options: { delegation: true } }
 const start = ($: Engine) => $.session.start({ cwd: '/work/demo', surface: 'terminal', isInteractive: true })
 const call = ($: Engine, tool: string, input: Record<string, unknown>) =>
-  $.tool.call({ tool: `mcp__harness__${tool}`, tool_use_id: `t-${tool}`, ...input } as never)
+  $.tool.call({ tool: `mcp__herdr-jev__${tool}`, tool_use_id: `t-${tool}`, ...input } as never)
 
 function setup(on: Parameters<typeof wire>[0]) {
   resetDelegation()
@@ -40,7 +40,7 @@ test('delegation: Agent tool with opus to implement goes out as sonnet xhigh wit
   await start($)
   await $.agent.spawn({ subagentType: 'general-purpose', model: 'opus', prompt: 'Implement the endpoint', description: 'implement endpoint' } as never)
   const out = seen.spawns[0]!
-  expect(out.subagentType).toBe('harness:sonnet-xhigh')
+  expect(out.subagentType).toBe('herdr-jev:sonnet-xhigh')
   expect(out.model).toBe('sonnet')
   expect(out.prompt.startsWith('Passo 0: localizar e seguir as skills que cobrem a tarefa; reportar quais usou.')).toBe(true)
 })
@@ -48,12 +48,12 @@ test('delegation: Agent tool with opus to implement goes out as sonnet xhigh wit
 test('delegation: a type with the wrong effort is rewritten to the matching type', opts, async ($, on) => {
   const seen = setup(on)
   await start($)
-  await $.agent.spawn({ subagentType: 'harness:haiku-high', prompt: 'Fix the parser bug', description: 'fix parser' } as never)
-  expect(seen.spawns[0]!.subagentType).toBe('harness:sonnet-xhigh')
-  await $.agent.spawn({ subagentType: 'harness:sonnet-medium', prompt: 'Review the diff', description: 'review diff' } as never)
-  expect(seen.spawns[1]!.subagentType).toBe('harness:opus-high')
+  await $.agent.spawn({ subagentType: 'herdr-jev:haiku-high', prompt: 'Fix the parser bug', description: 'fix parser' } as never)
+  expect(seen.spawns[0]!.subagentType).toBe('herdr-jev:sonnet-xhigh')
+  await $.agent.spawn({ subagentType: 'herdr-jev:sonnet-medium', prompt: 'Review the diff', description: 'review diff' } as never)
+  expect(seen.spawns[1]!.subagentType).toBe('herdr-jev:opus-high')
   await $.agent.spawn({ model: 'opus', prompt: 'Find where routes live', description: 'find routes' } as never)
-  expect(seen.spawns[2]!.subagentType).toBe('harness:haiku-xhigh')
+  expect(seen.spawns[2]!.subagentType).toBe('herdr-jev:haiku-xhigh')
 })
 
 test('delegation: a batch of 3 returns 3 runIds without waiting, and harness_wait returns 3 results', opts, async ($, on) => {
@@ -84,7 +84,7 @@ test('delegation: the mod own spawn keeps the judge hints and is not reclassifie
   const seen = setup(on)
   await start($)
   await call($, 'harness_delegate', { tasks: [{ task: 'Review the retry flow and report', class: 'explore' }] })
-  expect(seen.spawns[0]!.subagentType).toBe('harness:haiku-xhigh')
+  expect(seen.spawns[0]!.subagentType).toBe('herdr-jev:haiku-xhigh')
 })
 
 test('delegation: a spawn error is not turned into a tier deny', opts, async ($, on) => {
@@ -144,7 +144,7 @@ test('delegation: oversized Haiku brief compacts without Buffer in the plugin ru
   await start($)
   const huge = `HEADER_MARKER ${'x'.repeat(245_000)} TAIL_MARKER`
   await $.agent.spawn({ model: 'opus', prompt: huge, description: 'find routes across repo' } as never)
-  expect(seen.spawns[0]!.subagentType).toBe('harness:haiku-xhigh')
+  expect(seen.spawns[0]!.subagentType).toBe('herdr-jev:haiku-xhigh')
   expect(seen.spawns[0]!.prompt).toContain('HEADER_MARKER')
   expect(seen.spawns[0]!.prompt).toContain('TAIL_MARKER')
   expect(seen.spawns[0]!.prompt.length).toBeLessThanOrEqual(221_000)
@@ -160,7 +160,7 @@ test('delegation: 80k-100k Haiku brief warning still surfaces via toast when pro
   const seen = setup(on)
   await start($)
   const warnBrief = `Passo 0: seguir skills aplicaveis.\n\nFind config: ${'d'.repeat(160_000)}`
-  await $.agent.spawn({ subagentType: 'harness:haiku-xhigh', model: 'haiku', prompt: warnBrief, description: 'find config' } as never)
+  await $.agent.spawn({ subagentType: 'herdr-jev:haiku-xhigh', model: 'haiku', prompt: warnBrief, description: 'find config' } as never)
   expect(seen.spawns[0]!.prompt).toContain(warnBrief)
   expect(seen.spawns[0]!.prompt).not.toContain('Brief compacted')
   expect(seen.toasts.some(msg => msg.includes('haiku-brief-warn:'))).toBe(true)

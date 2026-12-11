@@ -18,12 +18,12 @@ import { CWD, PANE_PROPS, finish, wire } from './support'
 const delegating = { options: { delegation: true, failover: false } }
 const start = ($: Engine) => $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
 const delegate = ($: Engine, tasks: unknown[], extra: Record<string, unknown> = {}) =>
-  $.tool.call({ tool: 'mcp__harness__harness_delegate', tool_use_id: 't-swarm', tasks, ...extra } as never)
+  $.tool.call({ tool: 'mcp__herdr-jev__harness_delegate', tool_use_id: 't-swarm', tasks, ...extra } as never)
 const runJev = ($: Engine, args: string) =>
   $.command.run({ command: 'jev', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as never)
 const jevUi = ($: Engine, bodyColumns = PANE_PROPS.bodyColumns) =>
   $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'Pane',
     requestId: 'jev',
@@ -374,7 +374,7 @@ test('0.8.4 decluttered 1-col grid: renders task title without fake roster name 
   // Wide 120-col pane with 1 agent clamps cols to 1 (not 3), using full innerW (118)
   const wideSingle = await jevUi($, 120)
   expect(await wideSingle.find({ type: 'Box', key: 'swarm-grid' })).toBeDefined()
-  const cell = await wideSingle.find({ type: 'Box', key: 'swarm-cell-' + String((seen.state.get('harness.delegations') as { value?: { id: string }[] })?.value?.[0]?.id ?? '') })
+  const cell = await wideSingle.find({ type: 'Box', key: 'swarm-cell-' + String((seen.state.get('herdr-jev.delegations') as { value?: { id: string }[] })?.value?.[0]?.id ?? '') })
   expect(cell?.props.width).toBe(118)
   // Real task title is rendered semibold WITHOUT fake roster name 'Ada' prefix
   const titleNode = await wideSingle.find({ type: 'Text', text: /Audit auth middleware/ })

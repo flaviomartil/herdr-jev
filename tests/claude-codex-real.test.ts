@@ -109,7 +109,7 @@ function ports(store: Map<string, AgentState>, notes: string[], extraEnv: Record
     readText: async path => readFileSync(path, "utf8"),
     exists: async path => existsSync(path),
     userTexts: async () => ["task"],
-    agentType: async () => "harness:codex",
+    agentType: async () => "herdr-jev:codex",
     loadState: async id => {
       const found = store.get(id);
       return found === undefined ? null : (JSON.parse(JSON.stringify(found)) as AgentState);
@@ -565,7 +565,7 @@ test("a non git directory refuses without launching anything", async () => {
   const p: Ports = { ...base, cwd: async () => plain };
   store.set("agent-n", { prompt: "go", cwd: null, runs: 0, deliveries: 0, run: null, delivered: null, lastReport: "", used: false });
   const text = await drain(p, createExternal(30), "agent-n");
-  expect(text).toContain("harness:codex did not run:");
+  expect(text).toContain("herdr-jev:codex did not run:");
   expect(text).toContain("not inside a git repository");
   expect(existsSync(join(root, "ran"))).toBe(false);
   expect(existsSync(join(state, "codex-runs"))).toBe(false);

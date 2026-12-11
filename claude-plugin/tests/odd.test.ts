@@ -12,8 +12,8 @@ const ON = { options: { odd: true } }
 const OFF = { options: { odd: false } }
 const HOME = '/home/user'
 const DIR = `${HOME}/.local/state/herdr-jev/features/${repoKey('demo', CWD)}`
-const DONE = 'mcp__harness__harness_task_done'
-const ADD = 'mcp__harness__harness_task_add'
+const DONE = 'mcp__herdr-jev__harness_task_done'
+const ADD = 'mcp__herdr-jev__harness_task_add'
 
 type World = { seen: Seen; files: Map<string, string>; writes: string[]; ok: Set<string>; reruns: string[]; locks: Map<string, number> }
 
@@ -83,7 +83,7 @@ const cmd = ($: Engine, args: string) =>
   $.command.run({ command: 'harness', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
 const tool = ($: Engine, name: string, input: Record<string, unknown>) =>
   $.tool.call({ tool: name, tool_use_id: `t-${name}`, ...input } as never)
-const pane = ($: Engine) => $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { bodyColumns: 100 } } as never)
+const pane = ($: Engine) => $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { bodyColumns: 100 } } as never)
 const reset = () => {
   resetOdd()
   resetModPane()

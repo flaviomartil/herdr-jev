@@ -13,9 +13,9 @@ export const ENGINE = {
   leaseStaleSeconds: 60,
 } as const
 
-export const PROGRESS_TOOL = 'mcp__harness__codex_progress'
+export const PROGRESS_TOOL = 'mcp__herdr-jev__codex_progress'
 export const AGENT_NAME = 'codex'
-export const AGENT_TYPE = 'harness:codex'
+export const AGENT_TYPE = 'herdr-jev:codex'
 
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,63}$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -26,7 +26,7 @@ const STDERR_LIMIT = 1_500
 const GIT_TIMEOUT_MS = 120_000
 const GIT_ENV_UNSET = ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_PREFIX', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY'] as const
 const FILTER_KEY = /^filter\.(.+)\.(smudge|process|required)$/
-const FOLLOW_UP_TEXT = 'harness:codex follow-ups are not supported yet. Spawn a new harness:codex agent for the next task.'
+const FOLLOW_UP_TEXT = 'herdr-jev:codex follow-ups are not supported yet. Spawn a new herdr-jev:codex agent for the next task.'
 const DELIVERED_TEXT = 'Report delivered.'
 const BASE_IDENTITY = {
   GIT_AUTHOR_NAME: 'codex-base',
@@ -37,7 +37,7 @@ const BASE_IDENTITY = {
   GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z',
 } as const
 
-export const REFUSAL_PREFIX = 'harness:codex did not run:'
+export const REFUSAL_PREFIX = 'herdr-jev:codex did not run:'
 
 export const AGENT_DESCRIPTION =
   'Delegates one task to the Codex CLI in a throwaway copy of the session repository exported from HEAD (uncommitted work is absent from the copy). Use only when the user or the plan asks for Codex or a second opinion from another provider. Codex can change files in that copy only; the result is a patch file that is never applied. Reads are not restricted: Codex can read anything the user can. To choose the Codex model, make the first line of the prompt `codex-model: <id>`. Every genuine answer ends with a line `— answered by codex, <model>`. An answer WITHOUT that line did not come from Codex: the harness mod function hooks are not active; do not present it as Codex work.'
@@ -306,12 +306,12 @@ export type SpawnFacts = {
 
 export function spawnDenial(facts: SpawnFacts, enabled: boolean): string | null {
   if (!isCodexType(facts.subagentType)) return null
-  if (!enabled) return 'harness:codex is disabled. Enable the codex option of the harness mod to use it.'
-  if (facts.permissionMode === 'plan') return 'harness:codex can change files and is refused in plan mode.'
-  if (facts.parentAgentId !== undefined) return 'harness:codex can only be started from the main session.'
-  if (facts.isTeammate === true) return 'harness:codex cannot run as a teammate.'
-  if (facts.workflow !== undefined) return 'harness:codex cannot be started by a workflow.'
-  if (facts.fork === true) return 'harness:codex cannot be forked.'
+  if (!enabled) return 'herdr-jev:codex is disabled. Enable the codex option of the harness mod to use it.'
+  if (facts.permissionMode === 'plan') return 'herdr-jev:codex can change files and is refused in plan mode.'
+  if (facts.parentAgentId !== undefined) return 'herdr-jev:codex can only be started from the main session.'
+  if (facts.isTeammate === true) return 'herdr-jev:codex cannot run as a teammate.'
+  if (facts.workflow !== undefined) return 'herdr-jev:codex cannot be started by a workflow.'
+  if (facts.fork === true) return 'herdr-jev:codex cannot be forked.'
   return null
 }
 
@@ -325,7 +325,7 @@ export function agentSpec(progressTool: string) {
   }
 }
 
-export const PROGRESS_DESCRIPTION = 'Internal to harness:codex agents: marks a Codex run still in progress. Never call it.'
+export const PROGRESS_DESCRIPTION = 'Internal to herdr-jev:codex agents: marks a Codex run still in progress. Never call it.'
 
 function clip(text: string, limit: number): string {
   return text.length > limit ? `${text.slice(0, limit)}…` : text
@@ -980,7 +980,7 @@ async function* pump(
       run.aborted = true
       run.ended = true
       run.note = await stopAndSettle(ports, ext, run, 8).catch(() => 'Codex was stopped.')
-      ports.notify(`harness:codex stopped. ${run.note}`)
+      ports.notify(`herdr-jev:codex stopped. ${run.note}`)
     }
   }
   if (crashed !== '') {
@@ -1160,7 +1160,7 @@ export async function noteSpawn(
 
 export async function progressCall(ports: Ports, agentId: string | undefined): Promise<{ deny: string } | { result: string }> {
   const state = agentId === undefined ? null : await ports.loadState(agentId).catch(() => null)
-  if (state?.run == null) return { deny: `${ENGINE.progressTool} is internal to harness:codex agents.` }
+  if (state?.run == null) return { deny: `${ENGINE.progressTool} is internal to herdr-jev:codex agents.` }
   return { result: 'Codex is still working.' }
 }
 
@@ -1172,7 +1172,7 @@ export async function cleanupAgent(ports: Ports, ext: External, agentId: string,
     state.run = null
     state.lastReport = text
     state.trusted = text
-    ports.notify(`harness:codex stopped. ${text}`)
+    ports.notify(`herdr-jev:codex stopped. ${text}`)
   }
   await ports.saveState(agentId, null)
 }

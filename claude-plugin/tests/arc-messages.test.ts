@@ -192,7 +192,7 @@ test('arc-messages: streaming and single-line prose pass through; tables render 
   for (const surface of ['terminal', 'desktop'] as const) {
     // 1. Streaming passthrough for zero flicker
     const streamingUi = await $.ui.mount({
-      plugin: 'harness',
+      plugin: 'herdr-jev',
       surface,
       component: 'AssistantMessage',
       requestId: `msg-stream-${surface}`,
@@ -208,7 +208,7 @@ test('arc-messages: streaming and single-line prose pass through; tables render 
 
     // 2. Single-line plain prose passes through cleanly
     const plainUi = await $.ui.mount({
-      plugin: 'harness',
+      plugin: 'herdr-jev',
       surface,
       component: 'AssistantMessage',
       requestId: `msg-plain-${surface}`,
@@ -224,7 +224,7 @@ test('arc-messages: streaming and single-line prose pass through; tables render 
     // 3. Completed table message renders sleek Arc Table card + clickable Copy
     seen.copied.length = 0
     const ui = await $.ui.mount({
-      plugin: 'harness',
+      plugin: 'herdr-jev',
       surface,
       component: 'AssistantMessage',
       requestId: `msg-table-${surface}`,
@@ -307,7 +307,7 @@ test('arc-messages: code/diff fold toggle (>24 lines), Copy button, alert callou
   for (const surface of ['terminal', 'desktop'] as const) {
     seen.copied.length = 0
     const ui = await $.ui.mount({
-      plugin: 'harness',
+      plugin: 'herdr-jev',
       surface,
       component: 'AssistantMessage',
       requestId: `msg-rich-${surface}`,
@@ -356,7 +356,7 @@ test('arc-messages: code/diff fold toggle (>24 lines), Copy button, alert callou
   // Standalone CodeBlock hook also gets Copy button + fold toggle while preserving arc-codeblock key
   seen.copied.length = 0
   const cbUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'CodeBlock',
     requestId: 'cb-long-1',
@@ -382,7 +382,7 @@ test('arc-messages: strips unsafe control/bidi chars from table labels and auto-
 
   // Auto-yields to active claude-skins without explicit override
   const yieldedUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'AssistantMessage',
     requestId: 'msg-yield-1',
@@ -394,7 +394,7 @@ test('arc-messages: strips unsafe control/bidi chars from table labels and auto-
   // Explicit /jev skin full overrides yield and renders sanitized table
   await runJev($, 'skin full')
   const forcedUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'AssistantMessage',
     requestId: 'msg-forced-1',
@@ -409,7 +409,7 @@ test('arc-messages: strips unsafe control/bidi chars from table labels and auto-
   // Switching to pane mode yields AssistantMessage back to engine
   await runJev($, 'skin pane')
   const paneModeUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'AssistantMessage',
     requestId: 'msg-pane-1',
@@ -467,7 +467,7 @@ test('arc-messages: redacts secrets and strips DCS/unterminated OSC/CSI/bidi acr
   for (const surface of ['terminal', 'desktop'] as const) {
     seen.copied.length = 0
     const ui = await $.ui.mount({
-      plugin: 'harness',
+      plugin: 'herdr-jev',
       surface,
       component: 'AssistantMessage',
       requestId: `msg-redact-${surface}`,
@@ -505,7 +505,7 @@ test('arc-messages: redacts secrets and strips DCS/unterminated OSC/CSI/bidi acr
   // Standalone CodeBlock hook redacts both rendered Code and Copy payload
   seen.copied.length = 0
   const cbUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'CodeBlock',
     requestId: 'cb-redact-1',

@@ -15,9 +15,9 @@ export type TurnCardView = {
   extra: string | null
 }
 
-const cardAtom = atom({ plugin: 'harness', key: 'turnCard' } as const, null)
-const evidenceAtom = atom({ plugin: 'harness', key: 'evidence' } as const, [] as EvidenceEntry[])
-const jevTabAtom = atom({ plugin: 'harness', key: 'jevTab' } as const, 'agents')
+const cardAtom = atom({ plugin: 'herdr-jev', key: 'turnCard' } as const, null)
+const evidenceAtom = atom({ plugin: 'herdr-jev', key: 'evidence' } as const, [] as EvidenceEntry[])
+const jevTabAtom = atom({ plugin: 'herdr-jev', key: 'jevTab' } as const, 'agents')
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
 const COMMIT = /(^|[\s;&|(])git\s+(?:-C\s+\S+\s+)?commit(\s|$)/
 

@@ -97,37 +97,37 @@ export type ModData = {
   costs?: Record<string, HarnessCost>
 }
 
-const planAtom = atom({ plugin: 'harness', key: 'plan' } as const, null)
-const workersAtom = atom({ plugin: 'harness', key: 'workers' } as const, {})
-const needsYouAtom = atom({ plugin: 'harness', key: 'needsYou' } as const, [])
-const externalAtom = atom({ plugin: 'harness', key: 'external' } as const, {})
-const costsAtom = atom({ plugin: 'harness', key: 'costs' } as const, {})
-const delegationsAtom = atom({ plugin: 'harness', key: 'delegations' } as const, [], { shape: 'delegations-1' })
-const rosterIdsAtom = atom({ plugin: 'harness', key: 'rosterIds' } as const, {}, { shape: 'roster-1' })
-const oddAtom = atom({ plugin: 'harness', key: 'odd' } as const, { repo: '', current: null, features: [], phase: null } as OddView, { shape: 'odd-1' })
-const proposalsAtom = atom({ plugin: 'harness', key: 'proposals' } as const, [], { shape: 'proposals-1' })
-const proposalExpandedAtom = atom({ plugin: 'harness', key: 'proposalExpanded' } as const, '')
-const usageAtom = atom({ plugin: 'harness', key: 'usage' } as const, null)
+const planAtom = atom({ plugin: 'herdr-jev', key: 'plan' } as const, null)
+const workersAtom = atom({ plugin: 'herdr-jev', key: 'workers' } as const, {})
+const needsYouAtom = atom({ plugin: 'herdr-jev', key: 'needsYou' } as const, [])
+const externalAtom = atom({ plugin: 'herdr-jev', key: 'external' } as const, {})
+const costsAtom = atom({ plugin: 'herdr-jev', key: 'costs' } as const, {})
+const delegationsAtom = atom({ plugin: 'herdr-jev', key: 'delegations' } as const, [], { shape: 'delegations-1' })
+const rosterIdsAtom = atom({ plugin: 'herdr-jev', key: 'rosterIds' } as const, {}, { shape: 'roster-1' })
+const oddAtom = atom({ plugin: 'herdr-jev', key: 'odd' } as const, { repo: '', current: null, features: [], phase: null } as OddView, { shape: 'odd-1' })
+const proposalsAtom = atom({ plugin: 'herdr-jev', key: 'proposals' } as const, [], { shape: 'proposals-1' })
+const proposalExpandedAtom = atom({ plugin: 'herdr-jev', key: 'proposalExpanded' } as const, '')
+const usageAtom = atom({ plugin: 'herdr-jev', key: 'usage' } as const, null)
 
-const activityAtom = atom({ plugin: 'harness', key: 'activity' } as const, {}, { shape: 'activity-1' })
-const crewAtom = atom({ plugin: 'harness', key: 'crew' } as const, emptyCrew())
-const pageAtom = atom({ plugin: 'harness', key: 'crewPage' } as const, 0)
-const progressAtom = atom({ plugin: 'harness', key: 'flowProgress' } as const, null)
-const expandedAtom = atom({ plugin: 'harness', key: 'expandedAgents' } as const, {})
-const showAllHistoryAtom = atom({ plugin: 'harness', key: 'showAllHistory' } as const, false)
-const showAllSwarmDoneAtom = atom({ plugin: 'harness', key: 'showAllSwarmDone' } as const, false)
-const showReapedAtom = atom({ plugin: 'harness', key: 'showReaped' } as const, false)
-export const agentViewModeAtom = atom({ plugin: 'harness', key: 'agentViewMode' } as const, 'auto' as AgentViewMode)
-export const jevTabAtom = atom({ plugin: 'harness', key: 'jevTab' } as const, 'agents' as JevTab)
-export const arcSkinAtom = atom({ plugin: 'harness', key: 'arcSkin' } as const, null as ArcSkinMode | null)
-export const arcPaletteAtom = atom({ plugin: 'harness', key: 'arcPalette' } as const, null as ArcPaletteMode | null)
-const expandedStepsAtom = atom({ plugin: 'harness', key: 'expandedSteps' } as const, {} as Record<string, boolean>)
-const proposalDiffTabAtom = atom({ plugin: 'harness', key: 'proposalDiffTab' } as const, {} as Record<string, number>)
-const evidenceAtom = atom({ plugin: 'harness', key: 'evidence' } as const, [] as EvidenceEntry[])
-const selectedEvidenceIdAtom = atom({ plugin: 'harness', key: 'selectedEvidenceId' } as const, null as string | null)
-const evidenceFilterAtom = atom({ plugin: 'harness', key: 'evidenceFilter' } as const, 'all' as EvidenceFilter)
-const doctorChecksAtom = atom({ plugin: 'harness', key: 'doctorChecks' } as const, [] as DoctorCheck[])
-const doctorShowPassingAtom = atom({ plugin: 'harness', key: 'doctorShowPassing' } as const, false)
+const activityAtom = atom({ plugin: 'herdr-jev', key: 'activity' } as const, {}, { shape: 'activity-1' })
+const crewAtom = atom({ plugin: 'herdr-jev', key: 'crew' } as const, emptyCrew())
+const pageAtom = atom({ plugin: 'herdr-jev', key: 'crewPage' } as const, 0)
+const progressAtom = atom({ plugin: 'herdr-jev', key: 'flowProgress' } as const, null)
+const expandedAtom = atom({ plugin: 'herdr-jev', key: 'expandedAgents' } as const, {})
+const showAllHistoryAtom = atom({ plugin: 'herdr-jev', key: 'showAllHistory' } as const, false)
+const showAllSwarmDoneAtom = atom({ plugin: 'herdr-jev', key: 'showAllSwarmDone' } as const, false)
+const showReapedAtom = atom({ plugin: 'herdr-jev', key: 'showReaped' } as const, false)
+export const agentViewModeAtom = atom({ plugin: 'herdr-jev', key: 'agentViewMode' } as const, 'auto' as AgentViewMode)
+export const jevTabAtom = atom({ plugin: 'herdr-jev', key: 'jevTab' } as const, 'agents' as JevTab)
+export const arcSkinAtom = atom({ plugin: 'herdr-jev', key: 'arcSkin' } as const, null as ArcSkinMode | null)
+export const arcPaletteAtom = atom({ plugin: 'herdr-jev', key: 'arcPalette' } as const, null as ArcPaletteMode | null)
+const expandedStepsAtom = atom({ plugin: 'herdr-jev', key: 'expandedSteps' } as const, {} as Record<string, boolean>)
+const proposalDiffTabAtom = atom({ plugin: 'herdr-jev', key: 'proposalDiffTab' } as const, {} as Record<string, number>)
+const evidenceAtom = atom({ plugin: 'herdr-jev', key: 'evidence' } as const, [] as EvidenceEntry[])
+const selectedEvidenceIdAtom = atom({ plugin: 'herdr-jev', key: 'selectedEvidenceId' } as const, null as string | null)
+const evidenceFilterAtom = atom({ plugin: 'herdr-jev', key: 'evidenceFilter' } as const, 'all' as EvidenceFilter)
+const doctorChecksAtom = atom({ plugin: 'herdr-jev', key: 'doctorChecks' } as const, [] as DoctorCheck[])
+const doctorShowPassingAtom = atom({ plugin: 'herdr-jev', key: 'doctorShowPassing' } as const, false)
 const WORKER_CLI = { 'claude-subagent': 'claude', codex: 'codex', agy: 'agy', kimi: 'kimi', opencode: 'opencode' } as const
 
 const WORKER_ROLE: Record<string, RoleMark> = { implementer: 'implement', reviewer: 'review', reader: 'explore' }
@@ -454,7 +454,7 @@ export async function readPaneHeaderData($: EngineInterface): Promise<{ badges: 
 export function registerModPane(on: On, options: PluginOptions): void {
   on('state.set', async ($, e, next) => {
     const done = await next(e)
-    if (e.plugin === 'harness' && (e.key === 'external' || e.key === 'workers')) {
+    if (e.plugin === 'herdr-jev' && (e.key === 'external' || e.key === 'workers')) {
       const value = (e as { value?: unknown }).value
       if (typeof value === 'object' && value !== null) {
         await noteAgents(

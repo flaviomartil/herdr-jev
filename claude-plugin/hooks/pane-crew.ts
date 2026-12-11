@@ -13,8 +13,8 @@ export const MISSES_TO_GONE = 2
 export const GONE_REAP_MS = 30_000
 export const ACTIVE_AGENT_STATUS = new Set(['pending', 'running', 'waiting', 'idle'])
 
-const crewAtom = atom({ plugin: 'harness', key: 'crew' } as const, { parents: {}, gone: {}, waiting: {}, listed: [] } as CrewState)
-const progressAtom = atom({ plugin: 'harness', key: 'flowProgress' } as const, null)
+const crewAtom = atom({ plugin: 'herdr-jev', key: 'crew' } as const, { parents: {}, gone: {}, waiting: {}, listed: [] } as CrewState)
+const progressAtom = atom({ plugin: 'herdr-jev', key: 'flowProgress' } as const, null)
 
 export const emptyCrew = (): CrewState => ({ parents: {}, gone: {}, waiting: {}, listed: [] })
 

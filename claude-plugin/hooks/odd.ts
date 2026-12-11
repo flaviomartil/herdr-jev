@@ -27,11 +27,11 @@ import {
 import type { EvidencePorts, FeatureDoc, Phase } from './odd-core'
 import { notifyToast } from './toast'
 
-export const TOOL_DONE = 'mcp__harness__harness_task_done'
-export const TOOL_ADD = 'mcp__harness__harness_task_add'
+export const TOOL_DONE = 'mcp__herdr-jev__harness_task_done'
+export const TOOL_ADD = 'mcp__herdr-jev__harness_task_add'
 const RAN_CAP = 200
 const EMPTY: OddView = { repo: '', current: null, features: [], phase: null }
-const oddAtom = atom({ plugin: 'harness', key: 'odd' } as const, EMPTY, { shape: 'odd-1' })
+const oddAtom = atom({ plugin: 'herdr-jev', key: 'odd' } as const, EMPTY, { shape: 'odd-1' })
 
 type Where = { home: string; cwd: string; root: string; repo: string; key: string }
 const LOCK_STALE_MS = 30_000
