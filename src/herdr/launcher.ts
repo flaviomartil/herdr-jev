@@ -6,6 +6,7 @@ import { dirname, join, resolve as resolvePath } from "node:path";
 import type { ClientKind, RoleKind, StageSpec, TriageDecision, ReasoningEffort } from "../types/index.js";
 import { classifyHerdrCommandFailure, classifyPaneBlock, createHerdrClient, isTestSafeBinary, looksLikeSelectionMenu, normalizePaneText, readHerdrObservedState, readHerdrStructuredState, type HerdrClient, type HerdrObservedState, type PaneBlockKind } from "./client.js";
 import { ANSI_PATTERN } from "./pane-text.js";
+import { safeSpawnArgv } from "./win-argv.js";
 import type { DecideMode } from "./decide-mode.js";
 import { isTestGuardActive, resolveStateDir } from "./state-dir.js";
 import { reserveHerdrHandle, claimHerdrSpawn, releaseHerdrSpawn } from "./reservation.js";
@@ -1828,9 +1829,11 @@ export function runAgentInline(input: {
 
   try {
     const extraEnv = input.stage.capabilityLaunch?.env;
-    const result = spawnSync(args[0], args.slice(1), {
+    const env = extraEnv ? { ...process.env, ...extraEnv } : process.env;
+    const argv = safeSpawnArgv(args, { env });
+    const result = spawnSync(argv[0]!, argv.slice(1), {
       stdio: "inherit",
-      env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
+      env,
     });
 
     const exitCode = result.status;
@@ -1874,13 +1877,15 @@ export function runAgentCaptured(input: {
   }
 
   try {
-    const result = spawnSync(args[0], args.slice(1), {
+    const env = input.stage.capabilityLaunch?.env ? { ...process.env, ...input.stage.capabilityLaunch.env } : process.env;
+    const argv = safeSpawnArgv(args, { env });
+    const result = spawnSync(argv[0]!, argv.slice(1), {
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf8",
       maxBuffer: 10 * 1024 * 1024,
       timeout: input.timeoutMs ?? 120000,
       cwd: input.cwd ?? process.cwd(),
-      env: input.stage.capabilityLaunch?.env ? { ...process.env, ...input.stage.capabilityLaunch.env } : process.env,
+      env,
     });
 
     const exitCode = result.status;

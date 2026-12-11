@@ -1,6 +1,7 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { delimiter, join } from "node:path";
+import { safeSpawnArgv } from "../herdr/win-argv.js";
 import { scrubbedEnv } from "./env.js";
 import { trackChild } from "./scope.js";
 
@@ -70,13 +71,24 @@ class Capture {
   }
 }
 
+/** A member that was never started, reported like a spawn that failed to execute (126). */
+function refusedProcess(message: string): SpawnedProcess {
+  return { result: Promise.resolve({ exitCode: 126, stdout: "", stderr: message }), kill() {} };
+}
+
 export const defaultSpawn: SpawnFn = (argv, options) => {
   const wrapper = options.lifetimeMs === undefined ? undefined : options.timeoutCommand === undefined ? findTimeoutCommand() : (options.timeoutCommand ?? undefined);
-  const full = wrapper && options.lifetimeMs !== undefined ? [wrapper, "-k", "1", String(Math.max(1, Math.ceil(options.lifetimeMs / 1000))), ...argv] : [...argv];
+  const memberEnv = scrubbedEnv(options.cwd, options.repoRoots);
+  let memberArgv: string[];
+  try {
+    memberArgv = safeSpawnArgv(argv, { env: memberEnv.env });
+  } catch (error) {
+    return refusedProcess(error instanceof Error ? error.message : String(error));
+  }
+  const full = wrapper && options.lifetimeMs !== undefined ? [wrapper, "-k", "1", String(Math.max(1, Math.ceil(options.lifetimeMs / 1000))), ...memberArgv] : memberArgv;
   const [bin, ...args] = full;
   const limit = options.maxBytes ?? MAX_CAPTURE_BYTES;
   const grace = options.killGraceMs ?? KILL_GRACE_MS;
-  const memberEnv = scrubbedEnv(options.cwd, options.repoRoots);
   const child = nodeSpawn(bin, args, {
     cwd: options.cwd,
     env: memberEnv.env,

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { AGY_AUTH_EARLY } from "../failover/outcome/agy.js";
 import { bypassEnabled, resolveAntigravityModel } from "../herdr/launcher.js";
 import { redactSecrets } from "../herdr/pane-text.js";
+import { safeSpawnArgv } from "../herdr/win-argv.js";
 import { parseModelOverrides } from "../judge/index.js";
 import type { RoleKind } from "../types/index.js";
 import { appendEvent, runDir } from "./events.js";
@@ -272,18 +273,20 @@ export async function runWorkerDetailed(opts: WorkerOptions): Promise<WorkerRepo
   const echo = opts.echo ?? ((line: string) => process.stdout.write(`${line}\n`));
   const prompt = readFileSync(opts.promptFile, "utf8");
   let invocation: Invocation;
+  let argv: string[];
   const resultFile = join(runDir(opts.runId, env), "result.txt");
   try {
     mkdirSync(runDir(opts.runId, env), { recursive: true, mode: 0o700 });
     resetResult(resultFile);
     invocation = buildInvocation({ cli: opts.cli, model: opts.model, effort: opts.effort, prompt, resultFile, role: opts.role }, { codexMap: opts.cli === "codex" ? loadCodexMap(env.HOME || homedir()) : undefined, codexProfileExists: (n) => codexProfileExists(n, env.HOME || homedir()), env });
+    argv = safeSpawnArgv(invocation.argv, { env });
   } catch (error) {
     const message = redactSecrets(error instanceof Error ? error.message : String(error));
     echo(message);
     if (opts.finalExit !== false) appendEvent(opts.runId, { type: "exit", code: 2, outcome: "failed", tail: message }, env);
     return { code: 2, outcome: "failed", output: message, result: "" };
   }
-  const [bin, ...args] = invocation.argv as [string, ...string[]];
+  const [bin, ...args] = argv as [string, ...string[]];
   const shownArgs = args.map((a) => (a.startsWith("-p=") ? "-p=<prompt>" : a));
   const timeoutMs = opts.timeoutMs ?? 1_800_000;
   const inactivityMs = opts.inactivityMs ?? 300_000;
