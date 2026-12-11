@@ -1,8 +1,26 @@
 {
   "name": "herdr-jev",
-  "version": "0.1.0",
+  "version": "0.9.0",
+  "mcpName": "io.github.flaviomartil/herdr-jev",
   "description": "Jev-driven multi-model triage and triad orchestration plugin for Herdr and AI-Harness",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/flaviomartil/herdr-jev.git"
+  },
+  "homepage": "https://github.com/flaviomartil/herdr-jev#readme",
+  "bugs": {
+    "url": "https://github.com/flaviomartil/herdr-jev/issues"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "herdr",
+    "claude-code",
+    "ai-agents",
+    "orchestration",
+    "multi-agent"
+  ],
   "type": "module",
   "main": "src/index.ts",
   "bin": {
