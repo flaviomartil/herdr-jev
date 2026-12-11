@@ -108,6 +108,23 @@ herdr-jev models sync-schedule status
 
 ---
 
+## MCP Server
+
+Herdr-Jev ships a stdio [MCP](https://modelcontextprotocol.io) server, registered for the official MCP Registry as `io.github.flaviomartil/herdr-jev`. It exposes `herdr_triage`, `herdr_plan`, `herdr_spawn_subagent`, `herdr_peer_message`, `herdr_peer_read`, `herdr_clink`, `herdr_consensus`, `herdr_decide`, `herdr_gate`, `herdr_execution_guard`, `herdr_verify_contract` and `herdr_fit_check` to any MCP client. [Bun](https://bun.sh) must be installed (the `herdr-jev` binary runs on Bun).
+
+```bash
+# Claude Code
+claude mcp add herdr-jev -- npx -y herdr-jev mcp
+
+# Any MCP client (JSON config)
+{ "mcpServers": { "herdr-jev": { "command": "npx", "args": ["-y", "herdr-jev", "mcp"] } } }
+
+# From a git checkout
+bun bin/herdr-jev.js mcp
+```
+
+---
+
 ## Child Supervision
 
 Peers opened with `herdr-jev subagent --tab|--split` are watched for you. When a child stops on a question, an approval prompt or an error, stalls for 20 minutes, or finishes, its parent agent receives a short notice with the state, the literal prompt text and the options. `--decide yolo` makes the parent answer from the child's original objective and never hand the decision to you; `--decide permission` tells the parent to ask you and also fires the notification path. Without the flag the mode follows the parent's own bypass or YOLO setting. The supervisor starts with the first supervised spawn (`herdr-jev supervise` runs it by hand). Details in [Technical Reference](docs/reference.md#child-supervision---decide-supervise).

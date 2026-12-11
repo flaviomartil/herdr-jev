@@ -1,0 +1,28 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.flaviomartil/herdr-jev",
+  "title": "Herdr-Jev",
+  "description": "Multi-model triage, subagent spawning, peer messaging and verification gates for Herdr panes.",
+  "repository": {
+    "url": "https://github.com/flaviomartil/herdr-jev",
+    "source": "github"
+  },
+  "version": "0.9.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "herdr-jev",
+      "version": "0.9.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
+}
