@@ -19,7 +19,7 @@ const THREE = {
   'agent-b': row('agent-b', 'agy', 'flash', 'failed', 'quota'),
   'agent-c': row('agent-c', 'claude', 'haiku', 'done', 'finished'),
 }
-const jevUi = ($: Engine) => $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, title: 'Jev' } })
+const jevUi = ($: Engine) => $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, title: 'Jev' } })
 
 function assertNoNestedButtons(buttons: readonly { key?: string; children?: unknown[] }[]) {
   const walk = (nodes: unknown[], parentKey: string) => {
@@ -43,7 +43,7 @@ test('mod pane: 3 agents of distinct CLIs render Hero Arc Cards with real titles
   on('fs.read', () => ({ value: '' }))
   seen.runHook = async () => ({ exitCode: 0, stdout: '/bin/x', stderr: '' })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-  await $.tool.call({ tool: 'mcp__harness__harness_delegate', tool_use_id: 't1', tasks: [{ task: 'Find the config' }, { task: 'Find a', prefer: 'codex' }, { task: 'Find b', prefer: 'agy' }] } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_delegate', tool_use_id: 't1', tasks: [{ task: 'Find the config' }, { task: 'Find a', prefer: 'codex' }, { task: 'Find b', prefer: 'agy' }] } as never)
   const ui = await jevUi($)
   // Real task titles take the headline (never Ada/Bo/Cass stealing the title when real titles exist)
   for (const text of ['Find the config', 'Find a', 'Find b']) {
@@ -86,7 +86,7 @@ test('mod pane: empty state and no herdr needed', async ($, on) => {
 })
 
 const delegate = ($: Engine, tasks: unknown[]) =>
-  $.tool.call({ tool: 'mcp__harness__harness_delegate', tool_use_id: 't9', tasks } as never)
+  $.tool.call({ tool: 'mcp__herdr-jev__harness_delegate', tool_use_id: 't9', tasks } as never)
 const NAME = /^(Ada|Bo|Cass|Dev|Ede|Fen)$/
 const delegating = { options: { delegation: true } }
 
@@ -153,7 +153,7 @@ test('mod pane: a narrow pane drops the avatar', { options: { delegation: true, 
   seen.runHook = async () => ({ exitCode: 0, stdout: '/bin/x', stderr: '' })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   await delegate($, [{ task: 'Find the config' }])
-  const ui = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, title: 'Jev', bodyColumns: 30 } })
+  const ui = await $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, title: 'Jev', bodyColumns: 30 } })
   expect((await ui.findAll({ type: 'Text' })).some(t => typeof t.props.color === 'string' && t.props.color.startsWith('#'))).toBe(false)
   expect(await ui.find({ type: 'Text', text: 'Ada' })).toBeDefined()
 })
@@ -188,7 +188,7 @@ test('mod pane: Hero Arc cards open directly for 1..3 active agents with single 
   await $.turn.complete({ turnId: 't-done', reason: 'answer', answer: 'Login passed validation on the first screen', agentId: 'sub-done' } as never)
   await seen.clock.advance(300)
   const ui = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'Pane',
     requestId: 'jev',
@@ -228,7 +228,7 @@ test('mod pane: Hero Arc cards open directly for 1..3 active agents with single 
 
   // Widget placement renders compact 2-3 line glance layout
   const widget = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'desktop',
     component: 'Pane',
     requestId: 'jev',
@@ -350,7 +350,7 @@ test('mod pane separates recent history and reaped agents cleanly and hides band
   }
   await seen.clock.advance(300)
 
-  const band = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
+  const band = await $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
   expect((await band.findAll({ type: 'Button' })).some(b => /failed|active|done/.test(String(b.props.label ?? '')))).toBe(false)
   await band.unmount()
 
@@ -383,7 +383,7 @@ test('mod pane shows warm model badges and task titles on active Hero cards and 
   seen.runHook = async () => ({ exitCode: 0, stdout: '/bin/x', stderr: '' })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
 
-  await $.agent.spawn({ subagentType: 'harness:haiku-xhigh', prompt: 'Fix auth parser', description: 'Fix auth parser' } as never)
+  await $.agent.spawn({ subagentType: 'herdr-jev:haiku-xhigh', prompt: 'Fix auth parser', description: 'Fix auth parser' } as never)
   await $.tool.call({ tool: 'Read', tool_use_id: 'r-auth', file_path: '/src/auth.ts', agentId: 'agent-1' } as never)
   await $.agent.spawn({ subagentType: 'Explore', model: 'claude-opus-5-5', prompt: 'Audit routes', description: 'Audit routes' } as never)
   await seen.clock.advance(300)
@@ -400,7 +400,7 @@ test('mod pane shows warm model badges and task titles on active Hero cards and 
 
   await $.turn.complete({ turnId: 't-1', reason: 'answer', answer: 'Found 2 bugs in parser', agentId: 'agent-1' } as never)
   await $.turn.complete({ turnId: 't-2', reason: 'answer', answer: 'Audit routes', agentId: 'agent-2' } as never)
-  await $.agent.spawn({ subagentType: 'harness:haiku-xhigh', prompt: 'Find stale job', description: 'Stale job' } as never)
+  await $.agent.spawn({ subagentType: 'herdr-jev:haiku-xhigh', prompt: 'Find stale job', description: 'Stale job' } as never)
   await $.turn.complete({ turnId: 't-3', reason: 'error', answer: 'sumiu (reaped)', agentId: 'agent-3' } as never)
   await seen.clock.advance(300)
 
@@ -454,20 +454,20 @@ test('waiting and unchanged activity flushes are suppressed cleanly', { ...deleg
 
   await $.tool.call({ tool: 'Read', tool_use_id: 'r-w', file_path: '/src/w.ts', agentId: 'sub-w' } as never)
   await $.tool.check({ tool: 'Write', tool_use_id: 'w1', file_path: '/src/w.ts', agentId: 'sub-w' } as never)
-  const crewSetsAfterFirst = seen.sets['harness.crew'] ?? 0
+  const crewSetsAfterFirst = seen.sets['herdr-jev.crew'] ?? 0
   const toastsAfterFirst = seen.toasts.length
   await $.tool.check({ tool: 'Write', tool_use_id: 'w2', file_path: '/src/w.ts', agentId: 'sub-w' } as never)
-  expect(seen.sets['harness.crew']).toBe(crewSetsAfterFirst)
+  expect(seen.sets['herdr-jev.crew']).toBe(crewSetsAfterFirst)
   expect(seen.toasts).toHaveLength(toastsAfterFirst)
 
-  await $.tool.call({ tool: 'mcp__harness__harness_delegate', tool_use_id: 'd-dup', tasks: [{ task: 'Find a', prefer: 'codex' }] } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_delegate', tool_use_id: 'd-dup', tasks: [{ task: 'Find a', prefer: 'codex' }] } as never)
   await seen.clock.advance(1100)
   await seen.clock.advance(300)
-  const actSetsAfterStart = seen.sets['harness.activity'] ?? 0
+  const actSetsAfterStart = seen.sets['herdr-jev.activity'] ?? 0
   body += 'not-json-ignored-line\n'
   await seen.clock.advance(1100)
   await seen.clock.advance(300)
-  expect(seen.sets['harness.activity']).toBe(actSetsAfterStart)
+  expect(seen.sets['herdr-jev.activity']).toBe(actSetsAfterStart)
 })
 
 test('0.8.2 regression: no duplicate close button and 48-col pane shows unclipped timer + ↓99k on Hero Arc Card and 1m05s · ↓99k on recent rows', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
@@ -485,7 +485,7 @@ test('0.8.2 regression: no duplicate close button and 48-col pane shows unclippe
   })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
 
-  await $.agent.spawn({ subagentType: 'harness:haiku-xhigh', prompt: 'Audit billing routes', description: 'Audit billing routes' } as never)
+  await $.agent.spawn({ subagentType: 'herdr-jev:haiku-xhigh', prompt: 'Audit billing routes', description: 'Audit billing routes' } as never)
   const stepA = $.turn.step({ agentId: 'agent-1', turnId: 't-a1', index: 0, model: 'claude-haiku-4-5', messageCount: 1 })
   for (;;) {
     const r = await stepA.next()
@@ -495,7 +495,7 @@ test('0.8.2 regression: no duplicate close button and 48-col pane shows unclippe
   await seen.clock.advance(65_000)
 
   const ui = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'Pane',
     requestId: 'jev',
@@ -520,7 +520,7 @@ test('0.8.2 regression: no duplicate close button and 48-col pane shows unclippe
   await $.turn.complete({ turnId: 't-a1', reason: 'answer', answer: 'Done auditing billing routes', agentId: 'agent-1' } as never)
   await seen.clock.advance(300)
   const recentUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'Pane',
     requestId: 'jev',
@@ -560,7 +560,7 @@ test('Arc Pro Hero Agent Card renders inline step timeline on mount, expands to 
   seen.runHook = async () => ({ exitCode: 0, stdout: '/bin/x', stderr: '' })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
 
-  await $.agent.spawn({ subagentType: 'harness:haiku-xhigh', prompt: 'Harden rate limit', description: 'Harden rate limit' } as never)
+  await $.agent.spawn({ subagentType: 'herdr-jev:haiku-xhigh', prompt: 'Harden rate limit', description: 'Harden rate limit' } as never)
   await $.tool.call({ tool: 'Read', tool_use_id: 'step-r1', file_path: '/src/api/routes.ts', agentId: 'agent-1' } as never)
   await $.tool.call({ tool: 'Edit', tool_use_id: 'step-e1', file_path: '/src/api/rate-limit.ts', old_string: 'const limit = 10', new_string: 'const limit = 10\nconst burst = 20', agentId: 'agent-1' } as never)
   await seen.clock.advance(900)
@@ -604,7 +604,7 @@ test('Arc Pro Hero Agent Card renders inline step timeline on mount, expands to 
 
   // Non-Client surface (vscode) renders Arc shimmer fallback cleanly without mounting Client
   const vscodeUi = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'vscode',
     component: 'Pane',
     requestId: 'jev',
@@ -715,7 +715,7 @@ test('0.8.2 redesign: suppresses dead 0% bar, shows sleek bar only when percent 
 
   // 1 active agent reporting 0/6 (0%) must NEVER render a flat grey 0% progress bar!
   await $.agent.spawn({ subagentType: 'Explore', model: 'claude-opus-5-5', prompt: 'Inspect acme-api', description: 'Inspect acme-api' } as never)
-  await $.tool.call({ tool: 'mcp__harness__harness_step', tool_use_id: 's0', done: 0, total: 6, note: 'starting scan', agentId: 'agent-1' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_step', tool_use_id: 's0', done: 0, total: 6, note: 'starting scan', agentId: 'agent-1' } as never)
   for (let i = 1; i <= 6; i += 1) {
     await $.tool.call({ tool: 'Read', tool_use_id: `r-acme-${i}`, file_path: `/src/acme-api/mod-${i}.ts`, agentId: 'agent-1' } as never)
   }
@@ -737,7 +737,7 @@ test('0.8.2 redesign: suppresses dead 0% bar, shows sleek bar only when percent 
   assertNoNestedButtons(await ui.findAll({ type: 'Button' }))
 
   // Advancing progress to 2/6 (33% > 0) renders the sleek progress bar cleanly
-  await $.tool.call({ tool: 'mcp__harness__harness_step', tool_use_id: 's2', done: 2, total: 6, note: 'parsed routes', agentId: 'agent-1' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_step', tool_use_id: 's2', done: 2, total: 6, note: 'parsed routes', agentId: 'agent-1' } as never)
   await seen.clock.advance(300)
   expect(await ui.find({ type: 'Box', key: 'hero-prog-agent-1' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '33%' })).toBeDefined()

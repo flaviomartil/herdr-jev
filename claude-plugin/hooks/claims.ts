@@ -5,8 +5,8 @@ import type { ClaimCheck, ClaimEntry, ClaimKind, ClaimWarning, VerifierTaint } f
 
 export type { VerifierTaint }
 
-const logAtom = atom({ plugin: 'harness', key: 'claimLog' } as const, [])
-export const claimWarningsAtom = atom({ plugin: 'harness', key: 'claimWarnings' } as const, [])
+const logAtom = atom({ plugin: 'herdr-jev', key: 'claimLog' } as const, [])
+export const claimWarningsAtom = atom({ plugin: 'herdr-jev', key: 'claimWarnings' } as const, [])
 const warningsAtom = claimWarningsAtom
 
 export const LOG_LIMIT = 200

@@ -258,7 +258,7 @@ test('bash verification receipts record redacted evidence, log to transcript and
   }
   await $.turn.complete({ answer: 'done', durationMs: 30, isAborted: false, turnId: 't-1', reason: 'answer' } as never)
 
-  const evidence = seen.state.get('harness.evidence') as EvidenceEntry[]
+  const evidence = seen.state.get('herdr-jev.evidence') as EvidenceEntry[]
   expect(evidence).toHaveLength(2)
   expect(evidence[0]?.kind).toBe('test')
   expect(evidence[0]?.command).toBe('API_KEY=[REDACTED] bun test')
@@ -273,7 +273,7 @@ test('bash verification receipts record redacted evidence, log to transcript and
   expect(seen.logs.some(l => l.startsWith('✓ Log reader') && l.includes('Found 0 errors'))).toBe(true)
 
   const band = await $.ui.mount({
-    plugin: 'harness',
+    plugin: 'herdr-jev',
     surface: 'terminal',
     component: 'AbovePrompt',
     props: BAND_PROPS,
@@ -299,7 +299,7 @@ test('default bashReceipts=false and agentReceipts=false suppress chat logs whil
   await $.agent.spawn({ prompt: 'inspect logs', description: 'Log reader', subagentType: 'Explore' } as never)
   await $.turn.complete({ agentId: 'agent-1', answer: 'Found 0 errors', durationMs: 20, isAborted: false, turnId: 't-a1', reason: 'answer' } as never)
 
-  const evidence = seen.state.get('harness.evidence') as EvidenceEntry[]
+  const evidence = seen.state.get('herdr-jev.evidence') as EvidenceEntry[]
   expect(evidence).toHaveLength(1)
   expect(evidence[0]?.kind).toBe('test')
   expect(evidence[0]?.command).toBe('bun test')

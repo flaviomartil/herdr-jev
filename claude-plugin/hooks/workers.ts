@@ -54,9 +54,9 @@ const GIT_TIMEOUT_MS = 30000
 
 const AGENT_KINDS: readonly AgentKind[] = ['implementer', 'reviewer', 'reader', 'mechanic']
 
-const TOOL_PLAN = 'mcp__harness__harness_plan'
-const TOOL_RUN = 'mcp__harness__harness_run'
-const TOOL_STATUS = 'mcp__harness__harness_status'
+const TOOL_PLAN = 'mcp__herdr-jev__harness_plan'
+const TOOL_RUN = 'mcp__herdr-jev__harness_run'
+const TOOL_STATUS = 'mcp__herdr-jev__harness_status'
 
 const READ_ONLY_TOOLS = ['Read', 'Glob', 'Grep'] as const
 const MECHANIC_TOOLS = ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash'] as const
@@ -172,7 +172,7 @@ export async function launchConsult(
     }
     try {
       const spawned = await ports.spawn({
-        subagentType: `harness:${CONSULT_KIND}`,
+        subagentType: `herdr-jev:${CONSULT_KIND}`,
         prompt: buildConsultPrompt(plan, task),
         description: fit(`consult: ${task.title}`, 60),
         cwd,
@@ -410,7 +410,7 @@ export async function launchAgent(
 
     try {
       const spawned = await ports.spawn({
-        subagentType: `harness:${kind}`,
+        subagentType: `herdr-jev:${kind}`,
         prompt: buildPrompt(plan, task, kind, { report, diff, ...round }),
         description: fit(`${kind}: ${task.title}`, 60),
         cwd,

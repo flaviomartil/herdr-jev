@@ -42,16 +42,16 @@ import {
 import type { ArcPalette } from './arc-theme'
 import { redactSecrets } from './receipts'
 
-export const arcSkinAtom = atom({ plugin: 'harness', key: 'arcSkin' } as const, null as ArcSkinMode | null)
-export const arcSkinExplicitAtom = atom({ plugin: 'harness', key: 'arcSkinExplicit' } as const, false)
-export const arcPaletteAtom = atom({ plugin: 'harness', key: 'arcPalette' } as const, null as ArcPaletteMode | null)
-export const arcThinkingAtom = atom({ plugin: 'harness', key: 'arcThinking' } as const, null as ArcThinkingState | null)
+export const arcSkinAtom = atom({ plugin: 'herdr-jev', key: 'arcSkin' } as const, null as ArcSkinMode | null)
+export const arcSkinExplicitAtom = atom({ plugin: 'herdr-jev', key: 'arcSkinExplicit' } as const, false)
+export const arcPaletteAtom = atom({ plugin: 'herdr-jev', key: 'arcPalette' } as const, null as ArcPaletteMode | null)
+export const arcThinkingAtom = atom({ plugin: 'herdr-jev', key: 'arcThinking' } as const, null as ArcThinkingState | null)
 export const arcToolDisclosureAtom = atom(
-  { plugin: 'harness', key: 'arcToolDisclosure' } as const,
+  { plugin: 'herdr-jev', key: 'arcToolDisclosure' } as const,
   {} as Record<string, boolean>,
 )
 export const arcDiffCardsAtom = atom(
-  { plugin: 'harness', key: 'arcDiffCards' } as const,
+  { plugin: 'herdr-jev', key: 'arcDiffCards' } as const,
   {} as Record<string, ArcPlacedDiffState>,
 )
 const enginePluginsAtom = atom(
@@ -1355,7 +1355,7 @@ export function registerArcTranscript(on: On, options: PluginOptions): void {
   }).catch(($, e, next) => next(e))
 
   on('ui.render', { component: 'Placed' }, async ($, e, next) => {
-    if (e.props.plugin !== 'harness' || !e.props.id.startsWith('arc-diff-')) return next(e)
+    if (e.props.plugin !== 'herdr-jev' || !e.props.id.startsWith('arc-diff-')) return next(e)
 
     const cards = await read($, arcDiffCardsAtom).catch(() => ({} as Record<string, ArcPlacedDiffState>))
     const card = cards[e.props.id]

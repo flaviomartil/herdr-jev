@@ -34,7 +34,7 @@ import { EDIT, FAILED, READ } from './fixtures/codex'
 import { BAND_PROPS, BESIDE_PROPS, CWD, finish, makePlan, PANE_PROPS, runTask, STATUS_PROPS, wire } from './support'
 import type { Seen } from './support'
 
-const PROGRESS = 'mcp__harness__codex_progress'
+const PROGRESS = 'mcp__herdr-jev__codex_progress'
 const STATE = '/state'
 const REPO = '/work/demo'
 const HEAD = 'abc1234def5678abc1234def5678abc1234def56'
@@ -225,7 +225,7 @@ function harness(over: Partial<Ports> = {}, env: StateEnv = { stateDir: STATE, h
     },
     exists: async path => exists.has(path),
     userTexts: async () => messages,
-    agentType: async () => 'harness:codex',
+    agentType: async () => 'herdr-jev:codex',
     loadState: async id => {
       const found = store.get(id)
       return found === undefined ? null : (JSON.parse(JSON.stringify(found)) as AgentState)
@@ -409,7 +409,7 @@ test('the fallback agent spec carries no write tools and its prompt refuses to w
 })
 
 test('the spawn gate refuses plan mode, nested, teammate, workflow and fork spawns and leaves other agents alone', () => {
-  const base = { subagentType: 'harness:codex' }
+  const base = { subagentType: 'herdr-jev:codex' }
   expect(spawnDenial(base, true)).toBeNull()
   expect(spawnDenial(base, false)).toContain('disabled')
   expect(spawnDenial({ ...base, permissionMode: 'plan' }, true)).toContain('plan mode')
@@ -418,7 +418,7 @@ test('the spawn gate refuses plan mode, nested, teammate, workflow and fork spaw
   expect(spawnDenial({ ...base, isTeammate: true }, true)).toContain('teammate')
   expect(spawnDenial({ ...base, workflow: { runId: 'wf_1', agentIndex: 1 } }, true)).toContain('workflow')
   expect(spawnDenial({ ...base, fork: true }, true)).toContain('fork')
-  expect(spawnDenial({ subagentType: 'harness:implementer', permissionMode: 'plan' }, false)).toBeNull()
+  expect(spawnDenial({ subagentType: 'herdr-jev:implementer', permissionMode: 'plan' }, false)).toBeNull()
 })
 
 test('the max minutes option falls back to 30 for anything unusable', () => {
@@ -582,7 +582,7 @@ test('outside a git repository codex refuses and nothing is created or started',
   const h = readyHarness()
   h.fake.repo = null
   const { chunks } = await h.step('agent-1')
-  expect(lastBlock(chunks)).toContain('harness:codex did not run:')
+  expect(lastBlock(chunks)).toContain('herdr-jev:codex did not run:')
   expect(lastBlock(chunks)).toContain('not inside a git repository')
   expect(h.fake.started).toEqual([])
   expect(h.fake.mkdirs).toEqual([])
@@ -755,7 +755,7 @@ test('a mod failure after the launch stops the process group and answers with a 
   h.fails.save = 1
   const { chunks, result } = await h.step('agent-1')
   expect(result.stopReason).toBe('end_turn')
-  expect(lastBlock(chunks)).toContain('harness:codex did not run: the mod failed (save down)')
+  expect(lastBlock(chunks)).toContain('herdr-jev:codex did not run: the mod failed (save down)')
   expect(h.fake.kills.map(call => call[0])).toContain('4242')
   expect(h.store.get('agent-1')?.run ?? null).toBeNull()
 })
@@ -932,7 +932,7 @@ test('a step for an agent with no run state refuses with the fixed text', async 
   const h = harness()
   const { chunks, result } = await h.step('ghost')
   expect(result.stopReason).toBe('end_turn')
-  expect(lastBlock(chunks)).toBe('harness:codex did not run: no run state exists for this agent, so it cannot continue.')
+  expect(lastBlock(chunks)).toBe('herdr-jev:codex did not run: no run state exists for this agent, so it cannot continue.')
   const refusal = externalRefusal({ turnId: 't', index: 0 })
   const texts: string[] = []
   for (;;) {
@@ -940,7 +940,7 @@ test('a step for an agent with no run state refuses with the fixed text', async 
     if (next.done) break
     if (next.value.kind === 'text') texts.push(next.value.text)
   }
-  expect(texts.join('')).toBe('harness:codex did not run: its hook failed, so no Claude model was allowed to answer in its place.')
+  expect(texts.join('')).toBe('herdr-jev:codex did not run: its hook failed, so no Claude model was allowed to answer in its place.')
 })
 
 const optioned = { options: { codex: true } }
@@ -957,7 +957,7 @@ function installEngine(on: On, seen: Seen): Fake {
 }
 
 async function spawnCodex($: Engine, prompt: string, extra: Record<string, unknown> = {}): Promise<{ agentId?: string; deny?: string }> {
-  return (await $.agent.spawn({ subagentType: 'harness:codex', prompt, description: 'codex task', ...extra } as never)) as { agentId?: string; deny?: string }
+  return (await $.agent.spawn({ subagentType: 'herdr-jev:codex', prompt, description: 'codex task', ...extra } as never)) as { agentId?: string; deny?: string }
 }
 
 async function engineStep($: Engine, seen: Seen, agentId: string, index = 0) {
@@ -996,13 +996,13 @@ test('the agent is not registered or offered unless the codex option is on', asy
   await seen.clock.settle()
   expect(seen.registered).not.toContain('agent:codex')
   expect(seen.registered).not.toContain('tool:codex_progress')
-  const offered = await $.agent.offer({ agent: 'harness:codex', description: '', source: 'plugin', provider: { plugin: 'harness', tier: 'user' } } as never)
+  const offered = await $.agent.offer({ agent: 'herdr-jev:codex', description: '', source: 'plugin', provider: { plugin: 'herdr-jev', tier: 'user' } } as never)
   expect(offered.isOffered).toBe(false)
   const denied = await spawnCodex($, 'Do it')
   expect(denied.deny).toContain('disabled')
 })
 
-test('with the option on harness:codex is registered before session.start finishes, on haiku with no write tools, and offered', optioned, async ($, on) => {
+test('with the option on herdr-jev:codex is registered before session.start finishes, on haiku with no write tools, and offered', optioned, async ($, on) => {
   const seen = wire(on)
   installEngine(on, seen)
   await startEngine($)
@@ -1014,9 +1014,9 @@ test('with the option on harness:codex is registered before session.start finish
   expect(seen.registered.indexOf('agent:codex')).toBeGreaterThanOrEqual(0)
   expect(seen.registered.indexOf('agent:codex')).toBeLessThan(seen.registered.indexOf('session.start:bottom'))
   expect(seen.registered.indexOf('tool:codex_progress')).toBeLessThan(seen.registered.indexOf('agent:codex'))
-  const offered = await $.agent.offer({ agent: 'harness:codex', description: '', source: 'plugin', provider: { plugin: 'harness', tier: 'user' } } as never)
+  const offered = await $.agent.offer({ agent: 'herdr-jev:codex', description: '', source: 'plugin', provider: { plugin: 'herdr-jev', tier: 'user' } } as never)
   expect(offered.isOffered).toBe(true)
-  const hidden = await $.agent.offer({ agent: 'harness:implementer', description: '', source: 'plugin', provider: { plugin: 'harness', tier: 'user' } } as never)
+  const hidden = await $.agent.offer({ agent: 'herdr-jev:implementer', description: '', source: 'plugin', provider: { plugin: 'herdr-jev', tier: 'user' } } as never)
   expect(hidden.isOffered).toBe(false)
 })
 
@@ -1050,8 +1050,8 @@ test('a turn.step for any other agent and for the main loop is passed to next un
     return { turnId: e.turnId, index: e.index, answer: 'from the model', toolUses: [], stopReason: 'end_turn' as const, usage: null }
   })
   await startEngine($)
-  const other = (await $.agent.spawn({ subagentType: 'harness:implementer', prompt: 'x', description: 'x' } as never)) as { agentId?: string }
-  seen.alive.splice(0, seen.alive.length, { id: other.agentId ?? '', status: 'running', type: 'harness:implementer' })
+  const other = (await $.agent.spawn({ subagentType: 'herdr-jev:implementer', prompt: 'x', description: 'x' } as never)) as { agentId?: string }
+  seen.alive.splice(0, seen.alive.length, { id: other.agentId ?? '', status: 'running', type: 'herdr-jev:implementer' })
   const stepped = await engineStep($, seen, other.agentId ?? '')
   expect(textBlocks(stepped.chunks)).toEqual(['from the model'])
   const mainLoop = $.turn.step({ turnId: 'turn-m', index: 0, model: 'haiku', messageCount: 1 })
@@ -1071,9 +1071,9 @@ test('a codex agent with no stored state is refused rather than handed to a Clau
     return { turnId: e.turnId, index: e.index, answer: 'from the model', toolUses: [], stopReason: 'end_turn' as const, usage: null }
   })
   await startEngine($)
-  seen.alive.push({ id: 'stray', status: 'running', type: 'harness:codex' })
+  seen.alive.push({ id: 'stray', status: 'running', type: 'herdr-jev:codex' })
   const stepped = await engineStep($, seen, 'stray')
-  expect(textBlocks(stepped.chunks)).toEqual(['harness:codex did not run: no run state exists for this agent, so it cannot continue.'])
+  expect(textBlocks(stepped.chunks)).toEqual(['herdr-jev:codex did not run: no run state exists for this agent, so it cannot continue.'])
   expect(fake.started).toHaveLength(0)
 })
 
@@ -1085,7 +1085,7 @@ test('through the engine a run streams across steps, a turn.complete kills a lef
   const spawned = await spawnCodex($, 'Read note.txt')
   const agentId = spawned.agentId ?? ''
   const denied = await $.tool.call({ tool: PROGRESS, agentId } as never)
-  expect(JSON.stringify(denied)).toContain('internal to harness:codex')
+  expect(JSON.stringify(denied)).toContain('internal to herdr-jev:codex')
   const first = await engineStep($, seen, agentId)
   expect(first.result.stopReason).toBe('tool_use')
   expect(toolNames(first.chunks)).toEqual([PROGRESS])
@@ -1096,7 +1096,7 @@ test('through the engine a run streams across steps, a turn.complete kills a lef
   await seen.clock.settle()
   expect(fake.kills.map(call => call[0])).toContain('4242')
   const gone = await $.tool.call({ tool: PROGRESS, agentId } as never)
-  expect(JSON.stringify(gone)).toContain('internal to harness:codex')
+  expect(JSON.stringify(gone)).toContain('internal to herdr-jev:codex')
 })
 
 const SELF = 'codex-agent:sess-1:'
@@ -1217,19 +1217,19 @@ test('the launcher and kill scripts avoid constructs the system sh rejects', () 
 })
 
 const paneOf = async ($: Engine, columns = PANE_PROPS.bodyColumns) => {
-  const ui = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, bodyColumns: columns } })
+  const ui = await $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, bodyColumns: columns } })
   await ui.press({ key: 'tab-tasks' })
   return ui
 }
 
 const bandOf = ($: Engine) =>
-  $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
+  $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
 
 const statusOf = ($: Engine) =>
-  $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'StatusLine', props: STATUS_PROPS })
+  $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'StatusLine', props: STATUS_PROPS })
 
 const besideOf = ($: Engine) =>
-  $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'BesidePrompt', props: BESIDE_PROPS })
+  $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'BesidePrompt', props: BESIDE_PROPS })
 
 const linesFor = (events: object[]): string[] => events.map(event => JSON.stringify(event))
 
@@ -1240,7 +1240,7 @@ const message = (id: string, text: string) => ({ type: 'item.completed', item: {
 const IDLE = () => Array.from({ length: 80 }, () => [] as string[])
 
 const externalState = (seen: Seen) =>
-  (seen.state.get('harness.external') as Record<string, Record<string, unknown>> | undefined) ?? {}
+  (seen.state.get('herdr-jev.external') as Record<string, Record<string, unknown>> | undefined) ?? {}
 
 test('a running codex run is a pane row with client, unconfirmed model, elapsed time and the last streamed line', optioned, async ($, on) => {
   const seen = wire(on)
@@ -1350,7 +1350,7 @@ test('a refused or aborted run is a failed row and a turn that ends mid-run stop
   const refused = await spawnCodex($, 'codex-model: bad model!\nRead note.txt')
   await engineStep($, seen, refused.agentId ?? '')
   expect(externalState(seen)[refused.agentId ?? '']).toMatchObject({ status: 'failed' })
-  expect(String(externalState(seen)[refused.agentId ?? '']?.note)).toContain('harness:codex did not run:')
+  expect(String(externalState(seen)[refused.agentId ?? '']?.note)).toContain('herdr-jev:codex did not run:')
 
   const live = await spawnCodex($, 'Read note.txt')
   await engineStep($, seen, live.agentId ?? '')
@@ -1378,7 +1378,7 @@ test('codex usage is counted per agent and shown on its row', optioned, async ($
   await startEngine($)
   const { agentId = '' } = await spawnCodex($, 'Read note.txt')
   await engineStep($, seen, agentId)
-  expect((seen.state.get('harness.costs') as Record<string, unknown>)[agentId]).toEqual({
+  expect((seen.state.get('herdr-jev.costs') as Record<string, unknown>)[agentId]).toEqual({
     input: 600,
     output: 49,
     cacheRead: 400,
@@ -1454,7 +1454,7 @@ test('without a plan StatusLine and BesidePrompt show external workers while Abo
   expect(await above.find({ type: 'Text', text: /\d+ native · \d+ external/ })).toBeUndefined()
   await above.unmount()
 
-  const survey = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'AbovePrompt', props: { ...BAND_PROPS, hasSurvey: true } })
+  const survey = await $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'AbovePrompt', props: { ...BAND_PROPS, hasSurvey: true } })
   expect(await survey.find({ type: 'Text', text: /\d+ native · \d+ external/ })).toBeUndefined()
   await survey.unmount()
 })
@@ -1471,6 +1471,6 @@ test('/clear drops the external rows, the costs and the pushed usage', optioned,
   await $.session.end({ reason: 'clear', sessionId: 'sess-1', resume: {} } as never)
   await seen.clock.settle()
   expect(externalState(seen)).toEqual({})
-  expect(seen.state.get('harness.costs')).toEqual({})
-  expect(seen.state.get('harness.usage')).toBeNull()
+  expect(seen.state.get('herdr-jev.costs')).toEqual({})
+  expect(seen.state.get('herdr-jev.usage')).toBeNull()
 })

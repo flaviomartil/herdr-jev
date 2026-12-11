@@ -37,13 +37,13 @@ import {
 } from './routing-config'
 import type { RoutingConfig, RoutingPin } from './routing-config'
 
-const TOOL_WAIT = /^mcp__harness__harness_wait$/
+const TOOL_WAIT = /^mcp__herdr-jev__harness_wait$/
 const HARD_CAP = 32
 const DEFAULT_SWARM_CONCURRENCY = 20
 const FAN_OUT_QUOTA_THRESHOLD = 4
 const QUOTA_LIMIT_PERCENT = 95
-const usageAtom = atom({ plugin: 'harness', key: 'usage' } as const, null as HarnessUsage | null)
-const waitAtom = atom({ plugin: 'harness', key: 'wait' } as const, null as WaitView | null)
+const usageAtom = atom({ plugin: 'herdr-jev', key: 'usage' } as const, null as HarnessUsage | null)
+const waitAtom = atom({ plugin: 'herdr-jev', key: 'wait' } as const, null as WaitView | null)
 const MAX_CHAIN_ATTEMPTS = 6
 const MAX_RUNS = 200
 const MAX_QUEUE = 100
@@ -914,12 +914,12 @@ export function registerDelegationHooks(on: On, options: PluginOptions): void {
 type SpawnE = { subagentType?: string; model?: string; prompt: string; description?: string }
 
 const INTERNAL_HARNESS_TYPES = new Set([
-  'harness:implementer',
-  'harness:reviewer',
-  'harness:reader',
-  'harness:mechanic',
-  'harness:consultant',
-  'harness:codex',
+  'herdr-jev:implementer',
+  'herdr-jev:reviewer',
+  'herdr-jev:reader',
+  'herdr-jev:mechanic',
+  'herdr-jev:consultant',
+  'herdr-jev:codex',
 ])
 
 export async function spawnWithTier<E extends SpawnE, R>(

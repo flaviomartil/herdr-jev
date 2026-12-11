@@ -254,7 +254,7 @@ test('arc-theme: formatStepDuration, formatClockTimer and toolStepIcon', () => {
 
   expect(toolStepIcon('Thinking')).toBe('✦')
   expect(toolStepIcon('EnterPlanMode')).toBe('✦')
-  expect(toolStepIcon('mcp__harness__harness_plan')).toBe('✦')
+  expect(toolStepIcon('mcp__herdr-jev__harness_plan')).toBe('✦')
   expect(toolStepIcon('Read')).toBe('▤')
   expect(toolStepIcon('Grep')).toBe('⌕')
   expect(toolStepIcon('Glob')).toBe('⌕')

@@ -8,7 +8,7 @@ const on_ = { options: { delegation: true, panes: true } }
 const off_ = { options: { delegation: true } }
 const start = ($: Engine) => $.session.start({ cwd: '/work/demo', surface: 'terminal', isInteractive: true })
 const call = ($: Engine, tool: string, input: Record<string, unknown>) =>
-  $.tool.call({ tool: `mcp__harness__${tool}`, tool_use_id: `t-${tool}`, ...input } as never)
+  $.tool.call({ tool: `mcp__herdr-jev__${tool}`, tool_use_id: `t-${tool}`, ...input } as never)
 const command = ($: Engine, args: string) =>
   $.command.run({ command: 'harness', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
 

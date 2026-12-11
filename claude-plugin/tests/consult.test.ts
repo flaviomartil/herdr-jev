@@ -52,7 +52,7 @@ test('an architectural task gets one read-only Fable consult before anything sta
   expect(available.split(',')).toContain('claude-fable-5-1')
   expect(available.split(',')).toContain(OPUS)
 
-  const consults = seen.spawns.filter(spawn => spawn.subagentType === 'harness:consultant')
+  const consults = seen.spawns.filter(spawn => spawn.subagentType === 'herdr-jev:consultant')
   expect(consults).toHaveLength(1)
   expect(consults[0]?.model).toBe('claude-fable-5-1')
   expect(consults[0]?.prompt).toContain('Design the cache layer')
@@ -65,7 +65,7 @@ test('an architectural task gets one read-only Fable consult before anything sta
   expect(tests?.consult).toBeUndefined()
   expect(workersState(seen)['agent-1']).toMatchObject({ taskId: design?.id, role: 'advisor', writes: false })
   expect(text).toContain('read-only consult started on fable-5')
-  expect(seen.state.get('harness.stale')).toBe(false)
+  expect(seen.state.get('herdr-jev.stale')).toBe(false)
 })
 
 test('the consult recommendation goes to the session and never starts the task by itself', { options: { autoRun: true } }, async ($, on) => {
@@ -75,9 +75,9 @@ test('the consult recommendation goes to the session and never starts the task b
   await settle()
   await makePlan($, PLAN)
 
-  const consults = seen.spawns.filter(spawn => spawn.subagentType === 'harness:consultant')
+  const consults = seen.spawns.filter(spawn => spawn.subagentType === 'herdr-jev:consultant')
   expect(consults).toHaveLength(2)
-  expect(seen.spawns.some(spawn => spawn.subagentType === 'harness:implementer')).toBe(false)
+  expect(seen.spawns.some(spawn => spawn.subagentType === 'herdr-jev:implementer')).toBe(false)
 
   const testsTask = planState(seen)?.tasks[1]
   const consultAgent = testsTask?.consult?.agentId ?? 'missing'
@@ -91,7 +91,7 @@ test('the consult recommendation goes to the session and never starts the task b
   expect(after?.state).toBe('proposed')
   expect(workersState(seen)[consultAgent]).toBeUndefined()
   expect(seen.toasts.some(toast => toast.includes('consult ready'))).toBe(true)
-  expect(seen.spawns.some(spawn => spawn.subagentType === 'harness:implementer')).toBe(false)
+  expect(seen.spawns.some(spawn => spawn.subagentType === 'herdr-jev:implementer')).toBe(false)
 
   const status = String((await $.tool.call({ tool: STATUS_TOOL })).result)
   expect(status).toContain('Risks: stale entries')
@@ -99,7 +99,7 @@ test('the consult recommendation goes to the session and never starts the task b
 
   const started = await runTask($, after?.id)
   expect(started).toContain('started as implementer')
-  const implementer = seen.spawns.find(spawn => spawn.subagentType === 'harness:implementer')
+  const implementer = seen.spawns.find(spawn => spawn.subagentType === 'herdr-jev:implementer')
   expect(implementer?.prompt).not.toContain('Risks: stale entries')
 })
 
@@ -127,7 +127,7 @@ test('no consult field, a failed lookup or a non-claude consult means no consult
   seen.runHook = async argv => (argv[1] === 'delegation-plan' ? { exitCode: 2, stdout: '', stderr: 'down' } : undefined)
   await makePlan($, PLAN)
   expect(seen.spawns).toHaveLength(0)
-  expect(seen.state.get('harness.stale')).toBe(false)
+  expect(seen.state.get('herdr-jev.stale')).toBe(false)
 
   seen.runHook = async argv => argv[1] === 'delegation-plan'
     ? { exitCode: 0, stdout: JSON.stringify({ mode: 'delegate', profile: PROFILE, consult: { ...CONSULT, client: 'codex' } }), stderr: '' }

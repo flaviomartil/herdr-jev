@@ -14,7 +14,7 @@ import { resetModPane } from '../hooks/mod-pane'
 import { CWD, PANE_PROPS, wire } from './support'
 
 const jevUi = ($: Engine) =>
-  $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, title: 'Jev' } })
+  $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, title: 'Jev' } })
 
 const runJev = ($: Engine, args: string) =>
   $.command.run({ command: 'jev', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as never)

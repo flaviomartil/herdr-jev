@@ -5,7 +5,7 @@ import { cardText, emptyTally } from '../hooks/turn-card'
 import { BAND_PROPS, CWD, wire } from './support'
 
 const start = ($: Engine) => $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-const band = ($: Engine) => $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
+const band = ($: Engine) => $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
 const turnStart = ($: Engine) => $.turn.start({ turnId: 'turn-1', text: 'do it' } as never)
 const turnEnd = ($: Engine) => $.turn.complete({ answer: 'done', durationMs: 10, isAborted: false, turnId: 'turn-1', reason: 'answer' } as never)
 
@@ -53,7 +53,7 @@ test('the card shows once at turn complete with semantic colors, opens Evidence 
   expect((await shown.find({ type: 'Text', text: '✗1' }))?.props.color).toBe('error')
 
   await shown.press({ key: 'turn-card-open' })
-  expect(seen.state.get('harness.jevTab')).toBe('evidence')
+  expect(seen.state.get('herdr-jev.jevTab')).toBe('evidence')
   expect(seen.opened).toContain('jev')
   await shown.unmount()
 

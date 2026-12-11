@@ -26,7 +26,7 @@ test('queued prompts are sent in order after a failed run', { options: { autoDel
     return undefined
   }
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', tool_use_id: 'finish-active' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', tool_use_id: 'finish-active' } as never)
   for (let i = 0; i < 4; i += 1) { await seen.clock.advance(1); await settle() }
   expect(stdins).toEqual(['first queued', 'second queued'])
 })
@@ -40,7 +40,7 @@ test('an unconfirmed (unknown) run holds the queue so nothing runs in parallel w
     return undefined
   }
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
-  await $.tool.call({ tool: 'mcp__harness__harness_collect', tool_use_id: 'finish-active' } as never)
+  await $.tool.call({ tool: 'mcp__herdr-jev__harness_collect', tool_use_id: 'finish-active' } as never)
   for (let i = 0; i < 4; i += 1) { await seen.clock.advance(1); await settle() }
   expect(stdins).toEqual([])
 })

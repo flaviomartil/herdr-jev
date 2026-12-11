@@ -10,9 +10,9 @@ import { notifyToast } from './toast'
 
 const CODEX_STORE_PREFIX = 'codex-agent:'
 
-const planAtom = atom({ plugin: 'harness', key: 'plan' } as const, null as HarnessPlan | null)
-const workersAtom = atom({ plugin: 'harness', key: 'workers' } as const, {} as Record<string, HarnessWorkerRow>)
-const externalAtom = atom({ plugin: 'harness', key: 'external' } as const, {} as Record<string, HarnessExternalRow>)
+const planAtom = atom({ plugin: 'herdr-jev', key: 'plan' } as const, null as HarnessPlan | null)
+const workersAtom = atom({ plugin: 'herdr-jev', key: 'workers' } as const, {} as Record<string, HarnessWorkerRow>)
+const externalAtom = atom({ plugin: 'herdr-jev', key: 'external' } as const, {} as Record<string, HarnessExternalRow>)
 
 let activeExternal: External | null = null
 let activeSpawnReceipts: Map<string, unknown> | null = null

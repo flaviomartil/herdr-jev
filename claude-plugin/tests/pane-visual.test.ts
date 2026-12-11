@@ -12,7 +12,7 @@ import { BAND_PROPS, BESIDE_PROPS, CWD, PANE_PROPS, STATUS_PROPS, wire } from '.
 const live = { options: { delegation: true } }
 const start = ($: Engine) => $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
 const jevUi = ($: Engine, surface: 'terminal' | 'desktop' = 'terminal') =>
-  $.ui.mount({ plugin: 'harness', surface, component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, title: 'Jev' } })
+  $.ui.mount({ plugin: 'herdr-jev', surface, component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, title: 'Jev' } })
 
 function setup(on: Parameters<typeof wire>[0]) {
   resetDelegation()
@@ -181,7 +181,7 @@ test('harness_progress is ignored from a subagent and drives the header from the
   setup(on)
   await start($)
   const call = (extra: Record<string, unknown>) =>
-    $.tool.call({ tool: 'mcp__harness__harness_progress', tool_use_id: 'p', title: 'Ship parser', phase: 'build', planned: 4, accepted: 2, ...extra } as never)
+    $.tool.call({ tool: 'mcp__herdr-jev__harness_progress', tool_use_id: 'p', title: 'Ship parser', phase: 'build', planned: 4, accepted: 2, ...extra } as never)
   expect(await call({ agentId: 'sub-1', title: 'Hijack' })).toMatchObject({ result: expect.stringContaining('ignored') })
   let ui = await jevUi($)
   expect(await ui.find({ type: 'Text', text: /Hijack/ })).toBeUndefined()
@@ -196,8 +196,8 @@ test('harness_progress is registered with the step tool and a worker keeps harne
   await start($)
   expect(seen.registered).toContain('tool:harness_progress')
   expect(seen.registered).toContain('tool:harness_step')
-  expect(await $.tool.call({ tool: 'mcp__harness__harness_step', tool_use_id: 's', done: 1, total: 3, agentId: 'sub-1' } as never)).toMatchObject({ result: 'ok' })
-  expect(await $.tool.call({ tool: 'mcp__harness__harness_step', tool_use_id: 's2', done: 1, total: 3 } as never)).toMatchObject({ result: expect.stringContaining('ignored') })
+  expect(await $.tool.call({ tool: 'mcp__herdr-jev__harness_step', tool_use_id: 's', done: 1, total: 3, agentId: 'sub-1' } as never)).toMatchObject({ result: 'ok' })
+  expect(await $.tool.call({ tool: 'mcp__herdr-jev__harness_step', tool_use_id: 's2', done: 1, total: 3 } as never)).toMatchObject({ result: expect.stringContaining('ignored') })
 })
 
 const seed = async ($: Engine, count: number) => {
@@ -210,7 +210,7 @@ test('pane: renders all active agents inside sticky overflowY=scroll body withou
   await start($)
   await seed($, 5)
   await seen.clock.advance(300)
-  const ui = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, title: 'Jev', scroll: { offset: 0, bodyRows: 28 } } })
+  const ui = await $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'Pane', requestId: 'jev', props: { ...PANE_PROPS, title: 'Jev', scroll: { offset: 0, bodyRows: 28 } } })
   const scroll = await ui.find({ type: 'Box', key: 'pane-scroll' })
   expect(scroll?.props.overflowY).toBe('scroll')
   expect(await ui.findAll({ type: 'Text', text: NAMES })).toHaveLength(5)
@@ -344,24 +344,24 @@ test('AbovePrompt stays clear during normal work while BesidePrompt and StatusLi
   await seen.clock.advance(300)
 
   // Normal active agent -> AbovePrompt stays completely clear
-  const cleanBand = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
+  const cleanBand = await $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
   expect(await cleanBand.find({ type: 'engine' })).toBeDefined()
   expect(await cleanBand.find({ type: 'Button', key: 'crew-open' })).toBeUndefined()
   await cleanBand.unmount()
 
   // Ambient live status lives in BesidePrompt and StatusLine
-  const beside = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'BesidePrompt', props: BESIDE_PROPS })
+  const beside = await $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'BesidePrompt', props: BESIDE_PROPS })
   expect(await beside.find({ type: 'Text', text: /● 1 active/ })).toBeDefined()
   await beside.unmount()
 
-  const status = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'StatusLine', props: STATUS_PROPS })
+  const status = await $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'StatusLine', props: STATUS_PROPS })
   expect(await status.find({ type: 'Text', text: /● 1 active/ })).toBeDefined()
   await status.unmount()
 
   // Failure triggers urgent AbovePrompt row with clickable crew-open button
   await $.turn.complete({ agentId: 'sub-1', reason: 'error', answer: 'boom', text: 'boom' } as never)
   await seen.clock.advance(300)
-  const band = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
+  const band = await $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
   expect(await band.find({ type: 'Text', text: /✗ .* failed/ })).toBeDefined()
   expect(await band.find({ type: 'Button', key: 'crew-open' })).toBeDefined()
   await band.unmount()

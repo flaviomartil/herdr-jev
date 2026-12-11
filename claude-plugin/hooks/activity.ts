@@ -4,7 +4,7 @@ import type { Activity, ActivityStep } from '../types'
 import { redactSecrets } from './receipts'
 import { notifyToast } from './toast'
 
-export const STEP_TOOL = /^mcp__harness__harness_step$/
+export const STEP_TOOL = /^mcp__herdr-jev__harness_step$/
 export const STEP_BRIEF =
   '\n\nProgress: right after reading this brief call the harness_step tool with total (your plan in 3 to 8 steps) and done 0, then call it again as each step finishes, with a short note. It is silent and only feeds the Jev pane.'
 export const RING = 12
@@ -17,9 +17,9 @@ const DETAIL_MAX = 500
 const DIFF_MAX = 4000
 const TOOL_KINDS = 24
 
-export const activityAtom = atom({ plugin: 'harness', key: 'activity' } as const, {}, { shape: 'activity-1' })
-export const jevHintAtom = atom({ plugin: 'harness', key: 'jevHint' } as const, '')
-export const expandedAtom = atom({ plugin: 'harness', key: 'expandedAgents' } as const, {})
+export const activityAtom = atom({ plugin: 'herdr-jev', key: 'activity' } as const, {}, { shape: 'activity-1' })
+export const jevHintAtom = atom({ plugin: 'herdr-jev', key: 'jevHint' } as const, '')
+export const expandedAtom = atom({ plugin: 'herdr-jev', key: 'expandedAgents' } as const, {})
 
 const acts = new Map<string, Activity>()
 const cursors = new Map<string, number>()
@@ -125,7 +125,7 @@ export function parseSpawnMeta(input: {
   const desc = typeof input.description === 'string' ? clip(input.description, LINE) : ''
   const title = desc !== '' ? desc : null
   const rawType = typeof input.subagentType === 'string' ? input.subagentType.trim() : ''
-  const harnessMatch = /^harness:(haiku|sonnet|opus|fable)(?:-(low|medium|high|xhigh|max|standard))?$/i.exec(rawType)
+  const harnessMatch = /^herdr-jev:(haiku|sonnet|opus|fable)(?:-(low|medium|high|xhigh|max|standard))?$/i.exec(rawType)
   if (harnessMatch !== null) {
     const rawEffort = harnessMatch[2]?.toLowerCase() ?? (typeof input.effort === 'string' && input.effort.trim() !== '' ? input.effort.trim().toLowerCase() : null)
     return {

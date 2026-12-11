@@ -125,7 +125,7 @@ export function skillReason(name: string, ctx: SkillContext): SkillReason | null
 export function agentReason(agent: string, source: string, always: readonly string[]): AgentReason | null {
   if (source === 'projectSettings') return 'project'
   if (source === 'built-in' || BUILTIN_AGENTS.includes(agent)) return 'built-in'
-  if (agent.startsWith('harness:')) return 'harness'
+  if (agent.startsWith('herdr-jev:')) return 'harness'
   if (nameMatches(agent, always)) return 'always'
   return null
 }

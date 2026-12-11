@@ -26,7 +26,7 @@ used under the MIT License.
 
 pi-agent-for-claude (https://github.com/FazalAAli/pi-agent-for-claude)
 
-Used in: claude-plugin/hooks/external.ts (the harness:codex subagent adapts the
+Used in: claude-plugin/hooks/external.ts (the herdr-jev:codex subagent adapts the
 turn.step, progress tool, hand-back and abort mechanism of its hooks/register.ts).
 
 MIT License

@@ -180,33 +180,33 @@ import type { Automatic } from './automatic'
 import { beforeCommand, queueCommand } from './queue'
 import type { QueueRow } from './queue'
 
-const claimLogAtom = atom({ plugin: 'harness', key: 'claimLog' } as const, [])
-const claimWarningsAtom = atom({ plugin: 'harness', key: 'claimWarnings' } as const, [])
-const planAtom = atom({ plugin: 'harness', key: 'plan' } as const, null)
-const workersAtom = atom({ plugin: 'harness', key: 'workers' } as const, {})
-const needsYouAtom = atom({ plugin: 'harness', key: 'needsYou' } as const, [])
-const staleAtom = atom({ plugin: 'harness', key: 'stale' } as const, false)
-const staleNoteAtom = atom({ plugin: 'harness', key: 'staleNote' } as const, null)
-const jevHintAtom = atom({ plugin: 'harness', key: 'jevHint' } as const, '')
-const isHiddenAtom = atom({ plugin: 'harness', key: 'isHidden' } as const, false)
-const advisorModelAtom = atom({ plugin: 'harness', key: 'advisorModel' } as const, '')
-const reviewAtom = atom({ plugin: 'harness', key: 'review' } as const, null)
-const isReviewRunningAtom = atom({ plugin: 'harness', key: 'isReviewRunning' } as const, false)
-const foldsAtom = atom({ plugin: 'harness', key: 'folds' } as const, {})
-const reviewIdsAtom = atom({ plugin: 'harness', key: 'reviewIds' } as const, {})
-const scopeAtom = atom({ plugin: 'harness', key: 'scope' } as const, EMPTY_SCOPE as ScopeState)
-const usageAtom = atom({ plugin: 'harness', key: 'usage' } as const, null)
-const externalAtom = atom({ plugin: 'harness', key: 'external' } as const, {})
-const costsAtom = atom({ plugin: 'harness', key: 'costs' } as const, {})
-const waitAtom = atom({ plugin: 'harness', key: 'wait' } as const, null)
-const automaticAtom = atom({ plugin: 'harness', key: 'automatic' } as const, null)
-const automaticPromptsAtom = atom({ plugin: 'harness', key: 'automaticPrompts' } as const, [])
-const permissionModeAtom = atom({ plugin: 'harness', key: 'permissionMode' } as const, '')
-const evidenceAtom = atom({ plugin: 'harness', key: 'evidence' } as const, [] as EvidenceEntry[])
-const selectedEvidenceIdAtom = atom({ plugin: 'harness', key: 'selectedEvidenceId' } as const, null as string | null)
-const rosterIdsAtom = atom({ plugin: 'harness', key: 'rosterIds' } as const, {}, { shape: 'roster-1' })
-const activityAtom = atom({ plugin: 'harness', key: 'activity' } as const, {}, { shape: 'activity-1' })
-const jevTabAtom = atom({ plugin: 'harness', key: 'jevTab' } as const, 'agents')
+const claimLogAtom = atom({ plugin: 'herdr-jev', key: 'claimLog' } as const, [])
+const claimWarningsAtom = atom({ plugin: 'herdr-jev', key: 'claimWarnings' } as const, [])
+const planAtom = atom({ plugin: 'herdr-jev', key: 'plan' } as const, null)
+const workersAtom = atom({ plugin: 'herdr-jev', key: 'workers' } as const, {})
+const needsYouAtom = atom({ plugin: 'herdr-jev', key: 'needsYou' } as const, [])
+const staleAtom = atom({ plugin: 'herdr-jev', key: 'stale' } as const, false)
+const staleNoteAtom = atom({ plugin: 'herdr-jev', key: 'staleNote' } as const, null)
+const jevHintAtom = atom({ plugin: 'herdr-jev', key: 'jevHint' } as const, '')
+const isHiddenAtom = atom({ plugin: 'herdr-jev', key: 'isHidden' } as const, false)
+const advisorModelAtom = atom({ plugin: 'herdr-jev', key: 'advisorModel' } as const, '')
+const reviewAtom = atom({ plugin: 'herdr-jev', key: 'review' } as const, null)
+const isReviewRunningAtom = atom({ plugin: 'herdr-jev', key: 'isReviewRunning' } as const, false)
+const foldsAtom = atom({ plugin: 'herdr-jev', key: 'folds' } as const, {})
+const reviewIdsAtom = atom({ plugin: 'herdr-jev', key: 'reviewIds' } as const, {})
+const scopeAtom = atom({ plugin: 'herdr-jev', key: 'scope' } as const, EMPTY_SCOPE as ScopeState)
+const usageAtom = atom({ plugin: 'herdr-jev', key: 'usage' } as const, null)
+const externalAtom = atom({ plugin: 'herdr-jev', key: 'external' } as const, {})
+const costsAtom = atom({ plugin: 'herdr-jev', key: 'costs' } as const, {})
+const waitAtom = atom({ plugin: 'herdr-jev', key: 'wait' } as const, null)
+const automaticAtom = atom({ plugin: 'herdr-jev', key: 'automatic' } as const, null)
+const automaticPromptsAtom = atom({ plugin: 'herdr-jev', key: 'automaticPrompts' } as const, [])
+const permissionModeAtom = atom({ plugin: 'herdr-jev', key: 'permissionMode' } as const, '')
+const evidenceAtom = atom({ plugin: 'herdr-jev', key: 'evidence' } as const, [] as EvidenceEntry[])
+const selectedEvidenceIdAtom = atom({ plugin: 'herdr-jev', key: 'selectedEvidenceId' } as const, null as string | null)
+const rosterIdsAtom = atom({ plugin: 'herdr-jev', key: 'rosterIds' } as const, {}, { shape: 'roster-1' })
+const activityAtom = atom({ plugin: 'herdr-jev', key: 'activity' } as const, {}, { shape: 'activity-1' })
+const jevTabAtom = atom({ plugin: 'herdr-jev', key: 'jevTab' } as const, 'agents')
 
 type SpawnReceiptMeta = { name: string; cli: string; model: string | null; startedAt: number }
 const spawnReceipts = new Map<string, SpawnReceiptMeta>()
@@ -245,12 +245,12 @@ function maybeCheckSessionBudget($: EngineInterface, options: PluginOptions, spe
   })
 }
 
-const TOOL_PLAN = 'mcp__harness__harness_plan'
-const TOOL_RUN = 'mcp__harness__harness_run'
-const TOOL_STATUS = 'mcp__harness__harness_status'
-const TOOL_COLLECT = /^mcp__harness__harness_collect$/
-const TOOL_DELEGATE = /^mcp__harness__harness_delegate$/
-const TOOL_CODEX_PROGRESS = /^mcp__harness__codex_progress$/
+const TOOL_PLAN = 'mcp__herdr-jev__harness_plan'
+const TOOL_RUN = 'mcp__herdr-jev__harness_run'
+const TOOL_STATUS = 'mcp__herdr-jev__harness_status'
+const TOOL_COLLECT = /^mcp__herdr-jev__harness_collect$/
+const TOOL_DELEGATE = /^mcp__herdr-jev__harness_delegate$/
+const TOOL_CODEX_PROGRESS = /^mcp__herdr-jev__codex_progress$/
 
 const ACTIVE_STATUS = ['pending', 'running', 'waiting', 'idle']
 const RESTARTABLE: readonly HarnessTask['state'][] = ['proposed', 'failed', 'needs_you']
@@ -2151,23 +2151,23 @@ export const register: Register = (on, options) => {
     return chained
   })
 
-  on('agent.offer', { agent: 'harness:implementer' }, () => ({ isOffered: false })).catch(($, e, next) =>
+  on('agent.offer', { agent: 'herdr-jev:implementer' }, () => ({ isOffered: false })).catch(($, e, next) =>
     next.called ? next(e) : { isOffered: false },
   )
-  on('agent.offer', { agent: 'harness:reviewer' }, () => ({ isOffered: false })).catch(($, e, next) =>
+  on('agent.offer', { agent: 'herdr-jev:reviewer' }, () => ({ isOffered: false })).catch(($, e, next) =>
     next.called ? next(e) : { isOffered: false },
   )
-  on('agent.offer', { agent: 'harness:reader' }, () => ({ isOffered: false })).catch(($, e, next) =>
+  on('agent.offer', { agent: 'herdr-jev:reader' }, () => ({ isOffered: false })).catch(($, e, next) =>
     next.called ? next(e) : { isOffered: false },
   )
-  on('agent.offer', { agent: 'harness:mechanic' }, () => ({ isOffered: false })).catch(($, e, next) =>
+  on('agent.offer', { agent: 'herdr-jev:mechanic' }, () => ({ isOffered: false })).catch(($, e, next) =>
     next.called ? next(e) : { isOffered: false },
   )
-  on('agent.offer', { agent: 'harness:consultant' }, () => ({ isOffered: false })).catch(($, e, next) =>
+  on('agent.offer', { agent: 'herdr-jev:consultant' }, () => ({ isOffered: false })).catch(($, e, next) =>
     next.called ? next(e) : { isOffered: false },
   )
 
-  on('agent.offer', { agent: 'harness:codex' }, () => ({ isOffered: options.codex === true })).catch(($, e, next) =>
+  on('agent.offer', { agent: 'herdr-jev:codex' }, () => ({ isOffered: options.codex === true })).catch(($, e, next) =>
     next.called ? next(e) : { isOffered: false },
   )
 
@@ -2178,7 +2178,7 @@ export const register: Register = (on, options) => {
   on('agent.spawn', async ($, e, next) => {
     const denial = spawnDenial(e, options.codex === true)
     if (denial !== null) return { deny: denial }
-    const briefed = <T extends { prompt: string; subagentType?: string }>(x: T): T => liveEnabled(options) && x.subagentType !== 'harness:codex' && !x.prompt.includes('harness_step') ? { ...x, prompt: x.prompt + STEP_BRIEF } : x
+    const briefed = <T extends { prompt: string; subagentType?: string }>(x: T): T => liveEnabled(options) && x.subagentType !== 'herdr-jev:codex' && !x.prompt.includes('harness_step') ? { ...x, prompt: x.prompt + STEP_BRIEF } : x
     let effectiveSubagentType = e.subagentType
     let effectiveModel = e.model
     const started = await spawnWithTier(
@@ -2196,7 +2196,7 @@ export const register: Register = (on, options) => {
     if (e.parentAgentId === undefined && started.agentId !== undefined) noteTurnSpawn()
     if (started.agentId !== undefined && started.deny === undefined) {
       const spawnedId = started.agentId
-      const cli = e.subagentType === 'harness:codex' ? 'codex' : 'claude'
+      const cli = e.subagentType === 'herdr-jev:codex' ? 'codex' : 'claude'
       const desc = typeof e.description === 'string' ? e.description.trim() : ''
       if (liveEnabled(options)) {
         const now = await $.clock.now().catch(() => Date.now())
@@ -2384,7 +2384,7 @@ export const register: Register = (on, options) => {
     await attempt('arc prompt submit', $, () => arcPromptSubmit($))
     await attempt('turn card hide', $, () => hideTurnCard($))
     const pluginSender = e.origin?.kind === 'plugin' ? (e.origin.name?.trim() || 'another plugin') : undefined
-    if (isWaiting() && pluginSender !== 'harness') {
+    if (isWaiting() && pluginSender !== 'herdr-jev') {
       await attempt('cancel wait on prompt', $, () => cancelWait($, pluginSender === undefined ? options : undefined, pluginSender))
     }
     const text = e.text

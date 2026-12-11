@@ -1,9 +1,10 @@
 {
-  "name": "harness",
-  "version": "0.8.5",
+  "name": "herdr-jev",
+  "version": "0.9.0",
   "license": "MIT",
   "author": {
-    "name": "flaviomartil"
+    "name": "flaviomartil",
+    "email": "flaviomartil5@gmail.com"
   },
   "description": "Shows and drives Herdr-Jev role plans inside Claude Code: the advisor is the session, and the implementer, reviewer and reader models come from herdr-jev models list.",
   "types": "./types/index.d.ts",
@@ -71,7 +72,7 @@
     "alwaysAllowAgents": {
       "type": "string",
       "title": "Always offered agents",
-      "description": "Comma separated agent names the scope never hides, besides built-ins, harness:* and the project's own agents.",
+      "description": "Comma separated agent names the scope never hides, besides built-ins, herdr-jev:* and the project's own agents.",
       "default": "business-operator,commercial-operator,harness-operator,knowledge-maintainer,legacy-archaeologist,media-producer,platform-reliability,product-discovery,quality-reviewer,recording-analyst,research-analyst,security-operator,software-architect,software-engineer,web-experience"
     },
     "autoReview": {
@@ -88,13 +89,13 @@
     },
     "codex": {
       "type": "boolean",
-      "title": "Enable harness:codex",
-      "description": "Registers and offers the harness:codex subagent, which runs the Codex CLI in a throwaway copy of the repository and returns a patch. Off by default: Codex can read anything you can.",
+      "title": "Enable herdr-jev:codex",
+      "description": "Registers and offers the herdr-jev:codex subagent, which runs the Codex CLI in a throwaway copy of the repository and returns a patch. Off by default: Codex can read anything you can.",
       "default": false
     },
     "codexMaxMinutes": {
       "type": "number",
-      "title": "harness:codex max minutes",
+      "title": "herdr-jev:codex max minutes",
       "description": "Longest a Codex run may last before it is killed.",
       "default": 30
     },

@@ -61,7 +61,7 @@ test('harness_plan reads models list once and triages each task, never herdr-jev
   expect(plan?.roles.reviewer?.cliModel).toBe('claude-opus-5-5')
   expect(text).toContain(add?.id ?? 'missing')
   expect(seen.registered).toContain('tool:harness_plan')
-  expect(seen.state.get('harness.stale')).toBe(false)
+  expect(seen.state.get('herdr-jev.stale')).toBe(false)
 })
 
 test('a failing models list marks the plan stale, shows unknown models and refuses to spawn', { options: { autoRun: false } }, async ($, on) => {
@@ -73,7 +73,7 @@ test('a failing models list marks the plan stale, shows unknown models and refus
   expect(text).toContain('stale')
   expect(text).toContain('models')
   expect(planState(seen)?.tasks[0]).toMatchObject({ role: 'implementer', model: null, effort: null, state: 'proposed' })
-  expect(seen.state.get('harness.stale')).toBe(true)
+  expect(seen.state.get('herdr-jev.stale')).toBe(true)
 
   const out = await runTask($)
   expect(out).toContain('models list')
@@ -93,7 +93,7 @@ test('a role without cliModel is missing: stale plan, that role is never spawned
 
   const text = await makePlan($, { objective: 'Goal', tasks: [{ title: 'Add parser' }] })
   expect(text).toContain('reviewer')
-  expect(seen.state.get('harness.stale')).toBe(true)
+  expect(seen.state.get('herdr-jev.stale')).toBe(true)
 
   await runTask($)
   expect(seen.spawns).toHaveLength(1)
@@ -107,7 +107,7 @@ test('a role without cliModel is missing: stale plan, that role is never spawned
 test('harness_plan rejects a bad input with text, never a throw', { options: { autoRun: false } }, async ($, on) => {
   const seen = wire(on)
   await start($)
-  const out = await $.tool.call({ tool: 'mcp__harness__harness_plan', objective: '', tasks: [] })
+  const out = await $.tool.call({ tool: 'mcp__herdr-jev__harness_plan', objective: '', tasks: [] })
   expect(String(out.result)).toContain('objective')
   expect(planState(seen)).toBeNull()
 })
@@ -119,7 +119,7 @@ test('harness_run spawns the implementer with the exact CLI model and its effort
 
   const text = await runTask($)
   expect(seen.spawns).toHaveLength(1)
-  expect(seen.spawns[0]).toMatchObject({ subagentType: 'harness:implementer', model: 'claude-sonnet-5-5', cwd: CWD })
+  expect(seen.spawns[0]).toMatchObject({ subagentType: 'herdr-jev:implementer', model: 'claude-sonnet-5-5', cwd: CWD })
   expect(seen.spawns[0]?.prompt).toContain('Ship the parser')
   expect(seen.spawns[0]?.prompt).toContain('src/parser.ts')
   expect(seen.spawns[0]?.prompt).toContain('pnpm test')
@@ -128,7 +128,7 @@ test('harness_run spawns the implementer with the exact CLI model and its effort
   const spec = lastSpec(seen.specs, 'implementer')
   expect(spec).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'high' })
   expect(spec?.tools).toBeUndefined()
-  expect(spec?.disallowedTools).toEqual(['Agent', 'mcp__harness__harness_run', 'mcp__harness__harness_plan'])
+  expect(spec?.disallowedTools).toEqual(['Agent', 'mcp__herdr-jev__harness_run', 'mcp__herdr-jev__harness_plan'])
 
   const plan = planState(seen)
   expect(plan?.tasks[0]).toMatchObject({ state: 'running', agentId: 'agent-1', startedAt: 1_000_000 })
@@ -146,7 +146,7 @@ test('the reviewer is read-only by tools and carries the implementer report', { 
   await finish($, 'agent-1', 'Implemented. Files changed: src/parser.ts')
   const plan = planState(seen)
   expect(plan?.tasks[0]).toMatchObject({ state: 'review', agentId: 'agent-1', reviewAgentId: 'agent-2' })
-  expect(seen.spawns[1]).toMatchObject({ subagentType: 'harness:reviewer', model: 'claude-opus-5-5' })
+  expect(seen.spawns[1]).toMatchObject({ subagentType: 'herdr-jev:reviewer', model: 'claude-opus-5-5' })
   expect(seen.spawns[1]?.prompt).toContain('REVIEW_GATE_VERDICT: APPROVE')
   expect(seen.spawns[1]?.prompt).toContain('REVIEW_GATE_VERDICT: CHANGES_REQUIRED')
   expect(seen.spawns[1]?.prompt).toContain('Implementer report:')
@@ -156,7 +156,7 @@ test('the reviewer is read-only by tools and carries the implementer report', { 
   const spec = lastSpec(seen.specs, 'reviewer')
   expect(spec).toMatchObject({ model: 'claude-opus-5-5', effort: 'xhigh' })
   expect(spec?.tools).toEqual(['Read', 'Glob', 'Grep'])
-  for (const name of ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash', 'Agent', 'mcp__harness__harness_run', 'mcp__harness__harness_plan']) {
+  for (const name of ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash', 'Agent', 'mcp__herdr-jev__harness_run', 'mcp__herdr-jev__harness_plan']) {
     expect(spec?.disallowedTools).toContain(name)
   }
 })
@@ -194,16 +194,16 @@ test('the mechanic writes on the reader model, shows as reader, and always chain
   await makePlan($, { objective: 'Tidy', tasks: [{ title: 'Create fixtures', paths: ['tests/fixtures'] }] })
 
   await runTask($)
-  expect(seen.spawns[0]).toMatchObject({ subagentType: 'harness:mechanic', model: 'claude-haiku-4-5-20251001' })
+  expect(seen.spawns[0]).toMatchObject({ subagentType: 'herdr-jev:mechanic', model: 'claude-haiku-4-5-20251001' })
   const spec = lastSpec(seen.specs, 'mechanic')
   expect(spec).toMatchObject({ model: 'claude-haiku-4-5-20251001', effort: 'medium' })
   expect(spec?.tools).toEqual(['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash'])
-  expect(spec?.disallowedTools).toEqual(['Agent', 'mcp__harness__harness_run', 'mcp__harness__harness_plan'])
+  expect(spec?.disallowedTools).toEqual(['Agent', 'mcp__herdr-jev__harness_run', 'mcp__herdr-jev__harness_plan'])
   expect(Object.values(workersState(seen))[0]).toMatchObject({ role: 'reader', writes: true })
 
   await finish($, 'agent-1', 'Created fixtures.')
   expect(planState(seen)?.tasks[0]).toMatchObject({ state: 'review', reviewAgentId: 'agent-2' })
-  expect(seen.spawns[1]).toMatchObject({ subagentType: 'harness:reviewer', model: 'claude-opus-5-5' })
+  expect(seen.spawns[1]).toMatchObject({ subagentType: 'herdr-jev:reviewer', model: 'claude-opus-5-5' })
   expect(seen.spawns[1]?.prompt).toContain('Created fixtures.')
 })
 
@@ -214,7 +214,7 @@ test('the reader is read-only, needs no review and ends done', { options: { auto
   expect(planState(seen)?.tasks[0]).toMatchObject({ role: 'reader', writes: false, review: false })
 
   await runTask($)
-  expect(seen.spawns[0]).toMatchObject({ subagentType: 'harness:reader', model: 'claude-haiku-4-5-20251001' })
+  expect(seen.spawns[0]).toMatchObject({ subagentType: 'herdr-jev:reader', model: 'claude-haiku-4-5-20251001' })
   const spec = lastSpec(seen.specs, 'reader')
   expect(spec).toMatchObject({ effort: 'medium' })
   expect(spec?.tools).toEqual(['Read', 'Glob', 'Grep'])
@@ -233,8 +233,8 @@ test('harness_run preserves the exact CLI ids for reader and implementer', { opt
 
   await runTask($)
   const byType = new Map(seen.spawns.map(spawn => [spawn.subagentType, spawn.model]))
-  expect(byType.get('harness:reader')).toBe('claude-haiku-4-5-20251001')
-  expect(byType.get('harness:implementer')).toBe('claude-sonnet-5-5')
+  expect(byType.get('herdr-jev:reader')).toBe('claude-haiku-4-5-20251001')
+  expect(byType.get('herdr-jev:implementer')).toBe('claude-sonnet-5-5')
   expect(seen.spawns.every(spawn => spawn.model === 'claude-haiku-4-5-20251001' || spawn.model === 'claude-sonnet-5-5')).toBe(true)
   expect(
     seen.specs
@@ -262,13 +262,13 @@ test('a spawn denied by the engine returns the task to proposed with the reason 
   const seen = wire(on)
   await start($)
   await makePlan($, { objective: 'One', tasks: [{ title: 'Add parser' }] })
-  seen.denySpawn = ['harness:implementer']
+  seen.denySpawn = ['herdr-jev:implementer']
 
   const out = await runTask($)
-  expect(out).toContain('refused harness:implementer')
+  expect(out).toContain('refused herdr-jev:implementer')
   const task = planState(seen)?.tasks[0]
   expect(task).toMatchObject({ state: 'proposed' })
-  expect(task?.note).toContain('refused harness:implementer')
+  expect(task?.note).toContain('refused herdr-jev:implementer')
   expect(task?.agentId).toBeUndefined()
   expect(Object.keys(workersState(seen))).toHaveLength(0)
 
@@ -367,7 +367,7 @@ test('three concurrent harness_run calls on a review task without a reviewer spa
   const id = planState(seen)?.tasks[0]?.id
   await runTask($, id)
 
-  seen.denySpawn = ['harness:reviewer']
+  seen.denySpawn = ['herdr-jev:reviewer']
   await finish($, 'agent-1', 'done')
   expect(planState(seen)?.tasks[0]).toMatchObject({ state: 'review' })
   expect(planState(seen)?.tasks[0]?.reviewAgentId).toBeUndefined()
@@ -376,7 +376,7 @@ test('three concurrent harness_run calls on a review task without a reviewer spa
   seen.denySpawn = []
   const before = seen.spawns.length
   const outs = await Promise.all([runTask($, id), runTask($), runTask($, id)])
-  const reviewers = seen.spawns.slice(before).filter(spawn => spawn.subagentType === 'harness:reviewer')
+  const reviewers = seen.spawns.slice(before).filter(spawn => spawn.subagentType === 'herdr-jev:reviewer')
   expect(reviewers).toHaveLength(1)
   expect(outs.filter(out => out.includes('review started'))).toHaveLength(1)
   expect(planState(seen)?.tasks[0]?.reviewAgentId).toBeDefined()
@@ -427,8 +427,8 @@ test('a thrown agent list keeps running tasks and workers and marks the plan sta
   await start($)
   expect(planState(seen)?.tasks[0]).toMatchObject({ state: 'running', agentId: 'agent-1' })
   expect(Object.keys(workersState(seen))).toEqual(['agent-1'])
-  expect(seen.state.get('harness.stale')).toBe(true)
-  expect(String(seen.state.get('harness.staleNote'))).toContain('agent list unavailable')
+  expect(seen.state.get('herdr-jev.stale')).toBe(true)
+  expect(String(seen.state.get('herdr-jev.staleNote'))).toContain('agent list unavailable')
 
   seen.failList = false
   expect(await runTask($, planState(seen)?.tasks[0]?.id)).toContain('agent-1')
@@ -584,8 +584,8 @@ test('subagent tool calls are attributed by agentId to the worker, without any c
   await asAgent('agent-1', { tool: 'Bash', command: 'curl -H "Authorization: Bearer sk-secret" https://x' })
   const row = Object.values(workersState(seen))[0]
   expect(row).toMatchObject({ lastTool: 'Bash', toolCount: 2 })
-  expect(JSON.stringify(seen.state.get('harness.workers'))).not.toContain('sk-secret')
-  expect(JSON.stringify(seen.state.get('harness.plan'))).not.toContain('sk-secret')
+  expect(JSON.stringify(seen.state.get('herdr-jev.workers'))).not.toContain('sk-secret')
+  expect(JSON.stringify(seen.state.get('herdr-jev.plan'))).not.toContain('sk-secret')
   expect(planState(seen)?.tasks[0]).toMatchObject({ lastTool: 'Bash', toolCount: 2 })
 
   await $.tool.call({ tool: 'Read', file_path: '/x/main.ts' } as never)
@@ -677,9 +677,9 @@ test('roles from the plan: typo to the mechanic, inventory to the reader, a read
 
   await runTask($)
   expect(seen.spawns.map(spawn => spawn.subagentType).sort()).toEqual([
-    'harness:implementer',
-    'harness:mechanic',
-    'harness:reader',
+    'herdr-jev:implementer',
+    'herdr-jev:mechanic',
+    'herdr-jev:reader',
   ])
 })
 
@@ -727,7 +727,7 @@ test('an unavailable git diff does not stop the review from starting', { options
   await makePlan($, { objective: 'One', tasks: [{ title: 'Add a', paths: ['src/a.ts'] }] })
   await runTask($)
   await finish($, 'agent-1', 'done')
-  expect(seen.spawns[1]).toMatchObject({ subagentType: 'harness:reviewer' })
+  expect(seen.spawns[1]).toMatchObject({ subagentType: 'herdr-jev:reviewer' })
   expect(seen.spawns[1]?.prompt).toContain('git diff failed')
 })
 
@@ -748,7 +748,7 @@ test('rerunning after CHANGES_REQUIRED hands the reviewer findings to the implem
 
   await runTask($, id)
   const rerun = seen.spawns[2]
-  expect(rerun).toMatchObject({ subagentType: 'harness:implementer' })
+  expect(rerun).toMatchObject({ subagentType: 'herdr-jev:implementer' })
   expect(rerun?.prompt).toContain('Previous review findings')
   expect(rerun?.prompt).toContain('The parser drops tokens at EOF.')
   expect(rerun?.prompt.length ?? 0).toBeLessThan(9500)
@@ -780,7 +780,7 @@ test('a reviewer needs_you rerun re-runs the review, not the implementer', { opt
   const text = await runTask($, id)
   expect(text).toContain('review started')
   expect(seen.spawns).toHaveLength(3)
-  expect(seen.spawns[2]).toMatchObject({ subagentType: 'harness:reviewer' })
+  expect(seen.spawns[2]).toMatchObject({ subagentType: 'herdr-jev:reviewer' })
   expect(seen.spawns[2]?.prompt).toContain('Implemented src/parser.ts')
   expect(planState(seen)?.tasks[0]).toMatchObject({ state: 'review', reviewAgentId: 'agent-3' })
   expect(asksState(seen)).toHaveLength(0)
@@ -798,7 +798,7 @@ test('a worker needs_you rerun still restarts the implementer', { options: { aut
   await finish($, 'agent-1', 'Blocked.\nNEEDS_YOU: which library?')
   await runTask($, id)
   expect(seen.spawns).toHaveLength(2)
-  expect(seen.spawns[1]).toMatchObject({ subagentType: 'harness:implementer' })
+  expect(seen.spawns[1]).toMatchObject({ subagentType: 'herdr-jev:implementer' })
 })
 
 test('the plan tool description does not hardcode a reviewer model', { options: { autoRun: false } }, async ($, on) => {
@@ -817,12 +817,12 @@ test('a successful reconcile clears the stale mark an unavailable agent list lef
 
   seen.failList = true
   await start($)
-  expect(seen.state.get('harness.stale')).toBe(true)
+  expect(seen.state.get('herdr-jev.stale')).toBe(true)
 
   seen.failList = false
   await start($)
-  expect(seen.state.get('harness.stale')).toBe(false)
-  expect(seen.state.get('harness.staleNote')).toBeNull()
+  expect(seen.state.get('herdr-jev.stale')).toBe(false)
+  expect(seen.state.get('herdr-jev.staleNote')).toBeNull()
 })
 
 const CHAIN = {
@@ -854,7 +854,7 @@ test('autoRun starts the ready task at plan time and the dependent one when the 
   await finish($, 'agent-1', 'Found it.')
   expect(seen.spawns).toHaveLength(2)
   expect(planState(seen)?.tasks.map(task => task.state)).toEqual(['done', 'running'])
-  expect(seen.spawns.map(spawn => spawn.subagentType)).toEqual(['harness:reader', 'harness:reader'])
+  expect(seen.spawns.map(spawn => spawn.subagentType)).toEqual(['herdr-jev:reader', 'herdr-jev:reader'])
 
   await finish($, 'agent-2', 'Found more.')
   expect(seen.spawns).toHaveLength(2)
@@ -868,15 +868,15 @@ test('autoRun chains the reviewer and starts the dependent task once the review 
   expect(seen.spawns).toHaveLength(1)
 
   await finish($, 'agent-1', 'Done.')
-  expect(seen.spawns.map(spawn => spawn.subagentType)).toEqual(['harness:implementer', 'harness:reviewer'])
+  expect(seen.spawns.map(spawn => spawn.subagentType)).toEqual(['herdr-jev:implementer', 'herdr-jev:reviewer'])
   expect(planState(seen)?.tasks[1]?.state).toBe('proposed')
 
   await finish($, 'agent-2', 'Clean.\nREVIEW_GATE_VERDICT: APPROVE')
   expect(planState(seen)?.tasks.map(task => task.state)).toEqual(['approved', 'running'])
   expect(seen.spawns.map(spawn => spawn.subagentType)).toEqual([
-    'harness:implementer',
-    'harness:reviewer',
-    'harness:implementer',
+    'herdr-jev:implementer',
+    'herdr-jev:reviewer',
+    'herdr-jev:implementer',
   ])
 })
 
@@ -1076,19 +1076,19 @@ test('haiku implementer escalates to sonnet high after 2 reviewer rejections and
   const id = planState(seen)?.tasks[0]?.id
 
   await runTask($, id)
-  expect(seen.spawns[0]).toMatchObject({ subagentType: 'harness:implementer', model: 'claude-haiku-5-5' })
+  expect(seen.spawns[0]).toMatchObject({ subagentType: 'herdr-jev:implementer', model: 'claude-haiku-5-5' })
   await finish($, 'agent-1', 'attempt 1')
   await finish($, 'agent-2', 'Still broken.\nREVIEW_GATE_VERDICT: CHANGES_REQUIRED')
   expect(planState(seen)?.tasks[0]).toMatchObject({ state: 'failed', rejections: 1, escalated: false })
 
   await runTask($, id)
-  expect(seen.spawns[2]).toMatchObject({ subagentType: 'harness:implementer', model: 'claude-haiku-5-5' })
+  expect(seen.spawns[2]).toMatchObject({ subagentType: 'herdr-jev:implementer', model: 'claude-haiku-5-5' })
   await finish($, 'agent-3', 'attempt 2')
   await finish($, 'agent-4', 'Still failing.\nREVIEW_GATE_VERDICT: CHANGES_REQUIRED')
   expect(planState(seen)?.tasks[0]).toMatchObject({ state: 'failed', rejections: 2, escalated: true })
 
   await runTask($, id)
-  expect(seen.spawns[4]).toMatchObject({ subagentType: 'harness:implementer', model: 'claude-sonnet-5-5' })
+  expect(seen.spawns[4]).toMatchObject({ subagentType: 'herdr-jev:implementer', model: 'claude-sonnet-5-5' })
   expect(lastSpec(seen.specs, 'implementer')).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'high' })
   await finish($, 'agent-5', 'attempt 3 with sonnet')
   await finish($, 'agent-6', 'All clear.\nREVIEW_GATE_VERDICT: APPROVE')

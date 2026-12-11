@@ -1,17 +1,36 @@
-# harness
+# herdr-jev (Claude Code mod)
 
 Mod do Claude Code que executa a política compartilhada do Herdr-Jev e acompanha seus resultados. A lista de modelos Claude continua servindo aos subagentes nativos; a delegação automática consome `executionStages`, incluindo outros CLIs permitidos pelo AI Harness.
 
 ## Delegação automática
 
-Instalação local, pelo gerenciador nativo de mods:
+Instalação, pelo gerenciador nativo de mods (não precisa de clone local):
+
+```sh
+claude plugin marketplace add flaviomartil/herdr-jev --scope user
+claude plugin install herdr-jev@herdr-jev --scope user
+```
+
+Variante com um clone local (para desenvolver o mod):
 
 ```sh
 claude plugin marketplace add /path/to/herdr-jev --scope user
-claude plugin install harness@herdr-jev --scope user
+claude plugin install herdr-jev@herdr-jev --scope user
 ```
 
-A delegação automática é opt-in: `autoDelegate` tem padrão `false`. Com `autoDelegate=true`, prompts humanos recebem estado `planning` antes do início do turno principal. Triagem, sondagens e lançamento são agendados fora do hook, cujo orçamento fixo no Claude é de dez segundos. O advisor deve aguardar a decisão antes de editar. Tarefas moderadas e arquiteturais usam o perfil do modelo exato da sessão, a ordem de destinos em `harness.yml` e sondagens nativas de disponibilidade. Modelo desconhecido, tarefa simples ou destino indisponível mantém execução direta. Eventos internos, comandos e trabalhadores não iniciam outra delegação.
+### Renomeado de `harness` para `herdr-jev` (0.9.0)
+
+O mod se chamava `harness@herdr-jev` e agora é `herdr-jev@herdr-jev`. Quem já tem o antigo instalado: rode `claude plugin uninstall harness@herdr-jev` e depois instale `herdr-jev@herdr-jev` (comandos acima). O nome do plugin é o namespace do Claude Code, então os ids mudaram:
+
+| Antes | Depois |
+| :--- | :--- |
+| `harness:codex`, `harness:implementer`, `harness:reviewer`, `harness:reader`, `harness:mechanic`, `harness:consultant` | `herdr-jev:codex`, `herdr-jev:implementer`, … |
+| `harness:sonnet-xhigh`, `harness:opus-high` e os demais tiers | `herdr-jev:sonnet-xhigh`, `herdr-jev:opus-high`, … |
+| `mcp__harness__harness_plan` (e `_run`, `_status`, `_collect`, `_delegate`, `_wait`, …) | `mcp__herdr-jev__harness_plan`, … |
+
+O que **não** mudou: o comando `/harness` (e `/harness review`, `/harness feature`…), os nomes curtos das ferramentas (`harness_plan`, `harness_run`, `harness_delegate`…) e as opções do mod. As opções (`userConfig`) ficam guardadas por id de plugin; depois de trocar, configure de novo `codex`, `delegation` e as demais que você tinha alterado. Se você tem `routing.json` ou regras que citam `harness:*`, troque para `herdr-jev:*`.
+
+A delegação automática é opt-in: `autoDelegate` tem padrão `false`. Com `autoDelegate=true`, prompts humanos recebem estado `planning` antes do início do turno principal. Triagem, sondagens e lançamento são agendados fora do hook, cujo orçamento fixo no Claude é de dez segundos. O advisor deve aguardar a decisão antes de editar. Tarefas moderadas e arquiteturais usam o perfil do modelo exato da sessão, a ordem de destinos em `herdr-jev.yml` e sondagens nativas de disponibilidade. Modelo desconhecido, tarefa simples ou destino indisponível mantém execução direta. Eventos internos, comandos e trabalhadores não iniciam outra delegação.
 
 Instruções explícitas como `não delegue`, `sem delegação`, `do not delegate`, `read only` e `apenas leitura` mantêm execução direta. O pipeline automático é de implementação; pedidos explícitos de leitura não iniciam um peer com acesso de escrita. Consults automáticos usam o transporte Claude existente; um perfil com consult em outro CLI recebe execução direta com motivo `consult_adapter_unavailable`.
 
@@ -50,7 +69,7 @@ Multi Core e Threads orientaram a separação entre coordenação, destino e aco
   - Uma linha de aviso para advisor diferente de Fable e dados desatualizados, `N approved, harness review ...`, o último `herdr-jev review` e o rodapé cinza `pasta · advisor <modelo> · review <status|not run> · auto-run on|off · auto-review on|off`.
   - Seção `Scope · enforce · 12 of 74 skills · 9 of 41 agents`, recolhida; aberta lista o que ficou visível e o motivo.
   - Sem plano: `No plan yet. Ask the advisor for one.` e os botões.
-  - Seção `External N`, com uma linha por run de `harness:codex`: glifo do estado, `codex · <modelo>` (o modelo que o run informou, ou `unconfirmed`), tempo decorrido (para ao terminar) e, à direita, o custo do worker; abaixo, a última linha emitida (sem caracteres de controle, cortada na largura do pane) ou, ao terminar, `patch <caminho>` e o resumo do `git diff --stat`. Fica abaixo das seções de tarefas e também aparece sem plano. Guarda no máximo 12 runs.
+  - Seção `External N`, com uma linha por run de `herdr-jev:codex`: glifo do estado, `codex · <modelo>` (o modelo que o run informou, ou `unconfirmed`), tempo decorrido (para ao terminar) e, à direita, o custo do worker; abaixo, a última linha emitida (sem caracteres de controle, cortada na largura do pane) ou, ao terminar, `patch <caminho>` e o resumo do `git diff --stat`. Fica abaixo das seções de tarefas e também aparece sem plano. Guarda no máximo 12 runs.
   - Última linha do pane: `ctx ██████░░░░ 120k/200k · 5h 23% · week 7%`, lida de `$.session.usage()` (chamada simples, sem `breakdown`, sem custo de tokens) e atualizada pelo hook `session.measure`. Cinza abaixo de 70%, aviso a partir de 70%, erro a partir de 90%. Dado ausente não aparece (nunca vira 0).
   - Custo por worker: o hook `turn.step` soma, por `agentId`, os tokens do chunk `stop` (entrada, saída e cache). A linha `worker` de cada subagente nativo e a linha de cada run externo mostram `in 1.5k out 250 cache 11k`; depois que o worker termina, o total fica na linha `tokens` (e `review tokens`) da tarefa.
 - Se o modelo da sessão não for Fable, o pane avisa; o mod continua funcionando.
@@ -67,7 +86,7 @@ Skills mantidas, na ordem do motivo:
 4. `skill-select`: `selected[].name` e `cliSelected[].name` de `ai-harness skill-select --client claude --query <consulta> [--runbook <id>]`. Roda no `session.start` (depois do `next(e)`, sem bloquear) com a consulta `<pasta> session` e de novo a cada `harness_plan` com o objetivo.
 5. `route-turn`: `decision.skill` de `herdr-jev route-turn <texto> --json` a cada prompt (limite de 2 s, falha ignorada, nunca bloqueia).
 
-Agentes mantidos: os embutidos (`general-purpose`, `Explore`, `Plan`, `claude-code-guide`, `statusline-setup`, `PlanChecker`), `harness:*`, os agentes do projeto (`source` `projectSettings`) e `alwaysAllowAgents` (padrão: os agentes do ROUTER do AI Harness). O resto (`unused-agent`, `extra-agent`, `pr-review-toolkit:*`, agentes depreciados) recebe `{ isOffered: false }`.
+Agentes mantidos: os embutidos (`general-purpose`, `Explore`, `Plan`, `claude-code-guide`, `statusline-setup`, `PlanChecker`), `herdr-jev:*`, os agentes do projeto (`source` `projectSettings`) e `alwaysAllowAgents` (padrão: os agentes do ROUTER do AI Harness). O resto (`unused-agent`, `extra-agent`, `pr-review-toolkit:*`, agentes depreciados) recebe `{ isOffered: false }`.
 
 `scopeMode`: `enforce` (padrão) esconde; `report` não esconde nada mas calcula o recibo (`would hide`); `off` desliga tudo. `runbook` (vazio por padrão) vai em `--runbook`.
 
@@ -83,7 +102,7 @@ Aviso determinístico, sem modelo, para resposta que declara verificação que n
 - `tool.call` (Edit, Write, NotebookEdit e Bash) alimenta o log da sessão. Uma edição vale como edição só se o arquivo estiver dentro da raiz da sessão (`$.session.root()`, que um `cd` no shell não move), não passar por `.claude/worktrees/` abaixo dela e não terminar em `.md`; numa sessão aberta dentro de um worktree, o próprio worktree é a pasta da sessão e os irmãos e o checkout principal ficam de fora. Os prefixos `(`, `{`, `if`, `while`, `exec`, `command`, `time`, `corepack`, `nice [-n N]`, `sudo [-u user]`, `timeout [-s SIG] [-k N] N`, `env [-u NAME] VAR=valor`, `VAR=$(...)`, `rtk [-u] [test|err|proxy|summary]`, `docker compose [-f arquivo] exec|run [flags] serviço`, `docker-compose` e `docker exec [flags] contêiner` são removidos antes de classificar, `bash|sh|zsh -c|-lc "..."` no começo de um comando é classificado pelo texto de dentro, strings entre aspas que apontam para `/tmp`, `/var/tmp`, `/dev` ou `$VAR` contam como alvo fora da árvore, o corpo de heredoc é ignorado e `<<<` e `<<` aritmético não são heredoc. Bash que escreve na árvore (redirecionamento, `sed -i[sufixo]`, `tee`, `mv`, `rm`, `git checkout <ref>`, `git restore`, `git reset --hard`, `--fix`, `--write`) também invalida a evidência; criar branch, `git -C <pasta fora da sessão>`, `git add`, `git commit`, `git stash list`, `git merge-base`, alvos em `/tmp` e `/dev` e qualquer chamada que o engine marque como `isReadOnly` não. Bash de teste, typecheck/lint, build ou leitura de status de CI depois da última edição é evidência do tipo certo (`pnpm --filter x test`, `bun --cwd x test`, `claude plugin test`, `herdr-jev review`, `az pipelines`, entre outros); `verified` aceita qualquer um. CI vale depois do último `git push` que não seja `--dry-run`. Execução com erro ou interrompida não é evidência; se um comando composto falha com mais de um tipo de check, nenhum tipo é culpado nem creditado. Sem nenhuma edição na sessão, nada é avisado; uma afirmação de CI também fica quieta quando não houve edição nem push.
 - Subagentes: o engine atribui as chamadas pelo `agentId`. A edição de um subagente invalida a evidência só quando o arquivo está na pasta da sessão; o Bash de um subagente nunca conta como edição; a execução bem-sucedida de um subagente conta como evidência e uma falha dele nunca é apontada; a resposta de um subagente nunca é checada.
 - A banda acima do prompt ganha uma linha por aviso (até 3, depois `+N more unverified`), na cor `warning`: `unverified: "all tests pass" · no test ran after the last edit`. O hook chama `next(e)` e acrescenta as linhas ao que veio, então a banda do plano e a de outros mods continuam. O mesmo texto vai ao transcript por `$.ui.log` no `turn.complete`, para ficar junto da resposta. O início do próximo turno (`turn.start`, ignorado se trouxer `agentId`) limpa o aviso, seja qual for a origem do turno; `/clear` (`session.end` com `reason: clear`) zera o aviso e o log; a próxima resposta recalcula. O `TurnStartInput` não traz `agentId`, então o mod assume que `turn.start` é só do loop principal.
-- Estado em `harness.claimLog` (últimas 200 entradas, comando guardado com até 80 caracteres) e `harness.claimWarnings`. Falha ao gravar vai para o log de debug. Sem opção de configuração.
+- Estado em `herdr-jev.claimLog` (últimas 200 entradas, comando guardado com até 80 caracteres) e `herdr-jev.claimWarnings`. Falha ao gravar vai para o log de debug. Sem opção de configuração.
 
 Limites conhecidos (falsos negativos aceitos pela regra de não avisar na dúvida):
 
@@ -104,7 +123,7 @@ Ordem que mantém o `ready`: commitar, revisar, abrir o PR. O harness revalida o
 
 Qual identidade é lida. O `herdr-jev review` grava o resultado sob um `session` gerado (`jev-review-<hex>`) e usa a raiz do git como `cwd`; a própria sessão do Claude zera sua identidade a cada chamada de ferramenta que não é leitura (inclui `git commit`). Por isso o gate não consulta a sessão do Claude. O mod guarda `client`, `session`, `cwd`, status e hora de cada review, por raiz de repositório, de três origens: `/harness review`, o botão `Refresh review` e `autoReview`; e um `herdr-jev review` rodado pelo modelo em um Bash (com ou sem `--json`, também atrás de `rtk -u`, `timeout`, `env` etc.), lido do resultado da própria chamada (`Review session <id> (<client>) in <cwd>` e a última linha `Status: ...`, ou o relatório JSON). Só é guardado quando o `herdr-jev review` está sozinho na chamada ou depois de um único `cd <caminho literal> &&`; qualquer outro comando na mesma chamada (`cat`, `echo`, `| tee`, `&& gh pr create`) impede o registro, para que texto impresso por outro comando não se passe pelo cabeçalho ou pelo status. O status vem só da última linha não vazia. Por isso `herdr-jev review --council` em modo texto não é guardado (o bloco do conselho vem depois do `Status:`); use `--json` nesse caso. Uma execução que falhou ou cuja saída não pode ser lida não é guardada. O gate chama `ai-harness review-status --client <client> --session <session> --cwd <raiz>` com a identidade guardada para a raiz do repositório do PR.
 
-Onde fica. Em `harness.reviewIds` (estado do Claude Code, que sobrevive a um reload do código do mod e se perde com a sessão) e, como o plano, em `$.store` sob `reviewIds:<id da sessão>`: o gate lê o estado e, se ele estiver vazio, o `$.store`. Um review rodado em outro processo ou terminal fora da sessão, ou depois de a sessão mudar de id, não é encontrado; o gate não adivinha sessões. Um `herdr-jev review && gh pr create` na mesma linha não registra o review e lê o status antes de ele rodar.
+Onde fica. Em `herdr-jev.reviewIds` (estado do Claude Code, que sobrevive a um reload do código do mod e se perde com a sessão) e, como o plano, em `$.store` sob `reviewIds:<id da sessão>`: o gate lê o estado e, se ele estiver vazio, o `$.store`. Um review rodado em outro processo ou terminal fora da sessão, ou depois de a sessão mudar de id, não é encontrado; o gate não adivinha sessões. Um `herdr-jev review && gh pr create` na mesma linha não registra o review e lê o status antes de ele rodar.
 
 Status possíveis e o aviso:
 - `ready`: `Review status read before the PR command for <raiz>: ready.`
@@ -155,7 +174,7 @@ claude plugin test claude-plugin
 | `harness_run` | `taskId?` | Com `taskId`, roda a tarefa. Sem, roda toda tarefa `proposed` com dependências prontas, até `maxWorkers`. Chamar duas vezes (ou em paralelo) devolve o `agentId` existente, nunca spawna de novo. Tarefa de advisor é marcada `done`. |
 | `harness_status` | nenhuma | Resumo em texto do plano, workers, pendências, último review. |
 
-As ferramentas aparecem para o modelo como `mcp__harness__harness_plan`, `mcp__harness__harness_run` e `mcp__harness__harness_status`. `harness_plan` e `harness_run` recusam qualquer chamada que traga `agentId`: só a sessão principal planeja e dispara workers.
+As ferramentas aparecem para o modelo como `mcp__herdr-jev__harness_plan`, `mcp__herdr-jev__harness_run` e `mcp__herdr-jev__harness_status`. `harness_plan` e `harness_run` recusam qualquer chamada que traga `agentId`: só a sessão principal planeja e dispara workers.
 
 ## Juiz e delegação (opção `delegation`, desligada por padrão)
 
@@ -171,7 +190,7 @@ O juiz (`src/judge/`, cópia em `hooks/judge-core.ts` via `bun scripts/sync-rule
 Ids de modelo vêm de uma tabela genérica pública, sobrescrita por `~/.config/jev/models.local.yml` (grupos `claude`, `codex`, `agy`, uma chave por tier). `codex` e `agy` só entram se `command -v` os achar; sem eles o worker volta para subagente Claude.
 
 Com a opção ligada:
-- `session.start` registra um tipo por par modelo e effort: `harness:haiku-low`, `harness:haiku-high`, `harness:haiku-xhigh`, `harness:sonnet-medium`, `harness:opus-high`, `harness:fable-high`.
+- `session.start` registra um tipo por par modelo e effort: `herdr-jev:haiku-low`, `herdr-jev:haiku-high`, `herdr-jev:haiku-xhigh`, `herdr-jev:sonnet-medium`, `herdr-jev:opus-high`, `herdr-jev:fable-high`.
 - `harness_delegate` aceita `tasks: [{ task, class?, size?, prefer?, cwd?, tab? }]` (sem `tasks` mantém o comportamento antigo de aceitar a consulta). Devolve os `runId` na hora, até `maxWorkers` rodando e o resto na fila. `harness_wait({ runIds, mode?, timeoutMs? })` devolve o estado e o resultado de cada um.
 - Runs de `codex` e `agy` rodam de verdade pelo wrapper `herdr-jev worker-run` (ver Panes). O `runId` volta na hora e `harness_wait` lê o `events.jsonl` do run.
 - O hook `agent.spawn` corrige chamadas diretas da Agent tool: implementar (feature, fix) vira Haiku em xhigh, qualquer que seja o modelo pedido, desde que o texto tenha uma classe reconhecida (sem classe reconhecida, um spawn já em haiku, ou em sonnet sem tipo `harness:`, fica como está), review vira Opus, explorar vira Haiku, effort errado vira o tipo certo. Nunca sobe de tier para implementar. Todo brief ganha o prefixo "Passo 0: localizar e seguir as skills que cobrem a tarefa; reportar quais usou." Se a reescrita falhar, nega com a instrução de usar `harness_delegate`.
@@ -206,7 +225,7 @@ Turno principal: com a opção ligada, um `turn.step` sem resposta troca uma vez
 
 Todo modelo e effort vem de `herdr-jev models list --json --client claude`. O mod não tem nomes de modelo próprios. O spawn usa o `cliModel` exato (por exemplo `claude-sonnet-5-5`) e o tipo de agente é registrado com esse modelo e o effort do papel, mapeado para o Claude Code: `standard` vira `medium`, `high` fica `high`, `xhigh` fica `xhigh`. Se o effort de uma tarefa diferir do registrado, o tipo é registrado de novo antes do spawn, sob o mesmo lock do spawn.
 
-Os quatro tipos (`harness:implementer`, `harness:reviewer`, `harness:reader`, `harness:mechanic`) são registrados já no `session.start`, a partir de uma chamada `models list --json --client claude` que roda sem bloquear a cadeia do evento (depois de `next(e)`, com catch próprio). Se essa chamada falhar, nada é registrado e o registro preguiçoso no spawn continua valendo; ele também continua registrando de novo quando modelo ou effort mudam. Sobre o prazo de registro: o `claude-code.d.ts` diz que `$.agent.register` define um tipo que a ferramenta Agent despacha "from the next turn on", e que o `$.agent.spawn` de um plugin responde a `agent.spawn` sem passar pela oferta; ele não afirma que o `$.agent.spawn` do próprio plugin espera o próximo turno. Por isso o mod registra no início e mantém o registro no spawn.
+Os quatro tipos (`herdr-jev:implementer`, `herdr-jev:reviewer`, `herdr-jev:reader`, `herdr-jev:mechanic`) são registrados já no `session.start`, a partir de uma chamada `models list --json --client claude` que roda sem bloquear a cadeia do evento (depois de `next(e)`, com catch próprio). Se essa chamada falhar, nada é registrado e o registro preguiçoso no spawn continua valendo; ele também continua registrando de novo quando modelo ou effort mudam. Sobre o prazo de registro: o `claude-code.d.ts` diz que `$.agent.register` define um tipo que a ferramenta Agent despacha "from the next turn on", e que o `$.agent.spawn` de um plugin responde a `agent.spawn` sem passar pela oferta; ele não afirma que o `$.agent.spawn` do próprio plugin espera o próximo turno. Por isso o mod registra no início e mantém o registro no spawn.
 
 Se `models list` falhar, ou um papel vier sem `cliModel` (`"cliModel": null, "error": "..."`), o plano fica `stale`, o modelo aparece como `?` e o mod RECUSA spawnar aquele papel: `harness_run` devolve o motivo e a tarefa continua `proposed`. Não existe fallback para nomes fixos. Para recuperar, corrija o `herdr-jev` e chame `harness_plan` de novo.
 
@@ -217,10 +236,10 @@ O `triage` só decide o papel da tarefa (`trivial`, `routine`, `moderate`, `arch
 | Papel | Modelo | Como roda | Quando |
 | --- | --- | --- | --- |
 | advisor | a própria sessão (Fable) | nunca é spawnado, estado `advisor` | triage `architectural` |
-| implementer | papel `implementer` do models list | subagente `harness:implementer`, todas as tools menos `Agent`, `harness_run`, `harness_plan` | triage `routine` ou `moderate`; sempre ganha review |
-| reviewer | papel `reviewer` do models list | subagente `harness:reviewer`, só `Read`, `Glob`, `Grep` (sem Bash), mais `disallowedTools` para Edit, Write, MultiEdit, NotebookEdit, Bash, Agent e as ferramentas do harness; termina com `REVIEW_GATE_VERDICT: APPROVE` ou `CHANGES_REQUIRED` | depois de cada implementer ou mechanic |
-| reader | papel `reader` do models list | subagente `harness:reader`, só `Read`, `Glob`, `Grep`; termina `done` e conta como completo sem review | título com read, collect, inventory, research (qualquer triage); com triage `trivial`, também list, inspect, audit, map, summarize |
-| reader (writes) | o mesmo modelo e effort do reader | subagente `harness:mechanic`, `Read`, `Glob`, `Grep`, `Edit`, `Write`, `Bash`, sem `Agent` nem ferramentas do harness; aparece como `reader` com a nota `writes` | título com scaffold, fixture, lint, convert, rename; triage `trivial` SEM palavra de leitura (Haiku com tools de escrita); `role: "mechanic"` manual; SEMPRE encadeia o reviewer, como o implementer |
+| implementer | papel `implementer` do models list | subagente `herdr-jev:implementer`, todas as tools menos `Agent`, `harness_run`, `harness_plan` | triage `routine` ou `moderate`; sempre ganha review |
+| reviewer | papel `reviewer` do models list | subagente `herdr-jev:reviewer`, só `Read`, `Glob`, `Grep` (sem Bash), mais `disallowedTools` para Edit, Write, MultiEdit, NotebookEdit, Bash, Agent e as ferramentas do harness; termina com `REVIEW_GATE_VERDICT: APPROVE` ou `CHANGES_REQUIRED` | depois de cada implementer ou mechanic |
+| reader | papel `reader` do models list | subagente `herdr-jev:reader`, só `Read`, `Glob`, `Grep`; termina `done` e conta como completo sem review | título com read, collect, inventory, research (qualquer triage); com triage `trivial`, também list, inspect, audit, map, summarize |
+| reader (writes) | o mesmo modelo e effort do reader | subagente `herdr-jev:mechanic`, `Read`, `Glob`, `Grep`, `Edit`, `Write`, `Bash`, sem `Agent` nem ferramentas do harness; aparece como `reader` com a nota `writes` | título com scaffold, fixture, lint, convert, rename; triage `trivial` SEM palavra de leitura (Haiku com tools de escrita); `role: "mechanic"` manual; SEMPRE encadeia o reviewer, como o implementer |
 
 A palavra de leitura só vale como palavra inteira (`readme` e `thread` não contam) e é ignorada quando o título começa com um verbo de escrita (`Fix the read timeout in client.ts` não vira reader: com triage `routine` vai para o implementer, com `trivial` para o mechanic). Ou seja, `Fix typo in README` (trivial) vai para o mechanic, e `Inventory adapters` vai para o reader.
 
@@ -228,7 +247,7 @@ Um `role` informado na tarefa (`reader`, `mechanic`, `implementer`, `advisor`) v
 
 ## Consulta antes da implementação
 
-Depois do triage, o `harness_plan` roda `herdr-jev delegation-plan --client claude --model <modelo da sessão> --complexity <c> --available-models <modelos do models list e da sessão> --json` uma vez por complexidade presente no plano. Quando o plano de delegação do AI Harness traz o campo `consult` (hoje os perfis `claude-opus-5` e `claude-sonnet-5`, com `fable-5` em tarefas `architectural`), o mod spawna um `harness:consultant` por tarefa correspondente, só com `Read`, `Glob` e `Grep` e `disallowedTools` para escrita, shell, `Agent` e as ferramentas do harness. Ele devolve uma recomendação de decomposição, riscos e ordem, que fica em `harness_status`. A tarefa não inicia sozinha: o `harness_run` sem `taskId` e o `autoRun` a ignoram, e a sessão decide se segue a recomendação e inicia a tarefa com `harness_run taskId`. Sem o campo `consult`, ou se a consulta falhar, nada muda e o plano não fica `stale`. O custo é uma chamada do modelo de consulta por tarefa correspondente.
+Depois do triage, o `harness_plan` roda `herdr-jev delegation-plan --client claude --model <modelo da sessão> --complexity <c> --available-models <modelos do models list e da sessão> --json` uma vez por complexidade presente no plano. Quando o plano de delegação do AI Harness traz o campo `consult` (hoje os perfis `claude-opus-5` e `claude-sonnet-5`, com `fable-5` em tarefas `architectural`), o mod spawna um `herdr-jev:consultant` por tarefa correspondente, só com `Read`, `Glob` e `Grep` e `disallowedTools` para escrita, shell, `Agent` e as ferramentas do harness. Ele devolve uma recomendação de decomposição, riscos e ordem, que fica em `harness_status`. A tarefa não inicia sozinha: o `harness_run` sem `taskId` e o `autoRun` a ignoram, e a sessão decide se segue a recomendação e inicia a tarefa com `harness_run taskId`. Sem o campo `consult`, ou se a consulta falhar, nada muda e o plano não fica `stale`. O custo é uma chamada do modelo de consulta por tarefa correspondente.
 
 ## Fluxo de estados
 
@@ -253,15 +272,15 @@ Ao recarregar, uma tarefa `running` volta a `proposed` se o `agentId` não apare
 
 ## Regra de prova do reviewer
 
-Quando um `harness:reviewer` devolve o resultado, o mod anexa como `context` (só o modelo lê) a regra: cada achado é candidato e só vale com evidência (teste ou comando que falha, medição, ou cenário concreto com arquivo:linha); reproduza antes de corrigir; diga ao usuário o que descartou e por quê; requisito que o usuário não pediu não é defeito; "aprovado sem achados" é resultado válido. Dois caminhos, cada resultado recebe a regra uma vez: o resultado `completed` da ferramenta `Agent` com `harness:reviewer` (hook `tool.call` da `Agent`) e a primeira leitura de `harness_status` depois que um reviewer iniciado pelo mod terminou. O reviewer iniciado pelo mod roda por `$.agent.spawn` em segundo plano e nunca devolve um resultado da `Agent`; o resultado dele só chega ao advisor pelo estado do plano.
+Quando um `herdr-jev:reviewer` devolve o resultado, o mod anexa como `context` (só o modelo lê) a regra: cada achado é candidato e só vale com evidência (teste ou comando que falha, medição, ou cenário concreto com arquivo:linha); reproduza antes de corrigir; diga ao usuário o que descartou e por quê; requisito que o usuário não pediu não é defeito; "aprovado sem achados" é resultado válido. Dois caminhos, cada resultado recebe a regra uma vez: o resultado `completed` da ferramenta `Agent` com `herdr-jev:reviewer` (hook `tool.call` da `Agent`) e a primeira leitura de `harness_status` depois que um reviewer iniciado pelo mod terminou. O reviewer iniciado pelo mod roda por `$.agent.spawn` em segundo plano e nunca devolve um resultado da `Agent`; o resultado dele só chega ao advisor pelo estado do plano.
 
 ## Atividade dos workers
 
 O hook `tool.call` atribui as chamadas de ferramenta de um subagente ao worker pelo `agentId`. Só ficam o nome da ferramenta e, para Read, Edit e Write, o nome-base do arquivo, e para Glob o padrão. O padrão do Grep nunca é guardado (só `Grep`). Texto de comando Bash nunca é guardado nem exibido (só `Bash`).
 
-## Subagente externo `harness:codex`
+## Subagente externo `herdr-jev:codex`
 
-Protótipo da fase 4c.0 (`docs/plans/external-cli-workers.md`, seção 10a). O tipo `harness:codex` é um subagente nativo do Claude Code cuja requisição de modelo é trocada por uma execução destacada de `codex exec --json`; ele aparece na lista de tarefas, transmite ao vivo e termina com uma linha de assinatura. Fica **desligado por padrão**: a opção `codex` controla se o tipo é registrado e oferecido ao modelo.
+Protótipo da fase 4c.0 (`docs/plans/external-cli-workers.md`, seção 10a). O tipo `herdr-jev:codex` é um subagente nativo do Claude Code cuja requisição de modelo é trocada por uma execução destacada de `codex exec --json`; ele aparece na lista de tarefas, transmite ao vivo e termina com uma linha de assinatura. Fica **desligado por padrão**: a opção `codex` controla se o tipo é registrado e oferecido ao modelo.
 
 Aviso direto: a leitura NÃO é restrita. Um worker Codex lê tudo o que o usuário lê, incluindo arquivos de credencial (`~/.codex/auth.json`, `~/.ssh`, `.env` fora da cópia). O sandbox do Codex limita só a escrita e a rede. Ligue a opção só quando isso for aceitável.
 
@@ -272,7 +291,7 @@ Aviso direto: a leitura NÃO é restrita. Um worker Codex lê tudo o que o usuá
 - Sessões: a execução não usa `--ephemeral`, então prompt e saída das ferramentas ficam em `~/.codex/sessions` (e é de lá que sai o modelo quando os eventos não o dizem).
 - Modelo e assinatura: `codex-model: <id>` na primeira linha do prompt escolhe o modelo (`-m`), validado por classe de caracteres. A linha final é `— answered by codex, <modelo>` com o modelo lido dos eventos do Codex e, na falta, do registro da sessão em `$CODEX_HOME/sessions` (`~/.codex` sem `CODEX_HOME`). Se nenhum dos dois o nomeia, o relatório diz `requested <id>, unconfirmed` ou `unknown model`; nunca assina um modelo que não respondeu.
 - Controle do processo: o lançador roda destacado (`setsid`) com `timeout --foreground -k 10` (máximo `codexMaxMinutes`, padrão 30) e um arquivo de lease que cada leitura do mod renova; sem renovação por 60 s, o lançador mata o próprio grupo. `session.end` e `turn.complete` do agente matam e liquidam a execução; aborto, fechamento do stream e erro fazem o mesmo e guardam o patch. O estado da execução fica no `$.store` do mod, não em memória, em chaves `codex-agent:<id da sessão>:<id do agente>`: `session.end` (só com a opção `codex` ligada) varre apenas as chaves da própria sessão e nunca toca execuções de outras sessões. A chave é apagada quando o turno do agente termina (`turn.complete`) ou a sessão acaba. Antes de sinalizar, o mod confere que o líder do grupo ainda é o lançador original (pgid e hora de início em `/proc/<pid>/stat`) e ignora em silêncio um pid reaproveitado. Se o líder já saiu mas restam membros no grupo, o script só sinaliza quando o cwd de algum membro (`/proc/<pid>/cwd`) resolve dentro da pasta `work` da execução; caso contrário imprime `gone` e não envia nada. Cada passo transmite por até 7 s e termina na tool interna `codex_progress`.
-- Barreiras: só a sessão principal pode iniciar o agente; ele é recusado em modo `plan`, por subagente, teammate, workflow e fork. A definição de fallback (Haiku) tem apenas `codex_progress` e `SubagentHandback` como tools, e um `.catch` no `turn.step` responde com recusa em vez de deixar um modelo Claude responder. Um agente `harness:codex` sem estado de execução também é recusado.
+- Barreiras: só a sessão principal pode iniciar o agente; ele é recusado em modo `plan`, por subagente, teammate, workflow e fork. A definição de fallback (Haiku) tem apenas `codex_progress` e `SubagentHandback` como tools, e um `.catch` no `turn.step` responde com recusa em vez de deixar um modelo Claude responder. Um agente `herdr-jev:codex` sem estado de execução também é recusado.
 - Limites: sem follow-up (a segunda mensagem responde que não é suportado), sem modo teammate, só Codex, só Linux (`setsid`, `ps`, `find -newermt`, `timeout`, `node` no PATH). Restos de execuções que o mod não conseguiu matar não são varridos sozinhos.
 - Dependências de comportamento não documentado do engine ficam em `hooks/external.ts` (`ENGINE`): orçamento do hook (`HOOK_BUDGET_MS`, conferido por tipo contra `HookBudget['ms']`), nome `SubagentHandback`, prefixos `<system-reminder>` e `[handback-send-enforce]`.
 
@@ -287,7 +306,7 @@ Aviso direto: a leitura NÃO é restrita. Um worker Codex lê tudo o que o usuá
 - `delegation` (padrão `false`): ver Juiz e delegação.
 - `panes` (padrão `false`) e `watchClaudeAgents` (padrão `false`): ver Panes.
 - `failover` (padrão `false`), `autoResume` (padrão `false`) e `maxWaitMinutes` (padrão `360`): ver Failover e espera.
-- `codex` (padrão `false`): registra e oferece o agente `harness:codex`. `codexMaxMinutes` (padrão `30`): tempo máximo de uma execução do Codex.
+- `codex` (padrão `false`): registra e oferece o agente `herdr-jev:codex`. `codexMaxMinutes` (padrão `30`): tempo máximo de uma execução do Codex.
 
 ## Limites conhecidos
 

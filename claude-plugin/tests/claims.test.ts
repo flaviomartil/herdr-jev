@@ -717,7 +717,7 @@ const userPrompt = ($: Engine, text: string, kind: 'composer' | 'task-notificati
   $.prompt.submit({ text, origin: kind === 'plugin' ? { kind, name: 'x' } : { kind } } as never)
 
 async function warnings($: Engine, surface: (typeof SURFACES)[number] = 'terminal'): Promise<string[]> {
-  const ui = await $.ui.mount({ plugin: 'harness', surface, component: 'AbovePrompt', props: BAND_PROPS })
+  const ui = await $.ui.mount({ plugin: 'herdr-jev', surface, component: 'AbovePrompt', props: BAND_PROPS })
   const found = await ui.findAll({ type: 'Text', text: /unverified|more unverified/ })
   await ui.unmount()
   return found.map(one => one.text)
@@ -732,7 +732,7 @@ test('a claim with no check after the last edit warns on every surface and the e
   await answer($, 'Fixed it. All tests pass.')
   for (const surface of SURFACES) {
     expect(await warnings($, surface)).toEqual(['unverified: "All tests pass" · no test ran after the last edit'])
-    const ui = await $.ui.mount({ plugin: 'harness', surface, component: 'AbovePrompt', props: BAND_PROPS })
+    const ui = await $.ui.mount({ plugin: 'herdr-jev', surface, component: 'AbovePrompt', props: BAND_PROPS })
     expect(await ui.find({ type: 'engine' })).toBeDefined()
     await ui.unmount()
   }
@@ -743,7 +743,7 @@ test('the warning is padded once and the engine band is not wrapped in padding',
   await start($)
   await edit($)
   await answer($, 'All tests pass.')
-  const ui = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
+  const ui = await $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'AbovePrompt', props: BAND_PROPS })
   const padded = (await ui.findAll({ type: 'Box' })).filter(box => box.props.paddingX !== undefined)
   expect(padded).toHaveLength(1)
   expect((await ui.find({ type: 'Box', key: 'claims' }))?.props.paddingX).toBeUndefined()
@@ -1109,7 +1109,7 @@ test('only /clear resets the log, and every session end still reaches the host',
   await start($)
   await edit($)
   await answer($, 'All tests pass.')
-  const entries = () => (seen.state.get('harness.claimLog') as unknown[]).length
+  const entries = () => (seen.state.get('herdr-jev.claimLog') as unknown[]).length
   for (const reason of ['other', 'prompt_input_exit', 'resume', 'logout']) {
     const ended = await $.session.end({ reason, sessionId: 'sess-1', resume: {} } as never)
     expect(ended, reason).toEqual({ sessionId: 'sess-1' })
@@ -1211,7 +1211,7 @@ test('the log stores a shortened command', OPTIONS, async ($, on) => {
   const { seen } = world(on)
   await start($)
   await bash($, `bun test ${'x'.repeat(300)}`)
-  const stored = (seen.state.get('harness.claimLog') as { command?: string }[]).map(entry => entry.command ?? '')
+  const stored = (seen.state.get('herdr-jev.claimLog') as { command?: string }[]).map(entry => entry.command ?? '')
   expect(stored).toHaveLength(1)
   expect(stored[0]?.length).toBeLessThanOrEqual(80)
 })
@@ -1242,15 +1242,15 @@ test('the warning shows in AbovePrompt while normal plan stays in StatusLine, an
   await makePlan($, { objective: 'Ship it', tasks: [{ title: 'Add parser' }] })
   await edit($)
   await answer($, 'All tests pass.')
-  const status = await $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'StatusLine', props: STATUS_PROPS })
+  const status = await $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'StatusLine', props: STATUS_PROPS })
   expect(await status.find({ type: 'Text', text: 'Add parser' })).toBeDefined()
   await status.unmount()
   for (const surface of SURFACES) {
-    const ui = await $.ui.mount({ plugin: 'harness', surface, component: 'AbovePrompt', props: BAND_PROPS })
+    const ui = await $.ui.mount({ plugin: 'herdr-jev', surface, component: 'AbovePrompt', props: BAND_PROPS })
     expect(await ui.find({ type: 'Text', text: 'Add parser' })).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: /unverified: "All tests pass"/ })).toBeDefined()
     await ui.unmount()
-    const survey = await $.ui.mount({ plugin: 'harness', surface, component: 'AbovePrompt', props: { ...BAND_PROPS, hasSurvey: true } })
+    const survey = await $.ui.mount({ plugin: 'herdr-jev', surface, component: 'AbovePrompt', props: { ...BAND_PROPS, hasSurvey: true } })
     expect(await survey.find({ type: 'Text', text: /unverified/ })).toBeUndefined()
     await survey.unmount()
   }

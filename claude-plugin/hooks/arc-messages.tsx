@@ -97,12 +97,12 @@ const NUMERIC_CELL_RE = /^[+-]?\$?\d[\d,]*(?:\.\d+)?\s*(?:%|ms|s|us|µs|kb|mb|gb
 const SKIP_BAR_HEADER_RE = /^(?:#|id|no\.?|line|row|port|code|year|ano|version|ver)$/i
 
 const arcMessageUiAtom = atom(
-  { plugin: 'harness', key: 'arcToolDisclosure' } as const,
+  { plugin: 'herdr-jev', key: 'arcToolDisclosure' } as const,
   {} as Record<string, boolean>,
 )
-const arcSkinModeAtom = atom({ plugin: 'harness', key: 'arcSkin' } as const, null as ArcSkinMode | null)
-const arcSkinExplicitFlagAtom = atom({ plugin: 'harness', key: 'arcSkinExplicit' } as const, false)
-const arcPaletteModeAtom = atom({ plugin: 'harness', key: 'arcPalette' } as const, null as ArcPaletteMode | null)
+const arcSkinModeAtom = atom({ plugin: 'herdr-jev', key: 'arcSkin' } as const, null as ArcSkinMode | null)
+const arcSkinExplicitFlagAtom = atom({ plugin: 'herdr-jev', key: 'arcSkinExplicit' } as const, false)
+const arcPaletteModeAtom = atom({ plugin: 'herdr-jev', key: 'arcPalette' } as const, null as ArcPaletteMode | null)
 const enginePluginsListAtom = atom(
   { plugin: 'engine', key: 'plugins' } as const,
   undefined as { name: string; scope: string; state: 'enabled' | 'disabled' | 'failed' }[] | undefined,

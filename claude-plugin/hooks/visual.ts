@@ -3,7 +3,7 @@ import type { AgentState } from './external'
 import { barParts } from './plan'
 import type { Hue } from './plan'
 
-export const REVIEWER_TYPE = 'harness:reviewer'
+export const REVIEWER_TYPE = 'herdr-jev:reviewer'
 
 export const REVIEWER_RULE =
   "Each finding is a candidate, not a fact: it counts only with evidence (a failing test or command, a measurement, or a concrete scenario with file:line); reproduce before fixing; tell the user what you discarded and why; a requirement the user did not ask for is not a defect; 'approved with no findings' is a valid result."

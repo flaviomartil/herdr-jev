@@ -15,16 +15,16 @@ const THREE = {
 }
 
 const bandUi = ($: Engine, surface: 'terminal' | 'desktop', props: typeof BAND_PROPS = BAND_PROPS) =>
-  $.ui.mount({ plugin: 'harness', surface, component: 'AbovePrompt', props })
+  $.ui.mount({ plugin: 'herdr-jev', surface, component: 'AbovePrompt', props })
 
 const besideUi = ($: Engine, surface: 'terminal' | 'desktop', props: typeof BESIDE_PROPS = BESIDE_PROPS) =>
-  $.ui.mount({ plugin: 'harness', surface, component: 'BesidePrompt', props })
+  $.ui.mount({ plugin: 'herdr-jev', surface, component: 'BesidePrompt', props })
 
 const statusUi = ($: Engine, props: typeof STATUS_PROPS = STATUS_PROPS) =>
-  $.ui.mount({ plugin: 'harness', surface: 'terminal', component: 'StatusLine', props })
+  $.ui.mount({ plugin: 'herdr-jev', surface: 'terminal', component: 'StatusLine', props })
 
 const paneUi = async ($: Engine, surface: 'terminal' | 'desktop' = 'terminal', props: typeof PANE_PROPS = PANE_PROPS) => {
-  const ui = await $.ui.mount({ plugin: 'harness', surface, component: 'Pane', requestId: 'jev', props })
+  const ui = await $.ui.mount({ plugin: 'herdr-jev', surface, component: 'Pane', requestId: 'jev', props })
   await ui.press({ key: 'tab-tasks' })
   return ui
 }
@@ -143,7 +143,7 @@ test('urgent failed and needs-you states surface in AbovePrompt, open Tasks, hid
     expect((await ui.find({ type: 'Button', key: 'hide' }))?.props.label).toBe('×')
     await ui.press({ key: 'open-tasks' })
     expect(seen.opened).toContain('jev')
-    expect(seen.state.get('harness.jevTab')).toBe('tasks')
+    expect(seen.state.get('herdr-jev.jevTab')).toBe('tasks')
     await ui.unmount()
 
     const beside = await besideUi($, surface)
@@ -279,7 +279,7 @@ test('review running shows in StatusLine and the pane, and a second refresh neve
   const pane = await paneUi($)
   const first = pane.press({ key: 'refresh-review' })
   await seen.clock.advance(1)
-  expect(seen.state.get('harness.isReviewRunning')).toBe(true)
+  expect(seen.state.get('herdr-jev.isReviewRunning')).toBe(true)
 
   const status = await statusUi($)
   expect(await status.find({ type: 'Text', text: 'review running' })).toBeDefined()
@@ -291,7 +291,7 @@ test('review running shows in StatusLine and the pane, and a second refresh neve
   release()
   await first
   expect(seen.runs.filter(argv => argv[1] === 'review')).toHaveLength(1)
-  expect(seen.state.get('harness.isReviewRunning')).toBe(false)
+  expect(seen.state.get('herdr-jev.isReviewRunning')).toBe(false)
   expect(planState(seen)?.tasks[0]?.state).toBe('verified')
   await pane.unmount()
 })
@@ -498,7 +498,7 @@ test('Run ready in the Tasks tab starts the ready task, Refresh review runs herd
   const ui = await paneUi($)
   await ui.press({ key: 'run-ready' })
   expect(seen.spawns).toHaveLength(1)
-  expect(seen.spawns[0]?.subagentType).toBe('harness:implementer')
+  expect(seen.spawns[0]?.subagentType).toBe('herdr-jev:implementer')
   expect(await ui.find({ type: 'Text', text: /agent-1 · starting/ })).toBeDefined()
 
   await ui.press({ key: 'run-ready' })
@@ -516,5 +516,5 @@ test('/harness opens the unified Jev pane on the Tasks tab', { options: { autoRu
   const ran = await $.command.run({ command: 'harness', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } })
   expect(ran.text).toContain('Jev pane opened (tasks)')
   expect(seen.opened).toContain('jev')
-  expect(seen.state.get('harness.jevTab')).toBe('tasks')
+  expect(seen.state.get('herdr-jev.jevTab')).toBe('tasks')
 })
