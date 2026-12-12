@@ -326,3 +326,10 @@ test("buildLine forwards the slim profile and brief to the pane worker", () => {
   expect(plain).not.toContain("--worker-profile");
   expect(plain).not.toContain("--brief-file");
 });
+
+test("buildLine receives an absolute brief path from panes start", async () => {
+  const code = await panesMain(["panes", "start", "--run", "slim-rel", "--cli", "claude", "--model", "opus", "--prompt-file", promptFile, "--cwd", work, "--host", "background", "--worker-profile", "slim", "--brief-file", "rel/brief.md", "--session", "s-rel"], fakes.env({ HERDR_JEV_STATE_DIR: state.stateDir, HERDR_JEV_NO_TELEMETRY: "1", FAKE_EXIT: "0" }));
+  expect(code).toBe(0);
+  const entry = JSON.parse(readFileSync(join(state.stateDir, "panes", "registry.json"), "utf8"));
+  expect(JSON.stringify(entry)).toContain(join(process.cwd(), "rel/brief.md"));
+});

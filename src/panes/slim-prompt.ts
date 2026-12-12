@@ -181,6 +181,15 @@ export function slimClaudeFlags(input: SlimFlagsInput): SlimFlags {
   };
 }
 
+function carriesGuards(value: string): boolean {
+  try {
+    const parsed = JSON.parse(value);
+    return Boolean(parsed) && typeof parsed === "object" && ("hooks" in parsed || "permissions" in parsed);
+  } catch {
+    return false;
+  }
+}
+
 export function redactCommand(args: readonly string[]): string[] {
-  return args.map((arg, i) => (args[i - 1] === "--settings" && arg.trimStart().startsWith("{") ? "<guards>" : arg));
+  return args.map((arg, i) => (args[i - 1] === "--settings" && carriesGuards(arg) ? "<guards>" : arg));
 }

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { withFileLock } from "../herdr/file-lock.js";
 import { HerdrSocketClient, resolveHerdrSocketPath } from "../herdr/socket.js";
@@ -211,7 +211,7 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
     lingerSec: input.lingerSec ?? DEFAULT_LINGER_SEC, timeoutSec: input.timeoutSec ?? null, inactivitySec: input.inactivitySec ?? null, generation: 1,
     ...(input.failover ? { failover: true } : {}), ...(input.chain ? { chain: input.chain } : {}), ...(input.attemptsLeft ? { attemptsLeft: input.attemptsLeft } : {}),
     ...(input.telemetryOwned ? { telemetryOwned: true } : {}),
-    ...(input.profile ? { profile: input.profile } : {}), ...(input.briefFile ? { briefFile: input.briefFile } : {}),
+    ...(input.profile ? { profile: input.profile } : {}), ...(input.briefFile ? { briefFile: resolve(input.briefFile) } : {}),
   };
   return withLock(ctx, async () => {
     const reg = readRegistry(ctx);

@@ -1774,6 +1774,18 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
 }
 
 export async function launchStageInHerdr(input: Parameters<typeof launchStageInHerdrAttempt>[0]): Promise<LaunchResult> {
+  let result: LaunchResult;
+  try {
+    result = await launchStageReserved(input);
+  } catch (error) {
+    removeSlimCleanup(input.stage);
+    throw error;
+  }
+  if (result.promptDelivered === true || (result.paneCreated !== true && !result.trustRequired && !result.selectionRequired)) removeSlimCleanup(input.stage);
+  return result;
+}
+
+async function launchStageReserved(input: Parameters<typeof launchStageInHerdrAttempt>[0]): Promise<LaunchResult> {
   if (!input.reuseExisting || !input.agentName || process.env.HERDR_ENV !== "1") return launchStageInHerdrAttempt(input);
   let release: (() => Promise<void>) | undefined;
   try {

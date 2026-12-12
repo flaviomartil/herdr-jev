@@ -1,9 +1,9 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyWorkerProfile, buildAgentCommand, buildInlineCommand, runAgentCaptured } from "../src/herdr/launcher";
-import { SLIM_PROMPT, SLIM_READONLY_PROMPT } from "../src/panes/slim-prompt";
+import { applyWorkerProfile as applyRaw, buildAgentCommand, buildInlineCommand, launchStageInHerdr, runAgentCaptured } from "../src/herdr/launcher";
+import { redactCommand, SLIM_PROMPT, SLIM_READONLY_PROMPT } from "../src/panes/slim-prompt";
 import type { StageSpec } from "../src/types/index";
 
 const GUARD = [{ matcher: "Bash", hooks: [{ type: "command", command: "guard.sh" }] }];
@@ -13,6 +13,16 @@ let dir = "";
 let env: NodeJS.ProcessEnv;
 let briefFile = "";
 
+const owned: string[] = [];
+const applyWorkerProfile: typeof applyRaw = (...args) => {
+  const applied = applyRaw(...args);
+  if (applied.capabilityLaunch?.slimCleanup) owned.push(applied.capabilityLaunch.slimCleanup);
+  return applied;
+};
+afterEach(() => {
+  for (const path of owned.splice(0)) rmSync(path, { recursive: true, force: true });
+});
+const leftovers = () => readdirSync(dir).filter((name) => name.startsWith("herdr-jev-slim-"));
 const stage = (over: Partial<StageSpec> = {}): StageSpec => ({ role: "implementer", model: "sonnet-5", effort: "high", extraFlags: [], description: "t", ...over });
 const flagValue = (argv: string[], flag: string) => argv[argv.indexOf(flag) + 1]!;
 const count = (argv: string[], flag: string) => argv.filter((a) => a === flag).length;
@@ -84,7 +94,6 @@ test("slim keeps the brief out of argv and puts it in a private prompt file", ()
   const text = readFileSync(flagValue(argv, "--system-prompt-file"), "utf8");
   expect(text.startsWith(SLIM_PROMPT)).toBe(true);
   expect(text.endsWith(BRIEF)).toBe(true);
-  rmSync(applied.capabilityLaunch!.slimCleanup!, { recursive: true, force: true });
 });
 
 test("slim read-only roles get the read-only prompt and the read-only tool set once", () => {
@@ -95,7 +104,6 @@ test("slim read-only roles get the read-only prompt and the read-only tool set o
   expect(argv).not.toContain("--dangerously-skip-permissions");
   expect(readFileSync(flagValue(argv, "--system-prompt-file"), "utf8")).toBe(SLIM_READONLY_PROMPT);
   expect(JSON.parse(flagValue(argv, "--settings")).skipDangerousModePermissionPrompt).toBeUndefined();
-  rmSync(applied.capabilityLaunch!.slimCleanup!, { recursive: true, force: true });
 });
 
 test("slim fails closed when the account has no PreToolUse guards", () => {
@@ -114,4 +122,39 @@ test("a captured slim run never returns the brief or hooks in commandText and re
   expect(res.commandText).not.toContain("PreToolUse");
   expect(res.commandText).toContain("--settings <guards>");
   expect(existsSync(file)).toBe(false);
+});
+
+test("default commandText keeps the plain bypass settings and slim masks only guard settings", () => {
+  const plain = buildInlineCommand("claude", stage(), "p", false);
+  expect(plain.join(" ")).toContain('--settings {"skipDangerousModePermissionPrompt":true}');
+  expect(redactCommand(plain).join(" ")).toBe(plain.join(" "));
+  const applied = applyWorkerProfile("claude", stage(), { profile: "slim" }, env);
+  expect(redactCommand(buildInlineCommand("claude", applied, "p", false)).join(" ")).toContain("--settings <guards>");
+});
+
+test("failed launches remove the slim prompt file", async () => {
+  const outside = applyWorkerProfile("claude", stage(), { profile: "slim" }, env);
+  const file = flagValue(buildInlineCommand("claude", outside, "p", true), "--system-prompt-file");
+  const saved = process.env.HERDR_ENV;
+  try {
+    delete process.env.HERDR_ENV;
+    const res = await launchStageInHerdr({ client: "claude", stage: outside, handoffPrompt: "p", herdr: {} as never, layout: "split" });
+    expect(res.paneCreated).toBe(false);
+    expect(existsSync(file)).toBe(false);
+
+    const named = applyWorkerProfile("claude", stage(), { profile: "slim" }, env);
+    const file2 = flagValue(buildInlineCommand("claude", named, "p", true), "--system-prompt-file");
+    process.env.HERDR_ENV = "1";
+    const bad = await launchStageInHerdr({ client: "claude", stage: named, handoffPrompt: "p", herdr: {} as never, layout: "split", agentName: "bad name!" });
+    expect(bad.ok).toBe(false);
+    expect(existsSync(file2)).toBe(false);
+  } finally {
+    if (saved === undefined) delete process.env.HERDR_ENV;
+    else process.env.HERDR_ENV = saved;
+  }
+});
+
+test("no slim temp dirs are left behind", () => {
+  for (const path of owned.splice(0)) rmSync(path, { recursive: true, force: true });
+  expect(leftovers()).toEqual([]);
 });

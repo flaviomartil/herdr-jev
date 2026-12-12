@@ -1302,7 +1302,6 @@ program
         };
       }
     }
-    stage = applyWorkerProfile(effectiveClient, stage, { profile: options.workerProfile, briefFile: options.briefFile });
     const isHerdr = process.env.HERDR_ENV === "1";
     if (options.tab && options.split !== undefined) throw new Error("Choose --tab or --split/--no-split");
     if (options.tab && !isHerdr) throw new Error("A peer tab requires Herdr");
@@ -1312,6 +1311,7 @@ program
     const decision = splitMode && isHerdr
       ? await resolveDecideMode({ explicit: options.decide, parentPane: context.sourcePaneId })
       : undefined;
+    stage = applyWorkerProfile(effectiveClient, stage, { profile: options.workerProfile, briefFile: options.briefFile });
 
     if (splitMode) {
       if (!isHerdr) {

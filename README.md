@@ -137,7 +137,8 @@ herdr-jev subagent "fix the failing parser test" --target claude --role implemen
 ```
 
 Guards. The slim worker loads no settings sources, so the guards are copied into an explicit `--settings`:
-- Preserved: the `PreToolUse` hooks from the account `settings.json` and `settings.local.json` (account dir is `CLAUDE_CONFIG_DIR` or `~/.claude`), plus their `permissions.deny` and `permissions.ask` rules.
+- Preserved: the `PreToolUse` hooks from the account `settings.json` and `settings.local.json` (account dir is `CLAUDE_CONFIG_DIR` or `~/.claude`), plus their `permissions.deny` and `permissions.ask` rules. Reading `settings.local.json` from the account dir only adds guards; Claude does not read it from there by default, so this is not a mirror of what Claude loads.
+- Only `PreToolUse`, `deny` and `ask` are carried, not `permissions.allow` or `defaultMode`. With `HERDR_JEV_BYPASS=0` a slim `-p` worker therefore has Bash and Edit denied where the default worker would follow the account allow rules.
 - Not preserved: plugin hooks, project settings (`.claude/settings*.json` in the repository), user-level CLAUDE.md, MCP servers, skills and any other hook event.
 - Fail closed: if the account settings cannot be read or parsed, or no `PreToolUse` hook is found, the slim worker refuses to start. Set `HERDR_JEV_SLIM_ALLOW_NO_GUARDS=1` to run without guards; a loud warning is printed.
 
