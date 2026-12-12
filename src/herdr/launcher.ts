@@ -12,7 +12,7 @@ import { reserveHerdrHandle, claimHerdrSpawn, releaseHerdrSpawn } from "./reserv
 import { takeOverStale } from "./notify.js";
 import { autoTrustEnabled, confirmWorkspaceTrust, type TrustOutcome } from "./trust.js";
 import { createWorkerRun, harnessModelResolve, settleWorkerRun } from "../harness/bridge.js";
-import { resolveWorkerProfile, slimClaudeFlags } from "../panes/slim-prompt.js";
+import { redactCommand, resolveWorkerProfile, slimClaudeFlags } from "../panes/slim-prompt.js";
 
 export interface LaunchResult {
   ok: boolean;
@@ -1092,17 +1092,57 @@ function prepareLaunch(client: ClientKind, stage: StageSpec, structural: readonl
   };
 }
 
+const CAPABILITY_VALUE_FLAGS = new Set(["--mcp-config", "--add-dir", "--settings"]);
+const CAPABILITY_BARE_FLAGS = new Set(["--strict-mcp-config", "--disable-slash-commands"]);
+
+function stripFlags(flags: readonly string[], valued: ReadonlySet<string>, bare: ReadonlySet<string>): { kept: string[]; dropped: string[] } {
+  const kept: string[] = [];
+  const dropped: string[] = [];
+  for (let i = 0; i < flags.length; i++) {
+    const flag = flags[i]!;
+    const name = flag.split("=", 1)[0]!;
+    if (valued.has(name)) {
+      dropped.push(name);
+      if (!flag.includes("=")) i++;
+    } else if (bare.has(name)) {
+      dropped.push(name);
+    } else {
+      kept.push(flag);
+    }
+  }
+  return { kept, dropped };
+}
+
 export function applyWorkerProfile(client: ClientKind, stage: StageSpec, input: { profile?: string; briefFile?: string }, env: NodeJS.ProcessEnv = process.env): StageSpec {
-  if (resolveWorkerProfile(input.profile, env) !== "slim" || resolveBaseClientKind(stage.client ?? client) !== "claude") return stage;
+  if (resolveBaseClientKind(stage.client ?? client) !== "claude") {
+    if (input.briefFile) process.stderr.write("herdr-jev: --brief-file ignored, the slim profile only applies to Claude workers\n");
+    return stage;
+  }
+  if (resolveWorkerProfile(input.profile, env) !== "slim") {
+    if (input.briefFile) process.stderr.write("herdr-jev: --brief-file ignored, the slim worker profile is not active\n");
+    return stage;
+  }
   const readOnly = isReadOnlyRole(stage.role);
-  const flags = slimClaudeFlags({
+  const extra = stripFlags(stage.extraFlags, new Set(["--settings"]), new Set(["--strict-mcp-config"]));
+  if (extra.dropped.includes("--settings")) process.stderr.write("herdr-jev: slim profile replaces the --settings carried by the stage\n");
+  const capability = stripFlags(stage.capabilityLaunch?.flags ?? [], CAPABILITY_VALUE_FLAGS, CAPABILITY_BARE_FLAGS);
+  const lean = slimClaudeFlags({
     briefFile: input.briefFile,
     readOnly,
     env,
     withTools: !readOnly,
     settingsExtra: !readOnly && bypassEnabled(env) ? { skipDangerousModePermissionPrompt: true } : {},
   });
-  return { ...stage, capabilityLaunch: { ...stage.capabilityLaunch, flags: [...(stage.capabilityLaunch?.flags ?? []), ...flags] } };
+  return {
+    ...stage,
+    extraFlags: extra.kept,
+    capabilityLaunch: { ...stage.capabilityLaunch, flags: [...capability.kept, ...lean.flags], slimCleanup: lean.cleanup },
+  };
+}
+
+function removeSlimCleanup(stage: StageSpec): void {
+  const path = stage.capabilityLaunch?.slimCleanup;
+  if (path) rmSync(path, { recursive: true, force: true });
 }
 
 function kiroTrustFlags(stage: StageSpec): string[] {
@@ -1120,7 +1160,7 @@ export function buildAgentCommand(client: ClientKind, stage: StageSpec): string[
   const capFlags = stage.capabilityLaunch?.flags ?? [];
   switch (base) {
     case "claude": {
-      if ([...launch.bypass, ...launch.flags].includes("--dangerously-skip-permissions") && !launch.flags.some((flag) => /^--settings(?:=|$)/.test(flag))) {
+      if ([...launch.bypass, ...launch.flags].includes("--dangerously-skip-permissions") && ![...launch.flags, ...capFlags].some((flag) => /^--settings(?:=|$)/.test(flag))) {
         launch.flags.push("--settings", '{"skipDangerousModePermissionPrompt":true}');
       }
       return [bin, "--model", launch.model, ...launch.flags, ...capFlags, ...launch.bypass, ...launch.readonly];
@@ -1241,7 +1281,7 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
   const herdr = input.herdr ?? createHerdrClient();
   const effectiveClient = input.stage.client ?? input.client;
   const command = buildAgentCommand(effectiveClient, input.stage);
-  const commandText = command.join(" ");
+  const commandText = redactCommand(command).join(" ");
 
   if (process.env.HERDR_ENV !== "1") {
     return {
@@ -1785,7 +1825,7 @@ export function buildInlineCommand(
   switch (base) {
     case "claude": {
       if (nonInteractive) return [bin, "-p", prompt, "--model", launch.model, ...launch.flags, ...capFlags, ...launch.bypass, ...launch.readonly];
-      if ([...launch.bypass, ...launch.flags].includes("--dangerously-skip-permissions") && !launch.flags.some((flag) => /^--settings(?:=|$)/.test(flag))) {
+      if ([...launch.bypass, ...launch.flags].includes("--dangerously-skip-permissions") && ![...launch.flags, ...capFlags].some((flag) => /^--settings(?:=|$)/.test(flag))) {
         launch.flags.push("--settings", '{"skipDangerousModePermissionPrompt":true}');
       }
       return [bin, "--model", launch.model, ...launch.flags, ...capFlags, ...launch.bypass, prompt, ...launch.readonly];
@@ -1818,7 +1858,7 @@ export function buildInlineCommand(
 
 function redactPrompt(args: readonly string[], promptText: string): string {
   const sent = optionSafe(promptText);
-  return args.map((arg) => arg === sent ? "<prompt>" : arg).join(" ");
+  return redactCommand(args).map((arg) => arg === sent ? "<prompt>" : arg).join(" ");
 }
 
 /**
@@ -1836,6 +1876,7 @@ export function runAgentInline(input: {
 
   if (isTestGuardActive()) {
     if (!isTestSafeBinary(args[0])) {
+      removeSlimCleanup(input.stage);
       return { ok: false, exitCode: 126, error: "blocked_by_test_guard", commandText };
     }
   }
@@ -1855,6 +1896,8 @@ export function runAgentInline(input: {
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     return { ok: false, error: errorMsg, commandText };
+  } finally {
+    removeSlimCleanup(input.stage);
   }
 }
 
@@ -1883,6 +1926,7 @@ export function runAgentCaptured(input: {
 
   if (isTestGuardActive()) {
     if (!isTestSafeBinary(args[0])) {
+      removeSlimCleanup(input.stage);
       return { ok: false, output: "", exitCode: 126, error: "blocked_by_test_guard", commandText };
     }
   }
@@ -1909,5 +1953,7 @@ export function runAgentCaptured(input: {
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     return { ok: false, output: "", exitCode: 1, error: errorMsg, commandText };
+  } finally {
+    removeSlimCleanup(input.stage);
   }
 }

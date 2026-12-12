@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 export type WorkerProfile = "default" | "slim";
@@ -16,6 +16,15 @@ export const SLIM_PROMPT = [
   "When done, reply with a short summary of what you changed and how you verified it.",
 ].join("\n");
 
+export const SLIM_READONLY_PROMPT = [
+  "You are a read-only reviewing agent working in the current directory, a git repository.",
+  "You have three tools: Read, Glob and Grep. You cannot run commands or edit files.",
+  "Inspect the code relevant to the task and base every finding on what you actually read.",
+  "Keep reads small: locate code with Grep and read only the ranges you need.",
+  "Report findings with file and line. Do not claim to have changed or run anything.",
+  "When done, reply with a short summary of your findings.",
+].join("\n");
+
 const BRIEF_INTRO = "The orchestrator who knows this project wrote the brief below. Follow it; it takes precedence over your defaults.";
 
 export function resolveWorkerProfile(explicit?: string, env: NodeJS.ProcessEnv = process.env): WorkerProfile {
@@ -26,32 +35,99 @@ export function resolveWorkerProfile(explicit?: string, env: NodeJS.ProcessEnv =
 }
 
 export function readBrief(file: string): string {
-  const text = readFileSync(file);
-  if (text.length > MAX_BRIEF_BYTES) throw new Error(`brief file too large: ${text.length} bytes (max ${MAX_BRIEF_BYTES})`);
-  return text.toString("utf8");
-}
-
-export function buildSlimSystemPrompt(brief?: string): string {
-  return brief === undefined ? SLIM_PROMPT : `${SLIM_PROMPT}\n\n${BRIEF_INTRO}\n\n${brief}`;
-}
-
-export function readAccountSettings(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  let size: number;
   try {
-    return readFileSync(join(env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "settings.json"), "utf8");
-  } catch {
-    return undefined;
+    const info = statSync(file);
+    if (!info.isFile()) throw new Error(`brief is not a regular file: ${file}`);
+    size = info.size;
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("brief is not")) throw error;
+    throw new Error(`brief file unreadable: ${file}`);
   }
+  if (size > MAX_BRIEF_BYTES) throw new Error(`brief file too large: ${size} bytes (max ${MAX_BRIEF_BYTES})`);
+  let data: Buffer;
+  try {
+    data = readFileSync(file);
+  } catch {
+    throw new Error(`brief file unreadable: ${file}`);
+  }
+  if (data.length > MAX_BRIEF_BYTES) throw new Error(`brief file too large: ${data.length} bytes (max ${MAX_BRIEF_BYTES})`);
+  return data.toString("utf8");
 }
 
-export function guardSettingsJson(raw: string | undefined, extra: Record<string, unknown> = {}): string {
-  let preToolUse: unknown;
+export function buildSlimSystemPrompt(brief?: string, readOnly = false): string {
+  const base = readOnly ? SLIM_READONLY_PROMPT : SLIM_PROMPT;
+  return brief === undefined ? base : `${base}\n\n${BRIEF_INTRO}\n\n${brief}`;
+}
+
+export interface AccountFiles {
+  settings?: string;
+  local?: string;
+}
+
+export const ALLOW_NO_GUARDS_ENV = "HERDR_JEV_SLIM_ALLOW_NO_GUARDS";
+
+function accountDir(env: NodeJS.ProcessEnv): string {
+  return env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+}
+
+export function readAccountFiles(env: NodeJS.ProcessEnv = process.env): AccountFiles {
+  const read = (name: string): string | undefined => {
+    const path = join(accountDir(env), name);
+    try {
+      return readFileSync(path, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw new Error(`slim worker refuses to start: cannot read ${path}`);
+    }
+  };
+  return { settings: read("settings.json"), local: read("settings.local.json") };
+}
+
+function parseSettings(raw: string | undefined, name: string): Record<string, any> | undefined {
+  if (raw === undefined) return undefined;
   try {
-    preToolUse = raw ? (JSON.parse(raw) as { hooks?: { PreToolUse?: unknown } }).hooks?.PreToolUse : undefined;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
   } catch {
-    preToolUse = undefined;
+    void 0;
   }
-  const settings = { ...(preToolUse ? { hooks: { PreToolUse: preToolUse } } : {}), ...extra };
-  return JSON.stringify(settings);
+  throw new Error(`slim worker refuses to start: cannot parse account ${name}`);
+}
+
+let warnedNoGuards = false;
+
+export function guardSettings(files: AccountFiles, env: NodeJS.ProcessEnv = process.env, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  const parsed = [parseSettings(files.settings, "settings.json"), parseSettings(files.local, "settings.local.json")];
+  const pre: unknown[] = [];
+  const lists: Record<"deny" | "ask", string[]> = { deny: [], ask: [] };
+  for (const settings of parsed) {
+    if (!settings) continue;
+    const hooks = settings.hooks?.PreToolUse;
+    if (hooks !== undefined) {
+      if (!Array.isArray(hooks)) throw new Error("slim worker refuses to start: account PreToolUse hooks are not an array");
+      pre.push(...hooks);
+    }
+    for (const key of ["deny", "ask"] as const) {
+      const rules = settings.permissions?.[key];
+      if (Array.isArray(rules)) for (const rule of rules) if (typeof rule === "string" && !lists[key].includes(rule)) lists[key].push(rule);
+    }
+  }
+  if (pre.length === 0) {
+    if (env[ALLOW_NO_GUARDS_ENV] !== "1") {
+      throw new Error(`slim worker refuses to start: no PreToolUse guard hooks found in the account settings.json or settings.local.json; fix the account settings or set ${ALLOW_NO_GUARDS_ENV}=1 to run without guards`);
+    }
+    if (!warnedNoGuards) {
+      warnedNoGuards = true;
+      process.stderr.write(`herdr-jev: WARNING ${ALLOW_NO_GUARDS_ENV}=1, slim worker runs WITHOUT PreToolUse guard hooks\n`);
+    }
+  }
+  const permissions = { ...(lists.deny.length ? { deny: lists.deny } : {}), ...(lists.ask.length ? { ask: lists.ask } : {}) };
+  return {
+    ...(pre.length ? { hooks: { PreToolUse: pre } } : {}),
+    ...(Object.keys(permissions).length ? { permissions } : {}),
+    ...extra,
+  };
 }
 
 let warnedNoBrief = false;
@@ -60,24 +136,51 @@ export interface SlimFlagsInput {
   briefFile?: string;
   readOnly: boolean;
   env?: NodeJS.ProcessEnv;
-  readSettings?: () => string | undefined;
+  readFiles?: () => AccountFiles;
   withTools?: boolean;
   settingsExtra?: Record<string, unknown>;
+  promptDir?: string;
 }
 
-export function slimClaudeFlags(input: SlimFlagsInput): string[] {
+export interface SlimFlags {
+  flags: string[];
+  cleanup: string;
+}
+
+export function slimClaudeFlags(input: SlimFlagsInput): SlimFlags {
   const env = input.env ?? process.env;
   const brief = input.briefFile ? readBrief(input.briefFile) : undefined;
   if (brief === undefined && !warnedNoBrief) {
     warnedNoBrief = true;
     process.stderr.write("herdr-jev: slim worker profile running without --brief-file; it has no memory, skills or CLAUDE.md\n");
   }
-  const raw = (input.readSettings ?? (() => readAccountSettings(env)))();
-  return [
-    ...(input.withTools === false ? [] : ["--tools", input.readOnly ? "Read,Glob,Grep" : "Bash,Read,Edit"]),
-    "--system-prompt", buildSlimSystemPrompt(brief),
-    "--strict-mcp-config",
-    "--setting-sources", "",
-    "--settings", guardSettingsJson(raw, input.settingsExtra),
-  ];
+  const settings = guardSettings((input.readFiles ?? (() => readAccountFiles(env)))(), env, input.settingsExtra);
+  let dir: string;
+  let cleanup: string;
+  if (input.promptDir) {
+    mkdirSync(input.promptDir, { recursive: true, mode: 0o700 });
+    dir = input.promptDir;
+    cleanup = join(dir, "system-prompt.txt");
+  } else {
+    dir = mkdtempSync(join(tmpdir(), "herdr-jev-slim-"));
+    chmodSync(dir, 0o700);
+    cleanup = dir;
+  }
+  const file = join(dir, "system-prompt.txt");
+  writeFileSync(file, buildSlimSystemPrompt(brief, input.readOnly), { mode: 0o600 });
+  chmodSync(file, 0o600);
+  return {
+    flags: [
+      ...(input.withTools === false ? [] : ["--tools", input.readOnly ? "Read,Glob,Grep" : "Bash,Read,Edit"]),
+      "--system-prompt-file", file,
+      "--strict-mcp-config",
+      "--setting-sources", "",
+      "--settings", JSON.stringify(settings),
+    ],
+    cleanup,
+  };
+}
+
+export function redactCommand(args: readonly string[]): string[] {
+  return args.map((arg, i) => (args[i - 1] === "--settings" && arg.trimStart().startsWith("{") ? "<guards>" : arg));
 }

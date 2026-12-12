@@ -36,6 +36,8 @@ export interface Entry {
   chain?: string;
   attemptsLeft?: number;
   telemetryOwned?: boolean;
+  profile?: string;
+  briefFile?: string;
   generation: number;
 }
 
@@ -115,6 +117,7 @@ export function buildLine(ctx: Ctx, entry: Entry, interactive: boolean): string 
     ...(timeoutSec ? ["--timeout", String(timeoutSec)] : []),
     ...(inactivitySec ? ["--inactivity", String(inactivitySec)] : []),
     ...(entry.failover ? ["--failover"] : []), ...(entry.chain ? ["--chain", shq(entry.chain)] : []), ...(attemptsLeft ? ["--attempts-left", String(attemptsLeft)] : []),
+    ...(entry.profile ? ["--worker-profile", shq(entry.profile)] : []), ...(entry.briefFile ? ["--brief-file", shq(entry.briefFile)] : []),
     ...(entry.telemetryOwned ? ["--telemetry-owned"] : [])].join(" ");
   const pump = `${bin} panes pump >/dev/null 2>&1`;
   if (!interactive) return `${worker}; ${pump}`;
@@ -140,6 +143,8 @@ export interface StartInput {
   chain?: string;
   attemptsLeft?: number;
   telemetryOwned?: boolean;
+  profile?: string;
+  briefFile?: string;
 }
 
 export interface StartResult {
@@ -206,6 +211,7 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
     lingerSec: input.lingerSec ?? DEFAULT_LINGER_SEC, timeoutSec: input.timeoutSec ?? null, inactivitySec: input.inactivitySec ?? null, generation: 1,
     ...(input.failover ? { failover: true } : {}), ...(input.chain ? { chain: input.chain } : {}), ...(input.attemptsLeft ? { attemptsLeft: input.attemptsLeft } : {}),
     ...(input.telemetryOwned ? { telemetryOwned: true } : {}),
+    ...(input.profile ? { profile: input.profile } : {}), ...(input.briefFile ? { briefFile: input.briefFile } : {}),
   };
   return withLock(ctx, async () => {
     const reg = readRegistry(ctx);
@@ -349,7 +355,7 @@ export async function restart(ctx: Ctx, name: string, yes: boolean): Promise<Out
     runId, name: entry.name, cli: entry.cli, model: entry.model, effort: entry.effort ?? undefined,
     promptFile: entry.promptFile, cwd: entry.cwd, host: entry.host, tab: entry.tab ?? undefined,
     session: entry.session ?? undefined, lingerSec: entry.lingerSec, timeoutSec: entry.timeoutSec ?? undefined, inactivitySec: entry.inactivitySec ?? undefined,
-    telemetryOwned: entry.telemetryOwned,
+    telemetryOwned: entry.telemetryOwned, profile: entry.profile, briefFile: entry.briefFile,
   });
   await withLock(ctx, async () => {
     const reg = readRegistry(ctx);

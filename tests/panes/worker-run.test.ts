@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createTestStateDir } from "../helpers";
 import { readEvents, runDir, summarize } from "../../src/panes/events";
 import { boundResult, buildInvocation, cleanAnswer, HARD_DEADLINE_MARGIN_MS, runWorker, runWorkerDetailed } from "../../src/panes/worker-run";
-import { SLIM_PROMPT } from "../../src/panes/slim-prompt";
+import { SLIM_PROMPT, SLIM_READONLY_PROMPT } from "../../src/panes/slim-prompt";
 import { killProcessTree } from "../../src/herdr/process-tree";
 import { buildLine } from "../../src/panes/manager";
 import { main as panesMain } from "../../src/panes/cli";
@@ -189,63 +189,122 @@ test("telemetryOwned suppresses worker-run telemetry emission and --telemetry-ow
   expect(code).toBe(0);
 });
 
-const slimDeps = (settings?: string, env: NodeJS.ProcessEnv = {}) => ({ env, readAccountSettings: () => settings });
 const GUARD = [{ matcher: "Bash", hooks: [{ type: "command", command: "guard.sh" }] }];
+const LOCAL_GUARD = [{ matcher: "Edit", hooks: [{ type: "command", command: "local-guard.sh" }] }];
+const goodFiles = () => ({ settings: JSON.stringify({ model: "x", hooks: { PreToolUse: GUARD, PostToolUse: [{ matcher: "*" }] }, permissions: { deny: ["Bash(rm -rf:*)"], ask: ["Bash(git push:*)"] } }) });
+const slimDeps = (readAccountFiles: () => { settings?: string; local?: string } = goodFiles, env: NodeJS.ProcessEnv = {}) => ({ env, readAccountFiles });
+let promptCounter = 0;
+const slim = (input: Partial<Parameters<typeof buildInvocation>[0]> = {}, deps = slimDeps()) =>
+  buildInvocation({ cli: "claude", model: "opus", prompt: "p", profile: "slim", promptDir: join(work, `sp${promptCounter++}`), ...input }, deps);
+const flagValue = (argv: string[], flag: string) => argv[argv.indexOf(flag) + 1]!;
 
 test("default claude invocation is unchanged without a profile", () => {
   const built = buildInvocation({ cli: "claude", model: "opus", effort: "high", prompt: "p", bypass: true }, { env: {} });
   expect(built.argv).toEqual(["claude", "-p", "--model", "opus", "--effort", "high", "--dangerously-skip-permissions"]);
   expect(buildInvocation({ cli: "claude", model: "opus", prompt: "p", role: "reviewer" }, { env: {} }).argv).toEqual(["claude", "-p", "--model", "opus", "--tools", "Read,Glob,Grep"]);
-  expect(buildInvocation({ cli: "claude", model: "opus", prompt: "p", profile: "default" }, { env: { HERDR_JEV_WORKER_PROFILE: "slim" } }).argv).not.toContain("--system-prompt");
+  expect(buildInvocation({ cli: "claude", model: "opus", prompt: "p", profile: "default" }, { env: { HERDR_JEV_WORKER_PROFILE: "slim" } }).argv).not.toContain("--system-prompt-file");
 });
 
-test("slim profile adds the lean flags, copies PreToolUse verbatim and never uses --bare", () => {
-  const settings = JSON.stringify({ model: "x", hooks: { PreToolUse: GUARD, PostToolUse: [{ matcher: "*" }] } });
-  const built = buildInvocation({ cli: "claude", model: "opus", prompt: "p", profile: "slim", bypass: true }, slimDeps(settings));
+test("slim profile keeps the prompt out of argv, uses a private file and never --bare", () => {
+  const built = slim({ bypass: true });
   const a = built.argv;
   expect(a.slice(0, 4)).toEqual(["claude", "-p", "--model", "opus"]);
   expect(a).toContain("--dangerously-skip-permissions");
-  expect(a[a.indexOf("--tools") + 1]).toBe("Bash,Read,Edit");
-  expect(a[a.indexOf("--system-prompt") + 1]).toBe(SLIM_PROMPT);
-  expect(a).toContain("--strict-mcp-config");
-  expect(a[a.indexOf("--setting-sources") + 1]).toBe("");
-  expect(JSON.parse(a[a.indexOf("--settings") + 1]!)).toEqual({ hooks: { PreToolUse: GUARD } });
+  expect(flagValue(a, "--tools")).toBe("Bash,Read,Edit");
+  expect(a).not.toContain("--system-prompt");
+  const file = flagValue(a, "--system-prompt-file");
+  expect(readFileSync(file, "utf8")).toBe(SLIM_PROMPT);
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect(a.filter((x) => x === "--strict-mcp-config")).toHaveLength(1);
+  expect(a).not.toContain("--mcp-config");
+  expect(flagValue(a, "--setting-sources")).toBe("");
   expect(a).not.toContain("--bare");
+  expect(a.filter((x) => x === "--settings")).toHaveLength(1);
+  expect(JSON.parse(flagValue(a, "--settings"))).toEqual({ hooks: { PreToolUse: GUARD }, permissions: { deny: ["Bash(rm -rf:*)"], ask: ["Bash(git push:*)"] } });
   expect(built.stdin).toBe("p");
+  expect(built.cleanup).toBe(file);
 });
 
-test("slim read-only roles keep Read,Glob,Grep and no bypass", () => {
-  const a = buildInvocation({ cli: "claude", model: "opus", prompt: "p", profile: "slim", role: "reviewer" }, slimDeps()).argv;
-  expect(a[a.indexOf("--tools") + 1]).toBe("Read,Glob,Grep");
+test("slim read-only roles keep Read,Glob,Grep, no bypass and a read-only prompt", () => {
+  const a = slim({ role: "reviewer", bypass: true }).argv;
+  expect(flagValue(a, "--tools")).toBe("Read,Glob,Grep");
   expect(a).not.toContain("--dangerously-skip-permissions");
+  const text = readFileSync(flagValue(a, "--system-prompt-file"), "utf8");
+  expect(text).toBe(SLIM_READONLY_PROMPT);
+  expect(text).not.toContain("Bash");
+  expect(text).not.toContain("SLIM");
 });
 
 test("HERDR_JEV_WORKER_PROFILE selects slim and an explicit profile wins", () => {
-  expect(buildInvocation({ cli: "claude", model: "opus", prompt: "p" }, slimDeps(undefined, { HERDR_JEV_WORKER_PROFILE: "slim" })).argv).toContain("--system-prompt");
-  expect(buildInvocation({ cli: "claude", model: "opus", prompt: "p", profile: "default" }, slimDeps(undefined, { HERDR_JEV_WORKER_PROFILE: "slim" })).argv).not.toContain("--system-prompt");
-  expect(() => buildInvocation({ cli: "claude", model: "opus", prompt: "p" }, slimDeps(undefined, { HERDR_JEV_WORKER_PROFILE: "bogus" }))).toThrow("invalid worker profile");
+  const env = { HERDR_JEV_WORKER_PROFILE: "slim" };
+  expect(buildInvocation({ cli: "claude", model: "opus", prompt: "p", promptDir: join(work, "spenv") }, slimDeps(goodFiles, env)).argv).toContain("--system-prompt-file");
+  expect(buildInvocation({ cli: "claude", model: "opus", prompt: "p", profile: "default" }, slimDeps(goodFiles, env)).argv).not.toContain("--system-prompt-file");
+  expect(() => buildInvocation({ cli: "claude", model: "opus", prompt: "p" }, slimDeps(goodFiles, { HERDR_JEV_WORKER_PROFILE: "bogus" }))).toThrow("invalid worker profile");
 });
 
-test("slim brief is appended exactly and an oversized brief throws", () => {
+test("slim brief is appended exactly to the file and an oversized or non-regular brief throws", () => {
   const brief = join(work, "brief.md");
   writeFileSync(brief, "Rule 1\nRule 2\n");
-  const a = buildInvocation({ cli: "claude", model: "opus", prompt: "p", profile: "slim", briefFile: brief }, slimDeps()).argv;
-  expect(a[a.indexOf("--system-prompt") + 1]).toBe(`${SLIM_PROMPT}\n\nThe orchestrator who knows this project wrote the brief below. Follow it; it takes precedence over your defaults.\n\nRule 1\nRule 2\n`);
+  const a = slim({ briefFile: brief }).argv;
+  expect(readFileSync(flagValue(a, "--system-prompt-file"), "utf8")).toBe(`${SLIM_PROMPT}\n\nThe orchestrator who knows this project wrote the brief below. Follow it; it takes precedence over your defaults.\n\nRule 1\nRule 2\n`);
+  expect(a.join(" ")).not.toContain("Rule 1");
   const big = join(work, "big.md");
   writeFileSync(big, "x".repeat(64 * 1024 + 1));
-  expect(() => buildInvocation({ cli: "claude", model: "opus", prompt: "p", profile: "slim", briefFile: big }, slimDeps())).toThrow("too large");
+  expect(() => slim({ briefFile: big })).toThrow("too large");
+  expect(() => slim({ briefFile: work })).toThrow("not a regular file");
+  expect(() => slim({ briefFile: join(work, "missing.md") })).toThrow("unreadable");
 });
 
-test("slim passes empty settings when the account has none or no PreToolUse", () => {
-  const settingsOf = (raw?: string) => { const a = buildInvocation({ cli: "claude", model: "opus", prompt: "p", profile: "slim" }, slimDeps(raw)).argv; return a[a.indexOf("--settings") + 1]; };
-  expect(settingsOf(undefined)).toBe("{}");
-  expect(settingsOf("not json")).toBe("{}");
-  expect(settingsOf(JSON.stringify({ hooks: {} }))).toBe("{}");
+test("slim fails closed without guards, with broken settings, or an unreadable account", () => {
+  expect(() => slim({}, slimDeps(() => ({})))).toThrow("no PreToolUse guard hooks");
+  expect(() => slim({}, slimDeps(() => ({ settings: JSON.stringify({ hooks: {} }) })))).toThrow("no PreToolUse guard hooks");
+  expect(() => slim({}, slimDeps(() => ({ settings: "not json" })))).toThrow("cannot parse");
+  expect(() => slim({}, slimDeps(() => ({ settings: JSON.stringify({ hooks: { PreToolUse: GUARD } }), local: "{" })))).toThrow("cannot parse");
+  expect(() => slim({}, slimDeps(() => { throw new Error("slim worker refuses to start: cannot read x"); }))).toThrow("cannot read");
+  const home = mkTmp("slim-unreadable");
+  mkdirSync(join(home, "settings.json"));
+  expect(() => slim({}, { env: { CLAUDE_CONFIG_DIR: home }, readAccountFiles: undefined })).toThrow("cannot read");
+});
+
+test("explicit opt-out lets slim run without guards", () => {
+  const a = slim({}, slimDeps(() => ({}), { HERDR_JEV_SLIM_ALLOW_NO_GUARDS: "1" })).argv;
+  expect(flagValue(a, "--settings")).toBe("{}");
+});
+
+test("slim merges PreToolUse from settings.json and settings.local.json and carries deny and ask", () => {
+  const files = () => ({
+    settings: JSON.stringify({ hooks: { PreToolUse: GUARD }, permissions: { deny: ["A", "B"] } }),
+    local: JSON.stringify({ hooks: { PreToolUse: LOCAL_GUARD }, permissions: { deny: ["B", "C"], ask: ["D"] } }),
+  });
+  const a = slim({}, slimDeps(files)).argv;
+  expect(JSON.parse(flagValue(a, "--settings"))).toEqual({ hooks: { PreToolUse: [...GUARD, ...LOCAL_GUARD] }, permissions: { deny: ["A", "B", "C"], ask: ["D"] } });
+});
+
+test("slim reads the account dir from CLAUDE_CONFIG_DIR", () => {
+  const dir = mkTmp("slim-account");
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ hooks: { PreToolUse: GUARD } }));
+  writeFileSync(join(dir, "settings.local.json"), JSON.stringify({ hooks: { PreToolUse: LOCAL_GUARD } }));
+  const a = buildInvocation({ cli: "claude", model: "opus", prompt: "p", profile: "slim", promptDir: join(work, "spdir") }, { env: { CLAUDE_CONFIG_DIR: dir } }).argv;
+  expect(JSON.parse(flagValue(a, "--settings")).hooks.PreToolUse).toEqual([...GUARD, ...LOCAL_GUARD]);
 });
 
 test("slim leaves other CLIs untouched", () => {
-  const a = buildInvocation({ cli: "kimi", model: "k", prompt: "p", profile: "slim" }, slimDeps()).argv;
-  expect(a).toEqual(["kimi", "-m", "k", "-p", "p"]);
+  expect(slim({ cli: "kimi", model: "k" }).argv).toEqual(["kimi", "-m", "k", "-p", "p"]);
+});
+
+test("the slim prompt file is removed after the worker run", async () => {
+  const dir = mkTmp("slim-run");
+  const bin = join(dir, "claude");
+  writeFileSync(bin, "#!/bin/sh\ncat >/dev/null\nexit 0\n", { mode: 0o755 });
+  const home = mkTmp("slim-run-home");
+  writeFileSync(join(home, "settings.json"), JSON.stringify({ hooks: { PreToolUse: GUARD } }));
+  const env = fakes.env({ HERDR_JEV_STATE_DIR: state.stateDir, HERDR_JEV_NO_TELEMETRY: "1", CLAUDE_CONFIG_DIR: home, PATH: `${dir}:${process.env.PATH}`, HERDR_JEV_WORKER_PROFILE: "slim" });
+  const report = await runWorkerDetailed({ runId: "slim-cleanup", cli: "claude", model: "opus", promptFile, cwd: work, env, echo: () => undefined, timeoutMs: 20_000 });
+  expect(report.outcome).toBe("done");
+  expect(existsSync(join(runDir("slim-cleanup", env), "system-prompt.txt"))).toBe(false);
+  const start = readEvents("slim-cleanup", env).find((e: any) => e.type === "start") as any;
+  expect(start.argv).toContain("<guards>");
+  expect(start.argv.join(" ")).not.toContain("PreToolUse");
 });
 
 test("worker-run and subagent CLIs accept the slim flags", async () => {
@@ -255,4 +314,15 @@ test("worker-run and subagent CLIs accept the slim flags", async () => {
   const text = help.stdout.toString();
   expect(text).toContain("--worker-profile <profile>");
   expect(text).toContain("--brief-file <path>");
+});
+
+test("buildLine forwards the slim profile and brief to the pane worker", () => {
+  const ctx = {} as any;
+  const entry = { runId: "r1", name: "r1", cli: "claude", model: "opus", effort: null, cwd: "/w", promptFile: "/p", host: "background", paneId: null, tab: null, status: "queued", session: null, createdAt: 0, lingerSec: 0, timeoutSec: null, inactivitySec: null, generation: 1, profile: "slim", briefFile: "/b r.md" } as any;
+  const withSlim = buildLine({ ...ctx, env: {} } as any, entry, false);
+  expect(withSlim).toContain("--worker-profile 'slim'");
+  expect(withSlim).toContain("--brief-file '/b r.md'");
+  const plain = buildLine({ ...ctx, env: {} } as any, { ...entry, profile: undefined, briefFile: undefined }, false);
+  expect(plain).not.toContain("--worker-profile");
+  expect(plain).not.toContain("--brief-file");
 });

@@ -127,16 +127,21 @@ bun bin/herdr-jev.js mcp
 
 ## Slim Claude worker profile
 
-Claude workers inherit the whole account by default (CLAUDE.md, rules, hooks, memory, every tool). The opt-in `slim` profile starts a short system prompt with only Bash, Read and Edit, no MCP servers and no settings except the account's PreToolUse guard hooks; on the same model it sent a median of about 27k input tokens instead of about 273k on small tasks, with the same pass rate (25/25 vs 25/25).
+Claude workers inherit the whole account by default (CLAUDE.md, rules, hooks, memory, every tool). The opt-in `slim` profile starts a short system prompt with only Bash, Read and Edit (read-only roles get Read, Glob and Grep with a matching read-only prompt), no MCP servers and no skills. In our internal benchmark (same model, easy suite, 25 runs per side) it sent a median of about 27k input tokens instead of about 273k, with the same pass rate (25/25 vs 25/25).
 
-The slim worker has no memory, skills or CLAUDE.md, so the orchestrator must write the brief: project rules, server context and decisions taken from memory. Pass it with `--brief-file` (max 64 KiB); it is appended to the system prompt and takes precedence over the defaults.
+The slim worker has no memory, skills or CLAUDE.md, so the orchestrator must write the brief: project rules, server context and decisions taken from memory. Pass it with `--brief-file` (a readable regular file, max 64 KiB). The brief and the slim prompt are written to a private 0600 file and passed with `--system-prompt-file`, so they never appear in argv, process listings or the command text returned to the orchestrator.
 
 ```bash
 herdr-jev subagent "fix the failing parser test" --target claude --role implementer \
   --worker-profile slim --brief-file /var/tmp/brief.md
 ```
 
-The profile can also be chosen with `HERDR_JEV_WORKER_PROFILE=slim`, the MCP `herdr_spawn_subagent` inputs `profile` and `briefFile`, or `herdr-jev worker-run --worker-profile slim --brief-file <path>`. It keeps the logged-in subscription (it never uses `--bare`) and only applies to Claude workers.
+Guards. The slim worker loads no settings sources, so the guards are copied into an explicit `--settings`:
+- Preserved: the `PreToolUse` hooks from the account `settings.json` and `settings.local.json` (account dir is `CLAUDE_CONFIG_DIR` or `~/.claude`), plus their `permissions.deny` and `permissions.ask` rules.
+- Not preserved: plugin hooks, project settings (`.claude/settings*.json` in the repository), user-level CLAUDE.md, MCP servers, skills and any other hook event.
+- Fail closed: if the account settings cannot be read or parsed, or no `PreToolUse` hook is found, the slim worker refuses to start. Set `HERDR_JEV_SLIM_ALLOW_NO_GUARDS=1` to run without guards; a loud warning is printed.
+
+The profile can also be chosen with `HERDR_JEV_WORKER_PROFILE=slim`, the MCP `herdr_spawn_subagent` inputs `profile` and `briefFile`, `herdr-jev worker-run --worker-profile slim --brief-file <path>` or `herdr-jev panes start --worker-profile slim --brief-file <path>`. It keeps the logged-in subscription (it never uses `--bare`) and only applies to Claude workers. Prompt files of workers launched into a Herdr tab or split stay in the temp directory with mode 0600 because the pane owns their lifecycle; inline, captured and `worker-run` runs delete them when the run ends.
 
 ## Child Supervision
 

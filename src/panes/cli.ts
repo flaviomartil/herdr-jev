@@ -85,6 +85,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           session: str(opts.session), lingerSec: num(opts.linger), timeoutSec: num(opts.timeout), inactivitySec: num(opts.inactivity),
           failover: opts.failover === true, chain: str(opts.chain), attemptsLeft: num(opts["attempts-left"]),
           telemetryOwned: opts["telemetry-owned"] === true,
+          profile: str(opts["worker-profile"]), briefFile: str(opts["brief-file"]),
         });
         out({ ...started, eventsFile: eventsFile(started.runId, env) });
         return 0;
