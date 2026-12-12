@@ -10,6 +10,7 @@ import { createHost, detectHost, processCmd, shq } from "./host.js";
 import type { Cmd, HostKind, PaneHost } from "./host.js";
 import { killGroup } from "./worker-run.js";
 import type { WorkerCli } from "./worker-run.js";
+import type { RoleKind } from "../types/index.js";
 
 export const MAX_VISIBLE = 3;
 const DEFAULT_LINGER_SEC = 30;
@@ -35,6 +36,7 @@ export interface Entry {
   chain?: string;
   attemptsLeft?: number;
   telemetryOwned?: boolean;
+  role?: RoleKind;
   generation: number;
 }
 
@@ -102,6 +104,7 @@ export function buildLine(ctx: Ctx, entry: Entry, interactive: boolean): string 
   const bin = shq(workerBin(ctx));
   const worker = [bin, "worker-run", "--cli", shq(entry.cli), "--model", shq(entry.model),
     ...(entry.effort ? ["--effort", shq(entry.effort)] : []),
+    ...(entry.role ? ["--role", shq(entry.role)] : []),
     "--prompt-file", shq(entry.promptFile), "--run-id", shq(entry.runId), "--cwd", shq(entry.cwd),
     ...(timeoutSec ? ["--timeout", String(timeoutSec)] : []),
     ...(inactivitySec ? ["--inactivity", String(inactivitySec)] : []),
@@ -131,6 +134,7 @@ export interface StartInput {
   chain?: string;
   attemptsLeft?: number;
   telemetryOwned?: boolean;
+  role?: RoleKind;
 }
 
 export interface StartResult {
@@ -197,6 +201,7 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
     lingerSec: input.lingerSec ?? DEFAULT_LINGER_SEC, timeoutSec: input.timeoutSec ?? null, inactivitySec: input.inactivitySec ?? null, generation: 1,
     ...(input.failover ? { failover: true } : {}), ...(input.chain ? { chain: input.chain } : {}), ...(input.attemptsLeft ? { attemptsLeft: input.attemptsLeft } : {}),
     ...(input.telemetryOwned ? { telemetryOwned: true } : {}),
+    ...(input.role ? { role: input.role } : {}),
   };
   return withLock(ctx, async () => {
     const reg = readRegistry(ctx);
