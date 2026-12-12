@@ -37,6 +37,14 @@ const BREAKER_THRESHOLD = 3;
 const BREAKER_BASE_MS = 5000;
 const BREAKER_MAX_MS = 120_000;
 const GC_AGE_MS = 86_400_000;
+// A lockout end comes from worker output (retry-after, "resets in ..."), which is untrusted text.
+// Weekly quotas reset within 7 days, so a later end is treated as a parsing or injection artifact.
+export const MAX_LOCKOUT_MS = 7 * 86_400_000;
+
+/** Cap a lockout end parsed from worker output. Lockouts set by hand (`health lock --until`) are not capped. */
+export function capParsedLockoutEnd(until: number, now: number): number {
+  return Math.min(until, now + MAX_LOCKOUT_MS);
+}
 
 export function healthDir(env: NodeJS.ProcessEnv = process.env): string {
   const override = env.HERDR_JEV_HEALTH_DIR?.trim();

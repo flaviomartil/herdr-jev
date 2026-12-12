@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runChain, parseChain } from "../../src/failover/failover";
 import type { AttemptReport, Target } from "../../src/failover/failover";
-import { Health } from "../../src/failover/health";
+import { Health, MAX_LOCKOUT_MS } from "../../src/failover/health";
 
 const ok = (): AttemptReport => ({ code: 0, outcome: "done", output: "fine" });
 const bad = (output: string, code = 1): AttemptReport => ({ code, outcome: "failed", output });
@@ -76,6 +76,13 @@ test("quota locks the target until the parsed reset and falls to the next target
   expect(await runChain([C, B], s.deps)).toBe(0);
   expect(s.ran).toEqual(["claude/m3", "agy/m2"]);
   expect(s.health.lockoutFor("claude", "m3")).toMatchObject({ reason: "quota", until: epoch * 1000 });
+});
+
+test("a quota reset parsed from worker output is capped at 7 days", async () => {
+  const epoch = Math.floor((1_794_000_000_000 + 400 * 86_400_000) / 1000);
+  const s = setup((t) => (t.cli === "claude" ? bad(`Claude AI usage limit reached|${epoch}`) : ok()));
+  expect(await runChain([C, B], s.deps)).toBe(0);
+  expect(s.health.lockoutFor("claude", "m3")?.until).toBe(1_794_000_000_000 + MAX_LOCKOUT_MS);
 });
 
 test("auth locks the whole cli", async () => {
