@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { AGY_AUTH_EARLY } from "../failover/outcome/agy.js";
 import { bypassEnabled, resolveAntigravityModel } from "../herdr/launcher.js";
+import { killChildTree, killProcessTree, SPAWN_DETACHED } from "../herdr/process-tree.js";
 import { redactSecrets } from "../herdr/pane-text.js";
 import { parseModelOverrides } from "../judge/index.js";
 import type { RoleKind } from "../types/index.js";
@@ -119,6 +120,8 @@ export interface WorkerOptions {
   graceMs?: number;
   finalExit?: boolean;
   telemetryOwned?: boolean;
+  /** Test seam: how the worker's process tree is signalled. */
+  killTree?: (pid: number, signal: NodeJS.Signals) => boolean;
 }
 
 export interface WorkerReport {
@@ -134,6 +137,8 @@ const TAIL_LINES = 40;
 const TAIL_CHARS = 4000;
 const RESULT_CHARS = 8000;
 const RAW_LINES = 2000;
+// After the SIGKILL grace, wait this much longer for "close" before giving up on the child.
+export const HARD_DEADLINE_MARGIN_MS = 2000;
 
 export function cleanAnswer(lines: string[]): string {
   const kept = lines.filter((l) => !/^hook: /.test(l));
@@ -219,12 +224,7 @@ export function emitWorkerTelemetry(opts: {
 }
 
 export function killGroup(pgid: number, signal: NodeJS.Signals): boolean {
-  try {
-    process.kill(-pgid, signal);
-    return true;
-  } catch {
-    return false;
-  }
+  return killProcessTree(pgid, signal);
 }
 
 function reportHerdr(env: NodeJS.ProcessEnv, cli: string, state: string, message: string): void {
@@ -291,10 +291,23 @@ export async function runWorkerDetailed(opts: WorkerOptions): Promise<WorkerRepo
   const startedAt = Date.now();
 
   return new Promise<WorkerReport>((resolve) => {
-    const child = spawn(bin, args, { cwd: opts.cwd, detached: true, stdio: ["pipe", "pipe", "pipe"], env });
+    const child = spawn(bin, args, { cwd: opts.cwd, detached: SPAWN_DETACHED, stdio: ["pipe", "pipe", "pipe"], env, windowsHide: true });
     const pid = child.pid ?? 0;
     let finished = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let hardTimer: ReturnType<typeof setTimeout> | undefined;
+    const kill = (signal: NodeJS.Signals) => killChildTree(child, signal, opts.killTree ? { killTree: opts.killTree } : {});
+    // If the child survives the kill (or "close" never comes), still end the run, so it never stays "running".
+    const escalate = () => {
+      kill("SIGTERM");
+      killTimer = setTimeout(() => kill("SIGKILL"), grace);
+      hardTimer = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        child.unref();
+        finish(null, null);
+      }, grace + HARD_DEADLINE_MARGIN_MS);
+    };
     let outcome: "done" | "failed" | "timeout" | "interrupted" = "failed";
     let outCount = 0;
     const tail: string[] = [];
@@ -308,15 +321,13 @@ export async function runWorkerDetailed(opts: WorkerOptions): Promise<WorkerRepo
       if (kind === "auth") {
         if (finished || authKilled) return;
         authKilled = true;
-        killGroup(pid, "SIGTERM");
-        killTimer = setTimeout(() => killGroup(pid, "SIGKILL"), grace);
+        escalate();
         return;
       }
       if (finished || outcome === "timeout" || outcome === "interrupted") return;
       outcome = kind;
       if (kind === "timeout") appendEvent(opts.runId, { type: "timeout", kind: stopKind }, env);
-      killGroup(pid, "SIGTERM");
-      killTimer = setTimeout(() => killGroup(pid, "SIGKILL"), grace);
+      escalate();
     };
     let stopKind = "absolute";
 
@@ -382,7 +393,8 @@ export async function runWorkerDetailed(opts: WorkerOptions): Promise<WorkerRepo
       clearTimeout(absolute);
       clearTimeout(idle);
       clearTimeout(killTimer);
-      killGroup(pid, "SIGKILL");
+      clearTimeout(hardTimer);
+      kill("SIGKILL");
       for (const [s, h] of handlers) process.off(s, h);
       if (outcome === "failed" && code === 0) outcome = "done";
       const exitCode = outcome === "timeout" ? 124 : outcome === "interrupted" ? 130 : authKilled ? 1 : code ?? 1;

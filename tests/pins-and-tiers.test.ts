@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -19,6 +19,7 @@ import { decideRoute } from "../src/routing/policy.js";
 import { renderDelegationBlock } from "../src/routing/prompt.js";
 import { heuristicRoute, TurnRouter } from "../src/routing/router.js";
 import { createFakeHarness, type FakeHarness } from "./fake-harness.js";
+import { POSIX_MODES } from "./helpers.js";
 import type { TriageDecision } from "../src/types/index.js";
 
 let configDir: string;
@@ -69,7 +70,7 @@ describe("persistent cross-harness pins & alias resolution", () => {
     });
 
     const mode = statSync(resolveRoutingConfigPath(configDir)).mode & 0o777;
-    expect(mode).toBe(0o600);
+    if (POSIX_MODES) expect(mode).toBe(0o600);
 
     const pins = listPins(configDir);
     expect(pins).toEqual([
@@ -83,6 +84,46 @@ describe("persistent cross-harness pins & alias resolution", () => {
 
     unsetPin("claude.implementer", configDir);
     expect(listPins(configDir)).toEqual([]);
+  });
+
+  it("warns about a corrupt routing.json and backs it up before the next write", () => {
+    const routingPath = resolveRoutingConfigPath(configDir);
+    const corrupt = '{"pins":{"claude.implementer":{"client":"codex","model":"gpt-6-luna"}';
+    writeFileSync(routingPath, corrupt);
+    const writes: string[] = [];
+    const realWrite = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      writes.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      expect(listPins(configDir)).toEqual([]);
+      setPin("claude.reviewer", { client: "codex", model: "sol" }, configDir);
+    } finally {
+      process.stderr.write = realWrite;
+    }
+    expect(writes.join("")).toContain("unreadable");
+    const backups = readdirSync(configDir).filter((f) => f.startsWith("routing.json.corrupt-"));
+    expect(backups).toHaveLength(1);
+    expect(readFileSync(join(configDir, backups[0]!), "utf-8")).toBe(corrupt);
+    expect(listPins(configDir).map((p) => p.key)).toEqual(["claude.reviewer"]);
+  });
+
+  it("treats a missing routing.json as no pins without warning or backup", () => {
+    const writes: string[] = [];
+    const realWrite = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      writes.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      expect(listPins(configDir)).toEqual([]);
+      setPin("claude.reviewer", { client: "codex", model: "sol" }, configDir);
+    } finally {
+      process.stderr.write = realWrite;
+    }
+    expect(writes.join("")).not.toContain("unreadable");
+    expect(readdirSync(configDir).filter((f) => f.includes(".corrupt-"))).toEqual([]);
   });
 
   it("refuses symlinked routing.json target", () => {

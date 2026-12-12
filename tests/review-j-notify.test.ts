@@ -3,7 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createFakeHerdr, createTempHome } from "./helpers.ts";
+import { createFakeHerdr, createTempHome, tempHomeEnv } from "./helpers.ts";
 import { createProcessCommandAdapter } from "../src/herdr/client.ts";
 import { handleNotifyCommand, isInsideDir, takeOverStale, updateEscalations } from "../src/herdr/notify.ts";
 
@@ -75,7 +75,7 @@ function writeScript(name: string, body: string): string {
 }
 
 function cliEnv(overrides: Record<string, string | undefined>): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: createTempHome() };
+  const env: NodeJS.ProcessEnv = { ...process.env, ...tempHomeEnv() };
   for (const [key, value] of Object.entries(overrides)) {
     if (value === undefined) delete env[key];
     else env[key] = value;

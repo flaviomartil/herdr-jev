@@ -1,6 +1,7 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { delimiter, join } from "node:path";
+import { killChildTree, SPAWN_DETACHED } from "../herdr/process-tree.js";
 import { scrubbedEnv } from "./env.js";
 import { trackChild } from "./scope.js";
 
@@ -80,7 +81,8 @@ export const defaultSpawn: SpawnFn = (argv, options) => {
   const child = nodeSpawn(bin, args, {
     cwd: options.cwd,
     env: memberEnv.env,
-    detached: true,
+    detached: SPAWN_DETACHED,
+    windowsHide: true,
     stdio: [options.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
   });
   const untrack = trackChild(child);
@@ -111,17 +113,7 @@ export const defaultSpawn: SpawnFn = (argv, options) => {
     child.stdin.end(options.stdin);
   }
   const signalGroup = (signal: NodeJS.Signals) => {
-    const pid = child.pid;
-    if (pid === undefined) return;
-    try {
-      process.kill(-pid, signal);
-    } catch {
-      try {
-        child.kill(signal);
-      } catch {
-        return;
-      }
-    }
+    killChildTree(child, signal);
   };
   return {
     result,

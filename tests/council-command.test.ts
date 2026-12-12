@@ -8,7 +8,7 @@ import { resolveCouncilApiKey } from "../src/council/key.js";
 import { parseCrossHarnessConfig } from "../src/delegation/cross-harness.js";
 import { fakeSpawn, git, makeRepo, ok, privatePath, writeIn } from "./council-helpers.js";
 import { fakeJev } from "./council-synth-support.js";
-import { createTestStateDir } from "./helpers.js";
+import { createTestStateDir, prependPath } from "./helpers.js";
 
 let repo: string;
 let state: { stateDir: string; cleanup: () => void };
@@ -321,7 +321,7 @@ describe("council key lookup", () => {
     const savedVault = process.env.TYPESAFE_VAULT_ENTRY;
     writeFileSync(join(dir, "vault"), "#!/bin/sh\nexec sleep 30\n");
     chmodSync(join(dir, "vault"), 0o755);
-    process.env.PATH = `${dir}:${savedPath}`;
+    process.env.PATH = prependPath(dir, savedPath);
     process.env.TYPESAFE_VAULT_ENTRY = "test/typesafe-entry";
     delete process.env.TYPESAFE_API_KEY;
     try {
@@ -350,7 +350,7 @@ describe("council key lookup", () => {
     const savedVault = process.env.TYPESAFE_VAULT_ENTRY;
     writeFileSync(join(dir, "vault"), `#!/bin/sh\ntouch '${marker}'\necho should-not-run\n`);
     chmodSync(join(dir, "vault"), 0o755);
-    process.env.PATH = `${dir}:${savedPath}`;
+    process.env.PATH = prependPath(dir, savedPath);
     delete process.env.TYPESAFE_API_KEY;
     delete process.env.TYPESAFE_VAULT_ENTRY;
     try {

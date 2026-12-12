@@ -1,19 +1,26 @@
 import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { sep } from "node:path";
+import { sep, win32 } from "node:path";
 import type { HerdrCommandResult } from "../types/index.js";
 import { classifyHerdrError } from "./errors.js";
 import { ANSI_PATTERN } from "./pane-text.js";
+import { killChildTree, SPAWN_DETACHED } from "./process-tree.js";
 import { isTestGuardActive } from "./state-dir.js";
 
 const TRUSTED_TMP_ROOTS: readonly string[] = ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp"];
 
-export function resolveFakeBinDir(reported: string = tmpdir(), real: (path: string) => string = realpathSync): string {
+export function resolveFakeBinDir(
+  reported: string = tmpdir(),
+  real: (path: string) => string = realpathSync,
+  platform: NodeJS.Platform = process.platform,
+): string {
   let candidate = "/tmp";
   try {
-    const resolved = real(reported.replace(/\/+$/, "") || "/");
+    const resolved = real(reported.replace(/[\\/]+$/, "") || "/");
     if (TRUSTED_TMP_ROOTS.includes(resolved) || resolved.startsWith("/private/var/folders/")) candidate = resolved;
+    // Windows has no shared /tmp: the per-user %TEMP% plays the role of macOS /var/folders.
+    else if (platform === "win32" && win32.isAbsolute(resolved)) candidate = resolved;
   } catch {}
   try {
     return real(candidate);
@@ -24,10 +31,13 @@ export function resolveFakeBinDir(reported: string = tmpdir(), real: (path: stri
 
 const FAKE_BIN_DIR = resolveFakeBinDir();
 
-export function isTestSafeBinary(path: string): boolean {
-  if (!path.includes("/")) return false;
+export function isTestSafeBinary(path: string, platform: NodeJS.Platform = process.platform): boolean {
+  const windows = platform === "win32";
+  if (!path.includes("/") && !(windows && path.includes("\\"))) return false;
   try {
-    return realpathSync(path).startsWith(FAKE_BIN_DIR + sep);
+    const real = realpathSync(path);
+    const root = FAKE_BIN_DIR + sep;
+    return windows ? real.toLowerCase().startsWith(root.toLowerCase()) : real.startsWith(root);
   } catch {
     return false;
   }
@@ -114,7 +124,7 @@ export function createProcessCommandAdapter(
           }
         }
       }
-      const child = spawn(command, args, { detached: true, stdio: ["ignore", "pipe", "pipe"], env: options.env ?? process.env, signal: options.signal, killSignal: "SIGKILL" });
+      const child = spawn(command, args, { detached: SPAWN_DETACHED, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: options.env ?? process.env, signal: options.signal, killSignal: "SIGKILL" });
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
       let stdoutBytes = 0;
@@ -125,14 +135,7 @@ export function createProcessCommandAdapter(
         ? Math.max(timeoutMs, nativeTimeout + 2000) : timeoutMs;
       const timer = setTimeout(() => {
         timedOut = true;
-        if (child.pid) {
-          try {
-            process.kill(-child.pid, "SIGKILL");
-            return;
-          } catch {
-          }
-        }
-        child.kill("SIGKILL");
+        killChildTree(child, "SIGKILL");
       }, deadline);
 
       child.stdout?.on("data", (chunk: Buffer) => {
@@ -155,7 +158,7 @@ export function createProcessCommandAdapter(
         const exit = code ?? 1;
         const stdout = Buffer.concat(stdoutChunks, stdoutBytes).toString("utf8");
         const stderr = Buffer.concat(stderrChunks, stderrBytes).toString("utf8");
-        resolve({ ok: exit === 0, code: exit, stdout, stderr: timedOut ? `${stderr}\ncommand timed out; acknowledgement unknown` : stderr });
+        resolve({ ok: exit === 0 && !timedOut, code: exit, stdout, stderr: timedOut ? `${stderr}\ncommand timed out; acknowledgement unknown` : stderr });
       });
     });
 }

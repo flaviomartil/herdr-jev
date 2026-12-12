@@ -9,7 +9,7 @@ import { readUsageQuota } from "../src/harness/bridge.js";
 import { buildJudgePrompt, formatReviewReport, listChangedFiles, parseHunkRanges, runReview, splitOversizedScopes, type ReviewScope } from "../src/harness/review.js";
 import { formatRunHistory, mergeRunHistory } from "../src/orchestration/run-history.js";
 import { createFakeHarness, fakeHarnessCommands, fakeJudgePids, type FakeHarness, type FakeHarnessMode } from "./fake-harness.js";
-import { assertNoRealHomeStateLeaks, createTempHome, createTestStateDir } from "./helpers.js";
+import { assertNoRealHomeStateLeaks, createTempHome, createTestStateDir, tempHomeEnv } from "./helpers.js";
 
 const CLI = resolve(import.meta.dir, "../src/cli.ts");
 const ROOT = resolve(import.meta.dir, "..");
@@ -49,7 +49,7 @@ function install(mode: FakeHarnessMode = "contract", env: Record<string, string>
 }
 
 function cliEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  return { ...process.env, HOME: createTempHome(), HERDR_ENV: "0", TYPESAFE_API_KEY: "", ...extra };
+  return { ...process.env, ...tempHomeEnv(), HERDR_ENV: "0", TYPESAFE_API_KEY: "", ...extra };
 }
 
 function reviewRoot(): string {

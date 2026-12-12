@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { createHarnessProcessScope, harnessProbeAsync, hasExhaustedUsageQuota, readUsageQuota, terminateHarnessProcesses } from "../src/harness/bridge.js";
 import { formatReviewReport, listChangedFiles, readVerifyCommand, runReview, type ReviewReport } from "../src/harness/review.js";
 import { createFakeHarness, type FakeHarness } from "./fake-harness.js";
-import { assertNoRealHomeStateLeaks, createTempHome, createTestStateDir } from "./helpers.js";
+import { assertNoRealHomeStateLeaks, createTempHome, createTestStateDir, POSIX_SIGNALS, tempHomeEnv } from "./helpers.js";
 
 const CLI = resolve(import.meta.dir, "../src/cli.ts");
 const BRIDGE = resolve(import.meta.dir, "../src/harness/bridge.ts");
@@ -17,6 +17,7 @@ let harness: FakeHarness | undefined;
 let repo: string;
 let scratch: string;
 let savedHome: string | undefined;
+let savedProfile: string | undefined;
 
 function git(cwd: string, ...args: string[]) {
   const result = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
@@ -45,7 +46,7 @@ function install(env: Record<string, string> = {}) {
 }
 
 function cliEnv(): NodeJS.ProcessEnv {
-  return { ...process.env, HOME: createTempHome(), HERDR_ENV: "0", TYPESAFE_API_KEY: "" };
+  return { ...process.env, ...tempHomeEnv(), HERDR_ENV: "0", TYPESAFE_API_KEY: "" };
 }
 
 function alive(pid: number): boolean {
@@ -74,7 +75,8 @@ function reviewEntries(): string[] {
 beforeEach(() => {
   testEnv = createTestStateDir();
   savedHome = process.env.HOME;
-  process.env.HOME = createTempHome();
+  savedProfile = process.env.USERPROFILE;
+  Object.assign(process.env, tempHomeEnv());
   repo = realpathSync(mkdtempSync(join(tmpdir(), "review6-bridge-repo-")));
   scratch = realpathSync(mkdtempSync(join(tmpdir(), "review6-bridge-scratch-")));
 });
@@ -89,6 +91,8 @@ afterEach(() => {
   harness = undefined;
   if (savedHome === undefined) delete process.env.HOME;
   else process.env.HOME = savedHome;
+  if (savedProfile === undefined) delete process.env.USERPROFILE;
+  else process.env.USERPROFILE = savedProfile;
   rmSync(repo, { recursive: true, force: true });
   rmSync(scratch, { recursive: true, force: true });
   testEnv.cleanup();
@@ -108,7 +112,7 @@ describe("stopping harness processes signals the group even when the leader is g
     expect(scope.groups.size).toBe(0);
   }, 120_000);
 
-  it("SIGTERM on the review CLI leaves no stubborn reviewer behind and still exits", async () => {
+  it.skipIf(!POSIX_SIGNALS)("SIGTERM on the review CLI leaves no stubborn reviewer behind and still exits", async () => {
     install({ FAKE_STUBBORN_CHILD: "review-judge" });
     seed();
     const child = spawn(process.execPath, [CLI, "review", "--client", "codex", "--json", "--scopes", "core=src", "--session", "r6-term"], { cwd: repo, env: cliEnv(), stdio: ["ignore", "pipe", "pipe"] });
@@ -128,7 +132,7 @@ describe("stopping harness processes signals the group even when the leader is g
 });
 
 describe("probes on the default scope do not outlive an interrupted process", () => {
-  it("SIGINT stops a detached probe group and the process still dies by the signal", async () => {
+  it.skipIf(!POSIX_SIGNALS)("SIGINT stops a detached probe group and the process still dies by the signal", async () => {
     install({ FAKE_STUBBORN_CHILD: "review-judge" });
     const script = `import { harnessProbeAsync } from ${JSON.stringify(BRIDGE)};
 harnessProbeAsync(["review-judge"], { timeout: 120000 }).then(() => process.exit(9));`;

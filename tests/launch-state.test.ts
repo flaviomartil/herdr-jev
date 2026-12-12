@@ -9,7 +9,7 @@ import { closeWorkerPanes, executeWorkerClose, gridStatePath, launchStageInHerdr
 import { resolveStateDir } from "../src/herdr/state-dir.js";
 import type { HerdrCommandResult, StageSpec } from "../src/types/index.js";
 import { createFakeHarness, type FakeHarness } from "./fake-harness.js";
-import { assertNoRealHomeStateLeaks, createTestStateDir } from "./helpers.js";
+import { assertNoRealHomeStateLeaks, createTestStateDir, windowsShim, POSIX_MODES } from "./helpers.js";
 import { writeHerdrFake } from "./launch-support.js";
 
 const stage: StageSpec = { role: "implementer", model: "sonnet-5", effort: "high", extraFlags: [], description: "synthetic" };
@@ -106,7 +106,7 @@ for (let i = 0; i < 25; i++) updateGridWorkers("shared", (records) => [...record
   it("writes atomically with private permissions and never on read", () => {
     writeGridWorkers("caller-A", [{ paneId: "w-1", handle: "h" }]);
     const path = gridStatePath("caller-A");
-    expect(statSync(path).mode & 0o777).toBe(0o600);
+    if (POSIX_MODES) expect(statSync(path).mode & 0o777).toBe(0o600);
     const before = readFileSync(path, "utf8");
     const mtime = statSync(path).mtimeMs;
     readGridWorkerRecords("caller-A");
@@ -246,7 +246,7 @@ describe("close and prune reconcile with the real pane state", () => {
 
   function closeCli(mode: "fail" | "gone") {
     const herdr = writeHerdrFake(sandbox);
-    const env = { ...process.env, HERDR_ENV: "1", HERDR_BIN_PATH: herdr.bin, HERDR_JEV_SOURCE_PANE_ID: "caller-1", HERDR_JEV_STATE_DIR: testEnv.stateDir,
+    const env = { ...process.env, HERDR_ENV: "1", HERDR_BIN_PATH: windowsShim(herdr.bin), HERDR_JEV_SOURCE_PANE_ID: "caller-1", HERDR_JEV_STATE_DIR: testEnv.stateDir,
       HERDR_JEV_TEST_GUARD: "1", HOME: sandbox, TYPESAFE_API_KEY: "", HERDR_JEV_CONFIG_DIR: join(sandbox, "config"), FAKE_HERDR_CLOSE: mode };
     return spawnSync(process.execPath, [resolve(import.meta.dir, "../src/cli.ts"), "workers", "close", "--all-idle", "--yes"], { encoding: "utf8", env, cwd: sandbox, timeout: 60_000 });
   }
@@ -323,7 +323,7 @@ describe("one state root for every module", () => {
   it("keeps grid, peer locks and run history together under the plugin state directory", () => {
     const pluginState = join(sandbox, "plugin-state");
     const herdr = writeHerdrFake(sandbox);
-    const env = isolatedEnv({ HERDR_PLUGIN_ID: "herdr-jev", HERDR_PLUGIN_STATE_DIR: pluginState, HERDR_JEV_TEST_GUARD: "1", HERDR_ENV: "1", HERDR_BIN_PATH: herdr.bin,
+    const env = isolatedEnv({ HERDR_PLUGIN_ID: "herdr-jev", HERDR_PLUGIN_STATE_DIR: pluginState, HERDR_JEV_TEST_GUARD: "1", HERDR_ENV: "1", HERDR_BIN_PATH: windowsShim(herdr.bin),
       HERDR_JEV_SOURCE_PANE_ID: "caller-1", HERDR_JEV_READY_TIMEOUT_MS: "3000", HERDR_JEV_CROSS_HARNESS: "disabled" });
     const spawned = spawnSync(process.execPath, [resolve(import.meta.dir, "../src/cli.ts"), "subagent", "implement the change", "--target", "claude", "--model", "sonnet-5", "--effort", "high", "--cwd", sandbox],
       { encoding: "utf8", env: env as NodeJS.ProcessEnv, cwd: sandbox, timeout: 60_000 });

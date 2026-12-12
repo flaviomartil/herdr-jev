@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
+import { windowsShim } from "../helpers";
 
 export interface Fakes {
   dir: string;
@@ -16,6 +17,7 @@ export function makeFakes(): Fakes {
   const write = (name: string, body: string) => {
     writeFileSync(join(dir, name), body);
     chmodSync(join(dir, name), 0o755);
+    windowsShim(join(dir, name));
   };
   write("herdr", `#!/bin/sh
 printf '%s\\n' "herdr $*" >> "$FAKE_LOG"
@@ -66,7 +68,7 @@ exit "\${FAKE_EXIT:-0}"
       }).filter((c) => !bin || c.bin === bin);
     },
     env(extra = {}) {
-      const base: NodeJS.ProcessEnv = { ...process.env, PATH: `${dir}:${process.env.PATH}`, FAKE_LOG: log, FAKE_DIR: dir };
+      const base: NodeJS.ProcessEnv = { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}`, FAKE_LOG: log, FAKE_DIR: dir };
       delete base.HERDR_PANE_ID;
       delete base.TMUX;
       delete base.TMUX_PANE;

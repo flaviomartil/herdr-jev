@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { privatePath } from "./council-helpers.js";
 import { createFakeHarness, type FakeHarness } from "./fake-harness.js";
-import { createTestStateDir } from "./helpers.js";
+import { createTestStateDir, POSIX_SIGNALS } from "./helpers.js";
 
 setDefaultTimeout(120_000);
 
@@ -234,7 +234,7 @@ describe("an interrupted review keeps its exit code and report with --council", 
 
   for (const kind of ["FAKE_HANG", "FAKE_STUBBORN_CHILD"] as const) {
     for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]] as const) {
-      it(`${signal} exits ${code} and prints what the plain path prints (${kind})`, async () => {
+      it.skipIf(!POSIX_SIGNALS)(`${signal} exits ${code} and prints what the plain path prints (${kind})`, async () => {
         useMembers({ kimi: "exec sleep 120", agy: "exec sleep 120", codex: "exec sleep 120" });
         const plain = await interrupt(kind, [], signal, "intr");
         expect(plain.code).toBe(code);

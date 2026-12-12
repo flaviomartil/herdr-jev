@@ -7,7 +7,7 @@ import { buildAgentsView } from "../src/herdr/agents.js";
 import { isTestSafeBinary } from "../src/herdr/client.js";
 import { gridStatePath, readGridWorkerRecords, readGridWorkers, writeGridWorkers } from "../src/herdr/launcher.js";
 import { createFakeHarness, type FakeHarness } from "./fake-harness.js";
-import { assertNoRealHomeStateLeaks, createTempHome, createTestStateDir } from "./helpers.js";
+import { assertNoRealHomeStateLeaks, createTempHome, createTestStateDir, windowsShim, tempHomeEnv } from "./helpers.js";
 
 const cli = resolve(import.meta.dir, "../src/cli.ts");
 const noGit = async () => ({ ok: false, stdout: "", stderr: "" });
@@ -73,7 +73,7 @@ describe("dead-worker pruning on the all-callers path", () => {
   it("agents --all --json prunes the dead worker of a real-looking caller id", () => {
     writeGridWorkers(caller, [{ paneId: "wE5:pG" }, { paneId: "wE5:pDead" }]);
     const bin = paneListFake(sandbox, [caller, "wE5:pG"]);
-    const env = { ...process.env, HOME: createTempHome(), HERDR_ENV: "1", HERDR_BIN_PATH: bin, HERDR_PANE_ID: "", TYPESAFE_API_KEY: "" };
+    const env = { ...process.env, ...tempHomeEnv(), HERDR_ENV: "1", HERDR_BIN_PATH: windowsShim(bin), HERDR_PANE_ID: "", TYPESAFE_API_KEY: "" };
     const run = spawnSync(process.execPath, [cli, "agents", "--all", "--json"], { encoding: "utf8", env, cwd: sandbox, timeout: 60_000 });
     expect([run.status, run.stderr]).toEqual([0, ""]);
     const rows = JSON.parse(run.stdout).flatMap((group: any) => group.rows.map((row: any) => row.paneId));

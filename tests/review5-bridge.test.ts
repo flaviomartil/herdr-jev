@@ -8,7 +8,7 @@ import {
   readUsageQuota, resetHarnessCaches, terminateHarnessProcesses,
 } from "../src/harness/bridge.js";
 import { formatReviewReport, runReview } from "../src/harness/review.js";
-import { assertNoRealHomeStateLeaks, createTempHome, createTestStateDir } from "./helpers.js";
+import { assertNoRealHomeStateLeaks, createTempHome, createTestStateDir, POSIX_SIGNALS, prependPath } from "./helpers.js";
 
 const CLI = resolve(import.meta.dir, "../src/cli.ts");
 
@@ -84,7 +84,7 @@ function install(mode = "", hang = ""): void {
   writeFileSync(join(bin, "ai-harness"), SCRIPT, { mode: 0o755 });
   chmodSync(join(bin, "ai-harness"), 0o755);
   mkdirSync(join(fakeDir, "root"), { recursive: true });
-  setEnv("PATH", `${bin}:${saved.get("PATH") ?? process.env.PATH ?? ""}`);
+  setEnv("PATH", prependPath(bin, saved.get("PATH") ?? process.env.PATH ?? ""));
   setEnv("AI_HARNESS_ROOT", join(fakeDir, "root"));
   setEnv("FAKE5_DIR", fakeDir);
   setEnv("FAKE5_MODE", mode || undefined);
@@ -239,7 +239,7 @@ describe("an interrupted review stops the harness process groups", () => {
   }, 60_000);
 
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
-    it(`${signal} on herdr-jev review stops the detached verify group and removes the command files`, async () => {
+    it.skipIf(!POSIX_SIGNALS)(`${signal} on herdr-jev review stops the detached verify group and removes the command files`, async () => {
       install("", "review-verify");
       seedRepo();
       const child = spawn(process.execPath, [CLI, "review", "--client", "codex", "--json", "--session", `r5-${signal}`], {

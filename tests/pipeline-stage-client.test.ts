@@ -9,7 +9,7 @@ import { parseCrossHarnessConfig } from "../src/delegation/cross-harness.js";
 import { harnessCommand, resetHarnessCaches } from "../src/harness/bridge.js";
 import { resolveStateDir } from "../src/herdr/state-dir.js";
 import type { PipelinePlan, TriageDecision } from "../src/types/index.js";
-import { createTempHome, createTestStateDir } from "./helpers.js";
+import { createTempHome, createTestStateDir, tempHomeEnv } from "./helpers.js";
 import { createFakeHarness, type FakeHarness } from "./fake-harness.js";
 import { markModelExhausted, resetQuotas } from "../src/config/catalog.js";
 
@@ -171,7 +171,7 @@ describe("launch path stage client", () => {
   it("offers --cross-harness on run-resume and runs retry", () => {
     const cli = resolve(import.meta.dir, "../src/cli.ts");
     for (const args of [["run-resume", "--help"], ["runs", "retry", "--help"]]) {
-      const help = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", env: { ...process.env, HOME: createTempHome() }, timeout: 60_000 });
+      const help = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", env: { ...process.env, ...tempHomeEnv() }, timeout: 60_000 });
       expect(help.stdout).toContain("--cross-harness <mode>");
     }
   });

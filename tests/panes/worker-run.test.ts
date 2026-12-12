@@ -3,7 +3,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createTestStateDir } from "../helpers";
 import { readEvents, runDir, summarize } from "../../src/panes/events";
-import { boundResult, buildInvocation, cleanAnswer, runWorker, runWorkerDetailed } from "../../src/panes/worker-run";
+import { boundResult, buildInvocation, cleanAnswer, HARD_DEADLINE_MARGIN_MS, runWorker, runWorkerDetailed } from "../../src/panes/worker-run";
+import { killProcessTree } from "../../src/herdr/process-tree";
 import { buildLine } from "../../src/panes/manager";
 import { main as panesMain } from "../../src/panes/cli";
 import { makeFakes, mkTmp, waitFor } from "./fakes";
@@ -92,7 +93,10 @@ test("a failing worker ends failed with its exit code", async () => {
   expect(summarize("r-fail", readEvents("r-fail", env)).state).toBe("failed");
 });
 
-test("absolute timeout kills the whole process group, children included", async () => {
+// The fake records MSYS shell PIDs for its children, which are not Windows PIDs.
+const posixGroups = process.platform !== "win32";
+
+test.skipIf(!posixGroups)("absolute timeout kills the whole process group, children included", async () => {
   const pidFile = join(work, "child.pid");
   const env = fakes.env({ HERDR_JEV_STATE_DIR: state.stateDir, FAKE_CHILD_PID_FILE: pidFile });
   const code = await runWorker({ runId: "r-abs", cli: "codex", model: "gpt-5-5", promptFile, cwd: work, env, echo: () => undefined, timeoutMs: 700, graceMs: 200 });
@@ -119,13 +123,33 @@ test("inactivity timeout kills a silent worker", async () => {
   expect(kinds).toEqual(["inactivity"]);
 });
 
-test("grandchildren that ignore SIGTERM are SIGKILLed before the wrapper returns", async () => {
+test.skipIf(!posixGroups)("grandchildren that ignore SIGTERM are SIGKILLed before the wrapper returns", async () => {
   const pidFile = join(work, "stubborn.pid");
   const env = fakes.env({ HERDR_JEV_STATE_DIR: state.stateDir, FAKE_STUBBORN_PID_FILE: pidFile });
   const code = await runWorker({ runId: "r-stubborn", cli: "codex", model: "gpt-5-5", promptFile, cwd: work, env, echo: () => undefined, timeoutMs: 600, graceMs: 100 });
   expect(code).toBe(124);
   const child = Number(readFileSync(pidFile, "utf8").trim());
   expect(await waitFor(() => { try { process.kill(child, 0); return false; } catch { return true; } }, 3000)).toBe(true);
+});
+
+test("a worker that survives the kill still ends with the timeout code instead of staying running", async () => {
+  const env = fakes.env({ HERDR_JEV_STATE_DIR: state.stateDir, FAKE_SLEEP: "30" });
+  const signals: string[] = [];
+  const started = Date.now();
+  try {
+    const report = await runWorkerDetailed({
+      runId: "r-unkillable", cli: "agy", model: "gemini-flash", promptFile, cwd: work, env, echo: () => undefined,
+      timeoutMs: 300, graceMs: 100, killTree: (_pid, signal) => { signals.push(signal); return true; },
+    });
+    expect([report.code, report.outcome]).toEqual([124, "timeout"]);
+    expect(Date.now() - started).toBeLessThan(300 + 100 + HARD_DEADLINE_MARGIN_MS + 5000);
+    expect(signals.slice(0, 2)).toEqual(["SIGTERM", "SIGKILL"]);
+    const sum = summarize("r-unkillable", readEvents("r-unkillable", env));
+    expect([sum.state, sum.exitCode]).toEqual(["timeout", 124]);
+  } finally {
+    const pid = readEvents("r-unkillable", env)[0]?.pid;
+    if (typeof pid === "number") killProcessTree(pid, "SIGKILL");
+  }
 });
 
 test("codex gets --output-last-message when a result file is given", () => {

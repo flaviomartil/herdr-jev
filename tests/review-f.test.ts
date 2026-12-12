@@ -250,10 +250,16 @@ console.log(JSON.stringify({ captured: captured.exitCode, inline: inline.exitCod
 
   test("N6: a macOS style temp directory is resolved before the allowlist check", () => {
     const macReal = (path: string) => path.replace(/^\/var\//, "/private/var/");
-    expect(resolveFakeBinDir("/var/folders/ab/cd/T/", macReal)).toBe("/private/var/folders/ab/cd/T");
-    expect(resolveFakeBinDir("/private/var/folders/ab/cd/T", macReal)).toBe("/private/var/folders/ab/cd/T");
-    expect(resolveFakeBinDir("/dev/shm/elsewhere", (path) => path)).toBe("/tmp");
-    expect(resolveFakeBinDir("/var/folders/ab/cd/T", () => { throw new Error("ENOENT"); })).toBe("/tmp");
-    expect(resolveFakeBinDir("/tmp/", (path) => path)).toBe("/tmp");
+    expect(resolveFakeBinDir("/var/folders/ab/cd/T/", macReal, "darwin")).toBe("/private/var/folders/ab/cd/T");
+    expect(resolveFakeBinDir("/private/var/folders/ab/cd/T", macReal, "darwin")).toBe("/private/var/folders/ab/cd/T");
+    expect(resolveFakeBinDir("/dev/shm/elsewhere", (path) => path, "linux")).toBe("/tmp");
+    expect(resolveFakeBinDir("/var/folders/ab/cd/T", () => { throw new Error("ENOENT"); }, "darwin")).toBe("/tmp");
+    expect(resolveFakeBinDir("/tmp/", (path) => path, "linux")).toBe("/tmp");
+  });
+
+  test("N6: on Windows the per-user temp directory is the fake-binary root", () => {
+    const temp = "C:\\Users\\dev\\AppData\\Local\\Temp";
+    expect(resolveFakeBinDir(`${temp}\\`, (path) => path, "win32")).toBe(temp);
+    expect(resolveFakeBinDir("relative\\dir", (path) => path, "win32")).toBe("/tmp");
   });
 });

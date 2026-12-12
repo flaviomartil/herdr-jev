@@ -8,7 +8,7 @@ import { createHerdrClient, readHerdrObservedState, type HerdrClient } from "../
 import { buildAgentCommand, buildInlineCommand, launchStageInHerdr, parseHerdrPaneId, resolveAntigravityModel } from "../src/herdr/launcher.js";
 import { converseWithPeer, resolvePeerStage } from "../src/herdr/peer.js";
 import type { HerdrCommandResult, StageSpec } from "../src/types/index.js";
-import { createTestStateDir, assertNoRealHomeStateLeaks } from "./helpers.js";
+import { createTestStateDir, assertNoRealHomeStateLeaks, windowsShim } from "./helpers.js";
 
 const originalHerdrEnv = process.env.HERDR_ENV;
 const stage: StageSpec = {
@@ -526,7 +526,7 @@ if(args[1]==="read") console.log(process.env.TRUST_BLOCKED==="1"?"1. Trust and c
 `, { mode: 0o700 });
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("HERDR_") && key !== "AI_HARNESS_TEST_GUARD"));
     Object.assign(env, { PATH: bin + ":" + process.env.PATH, AI_HARNESS_ROOT: root,
-      HERDR_BIN_PATH: herdr, HERDR_ENV: "1", HERDR_JEV_SOURCE_PANE_ID: "pane-1", HOME: root, TYPESAFE_API_KEY: "",
+      HERDR_BIN_PATH: windowsShim(herdr), HERDR_ENV: "1", HERDR_JEV_SOURCE_PANE_ID: "pane-1", HOME: root, TYPESAFE_API_KEY: "",
       HERDR_JEV_ALLOW_ALIASES: "1", HERDR_JEV_BIN_CODEX: reviewer, TRUST_BLOCKED: "1" });
     try {
       const result = spawnSync(process.execPath, [resolve(import.meta.dir, "../src/cli.ts"), "route", "architecture fixture", "--client", "codex", "--triad", "--model", "advisor", "--available-models", "executor,reviewer", "--wait"], {

@@ -10,6 +10,7 @@ import type { HerdrClient } from "../src/herdr/client.js";
 import type { ClientKind, HerdrCommandResult, RoleKind, StageSpec } from "../src/types/index.js";
 import { createFakeHarness, type FakeHarness, type FakeHarnessMode } from "./fake-harness.js";
 import { mcpSession, mcpText, readJsonLines, writeHerdrFake, writeRecorder } from "./launch-support.js";
+import { windowsShim } from "./helpers.js";
 
 const CLAUDE_BYPASS = "--dangerously-skip-permissions";
 const CODEX_BYPASS = "--dangerously-bypass-approvals-and-sandbox";
@@ -103,7 +104,7 @@ function cliEnv(extra: Record<string, string> = {}) {
   const codex = writeRecorder(sandbox, "codex-fake");
   const herdr = writeHerdrFake(sandbox);
   const stateDir = join(sandbox, "state");
-  const env = { ...process.env, HERDR_ENV: "1", HERDR_BIN_PATH: herdr.bin, HERDR_JEV_SOURCE_PANE_ID: "caller-1", HERDR_JEV_STATE_DIR: stateDir,
+  const env = { ...process.env, HERDR_ENV: "1", HERDR_BIN_PATH: windowsShim(herdr.bin), HERDR_JEV_SOURCE_PANE_ID: "caller-1", HERDR_JEV_STATE_DIR: stateDir,
     HERDR_JEV_TEST_GUARD: "1", HOME: sandbox, TYPESAFE_API_KEY: "", HERDR_JEV_READY_TIMEOUT_MS: "3000", HERDR_JEV_CROSS_HARNESS: "disabled",
     HERDR_JEV_CONFIG_DIR: join(sandbox, "config"), HERDR_JEV_ALLOW_ALIASES: "1", HERDR_JEV_BIN_CLAUDE: claude.bin, HERDR_JEV_BIN_CODEX: codex.bin,
     HERDR_JEV_SPLIT_SUBAGENTS: "", ...extra };

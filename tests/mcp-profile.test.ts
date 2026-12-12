@@ -9,7 +9,7 @@ import {
   resolveCapabilityTags,
   triageCapabilityTags,
 } from "../src/triage/mcp-profile.js";
-import { createTempHome } from "./helpers.js";
+import { createTempHome, tempHomeEnv } from "./helpers.js";
 
 describe("mcp-profile capability tags", () => {
   it("keeps the vocabulary unique and kebab-case", () => {
@@ -86,7 +86,7 @@ describe("mcp-profile capability tags", () => {
       writeFileSync(join(dir, "playwright.config.ts"), "");
       const cli = join(import.meta.dir, "../src/cli.ts");
       const run = Bun.spawnSync([process.execPath, cli, "mcp-profile", "--task", "Pesquise a documentação", "--cwd", dir, "--offline", "--json"], {
-        env: { ...process.env, HOME: createTempHome(), TYPESAFE_API_KEY: "" },
+        env: { ...process.env, ...tempHomeEnv(), TYPESAFE_API_KEY: "" },
         stdout: "pipe",
         stderr: "pipe",
       });

@@ -28,6 +28,7 @@ import { classifyModelWithJev } from "../src/triage/model-classifier.js";
 import { classifyPaneText } from "../src/triage/pane-classifier.js";
 import { resolveSocketPath as resolveOfficeSocketPath } from "../herdr-plugin/office/src/socket.mjs";
 import { save as saveOfficeState } from "../herdr-plugin/office/src/state.mjs";
+import { prependPath, POSIX_MODES } from "./helpers.js";
 
 const mkTmp = (prefix: string): string => mkdtempSync(join(tmpdir(), prefix));
 
@@ -78,7 +79,7 @@ describe("H1: worker-run Codex result.txt and multi-line redaction", () => {
       chmodSync(codexStub, 0o755);
       const env: NodeJS.ProcessEnv = {
         ...process.env,
-        PATH: `${binDir}:${process.env.PATH ?? ""}`,
+        PATH: prependPath(binDir, process.env.PATH ?? ""),
         HERDR_JEV_STATE_DIR: stateDir,
         HERDR_JEV_NO_TELEMETRY: "1",
       };
@@ -100,7 +101,7 @@ describe("H1: worker-run Codex result.txt and multi-line redaction", () => {
       const eventsPath = join(stateDir, "runs", "sec-h1-run", "events.jsonl");
       const diskResult = readFileSync(resultPath, "utf8");
       const diskEvents = readFileSync(eventsPath, "utf8");
-      expect(statSync(resultPath).mode & 0o777).toBe(0o600);
+      if (POSIX_MODES) expect(statSync(resultPath).mode & 0o777).toBe(0o600);
       expect(diskResult).not.toContain("liveHardeningSecret");
       expect(diskResult).not.toContain("FakeKeyBodyLineOne");
       expect(diskEvents).not.toContain("liveHardeningSecret");
@@ -119,8 +120,8 @@ describe("H2: improve CLI file modes and external router contract", () => {
     try {
       const target = join(dir, "nested", "proposal.json");
       await nodePorts.write(target, '{"ok":true}\n');
-      expect(statSync(join(dir, "nested")).mode & 0o777).toBe(0o700);
-      expect(statSync(target).mode & 0o777).toBe(0o600);
+      if (POSIX_MODES) expect(statSync(join(dir, "nested")).mode & 0o777).toBe(0o700);
+      if (POSIX_MODES) expect(statSync(target).mode & 0o777).toBe(0o600);
 
       delete process.env.EXTERNAL_ROUTE_LOG;
       process.env.HOME = dir;
@@ -395,22 +396,22 @@ describe("M3 + M4 + M5 + M7: model-classifier, radar-receipts, file permissions,
         allowAliases: "true",
         rationale: "test",
       });
-      expect(statSync(envPath).mode & 0o777).toBe(0o600);
+      if (POSIX_MODES) expect(statSync(envPath).mode & 0o777).toBe(0o600);
 
       const proxyFile = join(dir, "proxy", "state.json");
       fileStore(proxyFile).save({ p1: [1] });
-      expect(statSync(join(dir, "proxy")).mode & 0o777).toBe(0o700);
-      expect(statSync(proxyFile).mode & 0o777).toBe(0o600);
+      if (POSIX_MODES) expect(statSync(join(dir, "proxy")).mode & 0o777).toBe(0o700);
+      if (POSIX_MODES) expect(statSync(proxyFile).mode & 0o777).toBe(0o600);
 
       const escFile = join(dir, "notify", "escalations.json");
       await updateEscalations(escFile, () => []);
-      expect(statSync(join(dir, "notify")).mode & 0o777).toBe(0o700);
-      expect(statSync(escFile).mode & 0o777).toBe(0o600);
+      if (POSIX_MODES) expect(statSync(join(dir, "notify")).mode & 0o777).toBe(0o700);
+      if (POSIX_MODES) expect(statSync(escFile).mode & 0o777).toBe(0o600);
 
       const officeFile = join(dir, "office", "punchclock.json");
       expect(saveOfficeState({ clocks: {} }, Date.now(), officeFile)).toBe(true);
-      expect(statSync(join(dir, "office")).mode & 0o777).toBe(0o700);
-      expect(statSync(officeFile).mode & 0o777).toBe(0o600);
+      if (POSIX_MODES) expect(statSync(join(dir, "office")).mode & 0o777).toBe(0o700);
+      if (POSIX_MODES) expect(statSync(officeFile).mode & 0o777).toBe(0o600);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -447,7 +448,7 @@ describe("M3 + M4 + M5 + M7: model-classifier, radar-receipts, file permissions,
     const savedVault = process.env.TYPESAFE_VAULT_ENTRY;
     writeFileSync(join(dir, "vault"), `#!/bin/sh\necho "$*" > '${marker}'\necho 'key-from-vault'\n`);
     chmodSync(join(dir, "vault"), 0o755);
-    process.env.PATH = `${dir}:${savedPath}`;
+    process.env.PATH = prependPath(dir, savedPath);
     delete process.env.TYPESAFE_API_KEY;
     delete process.env.TYPESAFE_VAULT_ENTRY;
     try {
@@ -537,8 +538,8 @@ describe("M3 + M4 + M5 + M7: model-classifier, radar-receipts, file permissions,
       const adapterRes = installAdapter("opencode", { destPath, backupPath });
       expect(adapterRes.applied).toBe(true);
       expect(adapterRes.backedUp).toBe(true);
-      expect(statSync(destPath).mode & 0o777).toBe(0o600);
-      expect(statSync(backupPath).mode & 0o777).toBe(0o600);
+      if (POSIX_MODES) expect(statSync(destPath).mode & 0o777).toBe(0o600);
+      if (POSIX_MODES) expect(statSync(backupPath).mode & 0o777).toBe(0o600);
 
       const settingsDir = join(dir, "claude");
       const settingsPath = join(settingsDir, "settings.json");
@@ -548,8 +549,8 @@ describe("M3 + M4 + M5 + M7: model-classifier, radar-receipts, file permissions,
 
       const statusRes = installStatusLine({ target: "claude", settingsPath, backupPath: settingsBak });
       expect(statusRes.applied).toBe(true);
-      expect(statSync(settingsPath).mode & 0o777).toBe(0o600);
-      expect(statSync(settingsBak).mode & 0o777).toBe(0o600);
+      if (POSIX_MODES) expect(statSync(settingsPath).mode & 0o777).toBe(0o600);
+      if (POSIX_MODES) expect(statSync(settingsBak).mode & 0o777).toBe(0o600);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

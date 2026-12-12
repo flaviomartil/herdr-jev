@@ -9,7 +9,7 @@ import type { HerdrClient } from "../src/herdr/client.js";
 import { executeWorkerClose, readGridWorkerRecords, registerWorkerRun, writeGridWorkers } from "../src/herdr/launcher.js";
 import { formatRunHistory, mergeRunHistory } from "../src/orchestration/run-history.js";
 import { createFakeHarness, type FakeHarness, type FakeHarnessMode } from "./fake-harness.js";
-import { assertNoRealHomeStateLeaks, createTestStateDir } from "./helpers.js";
+import { assertNoRealHomeStateLeaks, createTestStateDir, windowsShim } from "./helpers.js";
 
 const PROMPT = "PRIVATE-OBJECTIVE-TEXT implement the billing export and keep this wording out of every request";
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -218,7 +218,7 @@ describe("herdr-jev subagent, workers close and runs list against the contract f
       const cli = resolve(import.meta.dir, "../src/cli.ts");
       const stateDir = join(sandbox, "state");
       mkdirSync(stateDir);
-      const env = { ...process.env, HERDR_ENV: "1", HERDR_BIN_PATH: herdr.bin, HERDR_JEV_SOURCE_PANE_ID: "caller-1", HERDR_JEV_STATE_DIR: stateDir,
+      const env = { ...process.env, HERDR_ENV: "1", HERDR_BIN_PATH: windowsShim(herdr.bin), HERDR_JEV_SOURCE_PANE_ID: "caller-1", HERDR_JEV_STATE_DIR: stateDir,
         HERDR_JEV_TEST_GUARD: "1", HOME: sandbox, TYPESAFE_API_KEY: "", HERDR_JEV_READY_TIMEOUT_MS: "3000", HERDR_JEV_CROSS_HARNESS: "disabled",
         HERDR_JEV_CONFIG_DIR: join(sandbox, "config") };
       const spawned = spawnSync(process.execPath, [cli, "subagent", PROMPT, "--target", "claude", "--model", "sonnet-5", "--cwd", repo, "--role", "researcher", "--effort", "high"],
@@ -262,7 +262,7 @@ describe("herdr-jev subagent, workers close and runs list against the contract f
       const herdr = writeFakeHerdr(sandbox);
       const stateDir = join(sandbox, "state");
       mkdirSync(stateDir);
-      const env = { ...process.env, HERDR_ENV: "1", HERDR_BIN_PATH: herdr.bin, HERDR_JEV_SOURCE_PANE_ID: "caller-1", HERDR_JEV_STATE_DIR: stateDir,
+      const env = { ...process.env, HERDR_ENV: "1", HERDR_BIN_PATH: windowsShim(herdr.bin), HERDR_JEV_SOURCE_PANE_ID: "caller-1", HERDR_JEV_STATE_DIR: stateDir,
         HERDR_JEV_TEST_GUARD: "1", HOME: sandbox, TYPESAFE_API_KEY: "", HERDR_JEV_READY_TIMEOUT_MS: "3000", HERDR_JEV_CROSS_HARNESS: "disabled",
         HERDR_JEV_CONFIG_DIR: join(sandbox, "config") };
       const spawned = spawnSync(process.execPath, [resolve(import.meta.dir, "../src/cli.ts"), "subagent", PROMPT, "--target", "claude", "--model", "sonnet-5", "--cwd", repo],

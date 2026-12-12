@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createFakeHerdr, createTempHome } from "./helpers.ts";
+import { createFakeHerdr, createTempHome, prependPath, windowsShim, tempHomeEnv } from "./helpers.ts";
 import { handleNotifyCommand, takeOverStale, updateEscalations } from "../src/herdr/notify.ts";
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -79,9 +79,9 @@ function permissionError(code: string): Error {
 function cliEnv(bin: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   return {
     ...process.env,
-    HOME: createTempHome(),
+    ...tempHomeEnv(),
     HERDR_JEV_STATE_DIR: stateDir,
-    HERDR_BIN_PATH: bin,
+    HERDR_BIN_PATH: windowsShim(bin),
     HERDR_JEV_NOTIFY: "1",
     HERDR_JEV_NOTIFY_HOOK: "off",
     HERDR_JEV_ESCALATE_BLOCKED: "1",
@@ -282,7 +282,7 @@ test("round 3 finding 5: a bare hook name is never run under the test guard even
     const script = join(bin, "r3-bare-hook");
     writeFileSync(script, `#!/bin/sh\necho ran > "${marker}"\n`);
     chmodSync(script, 0o755);
-    process.env.PATH = `${bin}:${process.env.PATH ?? ""}`;
+    process.env.PATH = prependPath(bin, process.env.PATH ?? "");
     process.env.HERDR_JEV_NOTIFY_HOOK = "r3-bare-hook";
     process.chdir(tmpdir());
     const res = await handleNotifyCommand({ pane: "w1:r3h", project: "proj", reason: "approval", attention: "now" }, okRunner);

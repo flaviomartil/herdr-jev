@@ -102,6 +102,65 @@ describe("unified quota-health & equivalent-tier cross-harness failover", () => 
     expect(readCodexUsageHealth({ codexUsagePath: codexFile, now: () => now }).status).toBe("exhausted");
   });
 
+  it("keeps a stale exhausted reading until its reset time, and only then lets staleness win", () => {
+    const now = 1_760_000_000_000;
+    const codexFile = join(stateDir, "codex-app-server.json");
+    const writeCodex = (ageMs: number, remaining: number, resetInMs?: number) =>
+      writeFileSync(
+        codexFile,
+        JSON.stringify({
+          account_id: "acct-1",
+          fetched_at_unix: Math.floor((now - ageMs) / 1000),
+          windows: [
+            {
+              remaining_percent: remaining,
+              ...(resetInMs === undefined ? {} : { resets_at: Math.floor((now + resetInMs) / 1000) }),
+            },
+          ],
+        }),
+      );
+    const codex = () => readCodexUsageHealth({ codexUsagePath: codexFile, now: () => now });
+
+    writeCodex(10 * 60_000, 0, 3 * 3_600_000);
+    expect(codex().status).toBe("exhausted");
+    expect(codex().resetAt).toBe(Math.floor((now + 3 * 3_600_000) / 1000) * 1000);
+
+    writeCodex(10 * 60_000, 0, -60_000);
+    expect(codex().status).toBe("healthy");
+
+    writeCodex(10 * 60_000, 0);
+    expect(codex().status).toBe("healthy");
+
+    writeCodex(10 * 60_000, 5, 3 * 3_600_000);
+    expect(codex().status).toBe("healthy");
+
+    const claudeFile = join(stateDir, "usage-claude.json");
+    const claude = () => readClaudeUsageQuota({ claudeUsagePath: claudeFile, now: () => now });
+    writeFileSync(
+      claudeFile,
+      JSON.stringify({ updatedAt: now - 60 * 60_000, limits: [{ kind: "seven_day", percentUsed: 100, resetsAt: now + 86_400_000 }] }),
+    );
+    expect(claude().status).toBe("exhausted");
+
+    writeFileSync(
+      claudeFile,
+      JSON.stringify({ updatedAt: now - 60 * 60_000, limits: [{ kind: "seven_day", percentUsed: 100, resetsAt: now - 1_000 }] }),
+    );
+    expect(claude().status).toBe("healthy");
+
+    writeFileSync(
+      claudeFile,
+      JSON.stringify({ updatedAt: now - 60 * 60_000, limits: [{ kind: "seven_day", percentUsed: 95, resetsAt: now + 86_400_000 }] }),
+    );
+    expect(claude().status).toBe("healthy");
+  });
+
+  it("treats a missing usage file as healthy", () => {
+    const missing = join(stateDir, "does-not-exist.json");
+    expect(readClaudeUsageQuota({ claudeUsagePath: missing }).status).toBe("healthy");
+    expect(readCodexUsageHealth({ codexUsagePath: missing }).status).toBe("healthy");
+  });
+
   it("fails over claude implementer to equivalent codex implementer when Claude quota is exhausted", () => {
     const now = 1_760_000_000_000;
     const claudeFile = join(stateDir, "usage-claude.json");

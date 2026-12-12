@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { resolveRoutingConfigPath } from "../src/config/pins.js";
+import { POSIX_MODES } from "./helpers.js";
 
 const REPO_DIR = resolve(import.meta.dir, "..");
 
@@ -142,7 +143,7 @@ describe("simplified human CLI surface and herdr-plugin.toml", () => {
       expect(setJson.pin).toMatchObject({ client: "codex", model: "gpt-6-luna", effort: "xhigh" });
 
       const routingPath = resolveRoutingConfigPath(env.HERDR_JEV_CONFIG_DIR);
-      expect(statSync(routingPath).mode & 0o777).toBe(0o600);
+      if (POSIX_MODES) expect(statSync(routingPath).mode & 0o777).toBe(0o600);
 
       const listRes = runCli(["pin", "list", "--json"], env);
       expect(listRes.status).toBe(0);

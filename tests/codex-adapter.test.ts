@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { POSIX_MODES } from "./helpers.js";
 import {
   existsSync,
   mkdirSync,
@@ -118,8 +119,8 @@ describe("codex headless hook emitter", () => {
       expect(existsSync(eventsPath)).toBe(true);
 
       // Verify strict 0700 directory and 0600 file permissions.
-      expect(statSync(runDir).mode & 0o777).toBe(0o700);
-      expect(statSync(eventsPath).mode & 0o777).toBe(0o600);
+      if (POSIX_MODES) expect(statSync(runDir).mode & 0o777).toBe(0o700);
+      if (POSIX_MODES) expect(statSync(eventsPath).mode & 0o777).toBe(0o600);
 
       const rawLog = readFileSync(eventsPath, "utf8");
       expect(rawLog).not.toContain("secret prompt text");

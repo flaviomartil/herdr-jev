@@ -110,6 +110,17 @@ function parseTimestampMs(raw: unknown): number | null {
   return null;
 }
 
+/**
+ * The freshness window only guards readings that could have improved since they were taken.
+ * An exhausted reading with a known reset time stays exhausted until that time, however old it
+ * is: the provider will keep refusing until then. Without a reset time, staleness wins.
+ */
+function unlessStale(stale: boolean, now: number, exhausted: QuotaHealthSignal): QuotaHealthSignal {
+  if (!stale) return exhausted;
+  if (exhausted.resetAt !== undefined && exhausted.resetAt > now) return exhausted;
+  return { status: "healthy" };
+}
+
 export function readClaudeUsageQuota(opts?: QuotaHealthOptions): QuotaHealthSignal {
   const env = opts?.env ?? process.env;
   const now = (opts?.now ?? Date.now)();
@@ -140,9 +151,7 @@ export function readClaudeUsageQuota(opts?: QuotaHealthOptions): QuotaHealthSign
       parseTimestampMs(data.observedAt) ??
       parseTimestampMs(data.timestamp) ??
       info.mtimeMs;
-    if (now - observedAt > CLAUDE_USAGE_FRESH_MS) {
-      return { status: "healthy" };
-    }
+    const stale = now - observedAt > CLAUDE_USAGE_FRESH_MS;
 
     const rawLimits = Array.isArray(data.limits)
       ? data.limits
@@ -177,14 +186,15 @@ export function readClaudeUsageQuota(opts?: QuotaHealthOptions): QuotaHealthSign
     }
 
     if (maxUsed >= 100) {
-      return {
+      return unlessStale(stale, now, {
         status: "exhausted",
         percentUsed: maxUsed,
         ...(worstReset ? { resetAt: worstReset } : {}),
         reason: `claude ${worstKind} ${Math.round(maxUsed)}%`,
         source: "usage-claude.json",
-      };
+      });
     }
+    if (stale) return { status: "healthy" };
     if (maxUsed >= threshold) {
       return {
         status: "tight",
@@ -228,7 +238,7 @@ export function readCodexUsageHealth(opts?: QuotaHealthOptions): QuotaHealthSign
     const data = JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>;
     if (data.session_quota_only === true || !data.account_id) return { status: "healthy" };
     const fetchedMs = parseTimestampMs(data.fetched_at_unix) ?? info.mtimeMs;
-    if (now - fetchedMs > CODEX_USAGE_FRESH_MS) return { status: "healthy" };
+    const stale = now - fetchedMs > CODEX_USAGE_FRESH_MS;
     const windows = Array.isArray(data.windows) ? data.windows : [];
     let maxUsed = -1;
     let worstReset: number | undefined;
@@ -247,14 +257,15 @@ export function readCodexUsageHealth(opts?: QuotaHealthOptions): QuotaHealthSign
       }
     }
     if (maxUsed >= 100) {
-      return {
+      return unlessStale(stale, now, {
         status: "exhausted",
         percentUsed: 100,
         ...(worstReset ? { resetAt: worstReset } : {}),
         reason: "codex account quota exhausted",
         source: "codex-app-server.json",
-      };
+      });
     }
+    if (stale) return { status: "healthy" };
     if (maxUsed >= threshold) {
       return {
         status: "tight",
