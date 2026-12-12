@@ -12,6 +12,7 @@ import { reserveHerdrHandle, claimHerdrSpawn, releaseHerdrSpawn } from "./reserv
 import { takeOverStale } from "./notify.js";
 import { autoTrustEnabled, confirmWorkspaceTrust, type TrustOutcome } from "./trust.js";
 import { createWorkerRun, harnessModelResolve, settleWorkerRun } from "../harness/bridge.js";
+import { resolveWorkerProfile, slimClaudeFlags } from "../panes/slim-prompt.js";
 
 export interface LaunchResult {
   ok: boolean;
@@ -1089,6 +1090,19 @@ function prepareLaunch(client: ClientKind, stage: StageSpec, structural: readonl
     bypass: bypassFlags(client, stage, profile, [...structural, ...flags]),
     readonly: isReadOnlyRole(stage.role) ? profile.readonlyArgs : [],
   };
+}
+
+export function applyWorkerProfile(client: ClientKind, stage: StageSpec, input: { profile?: string; briefFile?: string }, env: NodeJS.ProcessEnv = process.env): StageSpec {
+  if (resolveWorkerProfile(input.profile, env) !== "slim" || resolveBaseClientKind(stage.client ?? client) !== "claude") return stage;
+  const readOnly = isReadOnlyRole(stage.role);
+  const flags = slimClaudeFlags({
+    briefFile: input.briefFile,
+    readOnly,
+    env,
+    withTools: !readOnly,
+    settingsExtra: !readOnly && bypassEnabled(env) ? { skipDangerousModePermissionPrompt: true } : {},
+  });
+  return { ...stage, capabilityLaunch: { ...stage.capabilityLaunch, flags: [...(stage.capabilityLaunch?.flags ?? []), ...flags] } };
 }
 
 function kiroTrustFlags(stage: StageSpec): string[] {

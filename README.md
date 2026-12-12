@@ -125,6 +125,19 @@ bun bin/herdr-jev.js mcp
 
 ---
 
+## Slim Claude worker profile
+
+Claude workers inherit the whole account by default (CLAUDE.md, rules, hooks, memory, every tool). The opt-in `slim` profile starts a short system prompt with only Bash, Read and Edit, no MCP servers and no settings except the account's PreToolUse guard hooks; on the same model it sent a median of about 27k input tokens instead of about 273k on small tasks, with the same pass rate (25/25 vs 25/25).
+
+The slim worker has no memory, skills or CLAUDE.md, so the orchestrator must write the brief: project rules, server context and decisions taken from memory. Pass it with `--brief-file` (max 64 KiB); it is appended to the system prompt and takes precedence over the defaults.
+
+```bash
+herdr-jev subagent "fix the failing parser test" --target claude --role implementer \
+  --worker-profile slim --brief-file /var/tmp/brief.md
+```
+
+The profile can also be chosen with `HERDR_JEV_WORKER_PROFILE=slim`, the MCP `herdr_spawn_subagent` inputs `profile` and `briefFile`, or `herdr-jev worker-run --worker-profile slim --brief-file <path>`. It keeps the logged-in subscription (it never uses `--bare`) and only applies to Claude workers.
+
 ## Child Supervision
 
 Peers opened with `herdr-jev subagent --tab|--split` are watched for you. When a child stops on a question, an approval prompt or an error, stalls for 20 minutes, or finishes, its parent agent receives a short notice with the state, the literal prompt text and the options. `--decide yolo` makes the parent answer from the child's original objective and never hand the decision to you; `--decide permission` tells the parent to ask you and also fires the notification path. Without the flag the mode follows the parent's own bypass or YOLO setting. The supervisor starts with the first supervised spawn (`herdr-jev supervise` runs it by hand). Details in [Technical Reference](docs/reference.md#child-supervision---decide-supervise).

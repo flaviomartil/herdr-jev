@@ -9,6 +9,7 @@ import { parseChain } from "../failover/failover.js";
 import { runWorkerFailover } from "../failover/worker.js";
 import { runWorker } from "./worker-run.js";
 import type { WorkerCli } from "./worker-run.js";
+import type { WorkerProfile } from "./slim-prompt.js";
 
 function flags(argv: string[]): { opts: Record<string, string | true>; rest: string[] } {
   const opts: Record<string, string | true> = {};
@@ -56,6 +57,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       : runWorker;
     return run({
       runId: str(opts["run-id"])!, cli: cli as WorkerCli, model: str(opts.model)!, effort: str(opts.effort),
+      ...(str(opts["worker-profile"]) ? { profile: str(opts["worker-profile"]) as WorkerProfile } : {}), ...(str(opts["brief-file"]) ? { briefFile: str(opts["brief-file"]) } : {}),
       promptFile: str(opts["prompt-file"])!, cwd: str(opts.cwd), env,
       telemetryOwned: opts["telemetry-owned"] === true,
       ...(timeout ? { timeoutMs: timeout * 1000 } : {}), ...(inactivity ? { inactivityMs: inactivity * 1000 } : {}),

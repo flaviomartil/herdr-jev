@@ -3,7 +3,7 @@ import { triageTaskWithJev } from "../triage/client.js";
 import { resolveStageSpec } from "../pipelines/matrix.js";
 import { planExecution } from "../pipelines/planner.js";
 import { resolveDelegatedClient } from "../delegation/cross-harness.js";
-import { runAgentCaptured, launchStageInHerdr, nativeStageEffort } from "../herdr/launcher.js";
+import { runAgentCaptured, launchStageInHerdr, nativeStageEffort, applyWorkerProfile } from "../herdr/launcher.js";
 import { createHerdrClient } from "../herdr/client.js";
 import { resolveHerdrContext } from "../herdr/context.js";
 import { resolvePeerStage, converseWithPeer } from "../herdr/peer.js";
@@ -73,6 +73,8 @@ const TOOLS = [
         client: { type: "string", description: "Caller harness; defaults to source pane" },
         model: { type: "string", description: "Exact peer model ID" },
         effort: { type: "string", enum: ["standard", "high", "xhigh"] },
+        profile: { type: "string", enum: ["default", "slim"], description: "Claude worker profile; slim runs a short system prompt with Bash/Read/Edit, no MCP and no settings except guard hooks" },
+        briefFile: { type: "string", description: "Path of the orchestrator brief appended to the slim worker system prompt (max 64 KiB)" },
         layout: { type: "string", enum: ["tab", "split", "captured"] },
         sourcePaneId: { type: "string" },
         cwd: { type: "string" },
@@ -406,8 +408,10 @@ export async function handleToolCall(name: string, args: any): Promise<string> {
     const role = (args.role || "researcher") as RoleKind;
     const explicitTarget = args.target && args.target !== "auto" ? (args.target as ClientKind) : undefined;
     const context = await resolveHerdrContext({ client: args.client, sourcePaneId: args.sourcePaneId });
-    const { client: targetClient, stage, triage } = await resolvePeerStage({ prompt: args.prompt, source: context.client,
+    const resolvedPeer = await resolvePeerStage({ prompt: args.prompt, source: context.client,
       target: explicitTarget, role, model: args.model, effort: args.effort });
+    const { client: targetClient, triage } = resolvedPeer;
+    const stage = applyWorkerProfile(targetClient, resolvedPeer.stage, { profile: args.profile, briefFile: args.briefFile });
 
     const isHerdr = process.env.HERDR_ENV === "1";
     const layout = args.layout ?? (args.split === true ? "split" : args.split === false ? "captured" : "tab");

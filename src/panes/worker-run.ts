@@ -9,6 +9,7 @@ import { redactSecrets } from "../herdr/pane-text.js";
 import { parseModelOverrides } from "../judge/index.js";
 import type { RoleKind } from "../types/index.js";
 import { appendEvent, runDir } from "./events.js";
+import { resolveWorkerProfile, slimClaudeFlags, type WorkerProfile } from "./slim-prompt.js";
 
 export type WorkerCli = "codex" | "agy" | "claude" | "kimi" | "opencode";
 
@@ -25,12 +26,15 @@ export interface InvocationInput {
   resultFile?: string;
   role?: RoleKind;
   bypass?: boolean;
+  profile?: WorkerProfile;
+  briefFile?: string;
 }
 
 export interface InvocationDeps {
   codexProfileExists?: (name: string) => boolean;
   codexMap?: Record<string, string | undefined>;
   env?: NodeJS.ProcessEnv;
+  readAccountSettings?: () => string | undefined;
 }
 
 const CODEX_TIER_ALIASES = ["luna", "terra", "sol", "astra"];
@@ -97,10 +101,12 @@ export function buildInvocation(input: InvocationInput, deps: InvocationDeps = {
       argv: ["opencode", "run", "--model", input.model, ...(yolo ? ["--auto"] : []), input.prompt],
     };
   }
+  const slim = resolveWorkerProfile(input.profile, deps.env) === "slim";
   return {
     argv: ["claude", "-p", "--model", input.model, ...(effort ? ["--effort", effort] : []),
       ...(yolo ? ["--dangerously-skip-permissions"] : []),
-      ...(readOnly ? ["--tools", "Read,Glob,Grep"] : [])],
+      ...(slim ? slimClaudeFlags({ briefFile: input.briefFile, readOnly, env: deps.env, readSettings: deps.readAccountSettings })
+        : readOnly ? ["--tools", "Read,Glob,Grep"] : [])],
     stdin: input.prompt,
   };
 }
@@ -111,6 +117,8 @@ export interface WorkerOptions {
   model: string;
   effort?: string;
   role?: RoleKind;
+  profile?: WorkerProfile;
+  briefFile?: string;
   promptFile: string;
   cwd?: string;
   timeoutMs?: number;
@@ -276,7 +284,7 @@ export async function runWorkerDetailed(opts: WorkerOptions): Promise<WorkerRepo
   try {
     mkdirSync(runDir(opts.runId, env), { recursive: true, mode: 0o700 });
     resetResult(resultFile);
-    invocation = buildInvocation({ cli: opts.cli, model: opts.model, effort: opts.effort, prompt, resultFile, role: opts.role }, { codexMap: opts.cli === "codex" ? loadCodexMap(env.HOME || homedir()) : undefined, codexProfileExists: (n) => codexProfileExists(n, env.HOME || homedir()), env });
+    invocation = buildInvocation({ cli: opts.cli, model: opts.model, effort: opts.effort, prompt, resultFile, role: opts.role, profile: opts.profile, briefFile: opts.briefFile }, { codexMap: opts.cli === "codex" ? loadCodexMap(env.HOME || homedir()) : undefined, codexProfileExists: (n) => codexProfileExists(n, env.HOME || homedir()), env });
   } catch (error) {
     const message = redactSecrets(error instanceof Error ? error.message : String(error));
     echo(message);
@@ -284,7 +292,7 @@ export async function runWorkerDetailed(opts: WorkerOptions): Promise<WorkerRepo
     return { code: 2, outcome: "failed", output: message, result: "" };
   }
   const [bin, ...args] = invocation.argv as [string, ...string[]];
-  const shownArgs = args.map((a) => (a.startsWith("-p=") ? "-p=<prompt>" : a));
+  const shownArgs = args.map((a, i) => (a.startsWith("-p=") ? "-p=<prompt>" : args[i - 1] === "--system-prompt" ? "<system-prompt>" : a));
   const timeoutMs = opts.timeoutMs ?? 1_800_000;
   const inactivityMs = opts.inactivityMs ?? 300_000;
   const grace = opts.graceMs ?? 3000;
