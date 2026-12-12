@@ -122,6 +122,18 @@ test("close and restart of a running worker need confirmation; restart reuses th
   expect(readFileSync(entry.promptFile, "utf8")).toBe("same task");
 });
 
+test("restart keeps the worker role, so a restarted delegated reviewer stays read-only", async () => {
+  const e = env({ HERDR_PANE_ID: "p-origin" });
+  const ctx = ctxFor(e);
+  const runId = id();
+  await manager.start(ctx, { runId, name: "rita", cli: "codex", model: "luna", prompt: "review the diff", cwd: work, role: "reviewer" });
+  const restarted = await manager.restart(ctx, "rita", true);
+  expect(restarted.ok).toBe(true);
+  const entry = manager.resolveEntry(ctx, `${runId}-r2`)!;
+  expect(entry.role).toBe("reviewer");
+  expect(manager.buildLine(ctx, entry, false)).toContain("--role 'reviewer'");
+});
+
 test("focus and send go to the pane host", async () => {
   const e = env({ HERDR_PANE_ID: "p-origin" });
   const ctx = ctxFor(e);
@@ -334,4 +346,23 @@ test("a missing registry is empty, but an unreadable one is never overwritten", 
   await expect(manager.pump(ctx)).rejects.toThrow(/unreadable/);
   expect(() => manager.list(ctx)).toThrow(/unreadable/);
   expect(readFileSync(file, "utf8")).toBe(corrupt);
+});
+
+test("buildLine forwards the worker role so a delegated reviewer launches read-only", () => {
+  const ctx = ctxFor(env());
+  const entry = {
+    runId: "r-review", name: "review", cli: "codex" as const, model: "gpt-5", effort: null,
+    promptFile: join(work, "p.txt"), cwd: work, host: "background" as const, paneId: null, tab: null, session: null,
+    lingerSec: 0, timeoutSec: null, inactivitySec: null, status: "active" as const, createdAt: Date.now(), generation: 1,
+  };
+  expect(manager.buildLine(ctx, { ...entry, role: "reviewer" }, false)).toContain("--role 'reviewer'");
+  expect(manager.buildLine(ctx, entry, false)).not.toContain("--role");
+});
+
+test("cli: worker-run and panes start reject an unknown --role", async () => {
+  process.env.HERDR_JEV_STATE_DIR = state.stateDir;
+  const prompt = join(work, "role-prompt.txt");
+  writeFileSync(prompt, "review the diff");
+  expect(await main(["worker-run", "--cli", "codex", "--model", "gpt-5", "--prompt-file", prompt, "--run-id", "jevtest-role", "--role", "root"])).toBe(2);
+  expect(await main(["panes", "start", "--run", "jevtest-role2", "--cli", "codex", "--model", "gpt-5", "--prompt-file", prompt, "--role", "root"])).toBe(2);
 });
