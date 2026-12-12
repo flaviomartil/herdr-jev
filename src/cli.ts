@@ -67,7 +67,7 @@ import {
 import type { ClientKind, ReasoningEffort, RoleKind } from "./types/index.js";
 import { BASE_CLIENTS, loadClientAliases, resolveBaseClientKind } from "./config/aliases.js";
 import { calibrateJevLatency } from "./triage/calibrator.js";
-import { getGlobalJevClient } from "./triage/jev-client.js";
+import { getGlobalJevClient, JevError } from "./triage/jev-client.js";
 import { classifyPaneText, parseClassifyInput, readClassifyInput } from "./triage/pane-classifier.js";
 import { TurnRouter, isShortcut, type RouteMode } from "./routing/router.js";
 import { systemPromptParts } from "./routing/prompt.js";
@@ -2044,7 +2044,16 @@ program.command("classify-pane", { hidden: true })
       process.exit(1);
     }
     const client = getGlobalJevClient();
-    const result = await classifyPaneText(data, client);
+    let result;
+    try {
+      result = await classifyPaneText(data, client);
+    } catch (error) {
+      if (!(error instanceof JevError) || error.failure !== "missing_key") throw error;
+      if (options.json) console.log(JSON.stringify({ status: "error", reason: "missing_key" }));
+      else console.error("classify-pane: TYPESAFE_API_KEY is not set");
+      process.exitCode = 1;
+      return;
+    }
     if (options.json) {
       console.log(JSON.stringify(result));
     }
