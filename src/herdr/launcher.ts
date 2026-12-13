@@ -1119,7 +1119,7 @@ export function stripFlags(flags: readonly string[], valued: ReadonlySet<string>
       dropped.push(name);
       // Skip values up to the next flag, so a flag without a value never swallows its neighbour.
       // An empty string is a value (--setting-sources "").
-      if (!flag.includes("=")) while (flags[i + 1] !== undefined && !flags[i + 1]!.startsWith("-")) i++;
+      if (!flag.includes("=")) while (i + 1 < flags.length && !flags[i + 1].startsWith("-")) i++;
     } else if (bare.has(name)) {
       dropped.push(name);
     } else {
