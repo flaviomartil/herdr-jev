@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { diffLines, formatDiff, formatPage, makeDiff, paginate } from "../src/orchestration/turn-diff.js";
+import { writeFileSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { diffLines, formatDiff, formatPage, makeDiff, paginate, readDiffFile } from "../src/orchestration/turn-diff.js";
 
 describe("per-turn diff", () => {
   test("diffLines computes added/removed/unchanged", () => {
@@ -32,5 +35,33 @@ describe("per-turn diff", () => {
     const diff = makeDiff({ before: "same", after: "same" });
     expect(diff.added).toBe(0);
     expect(diff.removed).toBe(0);
+  });
+
+  test("readDiffFile parses a plain unified file", () => {
+    const fs = require("node:fs");
+    const os = require("node:os");
+    const path = require("node:path");
+    const p = path.join(os.tmpdir(), `read-diff-${Date.now()}.diff`);
+    const content = "--- foo\n+++ bar\n a\n+b\n-c\n";
+    fs.writeFileSync(p, content);
+    const diff = readDiffFile(p, { aTitle: "foo", bTitle: "bar" });
+    expect(diff.added).toBe(1);
+    expect(diff.removed).toBe(1);
+    fs.unlinkSync(p);
+  });
+
+  test("readDiffFile round-trips formatDiff output", () => {
+    const fs = require("node:fs");
+    const os = require("node:os");
+    const path = require("node:path");
+    const p = path.join(os.tmpdir(), `read-diff-rt-${Date.now()}.diff`);
+    const diff = makeDiff({ before: "a\nb\nc", after: "a\nx\nc", aTitle: "before", bTitle: "after" });
+    fs.writeFileSync(p, formatDiff(diff));
+    const parsed = readDiffFile(p);
+    expect(parsed.aTitle).toBe("before");
+    expect(parsed.bTitle).toBe("after");
+    expect(parsed.added).toBe(1);
+    expect(parsed.removed).toBe(1);
+    fs.unlinkSync(p);
   });
 });

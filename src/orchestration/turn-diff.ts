@@ -138,15 +138,46 @@ export function formatDiff(diff: DiffResult): string {
   ].join("\n");
 }
 
+/**
+ * Reads a unified diff file back into a DiffResult. Accepts both the plain
+ * `--- `/`+++ ` form (the `unified` field of makeDiff) and the `─── diff ───`
+ * wrapped form (formatDiff output), parsing the titles off the header pair.
+ */
 export function readDiffFile(path: string, opts: { aTitle?: string; bTitle?: string } = {}): DiffResult {
-  const before = readFileSync(path, "utf8");
-  const after = before;
-  const empty = "";
-  const a = opts.aTitle ?? path;
-  const b = opts.bTitle ?? path;
-  const diff = diffLines(before.split("\n"), after.split("\n"));
-  const added = diff.filter((l) => l.type === "added").length;
-  const removed = diff.filter((l) => l.type === "removed").length;
-  const unified = [`--- ${a}`, `+++ ${b}`, ...diff.map((l) => `${MARK[l.type]} ${l.content}`)].join("\n");
-  return { aTitle: a, bTitle: b, lines: diff, added, removed, unified };
+  const raw = readFileSync(path, "utf8");
+  const rawLines = raw.split("\n");
+
+  let start = 0;
+  let aTitle = opts.aTitle ?? "before";
+  let bTitle = opts.bTitle ?? "after";
+
+  // Skip `─── diff ─── (title → title)` box headers + any blank line after them.
+  while (start < rawLines.length && rawLines[start].startsWith("───")) {
+    start += 1;
+    if (start < rawLines.length && rawLines[start].trim() === "") start += 1;
+  }
+
+  // Skip an optional `--- `/`+++ ` header pair (parse titles unless overridden).
+  if (rawLines[start]?.startsWith("---") && rawLines[start + 1]?.startsWith("+++")) {
+    aTitle = opts.aTitle ?? rawLines[start].slice(3).trim();
+    bTitle = opts.bTitle ?? rawLines[start + 1].slice(3).trim();
+    start += 2;
+  }
+
+  const lines: DiffLine[] = rawLines
+    .slice(start)
+    .filter((l: string) => l.length > 0)
+    .map((l: string) => {
+      const mark = l[0];
+      const content = l.slice(1);
+      if (mark === "+") return { type: "added", content, a: undefined, b: undefined };
+      if (mark === "-") return { type: "removed", content, a: undefined, b: undefined };
+      return { type: "unchanged", content, a: undefined, b: undefined };
+    });
+
+  const added = lines.filter((l) => l.type === "added").length;
+  const removed = lines.filter((l) => l.type === "removed").length;
+  const unified = [`--- ${aTitle}`, `+++ ${bTitle}`, ...lines.map((l) => `${MARK[l.type]} ${l.content}`)].join("\n");
+
+  return { aTitle: aTitle, bTitle: bTitle, lines, added, removed, unified };
 }
