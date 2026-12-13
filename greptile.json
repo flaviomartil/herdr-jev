@@ -1,0 +1,119 @@
+{
+  "strictness": 2,
+  "commentTypes": [
+    "logic",
+    "syntax"
+  ],
+  "autoReview": [
+    "open"
+  ],
+  "triggerOnDrafts": false,
+  "excludeAuthors": [
+    "dependabot[bot]",
+    "renovate[bot]"
+  ],
+  "ignorePatterns": "bun.lock\nnode_modules/**\ndist/**\n**/*.png\n**/*.jpg\n**/*.gif\ndocs/screenshots/**\n**/*.generated.*",
+  "instructions": "herdr-jev is a Bun + TypeScript (strict, ESM, NodeNext) CLI/plugin that launches and supervises AI coding agents (claude, codex, antigravity, kimi, opencode) across POSIX and Windows. Prioritize correctness, security boundaries and cross-platform behavior over style. Behavior changes need tests that fail without the change; contributors are expected to pass `bun run typecheck && bun test`. Keep comments actionable and specific; do not nitpick formatting.",
+  "customContext": {
+    "rules": [
+      {
+        "rule": "Role restrictions must survive every launch path. Read-only roles (reviewer, reader) must never receive write-bypass / YOLO flags (e.g. codex --dangerously-bypass-approvals-and-sandbox, opencode --auto). Check that the role is threaded through delegation, registry entries, buildLine, failover retries, and restart()/re-launch paths, not only the initial spawn. Flag any path that drops or defaults the role.",
+        "scope": [
+          "src/**",
+          "claude-plugin/**",
+          "adapters/**"
+        ]
+      },
+      {
+        "rule": "Explicit user choices and CLI flags/env settings must not be silently dropped or overridden. When a profile, default, or safety bound is applied, verify that explicit flags (for example an explicit skills-off flag, or a manual `health lock --until`) are preserved. Safety caps meant for untrusted input must apply only to that untrusted input.",
+        "scope": [
+          "src/**",
+          "claude-plugin/**"
+        ]
+      },
+      {
+        "rule": "Treat worker/agent output, prompts and CLI arguments as untrusted. Values parsed from worker output (retry-after, quota reset times, lockout ends) must be bounded. Never let untrusted text reach a shell unescaped.",
+        "scope": [
+          "src/**",
+          "claude-plugin/**",
+          "adapters/**"
+        ]
+      },
+      {
+        "rule": "Windows and POSIX portability: flag POSIX-only assumptions (process group signals like process.kill(-pgid), detached spawns, setsid, /proc, flock, file modes, signals), URL.pathname used as a file path, hard-coded ':' path separators or '/' paths, HOME without USERPROFILE, and CRLF issues. On Windows, .cmd/.bat programs run through cmd.exe, which re-parses argv: arguments must not be passed to a batch shim unescaped (npm .cmd shims should be unwrapped or refused when args contain \", &, |, %, ^). Process-tree termination must not kill unrelated processes or reuse PIDs.",
+        "scope": [
+          "src/**",
+          "claude-plugin/**",
+          "scripts/**",
+          "tests/**",
+          "test/**",
+          "adapters/**",
+          "herdr-plugin/**"
+        ]
+      },
+      {
+        "rule": "State files must never be silently overwritten when corrupt or unreadable. Distinguish a missing file (safe default) from a read/parse error (must not be treated as empty and then rewritten). Corrupt files should be preserved (e.g. backed up) or the write refused, and read-modify-write of shared state should respect locking.",
+        "scope": [
+          "src/**",
+          "claude-plugin/**"
+        ]
+      },
+      {
+        "rule": "Secrets: never log, print, persist or pass in argv/ps-visible command lines any API key, token or prompt brief that may contain secrets. Redaction must cover new output paths.",
+        "scope": [
+          "src/**",
+          "claude-plugin/**",
+          "scripts/**",
+          "adapters/**"
+        ]
+      },
+      {
+        "rule": "Security guards (permission checks, PreToolUse hooks, deny/ask rules, trust dialogs, human gates) must fail closed: if configuration cannot be read or a guard is empty/ineffective, the operation must refuse or keep the stricter behavior, never silently continue unguarded.",
+        "scope": [
+          "src/**",
+          "claude-plugin/**"
+        ]
+      },
+      {
+        "rule": "Tests should be hermetic and portable: no real agent CLIs or network, temp HOME/USERPROFILE, platform-specific tests skipped on unsupported platforms, and no reliance on wall-clock timing that is flaky. A behavior change without a regression test is worth flagging.",
+        "scope": [
+          "tests/**",
+          "test/**",
+          "claude-plugin/tests/**",
+          "src/**"
+        ]
+      },
+      {
+        "rule": "TypeScript: keep strict typing; flag new `any`, unchecked casts, or ignored promises in changed code. ESM imports must use the extensions/resolution the repo uses (NodeNext).",
+        "scope": [
+          "src/**/*.ts",
+          "claude-plugin/**/*.ts",
+          "claude-plugin/**/*.tsx"
+        ]
+      }
+    ],
+    "files": [
+      {
+        "path": "CONTRIBUTING.md",
+        "description": "Contributor workflow, test commands (bun run typecheck && bun test), PR scope and review expectations"
+      },
+      {
+        "path": "SECURITY.md",
+        "description": "Security reporting policy"
+      }
+    ]
+  },
+  "shouldUpdateDescription": false,
+  "statusCheck": true,
+  "summarySection": {
+    "included": true,
+    "collapsible": true,
+    "defaultOpen": true
+  },
+  "issuesTableSection": {
+    "included": true
+  },
+  "confidenceScoreSection": {
+    "included": true
+  }
+}
