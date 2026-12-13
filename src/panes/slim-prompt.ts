@@ -34,8 +34,6 @@ export function resolveWorkerProfile(explicit?: string, env: NodeJS.ProcessEnv =
   throw new Error(`invalid worker profile: ${value}`);
 }
 
-// O_NONBLOCK keeps a FIFO swapped in after the path check from hanging the process; O_NOFOLLOW
-// refuses a symlink swapped in after realpath. Both are 0/undefined on Windows, where plain O_RDONLY is used.
 function briefOpenFlags(): number {
   return fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK || 0) | (fsConstants.O_NOFOLLOW || 0);
 }
@@ -126,7 +124,6 @@ function parseSettings(raw: string | undefined, name: string): Record<string, un
 
 let warnedNoGuards = false;
 
-// A PreToolUse entry only counts as a guard when it runs at least one non-empty command hook.
 function isGuardMatcher(matcher: unknown): boolean {
   if (!matcher || typeof matcher !== "object") return false;
   const hooks = (matcher as { hooks?: unknown }).hooks;
@@ -195,8 +192,6 @@ export function slimClaudeFlags(input: SlimFlagsInput): SlimFlags {
     process.stderr.write("herdr-jev: slim worker profile running without --brief-file; it has no memory, skills or CLAUDE.md\n");
   }
   const settings = guardSettings((input.readFiles ?? (() => readAccountFiles(env)))(), env, input.settingsExtra);
-  // The prompt and the guard settings share one private dir; the whole dir is the cleanup unit,
-  // so the guards never appear in argv (ps) and nothing outlives the run.
   let dir: string;
   if (input.promptDir) {
     mkdirSync(input.promptDir, { recursive: true, mode: 0o700 });
