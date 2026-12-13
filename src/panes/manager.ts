@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { withFileLock } from "../herdr/file-lock.js";
 import { HerdrSocketClient, resolveHerdrSocketPath } from "../herdr/socket.js";
@@ -12,6 +12,7 @@ import type { Cmd, HostKind, PaneHost } from "./host.js";
 import { killGroup } from "./worker-run.js";
 import type { WorkerCli } from "./worker-run.js";
 import type { RoleKind } from "../types/index.js";
+import { readBrief } from "./slim-prompt.js";
 
 export const MAX_VISIBLE = 3;
 const DEFAULT_LINGER_SEC = 30;
@@ -38,6 +39,8 @@ export interface Entry {
   attemptsLeft?: number;
   telemetryOwned?: boolean;
   role?: RoleKind;
+  profile?: string;
+  briefFile?: string;
   generation: number;
 }
 
@@ -118,6 +121,7 @@ export function buildLine(ctx: Ctx, entry: Entry, interactive: boolean): string 
     ...(timeoutSec ? ["--timeout", String(timeoutSec)] : []),
     ...(inactivitySec ? ["--inactivity", String(inactivitySec)] : []),
     ...(entry.failover ? ["--failover"] : []), ...(entry.chain ? ["--chain", shq(entry.chain)] : []), ...(attemptsLeft ? ["--attempts-left", String(attemptsLeft)] : []),
+    ...(entry.profile ? ["--worker-profile", shq(entry.profile)] : []), ...(entry.briefFile ? ["--brief-file", shq(entry.briefFile)] : []),
     ...(entry.telemetryOwned ? ["--telemetry-owned"] : [])].join(" ");
   const pump = `${bin} panes pump >/dev/null 2>&1`;
   if (!interactive) return `${worker}; ${pump}`;
@@ -144,6 +148,8 @@ export interface StartInput {
   attemptsLeft?: number;
   telemetryOwned?: boolean;
   role?: RoleKind;
+  profile?: string;
+  briefFile?: string;
 }
 
 export interface StartResult {
@@ -203,6 +209,15 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
     promptFile = join(runDir(runId, ctx.env), "prompt.txt");
     writeFileSync(promptFile, input.prompt, { mode: 0o600 });
   }
+  // Snapshot the brief into the run dir so a later restart() does not depend on the original file.
+  let briefFile: string | undefined;
+  if (input.briefFile) {
+    const brief = readBrief(resolve(input.briefFile));
+    mkdirSync(runDir(runId, ctx.env), { recursive: true, mode: 0o700 });
+    briefFile = join(runDir(runId, ctx.env), "brief.md");
+    writeFileSync(briefFile, brief, { mode: 0o600 });
+    chmodSync(briefFile, 0o600);
+  }
   const entry: Entry = {
     runId, name: input.name || runId, cli: input.cli, model: input.model, effort: input.effort ?? null,
     cwd: input.cwd || process.cwd(), promptFile, host: input.host ?? detectHost(ctx.env), paneId: null,
@@ -211,6 +226,7 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
     ...(input.failover ? { failover: true } : {}), ...(input.chain ? { chain: input.chain } : {}), ...(input.attemptsLeft ? { attemptsLeft: input.attemptsLeft } : {}),
     ...(input.telemetryOwned ? { telemetryOwned: true } : {}),
     ...(input.role ? { role: input.role } : {}),
+    ...(input.profile ? { profile: input.profile } : {}), ...(briefFile ? { briefFile } : {}),
   };
   return withLock(ctx, async () => {
     const reg = readRegistry(ctx);
@@ -354,7 +370,7 @@ export async function restart(ctx: Ctx, name: string, yes: boolean): Promise<Out
     runId, name: entry.name, cli: entry.cli, model: entry.model, effort: entry.effort ?? undefined,
     promptFile: entry.promptFile, cwd: entry.cwd, host: entry.host, tab: entry.tab ?? undefined,
     session: entry.session ?? undefined, lingerSec: entry.lingerSec, timeoutSec: entry.timeoutSec ?? undefined, inactivitySec: entry.inactivitySec ?? undefined,
-    telemetryOwned: entry.telemetryOwned, role: entry.role,
+    telemetryOwned: entry.telemetryOwned, role: entry.role, profile: entry.profile, briefFile: entry.briefFile,
   });
   await withLock(ctx, async () => {
     const reg = readRegistry(ctx);

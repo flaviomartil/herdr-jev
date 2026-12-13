@@ -397,3 +397,82 @@ describe("one state root for every module", () => {
     });
   });
 });
+
+describe("slim worker temp files across pane launches", () => {
+  const GUARD = [{ matcher: "Bash", hooks: [{ type: "command", command: "guard.sh" }] }];
+  let saved: { tmp?: string; config?: string };
+  // os.tmpdir() may not follow a TMPDIR changed at runtime once a test replaced process.env, so compare
+  // against whatever it returns, minus the slim dirs that already existed there.
+  let baseline = new Set<string>();
+  const slimRoot = () => tmpdir();
+  const slimDirs = () => readdirSync(slimRoot()).filter((name) => name.startsWith("herdr-jev-slim-") && !baseline.has(name));
+  const closeItem = (paneId: string) => ({ callerPaneId: "caller-A", paneId, status: "done" });
+
+  beforeEach(() => {
+    saved = { tmp: process.env.TMPDIR, config: process.env.CLAUDE_CONFIG_DIR };
+    const account = join(sandbox, "account");
+    mkdirSync(account);
+    writeFileSync(join(account, "settings.json"), JSON.stringify({ hooks: { PreToolUse: GUARD } }));
+    process.env.TMPDIR = sandbox;
+    process.env.CLAUDE_CONFIG_DIR = account;
+    baseline = new Set(readdirSync(slimRoot()).filter((name) => name.startsWith("herdr-jev-slim-")));
+  });
+
+  afterEach(() => {
+    if (saved.tmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = saved.tmp;
+    if (saved.config === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = saved.config;
+  });
+
+  it("never writes a brief copy when a named retry finds the existing peer", async () => {
+    const herdr = swarm();
+    const res = await launchStageInHerdr({ client: "claude", stage, workerProfile: { profile: "slim" }, handoffPrompt: "task", herdr,
+      agentName: "kept-peer", reuseExisting: true, sourcePaneId: "caller-A", cwd: sandbox });
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain("Existing peer retained");
+    expect(res.commandText).not.toContain("--system-prompt-file");
+    expect(slimDirs()).toEqual([]);
+  });
+
+  it("applies the profile after the lookup and removes the dir once the prompt is delivered", async () => {
+    const herdr = swarm();
+    const res = await launchStageInHerdr({ client: "claude", stage, workerProfile: { profile: "slim" }, handoffPrompt: "task", herdr,
+      agentName: "fresh-peer", sourcePaneId: "caller-A", cwd: sandbox });
+    expect(res.ok).toBe(true);
+    expect(res.promptDelivered).toBe(true);
+    expect(res.commandText).toContain("--system-prompt-file");
+    expect(stage.capabilityLaunch).toBeUndefined();
+    expect(slimDirs()).toEqual([]);
+  });
+
+  it("keeps the dir for a pending prompt, records it on the worker and removes it when the pane closes", async () => {
+    const herdr = swarm({ startAgent: async () => ({ ok: false, code: 1, stdout: "", stderr: "timed out waiting for agent" }) });
+    const res = await launchStageInHerdr({ client: "claude", stage, workerProfile: { profile: "slim" }, handoffPrompt: "task", herdr,
+      agentName: "pending-peer", sourcePaneId: "caller-A", cwd: sandbox });
+    expect(res.ok).toBe(false);
+    expect(res.promptPending).toBe(true);
+    const dirs = slimDirs();
+    expect(dirs).toHaveLength(1);
+    const record = readGridWorkerRecords("caller-A").find((r) => r.paneId === res.paneId);
+    expect(record?.slimCleanup).toBe(join(slimRoot(), dirs[0]!));
+    await closeWorkerPanes(herdr, [closeItem(res.paneId!)]);
+    expect(slimDirs()).toEqual([]);
+  });
+
+  it("removes the dir when the pane cannot be created", async () => {
+    const herdr = swarm({ splitCurrent: async () => ({ ok: false, code: 1, stdout: "", stderr: "invalid split" }) });
+    const res = await launchStageInHerdr({ client: "claude", stage, workerProfile: { profile: "slim" }, handoffPrompt: "task", herdr,
+      agentName: "nosplit-peer", sourcePaneId: "caller-A", cwd: sandbox });
+    expect(res.ok).toBe(false);
+    expect(slimDirs()).toEqual([]);
+  });
+
+  it("closing a pane never deletes a recorded path outside the slim temp dirs", async () => {
+    const victim = join(sandbox, "victim");
+    mkdirSync(victim);
+    writeGridWorkers("caller-A", [{ paneId: "w-evil", slimCleanup: victim }]);
+    await closeWorkerPanes(swarm(), [closeItem("w-evil")]);
+    expect(existsSync(victim)).toBe(true);
+  });
+});
