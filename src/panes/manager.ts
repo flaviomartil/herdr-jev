@@ -11,6 +11,8 @@ import { createHost, detectHost, processCmd, shq } from "./host.js";
 import type { Cmd, HostKind, PaneHost } from "./host.js";
 import { killGroup } from "./worker-run.js";
 import type { WorkerCli } from "./worker-run.js";
+import type { RoleKind } from "../types/index.js";
+import { readBrief } from "./slim-prompt.js";
 
 export const MAX_VISIBLE = 3;
 const DEFAULT_LINGER_SEC = 30;
@@ -36,6 +38,7 @@ export interface Entry {
   chain?: string;
   attemptsLeft?: number;
   telemetryOwned?: boolean;
+  role?: RoleKind;
   profile?: string;
   briefFile?: string;
   generation: number;
@@ -113,6 +116,7 @@ export function buildLine(ctx: Ctx, entry: Entry, interactive: boolean): string 
   const bin = shq(workerBin(ctx));
   const worker = [bin, "worker-run", "--cli", shq(entry.cli), "--model", shq(entry.model),
     ...(entry.effort ? ["--effort", shq(entry.effort)] : []),
+    ...(entry.role ? ["--role", shq(entry.role)] : []),
     "--prompt-file", shq(entry.promptFile), "--run-id", shq(entry.runId), "--cwd", shq(entry.cwd),
     ...(timeoutSec ? ["--timeout", String(timeoutSec)] : []),
     ...(inactivitySec ? ["--inactivity", String(inactivitySec)] : []),
@@ -143,6 +147,7 @@ export interface StartInput {
   chain?: string;
   attemptsLeft?: number;
   telemetryOwned?: boolean;
+  role?: RoleKind;
   profile?: string;
   briefFile?: string;
 }
@@ -204,6 +209,15 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
     promptFile = join(runDir(runId, ctx.env), "prompt.txt");
     writeFileSync(promptFile, input.prompt, { mode: 0o600 });
   }
+  // Snapshot the brief into the run dir so a later restart() does not depend on the original file.
+  let briefFile: string | undefined;
+  if (input.briefFile) {
+    const brief = readBrief(resolve(input.briefFile));
+    mkdirSync(runDir(runId, ctx.env), { recursive: true, mode: 0o700 });
+    briefFile = join(runDir(runId, ctx.env), "brief.md");
+    writeFileSync(briefFile, brief, { mode: 0o600 });
+    chmodSync(briefFile, 0o600);
+  }
   const entry: Entry = {
     runId, name: input.name || runId, cli: input.cli, model: input.model, effort: input.effort ?? null,
     cwd: input.cwd || process.cwd(), promptFile, host: input.host ?? detectHost(ctx.env), paneId: null,
@@ -211,7 +225,8 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
     lingerSec: input.lingerSec ?? DEFAULT_LINGER_SEC, timeoutSec: input.timeoutSec ?? null, inactivitySec: input.inactivitySec ?? null, generation: 1,
     ...(input.failover ? { failover: true } : {}), ...(input.chain ? { chain: input.chain } : {}), ...(input.attemptsLeft ? { attemptsLeft: input.attemptsLeft } : {}),
     ...(input.telemetryOwned ? { telemetryOwned: true } : {}),
-    ...(input.profile ? { profile: input.profile } : {}), ...(input.briefFile ? { briefFile: resolve(input.briefFile) } : {}),
+    ...(input.role ? { role: input.role } : {}),
+    ...(input.profile ? { profile: input.profile } : {}), ...(briefFile ? { briefFile } : {}),
   };
   return withLock(ctx, async () => {
     const reg = readRegistry(ctx);
@@ -355,7 +370,7 @@ export async function restart(ctx: Ctx, name: string, yes: boolean): Promise<Out
     runId, name: entry.name, cli: entry.cli, model: entry.model, effort: entry.effort ?? undefined,
     promptFile: entry.promptFile, cwd: entry.cwd, host: entry.host, tab: entry.tab ?? undefined,
     session: entry.session ?? undefined, lingerSec: entry.lingerSec, timeoutSec: entry.timeoutSec ?? undefined, inactivitySec: entry.inactivitySec ?? undefined,
-    telemetryOwned: entry.telemetryOwned, profile: entry.profile, briefFile: entry.briefFile,
+    telemetryOwned: entry.telemetryOwned, role: entry.role, profile: entry.profile, briefFile: entry.briefFile,
   });
   await withLock(ctx, async () => {
     const reg = readRegistry(ctx);

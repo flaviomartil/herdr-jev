@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { UnsafeBatchArgvError } from "../../src/herdr/win-argv";
+import { processCmd } from "../../src/panes/host";
+import { restart as restartRun } from "../../src/panes/manager";
 import { createTestStateDir } from "../helpers";
 import { readEvents, runDir, summarize } from "../../src/panes/events";
 import { boundResult, buildInvocation, cleanAnswer, HARD_DEADLINE_MARGIN_MS, runWorker, runWorkerDetailed } from "../../src/panes/worker-run";
@@ -197,6 +200,7 @@ let promptCounter = 0;
 const slim = (input: Partial<Parameters<typeof buildInvocation>[0]> = {}, deps = slimDeps()) =>
   buildInvocation({ cli: "claude", model: "opus", prompt: "p", profile: "slim", promptDir: join(work, `sp${promptCounter++}`), ...input }, deps);
 const flagValue = (argv: string[], flag: string) => argv[argv.indexOf(flag) + 1]!;
+const readSettings = (argv: string[]) => JSON.parse(readFileSync(flagValue(argv, "--settings"), "utf8"));
 
 test("default claude invocation is unchanged without a profile", () => {
   const built = buildInvocation({ cli: "claude", model: "opus", effort: "high", prompt: "p", bypass: true }, { env: {} });
@@ -220,9 +224,12 @@ test("slim profile keeps the prompt out of argv, uses a private file and never -
   expect(flagValue(a, "--setting-sources")).toBe("");
   expect(a).not.toContain("--bare");
   expect(a.filter((x) => x === "--settings")).toHaveLength(1);
-  expect(JSON.parse(flagValue(a, "--settings"))).toEqual({ hooks: { PreToolUse: GUARD }, permissions: { deny: ["Bash(rm -rf:*)"], ask: ["Bash(git push:*)"] } });
+  expect(readSettings(a)).toEqual({ hooks: { PreToolUse: GUARD }, permissions: { deny: ["Bash(rm -rf:*)"], ask: ["Bash(git push:*)"] } });
   expect(built.stdin).toBe("p");
-  expect(built.cleanup).toBe(file);
+  expect(built.cleanup).toBe(dirname(file));
+  expect(dirname(flagValue(a, "--settings"))).toBe(dirname(file));
+  expect(statSync(flagValue(a, "--settings")).mode & 0o777).toBe(0o600);
+  expect(statSync(dirname(file)).mode & 0o777).toBe(0o700);
 });
 
 test("slim read-only roles keep Read,Glob,Grep, no bypass and a read-only prompt", () => {
@@ -268,7 +275,7 @@ test("slim fails closed without guards, with broken settings, or an unreadable a
 
 test("explicit opt-out lets slim run without guards", () => {
   const a = slim({}, slimDeps(() => ({}), { HERDR_JEV_SLIM_ALLOW_NO_GUARDS: "1" })).argv;
-  expect(flagValue(a, "--settings")).toBe("{}");
+  expect(readSettings(a)).toEqual({});
 });
 
 test("slim merges PreToolUse from settings.json and settings.local.json and carries deny and ask", () => {
@@ -277,7 +284,7 @@ test("slim merges PreToolUse from settings.json and settings.local.json and carr
     local: JSON.stringify({ hooks: { PreToolUse: LOCAL_GUARD }, permissions: { deny: ["B", "C"], ask: ["D"] } }),
   });
   const a = slim({}, slimDeps(files)).argv;
-  expect(JSON.parse(flagValue(a, "--settings"))).toEqual({ hooks: { PreToolUse: [...GUARD, ...LOCAL_GUARD] }, permissions: { deny: ["A", "B", "C"], ask: ["D"] } });
+  expect(readSettings(a)).toEqual({ hooks: { PreToolUse: [...GUARD, ...LOCAL_GUARD] }, permissions: { deny: ["A", "B", "C"], ask: ["D"] } });
 });
 
 test("slim reads the account dir from CLAUDE_CONFIG_DIR", () => {
@@ -285,7 +292,7 @@ test("slim reads the account dir from CLAUDE_CONFIG_DIR", () => {
   writeFileSync(join(dir, "settings.json"), JSON.stringify({ hooks: { PreToolUse: GUARD } }));
   writeFileSync(join(dir, "settings.local.json"), JSON.stringify({ hooks: { PreToolUse: LOCAL_GUARD } }));
   const a = buildInvocation({ cli: "claude", model: "opus", prompt: "p", profile: "slim", promptDir: join(work, "spdir") }, { env: { CLAUDE_CONFIG_DIR: dir } }).argv;
-  expect(JSON.parse(flagValue(a, "--settings")).hooks.PreToolUse).toEqual([...GUARD, ...LOCAL_GUARD]);
+  expect(readSettings(a).hooks.PreToolUse).toEqual([...GUARD, ...LOCAL_GUARD]);
 });
 
 test("slim leaves other CLIs untouched", () => {
@@ -301,9 +308,9 @@ test("the slim prompt file is removed after the worker run", async () => {
   const env = fakes.env({ HERDR_JEV_STATE_DIR: state.stateDir, HERDR_JEV_NO_TELEMETRY: "1", CLAUDE_CONFIG_DIR: home, PATH: `${dir}:${process.env.PATH}`, HERDR_JEV_WORKER_PROFILE: "slim" });
   const report = await runWorkerDetailed({ runId: "slim-cleanup", cli: "claude", model: "opus", promptFile, cwd: work, env, echo: () => undefined, timeoutMs: 20_000 });
   expect(report.outcome).toBe("done");
-  expect(existsSync(join(runDir("slim-cleanup", env), "system-prompt.txt"))).toBe(false);
+  expect(existsSync(join(runDir("slim-cleanup", env), "slim"))).toBe(false);
   const start = readEvents("slim-cleanup", env).find((e: any) => e.type === "start") as any;
-  expect(start.argv).toContain("<guards>");
+  expect(start.argv).toContain(join(runDir("slim-cleanup", env), "slim", "settings.json"));
   expect(start.argv.join(" ")).not.toContain("PreToolUse");
 });
 
@@ -327,9 +334,108 @@ test("buildLine forwards the slim profile and brief to the pane worker", () => {
   expect(plain).not.toContain("--brief-file");
 });
 
-test("buildLine receives an absolute brief path from panes start", async () => {
-  const code = await panesMain(["panes", "start", "--run", "slim-rel", "--cli", "claude", "--model", "opus", "--prompt-file", promptFile, "--cwd", work, "--host", "background", "--worker-profile", "slim", "--brief-file", "rel/brief.md", "--session", "s-rel"], fakes.env({ HERDR_JEV_STATE_DIR: state.stateDir, HERDR_JEV_NO_TELEMETRY: "1", FAKE_EXIT: "0" }));
+const registryEntry = (runId: string) => JSON.parse(readFileSync(join(state.stateDir, "panes", "registry.json"), "utf8")).entries[runId];
+
+test("panes start snapshots the brief into the run dir and restart survives the original changing or disappearing", async () => {
+  const env = fakes.env({ HERDR_JEV_STATE_DIR: state.stateDir, HERDR_JEV_NO_TELEMETRY: "1", FAKE_EXIT: "0" });
+  const original = join(mkTmp("brief-src"), "brief.md");
+  writeFileSync(original, "ORIGINAL RULES\n");
+  const code = await panesMain(["panes", "start", "--run", "slim-rel", "--cli", "claude", "--model", "opus", "--prompt-file", promptFile, "--cwd", work, "--host", "background", "--worker-profile", "slim", "--brief-file", original, "--session", "s-rel"], env);
   expect(code).toBe(0);
-  const entry = JSON.parse(readFileSync(join(state.stateDir, "panes", "registry.json"), "utf8"));
-  expect(JSON.stringify(entry)).toContain(join(process.cwd(), "rel/brief.md"));
+  const entry = registryEntry("slim-rel");
+  expect(entry.briefFile).toBe(join(runDir("slim-rel", env), "brief.md"));
+  expect(readFileSync(entry.briefFile, "utf8")).toBe("ORIGINAL RULES\n");
+  expect(statSync(entry.briefFile).mode & 0o777).toBe(0o600);
+  writeFileSync(original, "CHANGED\n");
+  rmSync(original);
+  const restarted = await restartRun({ env, cmd: processCmd }, "slim-rel", true);
+  expect(restarted.ok).toBe(true);
+  const next = registryEntry(restarted.runId!);
+  expect(next.profile).toBe("slim");
+  expect(next.briefFile).toBe(join(runDir(restarted.runId!, env), "brief.md"));
+  expect(readFileSync(next.briefFile, "utf8")).toBe("ORIGINAL RULES\n");
+  const missing = await panesMain(["panes", "start", "--run", "slim-missing", "--cli", "claude", "--model", "opus", "--prompt-file", promptFile, "--cwd", work, "--host", "background", "--brief-file", join(work, "nope.md")], env);
+  expect(missing).toBe(1);
+  expect(registryEntry("slim-missing")).toBeUndefined();
+});
+
+test("panes start validates --worker-profile before queuing anything", async () => {
+  const env = fakes.env({ HERDR_JEV_STATE_DIR: state.stateDir, HERDR_JEV_NO_TELEMETRY: "1" });
+  const writes: string[] = [];
+  const orig = process.stdout.write;
+  process.stdout.write = ((chunk: string) => { writes.push(String(chunk)); return true; }) as typeof process.stdout.write;
+  let code: number;
+  try {
+    code = await panesMain(["panes", "start", "--run", "bad-profile", "--cli", "claude", "--model", "opus", "--prompt-file", promptFile, "--cwd", work, "--host", "background", "--worker-profile", "lean"], env);
+  } finally {
+    process.stdout.write = orig;
+  }
+  expect(code).toBe(2);
+  expect(writes.join("")).toContain("--worker-profile must be one of default|slim");
+  expect(registryEntry("bad-profile")).toBeUndefined();
+});
+
+test("panes start --role reviewer --worker-profile slim yields a read-only slim worker, also after restart", async () => {
+  const own = makeFakes();
+  const home = mkTmp("reviewer-home");
+  writeFileSync(join(home, "settings.json"), JSON.stringify({ hooks: { PreToolUse: GUARD } }));
+  const env = own.env({ HERDR_JEV_STATE_DIR: state.stateDir, HERDR_JEV_NO_TELEMETRY: "1", CLAUDE_CONFIG_DIR: home, HERDR_JEV_BYPASS: "1" });
+  const brief = join(mkTmp("reviewer-brief"), "brief.md");
+  writeFileSync(brief, "review rules\n");
+  const code = await panesMain(["panes", "start", "--run", "rev-slim", "--cli", "claude", "--model", "opus", "--prompt-file", promptFile, "--cwd", work, "--host", "background", "--role", "reviewer", "--worker-profile", "slim", "--brief-file", brief], env);
+  expect(code).toBe(0);
+  const restarted = await restartRun({ env, cmd: processCmd }, "rev-slim", true);
+  for (const runId of ["rev-slim", restarted.runId!]) {
+    const entry = registryEntry(runId);
+    expect(entry.role).toBe("reviewer");
+    expect(entry.profile).toBe("slim");
+    expect(entry.briefFile).toBe(join(runDir(runId, env), "brief.md"));
+    const line = buildLine({ env, cmd: processCmd } as any, entry, false);
+    expect(line).toContain("--role 'reviewer'");
+    expect(line).toContain("--worker-profile 'slim'");
+    expect(line).toContain(`--brief-file '${entry.briefFile}'`);
+    const workerCode = await panesMain(["worker-run", "--cli", "claude", "--model", "opus", "--role", entry.role, "--worker-profile", entry.profile, "--brief-file", entry.briefFile, "--prompt-file", promptFile, "--run-id", `${runId}-w`, "--cwd", work], env);
+    expect(workerCode).toBe(0);
+  }
+  const calls = own.calls("claude").map((c) => c.argv[0]!).filter((a) => a.startsWith("-p "));
+  expect(calls.length).toBeGreaterThanOrEqual(2);
+  for (const argv of calls.slice(-2)) {
+    expect(argv).toContain("--tools Read,Glob,Grep");
+    expect(argv).not.toContain("--dangerously-skip-permissions");
+    expect(argv).not.toContain("bypassPermissions");
+    expect(argv).not.toContain("Bash,Read,Edit");
+  }
+});
+
+test("worker-run removes the slim dir when argv hardening refuses the command", async () => {
+  const home = mkTmp("refuse-home");
+  writeFileSync(join(home, "settings.json"), JSON.stringify({ hooks: { PreToolUse: GUARD } }));
+  const brief = join(work, "refuse-brief.md");
+  writeFileSync(brief, "rules\n");
+  const env = fakes.env({ HERDR_JEV_STATE_DIR: state.stateDir, HERDR_JEV_NO_TELEMETRY: "1", CLAUDE_CONFIG_DIR: home });
+  let seen: string[] = [];
+  const report = await runWorkerDetailed({
+    runId: "slim-refused", cli: "claude", model: "opus", profile: "slim", briefFile: brief, promptFile, cwd: work, env, echo: () => undefined,
+    spawnArgv: (argv) => { seen = argv; throw new UnsafeBatchArgvError("claude.cmd"); },
+  });
+  expect(report.code).toBe(2);
+  expect(seen).toContain("--system-prompt-file");
+  expect(existsSync(flagValue(seen, "--system-prompt-file"))).toBe(false);
+  expect(existsSync(join(runDir("slim-refused", env), "slim"))).toBe(false);
+});
+
+test("buildInvocation warns when the slim profile or brief is ignored", () => {
+  const writes: string[] = [];
+  const orig = process.stderr.write;
+  process.stderr.write = ((chunk: string) => { writes.push(String(chunk)); return true; }) as typeof process.stderr.write;
+  try {
+    buildInvocation({ cli: "kimi", model: "k", prompt: "p", profile: "slim" }, { env: {} });
+    buildInvocation({ cli: "codex", model: "gpt-5-5", prompt: "p", briefFile: "/b.md" }, { env: {}, codexProfileExists: () => false });
+    buildInvocation({ cli: "claude", model: "opus", prompt: "p", briefFile: "/b.md" }, { env: {} });
+    buildInvocation({ cli: "kimi", model: "k", prompt: "p" }, { env: { HERDR_JEV_WORKER_PROFILE: "slim" } });
+  } finally {
+    process.stderr.write = orig;
+  }
+  expect(writes.filter((w) => w.includes("only applies to Claude workers"))).toHaveLength(2);
+  expect(writes.filter((w) => w.includes("slim worker profile is not active"))).toHaveLength(1);
 });

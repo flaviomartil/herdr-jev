@@ -6,6 +6,7 @@ import { AGY_AUTH_EARLY } from "../failover/outcome/agy.js";
 import { bypassEnabled, resolveAntigravityModel } from "../herdr/launcher.js";
 import { killChildTree, killProcessTree, SPAWN_DETACHED } from "../herdr/process-tree.js";
 import { redactSecrets } from "../herdr/pane-text.js";
+import { safeSpawnArgv } from "../herdr/win-argv.js";
 import { parseModelOverrides } from "../judge/index.js";
 import type { RoleKind } from "../types/index.js";
 import { appendEvent, runDir } from "./events.js";
@@ -76,6 +77,9 @@ export function buildInvocation(input: InvocationInput, deps: InvocationDeps = {
   const effort = input.effort;
   const readOnly = input.role === "reviewer" || input.role === "reader";
   const yolo = !readOnly && (input.bypass ?? bypassEnabled(deps.env));
+  if (input.cli !== "claude" && (input.profile === "slim" || input.briefFile)) {
+    process.stderr.write(`herdr-jev: ${input.briefFile ? "--brief-file" : "--worker-profile slim"} ignored, the slim profile only applies to Claude workers (cli ${input.cli})\n`);
+  }
   if (input.cli === "codex") {
     const target = codexTarget(input.model, deps);
     return {
@@ -112,6 +116,7 @@ export function buildInvocation(input: InvocationInput, deps: InvocationDeps = {
       cleanup: lean.cleanup,
     };
   }
+  if (input.briefFile) process.stderr.write("herdr-jev: --brief-file ignored, the slim worker profile is not active\n");
   return {
     argv: ["claude", "-p", "--model", input.model, ...(effort ? ["--effort", effort] : []),
       ...(yolo ? ["--dangerously-skip-permissions"] : []),
@@ -137,6 +142,8 @@ export interface WorkerOptions {
   graceMs?: number;
   finalExit?: boolean;
   telemetryOwned?: boolean;
+  /** Test seam: argv hardening before spawn (defaults to safeSpawnArgv). */
+  spawnArgv?: (argv: string[], opts: { env: NodeJS.ProcessEnv }) => string[];
   /** Test seam: how the worker's process tree is signalled. */
   killTree?: (pid: number, signal: NodeJS.Signals) => boolean;
 }
@@ -289,18 +296,23 @@ export async function runWorkerDetailed(opts: WorkerOptions): Promise<WorkerRepo
   const echo = opts.echo ?? ((line: string) => process.stdout.write(`${line}\n`));
   const prompt = readFileSync(opts.promptFile, "utf8");
   let invocation: Invocation;
+  let argv: string[];
+  let cleanup: string | undefined;
   const resultFile = join(runDir(opts.runId, env), "result.txt");
   try {
     mkdirSync(runDir(opts.runId, env), { recursive: true, mode: 0o700 });
     resetResult(resultFile);
-    invocation = buildInvocation({ cli: opts.cli, model: opts.model, effort: opts.effort, prompt, resultFile, role: opts.role, profile: opts.profile, briefFile: opts.briefFile, promptDir: runDir(opts.runId, env) }, { codexMap: opts.cli === "codex" ? loadCodexMap(env.HOME || homedir()) : undefined, codexProfileExists: (n) => codexProfileExists(n, env.HOME || homedir()), env });
+    invocation = buildInvocation({ cli: opts.cli, model: opts.model, effort: opts.effort, prompt, resultFile, role: opts.role, profile: opts.profile, briefFile: opts.briefFile, promptDir: join(runDir(opts.runId, env), "slim") }, { codexMap: opts.cli === "codex" ? loadCodexMap(env.HOME || homedir()) : undefined, codexProfileExists: (n) => codexProfileExists(n, env.HOME || homedir()), env });
+    cleanup = invocation.cleanup;
+    argv = (opts.spawnArgv ?? safeSpawnArgv)(invocation.argv, { env });
   } catch (error) {
+    if (cleanup) rmSync(cleanup, { recursive: true, force: true });
     const message = redactSecrets(error instanceof Error ? error.message : String(error));
     echo(message);
     if (opts.finalExit !== false) appendEvent(opts.runId, { type: "exit", code: 2, outcome: "failed", tail: message }, env);
     return { code: 2, outcome: "failed", output: message, result: "" };
   }
-  const [bin, ...args] = invocation.argv as [string, ...string[]];
+  const [bin, ...args] = argv as [string, ...string[]];
   const shownArgs = redactCommand(args).map((a) => (a.startsWith("-p=") ? "-p=<prompt>" : a));
   const timeoutMs = opts.timeoutMs ?? 1_800_000;
   const inactivityMs = opts.inactivityMs ?? 300_000;

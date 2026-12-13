@@ -436,6 +436,7 @@ async function startExternal($: EngineInterface, run: Run, options: PluginOption
   const argv = [
     herdrJevBin(options), 'panes', 'start', '--run', id, '--name', name, '--cli', run.decision.worker,
     '--model', run.decision.model, '--effort', run.decision.effort, '--stdin-prompt',
+    ...(run.decision.class === 'review' ? ['--role', 'reviewer'] : []),
     '--telemetry-owned',
     '--session', await $.session.id(), '--max', String(extLimit),
     ...(options.failover === true ? ['--failover'] : []),

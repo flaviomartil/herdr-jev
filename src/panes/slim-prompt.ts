@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants as fsConstants, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -34,25 +34,50 @@ export function resolveWorkerProfile(explicit?: string, env: NodeJS.ProcessEnv =
   throw new Error(`invalid worker profile: ${value}`);
 }
 
+// O_NONBLOCK keeps a FIFO swapped in after the path check from hanging the process; O_NOFOLLOW
+// refuses a symlink swapped in after realpath. Both are 0/undefined on Windows, where plain O_RDONLY is used.
+function briefOpenFlags(): number {
+  return (fsConstants.O_RDONLY ?? 0) | (fsConstants.O_NONBLOCK || 0) | (fsConstants.O_NOFOLLOW || 0);
+}
+
 export function readBrief(file: string): string {
-  let size: number;
+  let target: string;
   try {
-    const info = statSync(file);
-    if (!info.isFile()) throw new Error(`brief is not a regular file: ${file}`);
-    size = info.size;
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith("brief is not")) throw error;
-    throw new Error(`brief file unreadable: ${file}`);
-  }
-  if (size > MAX_BRIEF_BYTES) throw new Error(`brief file too large: ${size} bytes (max ${MAX_BRIEF_BYTES})`);
-  let data: Buffer;
-  try {
-    data = readFileSync(file);
+    target = realpathSync(file);
   } catch {
     throw new Error(`brief file unreadable: ${file}`);
   }
-  if (data.length > MAX_BRIEF_BYTES) throw new Error(`brief file too large: ${data.length} bytes (max ${MAX_BRIEF_BYTES})`);
-  return data.toString("utf8");
+  let fd: number;
+  try {
+    fd = openSync(target, briefOpenFlags());
+  } catch {
+    throw new Error(`brief file unreadable: ${file}`);
+  }
+  try {
+    let info;
+    try {
+      info = fstatSync(fd);
+    } catch {
+      throw new Error(`brief file unreadable: ${file}`);
+    }
+    if (!info.isFile()) throw new Error(`brief is not a regular file: ${file}`);
+    if (info.size > MAX_BRIEF_BYTES) throw new Error(`brief file too large: ${info.size} bytes (max ${MAX_BRIEF_BYTES})`);
+    const buffer = Buffer.alloc(MAX_BRIEF_BYTES + 1);
+    let length = 0;
+    try {
+      while (length < buffer.length) {
+        const n = readSync(fd, buffer, length, buffer.length - length, null);
+        if (n === 0) break;
+        length += n;
+      }
+    } catch {
+      throw new Error(`brief file unreadable: ${file}`);
+    }
+    if (length > MAX_BRIEF_BYTES) throw new Error(`brief file too large: more than ${MAX_BRIEF_BYTES} bytes (max ${MAX_BRIEF_BYTES})`);
+    return buffer.subarray(0, length).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function buildSlimSystemPrompt(brief?: string, readOnly = false): string {
@@ -97,6 +122,13 @@ function parseSettings(raw: string | undefined, name: string): Record<string, an
 
 let warnedNoGuards = false;
 
+// A PreToolUse entry only counts as a guard when it runs at least one non-empty command hook.
+function isGuardMatcher(matcher: unknown): boolean {
+  if (!matcher || typeof matcher !== "object") return false;
+  const hooks = (matcher as { hooks?: unknown }).hooks;
+  return Array.isArray(hooks) && hooks.some((h) => h?.type === "command" && typeof h.command === "string" && h.command.trim().length > 0);
+}
+
 export function guardSettings(files: AccountFiles, env: NodeJS.ProcessEnv = process.env, extra: Record<string, unknown> = {}): Record<string, unknown> {
   const parsed = [parseSettings(files.settings, "settings.json"), parseSettings(files.local, "settings.local.json")];
   const pre: unknown[] = [];
@@ -106,7 +138,7 @@ export function guardSettings(files: AccountFiles, env: NodeJS.ProcessEnv = proc
     const hooks = settings.hooks?.PreToolUse;
     if (hooks !== undefined) {
       if (!Array.isArray(hooks)) throw new Error("slim worker refuses to start: account PreToolUse hooks are not an array");
-      pre.push(...hooks);
+      pre.push(...hooks.filter(isGuardMatcher));
     }
     for (const key of ["deny", "ask"] as const) {
       const rules = settings.permissions?.[key];
@@ -139,7 +171,10 @@ export interface SlimFlagsInput {
   readFiles?: () => AccountFiles;
   withTools?: boolean;
   settingsExtra?: Record<string, unknown>;
+  /** A private dir owned by this invocation; removed as a whole by the caller. */
   promptDir?: string;
+  /** Re-emit --disable-slash-commands (skills.mode "off"), which the slim profile otherwise strips. */
+  disableSlashCommands?: boolean;
 }
 
 export interface SlimFlags {
@@ -155,31 +190,38 @@ export function slimClaudeFlags(input: SlimFlagsInput): SlimFlags {
     process.stderr.write("herdr-jev: slim worker profile running without --brief-file; it has no memory, skills or CLAUDE.md\n");
   }
   const settings = guardSettings((input.readFiles ?? (() => readAccountFiles(env)))(), env, input.settingsExtra);
+  // The prompt and the guard settings share one private dir; the whole dir is the cleanup unit,
+  // so the guards never appear in argv (ps) and nothing outlives the run.
   let dir: string;
-  let cleanup: string;
   if (input.promptDir) {
     mkdirSync(input.promptDir, { recursive: true, mode: 0o700 });
     dir = input.promptDir;
-    cleanup = join(dir, "system-prompt.txt");
   } else {
-    dir = mkdtempSync(join(tmpdir(), "herdr-jev-slim-"));
-    chmodSync(dir, 0o700);
-    cleanup = dir;
+    dir = mkdtempSync(join(tmpdir(), SLIM_TMP_PREFIX));
   }
-  const file = join(dir, "system-prompt.txt");
-  writeFileSync(file, buildSlimSystemPrompt(brief, input.readOnly), { mode: 0o600 });
-  chmodSync(file, 0o600);
+  chmodSync(dir, 0o700);
+  const writePrivate = (name: string, text: string): string => {
+    const path = join(dir, name);
+    writeFileSync(path, text, { mode: 0o600 });
+    chmodSync(path, 0o600);
+    return path;
+  };
+  const file = writePrivate("system-prompt.txt", buildSlimSystemPrompt(brief, input.readOnly));
+  const settingsFile = writePrivate("settings.json", JSON.stringify(settings));
   return {
     flags: [
       ...(input.withTools === false ? [] : ["--tools", input.readOnly ? "Read,Glob,Grep" : "Bash,Read,Edit"]),
       "--system-prompt-file", file,
       "--strict-mcp-config",
       "--setting-sources", "",
-      "--settings", JSON.stringify(settings),
+      "--settings", settingsFile,
+      ...(input.disableSlashCommands ? ["--disable-slash-commands"] : []),
     ],
-    cleanup,
+    cleanup: dir,
   };
 }
+
+export const SLIM_TMP_PREFIX = "herdr-jev-slim-";
 
 function carriesGuards(value: string): boolean {
   try {

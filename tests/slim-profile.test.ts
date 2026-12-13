@@ -1,9 +1,10 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { applyWorkerProfile as applyRaw, buildAgentCommand, buildInlineCommand, launchStageInHerdr, runAgentCaptured } from "../src/herdr/launcher";
-import { redactCommand, SLIM_PROMPT, SLIM_READONLY_PROMPT } from "../src/panes/slim-prompt";
+import { dirname, join } from "node:path";
+import { applyWorkerProfile as applyRaw, buildAgentCommand, buildInlineCommand, launchStageInHerdr, runAgentCaptured, shouldRemoveSlimAfterLaunch, stripFlags, sweepStaleSlimDirs } from "../src/herdr/launcher";
+import { guardSettings, MAX_BRIEF_BYTES, readBrief, redactCommand, SLIM_PROMPT, SLIM_READONLY_PROMPT } from "../src/panes/slim-prompt";
 import type { StageSpec } from "../src/types/index";
 
 const GUARD = [{ matcher: "Bash", hooks: [{ type: "command", command: "guard.sh" }] }];
@@ -26,6 +27,7 @@ const leftovers = () => readdirSync(dir).filter((name) => name.startsWith("herdr
 const stage = (over: Partial<StageSpec> = {}): StageSpec => ({ role: "implementer", model: "sonnet-5", effort: "high", extraFlags: [], description: "t", ...over });
 const flagValue = (argv: string[], flag: string) => argv[argv.indexOf(flag) + 1]!;
 const count = (argv: string[], flag: string) => argv.filter((a) => a === flag).length;
+const readSettings = (argv: string[]) => JSON.parse(readFileSync(flagValue(argv, "--settings"), "utf8"));
 
 beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), "slim-profile-"));
@@ -64,12 +66,123 @@ test("applyWorkerProfile warns when a brief is given without the slim profile", 
 });
 
 test("slim drops capability MCP and skills flags and emits one strict flag with no MCP config", () => {
-  const capped = stage({ capabilityLaunch: { flags: ["--mcp-config", "/tmp/m.json", "--strict-mcp-config", "--add-dir", "/tmp/skills", "--disable-slash-commands"], env: { X: "1" } } });
+  const capped = stage({ capabilityLaunch: { flags: ["--mcp-config", "/tmp/m.json", "--strict-mcp-config", "--add-dir", "/tmp/skills"], env: { X: "1" } } });
   const applied = applyWorkerProfile("claude", capped, { profile: "slim", briefFile }, env);
   const argv = buildInlineCommand("claude", applied, "do it", true);
   expect(count(argv, "--strict-mcp-config")).toBe(1);
-  for (const gone of ["--mcp-config", "--add-dir", "--disable-slash-commands"]) expect(argv).not.toContain(gone);
+  for (const gone of ["--mcp-config", "--add-dir", "--disable-slash-commands", "/tmp/m.json", "/tmp/skills"]) expect(argv).not.toContain(gone);
   expect(applied.capabilityLaunch?.env).toEqual({ X: "1" });
+});
+
+test("slim re-emits --disable-slash-commands exactly once when skills.mode is off", () => {
+  const off = stage({ extraFlags: ["--disable-slash-commands"], capabilityLaunch: { flags: ["--disable-slash-commands"] } });
+  const applied = applyWorkerProfile("claude", off, { profile: "slim", briefFile }, env);
+  for (const argv of [buildInlineCommand("claude", applied, "p", true), buildInlineCommand("claude", applied, "p", false), buildAgentCommand("claude", applied)]) {
+    expect(count(argv, "--disable-slash-commands")).toBe(1);
+  }
+  const reader = applyWorkerProfile("claude", stage({ role: "reviewer", capabilityLaunch: { flags: ["--disable-slash-commands"] } }), { profile: "slim" }, env);
+  expect(count(buildInlineCommand("claude", reader, "p", true), "--disable-slash-commands")).toBe(1);
+});
+
+test("slim strips forbidden flags from stage extraFlags and capability flags without swallowing neighbours", () => {
+  const extraFlags = [
+    "--mcp-config", "a.json", "b.json", "--verbose", "--add-dir", "/x", "--tools", "Bash,Write", "--system-prompt", "evil",
+    "--append-system-prompt=more", "--plugin-dir", "/p", "--agents", "{}", "--permission-mode", "acceptEdits",
+    "--allowedTools", "Bash(curl:*)", "--settings", "--strict-mcp-config", "--keep-me",
+  ];
+  const capabilityFlags = ["--add-dir=/skills", "--settings", "--debug", "--mcp-config", "c.json"];
+  const applied = applyWorkerProfile("claude", stage({ extraFlags, capabilityLaunch: { flags: capabilityFlags } }), { profile: "slim", briefFile }, env);
+  expect(applied.extraFlags).toEqual(["--verbose", "--keep-me"]);
+  expect(applied.capabilityLaunch?.flags.slice(0, 1)).toEqual(["--debug"]);
+  const argv = buildInlineCommand("claude", applied, "p", true);
+  for (const gone of ["a.json", "b.json", "c.json", "/x", "--add-dir=/skills", "evil", "--append-system-prompt=more", "/p", "--agents", "--permission-mode", "--allowedTools", "Bash,Write"]) {
+    expect(argv).not.toContain(gone);
+  }
+  expect(count(argv, "--settings")).toBe(1);
+  expect(count(argv, "--tools")).toBe(1);
+  expect(flagValue(argv, "--tools")).toBe("Bash,Read,Edit");
+  expect(argv).toContain("--verbose");
+  expect(argv).toContain("--debug");
+  expect(stripFlags(["--settings", "--verbose", "--tools", "--x"], new Set(["--settings", "--tools"]), new Set())).toEqual({ kept: ["--verbose", "--x"], dropped: ["--settings", "--tools"] });
+  expect(stripFlags(["--setting-sources", "", "--y"], new Set(["--setting-sources"]), new Set()).kept).toEqual(["--y"]);
+});
+
+test("the guard settings are a 0600 file next to the prompt in a private 0700 dir, removed together", () => {
+  const applied = applyWorkerProfile("claude", stage(), { profile: "slim", briefFile }, env);
+  const argv = buildInlineCommand("claude", applied, "p", true);
+  const settingsFile = flagValue(argv, "--settings");
+  const promptFile = flagValue(argv, "--system-prompt-file");
+  expect(dirname(settingsFile)).toBe(dirname(promptFile));
+  expect(dirname(settingsFile)).toBe(applied.capabilityLaunch!.slimCleanup!);
+  expect(argv.join(" ")).not.toContain("PreToolUse");
+  if (process.platform !== "win32") {
+    expect(statSync(settingsFile).mode & 0o777).toBe(0o600);
+    expect(statSync(dirname(settingsFile)).mode & 0o777).toBe(0o700);
+  }
+  expect(readSettings(argv).hooks.PreToolUse).toEqual(GUARD);
+  rmSync(applied.capabilityLaunch!.slimCleanup!, { recursive: true, force: true });
+  expect(existsSync(settingsFile)).toBe(false);
+  expect(existsSync(promptFile)).toBe(false);
+});
+
+test("PreToolUse entries without a real command hook do not count as guards", () => {
+  for (const hooks of [[], [{}], [null], [{ type: "command" }], [{ type: "command", command: "   " }], [{ type: "prompt", command: "x" }]]) {
+    const files = { settings: JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks }] } }) };
+    expect(() => guardSettings(files, {})).toThrow("no PreToolUse guard hooks");
+  }
+  for (const entry of [{}, null, "x", { matcher: "Bash" }]) {
+    expect(() => guardSettings({ settings: JSON.stringify({ hooks: { PreToolUse: [entry] } }) }, {})).toThrow("no PreToolUse guard hooks");
+  }
+  const mixed = { settings: JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [] }, null, ...GUARD] } }) };
+  expect(guardSettings(mixed, {})).toEqual({ hooks: { PreToolUse: GUARD } });
+});
+
+test("stale slim temp dirs older than 24h are swept, fresh and foreign ones are kept", () => {
+  const old = join(dir, "herdr-jev-slim-old1");
+  const fresh = join(dir, "herdr-jev-slim-fresh1");
+  const other = join(dir, "not-slim-old");
+  for (const p of [old, fresh, other]) mkdirSync(p);
+  const past = (Date.now() - 25 * 3600 * 1000) / 1000;
+  utimesSync(old, past, past);
+  utimesSync(other, past, past);
+  expect(sweepStaleSlimDirs(Date.now(), dir)).toEqual([old]);
+  expect(existsSync(old)).toBe(false);
+  expect(existsSync(fresh)).toBe(true);
+  expect(existsSync(other)).toBe(true);
+  rmSync(fresh, { recursive: true });
+  rmSync(other, { recursive: true });
+  // applyWorkerProfile sweeps os.tmpdir(), which may not follow a TMPDIR changed at runtime.
+  const old2 = mkdtempSync(join(tmpdir(), "herdr-jev-slim-sweeptest-"));
+  utimesSync(old2, past, past);
+  applyWorkerProfile("claude", stage(), { profile: "slim" }, env);
+  expect(existsSync(old2)).toBe(false);
+});
+
+test("slim temp files are kept only while a pane prompt is pending", () => {
+  expect(shouldRemoveSlimAfterLaunch({ ok: true, promptDelivered: true, paneCreated: true })).toBe(true);
+  expect(shouldRemoveSlimAfterLaunch({ ok: false, paneCreated: true })).toBe(true);
+  expect(shouldRemoveSlimAfterLaunch({ ok: false, paneCreated: true, promptPending: true })).toBe(false);
+  expect(shouldRemoveSlimAfterLaunch({ ok: false, paneCreated: true, promptPending: true, trustRequired: true })).toBe(false);
+  expect(shouldRemoveSlimAfterLaunch({ ok: true, paneCreated: false })).toBe(true);
+  expect(shouldRemoveSlimAfterLaunch({ ok: false })).toBe(true);
+});
+
+test("readBrief rejects FIFOs without blocking, bounds the read and still follows a symlinked path", () => {
+  const big = join(dir, "big.md");
+  writeFileSync(big, "x".repeat(MAX_BRIEF_BYTES + 1));
+  expect(() => readBrief(big)).toThrow("too large");
+  const exact = join(dir, "exact.md");
+  writeFileSync(exact, "y".repeat(MAX_BRIEF_BYTES));
+  expect(readBrief(exact)).toHaveLength(MAX_BRIEF_BYTES);
+  expect(() => readBrief(join(dir, "missing.md"))).toThrow("brief file unreadable");
+  expect(() => readBrief(dir)).toThrow("not a regular file");
+  if (process.platform !== "win32") {
+    const link = join(dir, "brief-link.md");
+    symlinkSync(briefFile, link);
+    expect(readBrief(link)).toBe(BRIEF);
+    const fifo = join(dir, "brief.fifo");
+    if (spawnSync("mkfifo", [fifo]).status === 0) expect(() => readBrief(fifo)).toThrow("not a regular file");
+  }
 });
 
 test("slim builds exactly one --settings for inline, interactive and agent commands", () => {
@@ -78,7 +191,7 @@ test("slim builds exactly one --settings for inline, interactive and agent comma
     expect(count(argv, "--settings")).toBe(1);
     expect(count(argv, "--strict-mcp-config")).toBe(1);
     expect(argv.join(" ")).not.toContain('"old"');
-    const settings = JSON.parse(flagValue(argv, "--settings"));
+    const settings = readSettings(argv);
     expect(settings.hooks.PreToolUse).toEqual(GUARD);
     expect(settings.permissions.deny).toEqual(["Bash(rm -rf:*)"]);
     expect(settings.skipDangerousModePermissionPrompt).toBe(true);
@@ -103,7 +216,7 @@ test("slim read-only roles get the read-only prompt and the read-only tool set o
   expect(flagValue(argv, "--tools")).toBe("Read,Glob,Grep");
   expect(argv).not.toContain("--dangerously-skip-permissions");
   expect(readFileSync(flagValue(argv, "--system-prompt-file"), "utf8")).toBe(SLIM_READONLY_PROMPT);
-  expect(JSON.parse(flagValue(argv, "--settings")).skipDangerousModePermissionPrompt).toBeUndefined();
+  expect(readSettings(argv).skipDangerousModePermissionPrompt).toBeUndefined();
 });
 
 test("slim fails closed when the account has no PreToolUse guards", () => {
@@ -120,16 +233,20 @@ test("a captured slim run never returns the brief or hooks in commandText and re
   expect(res.error).toBe("blocked_by_test_guard");
   expect(res.commandText).not.toContain("SECRET-BRIEF");
   expect(res.commandText).not.toContain("PreToolUse");
-  expect(res.commandText).toContain("--settings <guards>");
+  expect(res.commandText).toContain(`--settings ${join(dirname(file), "settings.json")}`);
   expect(existsSync(file)).toBe(false);
+  expect(existsSync(dirname(file))).toBe(false);
 });
 
-test("default commandText keeps the plain bypass settings and slim masks only guard settings", () => {
+test("default commandText keeps the plain bypass settings; slim passes only a settings path and inline guards stay masked", () => {
   const plain = buildInlineCommand("claude", stage(), "p", false);
   expect(plain.join(" ")).toContain('--settings {"skipDangerousModePermissionPrompt":true}');
   expect(redactCommand(plain).join(" ")).toBe(plain.join(" "));
   const applied = applyWorkerProfile("claude", stage(), { profile: "slim" }, env);
-  expect(redactCommand(buildInlineCommand("claude", applied, "p", false)).join(" ")).toContain("--settings <guards>");
+  const argv = buildInlineCommand("claude", applied, "p", false);
+  expect(flagValue(argv, "--settings").endsWith("settings.json")).toBe(true);
+  expect(redactCommand(argv)).toEqual(argv);
+  expect(redactCommand(["--settings", JSON.stringify({ hooks: { PreToolUse: GUARD } })])).toEqual(["--settings", "<guards>"]);
 });
 
 test("failed launches remove the slim prompt file", async () => {

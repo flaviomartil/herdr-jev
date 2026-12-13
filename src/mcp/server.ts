@@ -5,6 +5,7 @@ import { planExecution } from "../pipelines/planner.js";
 import { resolveDelegatedClient } from "../delegation/cross-harness.js";
 import { runAgentCaptured, launchStageInHerdr, nativeStageEffort, applyWorkerProfile } from "../herdr/launcher.js";
 import { createHerdrClient } from "../herdr/client.js";
+import { validateMcpBriefFile } from "./brief-guard.js";
 import { resolveHerdrContext } from "../herdr/context.js";
 import { resolvePeerStage, converseWithPeer } from "../herdr/peer.js";
 import { assertDecideMode, resolveDecideMode, summarizeObjective } from "../herdr/decide-mode.js";
@@ -412,7 +413,10 @@ export async function handleToolCall(name: string, args: any): Promise<string> {
       target: explicitTarget, role, model: args.model, effort: args.effort });
     const { client: targetClient, triage } = resolvedPeer;
     let stage = resolvedPeer.stage;
-    const slimInput = { profile: args.profile, briefFile: args.briefFile };
+    const slimInput = {
+      profile: args.profile,
+      briefFile: args.briefFile === undefined ? undefined : validateMcpBriefFile(args.briefFile, { cwd: args.cwd ?? context.cwd ?? process.cwd() }),
+    };
 
     const isHerdr = process.env.HERDR_ENV === "1";
     const layout = args.layout ?? (args.split === true ? "split" : args.split === false ? "captured" : "tab");
@@ -425,11 +429,11 @@ export async function handleToolCall(name: string, args: any): Promise<string> {
     }
     if (layout !== "captured") {
       const decision = await resolveDecideMode({ explicit: args.decide, parentPane: context.sourcePaneId });
-      stage = applyWorkerProfile(targetClient, stage, slimInput);
       const herdr = createHerdrClient();
       const res = await launchStageInHerdr({
         client: targetClient,
         stage,
+        workerProfile: slimInput,
         handoffPrompt: args.prompt || "",
         herdr,
         layout, triage, sourcePaneId: context.sourcePaneId, workspaceId: context.workspaceId, cwd: args.cwd ?? context.cwd,

@@ -1311,7 +1311,9 @@ program
     const decision = splitMode && isHerdr
       ? await resolveDecideMode({ explicit: options.decide, parentPane: context.sourcePaneId })
       : undefined;
-    stage = applyWorkerProfile(effectiveClient, stage, { profile: options.workerProfile, briefFile: options.briefFile });
+    const workerProfile = { profile: options.workerProfile, briefFile: options.briefFile };
+    // Herdr panes apply the profile inside the launch, after the reuse lookup; inline runs apply it now.
+    if (!(splitMode && isHerdr)) stage = applyWorkerProfile(effectiveClient, stage, workerProfile);
 
     if (splitMode) {
       if (!isHerdr) {
@@ -1331,6 +1333,7 @@ program
       const result = await launchStageInHerdr({
         client: effectiveClient,
         stage,
+        workerProfile,
         handoffPrompt: promptText,
         direction: (options.direction as SplitDirectionOption) || "auto",
         herdr,

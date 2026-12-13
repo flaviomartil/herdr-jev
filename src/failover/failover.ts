@@ -1,5 +1,6 @@
 import { classify } from "./outcome/index.js";
 import type { Outcome } from "./outcome/index.js";
+import { capParsedLockoutEnd } from "./health.js";
 import type { Health } from "./health.js";
 
 export interface Target {
@@ -164,7 +165,7 @@ export async function runChain(chain: Target[], deps: ChainDeps): Promise<number
     if (outcome.kind === "Transient") {
       const longRetry = outcome.retryAfterMs !== undefined && outcome.retryAfterMs > LONG_RETRY_AFTER_MS;
       if (longRetry) {
-        health.lock(key, "quota", now() + outcome.retryAfterMs!);
+        health.lock(key, "quota", capParsedLockoutEnd(now() + outcome.retryAfterMs!, now()));
         advance();
       } else if (retries < MAX_TRANSIENT_RETRIES) {
         const base = outcome.retryAfterMs ?? BACKOFF_MS[retries]! * (0.75 + random() * 0.5);
@@ -176,7 +177,7 @@ export async function runChain(chain: Target[], deps: ChainDeps): Promise<number
         advance();
       }
     } else if (outcome.kind === "Quota") {
-      health.lock(key, "quota", outcome.resetAt ?? now() + DEFAULT_QUOTA_LOCK_MS);
+      health.lock(key, "quota", capParsedLockoutEnd(outcome.resetAt ?? now() + DEFAULT_QUOTA_LOCK_MS, now()));
       advance();
     } else if (outcome.kind === "Auth") {
       health.lock(`${target.cli}/*`, "auth");

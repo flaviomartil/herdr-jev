@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Health } from "../../src/failover/health";
+import { capParsedLockoutEnd, Health, MAX_LOCKOUT_MS } from "../../src/failover/health";
 
 const mk = (now: { t: number }, pidAlive = () => true) => {
   const dir = mkdtempSync(join(tmpdir(), "jev-health-"));
@@ -103,4 +103,18 @@ test("when the live lock cannot be restored the caller keeps waiting instead of 
   expect(() => h.lock("c/x", "quota", now.t + 10)).toThrow("health lock timeout");
   expect(h.read().lockouts["c/x"]).toBeUndefined();
   expect(require("node:fs").readdirSync(dir).filter((n: string) => n.includes("grave"))).toEqual([]);
+});
+
+test("a parsed lockout end is capped at 7 days and a shorter one is kept", () => {
+  const now = 1_000_000;
+  expect(capParsedLockoutEnd(now + 99_999_999_999_000, now)).toBe(now + MAX_LOCKOUT_MS);
+  expect(capParsedLockoutEnd(now + 3 * 86_400_000, now)).toBe(now + 3 * 86_400_000);
+});
+
+test("a lockout set by hand is not capped", () => {
+  const now = { t: 1_000_000 };
+  const { health } = mk(now);
+  const until = now.t + 30 * 86_400_000;
+  health.lock("claude/opus", "quota", until);
+  expect(health.lockoutFor("claude", "opus")?.until).toBe(until);
 });
