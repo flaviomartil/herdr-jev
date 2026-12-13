@@ -37,7 +37,7 @@ export function resolveWorkerProfile(explicit?: string, env: NodeJS.ProcessEnv =
 // O_NONBLOCK keeps a FIFO swapped in after the path check from hanging the process; O_NOFOLLOW
 // refuses a symlink swapped in after realpath. Both are 0/undefined on Windows, where plain O_RDONLY is used.
 function briefOpenFlags(): number {
-  return (fsConstants.O_RDONLY ?? 0) | (fsConstants.O_NONBLOCK || 0) | (fsConstants.O_NOFOLLOW || 0);
+  return fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK || 0) | (fsConstants.O_NOFOLLOW || 0);
 }
 
 export function readBrief(file: string): string {
@@ -109,11 +109,15 @@ export function readAccountFiles(env: NodeJS.ProcessEnv = process.env): AccountF
   return { settings: read("settings.json"), local: read("settings.local.json") };
 }
 
-function parseSettings(raw: string | undefined, name: string): Record<string, any> | undefined {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseSettings(raw: string | undefined, name: string): Record<string, unknown> | undefined {
   if (raw === undefined) return undefined;
   try {
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    const parsed: unknown = JSON.parse(raw);
+    if (isRecord(parsed)) return parsed;
   } catch {
     void 0;
   }
@@ -135,13 +139,14 @@ export function guardSettings(files: AccountFiles, env: NodeJS.ProcessEnv = proc
   const lists: Record<"deny" | "ask", string[]> = { deny: [], ask: [] };
   for (const settings of parsed) {
     if (!settings) continue;
-    const hooks = settings.hooks?.PreToolUse;
+    const hooks = isRecord(settings.hooks) ? settings.hooks.PreToolUse : undefined;
     if (hooks !== undefined) {
       if (!Array.isArray(hooks)) throw new Error("slim worker refuses to start: account PreToolUse hooks are not an array");
       pre.push(...hooks.filter(isGuardMatcher));
     }
+    const permissions = isRecord(settings.permissions) ? settings.permissions : undefined;
     for (const key of ["deny", "ask"] as const) {
-      const rules = settings.permissions?.[key];
+      const rules = permissions?.[key];
       if (Array.isArray(rules)) for (const rule of rules) if (typeof rule === "string" && !lists[key].includes(rule)) lists[key].push(rule);
     }
   }
