@@ -209,7 +209,6 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
     promptFile = join(runDir(runId, ctx.env), "prompt.txt");
     writeFileSync(promptFile, input.prompt, { mode: 0o600 });
   }
-  // Snapshot the brief into the run dir so a later restart() does not depend on the original file.
   let briefFile: string | undefined;
   if (input.briefFile) {
     const brief = readBrief(resolve(input.briefFile));

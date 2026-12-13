@@ -34,7 +34,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// `**` may contain `/` but stops at a line break. `*` and `?` stop at `/`.
 function isLineBreak(char: string): boolean {
   return char === "\n" || char === "\r" || char === "\u2028" || char === "\u2029";
 }
@@ -68,7 +67,6 @@ function blank(length: number): boolean[] {
   return Array.from({ length }, () => false);
 }
 
-// `*` / `**` consume a variable run. One forward scan per token keeps the match O(pattern × text).
 function matchStar(text: string, from: readonly boolean[]): boolean[] {
   const next = blank(from.length);
   let active = false;
@@ -161,8 +159,6 @@ function denySources(cwd: string, env: NodeJS.ProcessEnv, home: string): DenySou
   });
 }
 
-// Claude Code path rules: "//abs" absolute, "~/x" home, "/x" relative to the settings root, "x" or "./x"
-// relative to cwd. "/x" is also matched as absolute, so an ambiguous rule denies more, never less.
 function rulePatterns(spec: string, root: string, cwd: string, home: string): string[] {
   const toPosix = (p: string) => p.split(sep).join("/");
   if (spec.startsWith("//")) return [spec.slice(1)];
@@ -175,7 +171,6 @@ function containsLineBreak(text: string): boolean {
   return text.includes("\n") || text.includes("\r") || text.includes("\u2028") || text.includes("\u2029");
 }
 
-// "Read" and "Read(...)". An unclosed parenthesis or a line break inside the parentheses is ignored.
 function readDenySpec(rule: string): string | undefined {
   const trimmed = rule.trim();
   if (trimmed === "Read") return "";

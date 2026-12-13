@@ -1100,8 +1100,6 @@ function prepareLaunch(client: ClientKind, stage: StageSpec, structural: readonl
   };
 }
 
-// Flags the slim profile owns or must not inherit from the stage (models.local.json extraFlags) or the
-// capability launch. Valued flags may carry several values (--mcp-config a b, --add-dir a b).
 const SLIM_FORBIDDEN_VALUED = new Set([
   "--mcp-config", "--add-dir", "--tools", "--system-prompt", "--system-prompt-file", "--append-system-prompt",
   "--append-system-prompt-file", "--plugin-dir", "--agents", "--permission-mode", "--allowedTools", "--allowed-tools",
@@ -1117,8 +1115,6 @@ export function stripFlags(flags: readonly string[], valued: ReadonlySet<string>
     const name = flag.split("=", 1)[0]!;
     if (valued.has(name)) {
       dropped.push(name);
-      // Skip values up to the next flag, so a flag without a value never swallows its neighbour.
-      // An empty string is a value (--setting-sources "").
       if (!flag.includes("=")) while (i + 1 < flags.length && !flags[i + 1].startsWith("-")) i++;
     } else if (bare.has(name)) {
       dropped.push(name);
@@ -1836,7 +1832,6 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
 }
 
 export async function launchStageInHerdr(input: Parameters<typeof launchStageInHerdrAttempt>[0]): Promise<LaunchResult> {
-  // Private copy: the worker profile is applied mid-launch and replaces run.stage, never the caller's object.
   const run: LaunchInput = { ...input };
   let result: LaunchResult;
   try {
@@ -1845,7 +1840,6 @@ export async function launchStageInHerdr(input: Parameters<typeof launchStageInH
     removeSlimCleanup(run.stage);
     throw error;
   }
-  // A pending prompt still needs the brief: the worker record keeps the path and closeWorkerPanes removes it.
   if (shouldRemoveSlimAfterLaunch(result)) removeSlimCleanup(run.stage);
   return result;
 }
