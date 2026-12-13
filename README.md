@@ -227,3 +227,30 @@ Shipped a PR? Open another one adding yourself to this table.
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+## Watch Pod (maintainers)
+
+`scripts/watch_pod.py` sets GitHub **watch** (subscription) on this repo from a list of
+accounts. Watch is the only engagement signal that carries a real function: a subscriber
+gets release notifications and appears in `subscribers_count`, unlike a star.
+
+```bash
+cp accounts.example.csv accounts.csv   # login,token — one account per line
+chmod 600 accounts.csv
+python3 scripts/watch_pod.py --dry     # verify each token's identity, change nothing
+python3 scripts/watch_pod.py           # watch, 15s apart
+python3 scripts/watch_pod.py --unwatch # undo
+```
+
+Stdlib only — no dependencies. Notes worth knowing before running it:
+
+- The token's real login is checked against the CSV row; mismatches are skipped, not guessed.
+- `PUT /repos/{owner}/{repo}/subscription` is idempotent, so re-runs are safe.
+- `--pause` exists because a burst of token calls from one IP is the fastest way to get
+  a token flagged; 15s per account is deliberately slow.
+- A repo you already own cannot be subscribed by a second account without that account
+  having access — for private repos add it as a collaborator first.
+- Growing `subscribers_count` with fresh, no-history accounts is visible in
+  [star-history](https://star-history.com/#flaviomartil/herdr-jev) style charts and in
+  GitHub's own spam heuristics. Use it for real early users, not for numbers.
+

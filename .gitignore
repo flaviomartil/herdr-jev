@@ -11,3 +11,7 @@ dist/
 # Local generated caches / agent metadata that contain absolute workstation paths
 .nightshift/
 graphify-out/
+
+# watch pod
+accounts.csv
+watch_pod_report.json
