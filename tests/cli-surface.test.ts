@@ -179,6 +179,20 @@ describe("simplified human CLI surface and herdr-plugin.toml", () => {
     }
   });
 
+  test("calibrate exits non-zero when calibration fails", () => {
+    const root = mkdtempSync(join(tmpdir(), "jev-cli-calibrate-"));
+    try {
+      const env = makeIsolatedEnv(root);
+      delete env.TYPESAFE_API_KEY;
+      delete env.TYPESAFE_VAULT_ENTRY;
+      const res = runCli(["calibrate", "--samples", "1", "--spacing", "0"], env);
+      expect(res.stderr).toContain("Calibration failed");
+      expect(res.status).not.toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("setup --dry-run --no-sync --json runs cleanly in isolated temp HOME", () => {
     const root = mkdtempSync(join(tmpdir(), "jev-cli-setup-"));
     try {

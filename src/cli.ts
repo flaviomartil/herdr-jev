@@ -1894,6 +1894,7 @@ program
       console.log();
     } catch (err) {
       console.error(`\nCalibration failed: ${String(err)}`);
+      process.exitCode = 1;
     }
   });
 
