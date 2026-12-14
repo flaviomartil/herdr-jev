@@ -173,3 +173,13 @@ test("maxAttempts passed by the caller caps the chain", async () => {
   await runChain([A, B, C], s.deps);
   expect(s.ran.length).toBe(2);
 });
+
+test("an attempt that throws is recorded as a failure and the chain falls to the next target", async () => {
+  const s = setup((t) => {
+    if (t.cli === "codex") throw new Error("spawn ENOENT");
+    return ok();
+  });
+  expect(await runChain([A, B], s.deps)).toBe(0);
+  expect(s.ran).toEqual(["codex/m1", "agy/m2"]);
+  expect(s.events.some((e) => e.type === "attempt" && e.target === "codex/m1" && e.outcome === "Failed")).toBe(true);
+});

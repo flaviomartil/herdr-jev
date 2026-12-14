@@ -140,7 +140,13 @@ export async function runChain(chain: Target[], deps: ChainDeps): Promise<number
     attempts += 1;
     const target = current;
     deps.setTitle?.(`${targetKey(target)} #${attempts}`);
-    const report = await deps.runAttempt(target, attempts);
+    let report: AttemptReport;
+    try {
+      report = await deps.runAttempt(target, attempts);
+    } catch (error) {
+      if (signal.aborted) return finish(130);
+      report = { code: 1, outcome: "failed", output: error instanceof Error ? error.message : String(error) };
+    }
     lastCode = report.code;
     if (report.outcome === "interrupted" || signal.aborted) return finish(130);
     const outcome = classify(target.cli, { code: report.code, timedOut: report.outcome === "timeout", output: report.output, now: now() });
