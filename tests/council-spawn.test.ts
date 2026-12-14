@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from "
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { scrubbedEnv } from "../src/council/env.js";
 import { councilScope } from "../src/council/scope.js";
 import { defaultSpawn, findTimeoutCommand } from "../src/council/spawn.js";
@@ -144,6 +144,16 @@ describe("council default spawn", () => {
     expect(throughReal.env.VIA_REAL).toBeUndefined();
     expect(throughReal.env.OTHER).toBe("/usr/bin");
     expect(throughReal.env.MISSING).toBe(join(dir, "missing", "bin"));
+  });
+
+  it("scrubs Windows PATH entries when given the win32 path implementation", () => {
+    const env = { HOME: "C:\\Users\\nobody", PATH: "C:\\repo\\bin;C:\\Windows\\System32", REPO_HINT: "C:\\repo\\src", LOWER: "c:\\REPO\\bin", OTHER: "C:\\repository-other" };
+    const out = scrubbedEnv("C:\\work", ["C:\\repo"], env, win32);
+    expect(out.env.PATH).toBe("C:\\Windows\\System32");
+    expect(out.env.REPO_HINT).toBeUndefined();
+    expect(out.env.LOWER).toBeUndefined();
+    expect(out.env.OTHER).toBe("C:\\repository-other");
+    expect([...out.scrubbed].sort()).toEqual(["LOWER", "PATH", "REPO_HINT"]);
   });
 
   it("leaves HOME and PATH intact when the repository is rooted at HOME", async () => {
