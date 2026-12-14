@@ -66,7 +66,7 @@ To see the Jev Office with sample data, run `node herdr-plugin/office/office.mjs
 These stop with a `missing_key` result instead of falling back:
 
 - `diff-gate`: prints `status=error ... reason=missing_key` and exits with code 2.
-- `classify-pane`: prints a `JevError` stack trace (tracked in #26).
+- `classify-pane`: prints `classify-pane: TYPESAFE_API_KEY is not set` on stderr and exits with code 1. With `--json` it prints `{"status":"error","reason":"missing_key"}` on stdout instead (fixed in #51; was a `JevError` stack trace, #26).
 - The Review Council's Jev scoring (`council`): its summary reports `missing_key: TYPESAFE_API_KEY is not set ...` instead of scoring the findings. The reviews themselves come from the agent CLIs (`codex`, `kimi`, `antigravity`), so they need those CLIs installed and logged in.
 
 **Adding a key**
