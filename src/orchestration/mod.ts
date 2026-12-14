@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { triageTaskWithJev } from "../triage/client.js";
@@ -171,7 +171,9 @@ export async function dispatchModTask(input: ModRequest, deps: {
 export function modVerifyCommand(cwd: string, runId: string): string {
   if (!/^[a-f0-9-]{36}$/.test(runId)) throw new Error("invalid_run_id");
   const checks = detectVerifyCommand(cwd) ?? ["git", "diff", "--check", "HEAD"];
-  const path = join(resolveStateDir(), runId, "mod-checks.json");
+  const dir = join(resolveStateDir(), runId);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const path = join(dir, "mod-checks.json");
   writeFileSync(path, JSON.stringify(checks), { mode: 0o600 });
   return path;
 }

@@ -286,6 +286,13 @@ test('repositories without a test script still receive an explicit diff check', 
   expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(['git', 'diff', '--check', 'HEAD']);
 });
 
+test('mod verification creates the run state directory when it does not exist', () => {
+  const runId = '22222222-2222-4222-a222-222222222222';
+  const path = modVerifyCommand(state.stateDir, runId);
+  expect(path).toBe(join(state.stateDir, runId, 'mod-checks.json'));
+  expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(['git', 'diff', '--check', 'HEAD']);
+});
+
 test('cleanup closes only a verified worker whose native name and pane still match', async () => {
   let closed = 0;
   const name = `jev-impl-${id.slice(0, 12)}`;
