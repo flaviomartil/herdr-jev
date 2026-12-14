@@ -512,6 +512,7 @@ async function pollJevOverview(force = false) {
   return new Promise((resolve) => {
     let activeChild = null;
     let settled = false;
+    let overviewDone = false;
     const timeoutMs = Number(process.env.HERDR_JEV_TIMEOUT_MS) || 5000;
     const timer = setTimeout(() => {
       if (settled) return;
@@ -522,7 +523,8 @@ async function pollJevOverview(force = false) {
         } catch {}
       }
       jevPolling = false;
-      resolve(Promise.reject(new Error('overview timed out')));
+      if (overviewDone) resolve(jevCache);
+      else resolve(Promise.reject(new Error('overview timed out')));
     }, timeoutMs);
     timer.unref?.();
 
@@ -573,6 +575,7 @@ async function pollJevOverview(force = false) {
           }
         } catch {}
       }
+      overviewDone = true;
       const agentsChild = spawn(herdrJevBin, ['agents', '--all', '--json'], {
         env: { ...process.env, HERDR_PANE_ID: '' },
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -605,8 +608,8 @@ async function pollJevOverview(force = false) {
         resolve(jevCache);
       };
       agentsChild.on('close', finishAgents);
-      agentsChild.on('error', (err) => {
-        if (cleanup()) resolve(Promise.reject(new Error(`agents failed: ${err.message}`)));
+      agentsChild.on('error', () => {
+        if (cleanup()) resolve(jevCache);
       });
     };
     child.on('close', finishOverview);
@@ -2669,7 +2672,7 @@ async function main() {
     saveTimer.unref?.();
   }
   const jevTimer = setInterval(async () => {
-    await pollJevOverview();
+    await pollJevOverview().catch(() => jevCache);
     applyJevData();
     draw();
   }, JEV_POLL_MS);

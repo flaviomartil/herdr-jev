@@ -76,6 +76,11 @@ describe("sanitizeBranch", () => {
   it("truncates the cleaned name to max", () => {
     expect(sanitizeBranch("-fix//ui-next", 6)).toBe("fix/ui");
   });
+
+  it("does not end in a separator or .lock after truncating", () => {
+    expect(sanitizeBranch("a".repeat(79) + "/bb")).toBe("a".repeat(79));
+    expect(sanitizeBranch("foo/.lock")).toBe("foo");
+  });
 });
 
 describe("defaultBranch", () => {

@@ -3,6 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, unlinkSync, writeFileSync, chmodSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { Command } from "commander";
 
 test("office smoke runs once with demo data and exits cleanly", () => {
@@ -236,6 +237,73 @@ test.skipIf(process.platform === "win32")("F-08: stalled child in pollJevOvervie
   }
 });
 
+test.skipIf(process.platform === "win32")("F-10: a valid overview is kept when agents times out", () => {
+  const tempDir = mkdtempSync(join(tmpdir(), "herdr-jev-agents-timeout-"));
+  const mockBin = join(tempDir, "mock-jev.sh");
+  writeFileSync(
+    mockBin,
+    `#!/bin/sh\nif [ "$1" = "overview" ]; then\n  printf '%s' '[{"pane":"w1:p1","model":"claude","state":"working"}]'\n  exit 0\nfi\nexec sleep 60\n`,
+  );
+  chmodSync(mockBin, 0o755);
+
+  const probePath = join(tempDir, "probe.mjs");
+  writeFileSync(probePath, `const office = await import(process.env.OFFICE_URL);\nconst cache = await office._testHooks.pollJevOverview(true);\nprocess.stdout.write(JSON.stringify({ model: cache.get("w1:p1")?.model ?? null, polling: office._testHooks.jevPolling }));\nprocess.exit(0);\n`);
+  const officePath = resolve(import.meta.dir, "../herdr-plugin/office/office.mjs");
+
+  try {
+    const result = spawnSync("node", [probePath], { encoding: "utf8", timeout: 20000, env: { ...process.env, HERDR_JEV_BIN: mockBin, HERDR_JEV_TIMEOUT_MS: "2000", HERDR_OFFICE_TEST_UNIT: "1", OFFICE_URL: pathToFileURL(officePath).href } });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().startsWith("{"), result.stderr).toBe(true);
+    const parsed = JSON.parse(result.stdout) as { model: string | null; polling: boolean };
+    expect(parsed.model, result.stderr).toBe("claude");
+    expect(parsed.polling, result.stderr).toBe(false);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === "win32")("F-09: JEV poll timer survives a failing overview and retries", async () => {
+  const officeScript = resolve(import.meta.dir, "../herdr-plugin/office/office.mjs");
+  const rosterFixture = resolve(import.meta.dir, "fixtures/office/empty.json");
+  const tempDir = mkdtempSync(join(tmpdir(), "herdr-jev-jev-poll-"));
+  const mockBin = join(tempDir, `failing-jev-${Date.now()}.mjs`);
+  const attemptLog = join(tempDir, `attempts-${Date.now()}.tmp`);
+
+  writeFileSync(
+    mockBin,
+    `#!/usr/bin/env node\nimport fs from "fs";\nfs.appendFileSync(process.env.ATTEMPT_LOG, "attempt\\n");\nprocess.exit(1);\n`,
+  );
+  chmodSync(mockBin, 0o755);
+
+  const proc = spawn("node", [officeScript, "--roster", rosterFixture], {
+    env: {
+      ...process.env,
+      HERDR_JEV_BIN: mockBin,
+      HERDR_JEV_TIMEOUT_MS: "500",
+      ATTEMPT_LOG: attemptLog,
+      COLUMNS: "120",
+      LINES: "40",
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  let exited = false;
+  proc.on("exit", () => { exited = true; });
+  const attempts = () => (existsSync(attemptLog) ? (readFileSync(attemptLog, "utf8").match(/attempt/g) || []).length : 0);
+
+  try {
+    const deadline = Date.now() + 15000;
+    while (!exited && attempts() < 2 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(exited).toBe(false);
+    expect(attempts()).toBeGreaterThanOrEqual(2);
+  } finally {
+    proc.kill("SIGKILL");
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 test("narrow-width shows hint and wide does not", () => {
   const officeScript = resolve(import.meta.dir, "../herdr-plugin/office/office.mjs");
   const narrow = spawnSync("node", [officeScript, "--once", "--demo"], {
@@ -297,6 +365,34 @@ test("model trimming removes leading zero-width spaces and whitespace in roster"
   const roster = new Roster();
   roster.setHead("p1", { used: 42, model: "  \u200Bgpt-6.1-sol" });
   expect(roster.head("p1")?.model).toBe("gpt-6.1-sol");
+});
+
+test("a reused pane id starts without the closed pane's ask, command or event", async () => {
+  const { EVENT_MS, Roster } = await import("../herdr-plugin/office/src/roster.mjs");
+  let now = 1000;
+  const roster = new Roster(() => now);
+  roster.update([
+    { pane_id: "w1:p1", agent_status: "blocked" },
+    { pane_id: "w1:p2", agent_status: "working" },
+  ]);
+  roster.setAsk("w1:p1", "delete the branch?", ["y", "n"]);
+  roster.setCommand("w1:p1", "npm test");
+  roster.setEvent("w1:p1", "tests passed", "good");
+  roster.setCommand("w1:p2", "npm test");
+  roster.setEvent("w1:p2", "tests passed", "good");
+  roster.update([]);
+  now += EVENT_MS - 1;
+  roster.update([
+    { pane_id: "w1:p1", agent_status: "blocked" },
+    { pane_id: "w1:p2", agent_status: "working" },
+  ]);
+  const p1 = roster.find("w1:p1");
+  const p2 = roster.find("w1:p2");
+  expect(p1.ask).toBe("");
+  expect(p1.choice).toBeNull();
+  expect(p1.event).toBeNull();
+  expect(p2.command).toBeNull();
+  expect(p2.event).toBeNull();
 });
 
 test("no sparkle on initial roster at launch", () => {

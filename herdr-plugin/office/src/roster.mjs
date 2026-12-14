@@ -378,6 +378,9 @@ export class Roster {
     // that is still true. A context window does not work like that, and a stale one left
     // behind under a reused pane id would be somebody else's number entirely.
     for (const id of [...this.heads.keys()]) if (!seen.has(id)) this.heads.delete(id);
+    for (const id of [...this.asks.keys()]) if (!seen.has(id)) this.asks.delete(id);
+    for (const id of [...this.commands.keys()]) if (!seen.has(id)) this.commands.delete(id);
+    for (const id of [...this.events.keys()]) if (!seen.has(id)) this.events.delete(id);
     return newlyBlocked.filter((id) => seen.has(id));
   }
 

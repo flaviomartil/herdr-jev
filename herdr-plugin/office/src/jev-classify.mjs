@@ -5,6 +5,9 @@ let inflight = null;
 
 export const CLASSIFY_TAIL_LINES = 30;
 
+const MAX_STDOUT_BYTES = 64 * 1024;
+const KILL_GRACE_MS = 200;
+
 export function jevClassificationEnabled(env = process.env, argv = process.argv) {
   if (Array.isArray(env)) {
     argv = env;
@@ -40,14 +43,37 @@ export async function classifyPane(paneId, revision, person, outputLines) {
     });
 
     let stdout = '';
-    child.stdout.on('data', (d) => { stdout += d.toString(); });
-
+    let stdoutBytes = 0;
     let done = false;
-    const timer = setTimeout(() => {
+    let timer = null;
+    let killTimer = null;
+
+    const finish = (value) => {
       if (done) return;
       done = true;
-      try { child.kill(); } catch (e) {}
-      resolve(fallback);
+      if (timer) clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      try { child.stdout.destroy(); } catch (e) {}
+      resolve(value);
+    };
+
+    child.stdout.on('data', (d) => {
+      if (done || stdoutBytes >= MAX_STDOUT_BYTES) return;
+      const chunk = d.length > MAX_STDOUT_BYTES - stdoutBytes
+        ? d.subarray(0, MAX_STDOUT_BYTES - stdoutBytes)
+        : d;
+      stdoutBytes += chunk.length;
+      stdout += chunk.toString();
+    });
+
+    timer = setTimeout(() => {
+      if (done) return;
+      try { child.kill('SIGTERM'); } catch (e) {}
+      killTimer = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch (e) {}
+        finish(fallback);
+      }, KILL_GRACE_MS);
+      killTimer.unref?.();
     }, 3000);
     timer.unref?.();
 
@@ -55,6 +81,7 @@ export async function classifyPane(paneId, revision, person, outputLines) {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
       if (code === 0 && stdout) {
         try {
           const firstBrace = stdout.indexOf('{');
@@ -80,10 +107,7 @@ export async function classifyPane(paneId, revision, person, outputLines) {
     });
 
     child.on('error', () => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      resolve(fallback);
+      finish(fallback);
     });
 
     child.stdin.on('error', () => {});
@@ -95,7 +119,9 @@ export async function classifyPane(paneId, revision, person, outputLines) {
     child.stdin.end();
   });
 
-  const res = await inflight;
-  inflight = null;
-  return res;
+  try {
+    return await inflight;
+  } finally {
+    inflight = null;
+  }
 }
