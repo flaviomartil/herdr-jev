@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { homedir, tmpdir } from "node:os";
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync, statSync } from "node:fs";
 import { POSIX_MODES } from "./helpers.js";
 import {
   parseStandupFile,
@@ -950,5 +950,43 @@ test("Finding 8: executeStandupCommand auto mode with zero targets logs the resu
   expect(parsed.results).toEqual([]);
   expect(parsed.file).toBe("/tmp/standup.md");
   expect(result.results).toEqual([]);
+});
+
+test("executeStandupCommand auto retries same day when no send is confirmed", async () => {
+  const tmpDir = join("/tmp", `standup-retry-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  const standupFile = join(tmpDir, "standup.md");
+  mkdirSync(tmpDir, { recursive: true });
+  writeFileSync(standupFile, "Daily task for {{agent}}.", "utf-8");
+  const now = new Date(2026, 9, 1);
+  const stateFilePath = join(tmpDir, "standup", "2026-10-01.auto.json");
+  let calls = 0;
+  const deps = () => ({
+    stateDir: tmpDir,
+    now,
+    log: () => {},
+    overviewRows: [
+      { pane: "%1", agent: "alice", project: "App", state: "idle" },
+    ],
+    sendPeer: async () => {
+      calls++;
+      if (calls === 1) throw new Error("Peer is working; read or wait before sending another turn");
+      return { ok: true };
+    },
+  });
+
+  try {
+    const first = await executeStandupCommand({ auto: true, file: standupFile }, deps());
+    expect(first.results.length).toBe(1);
+    expect(first.results[0].sent).toBe(false);
+    expect(existsSync(stateFilePath)).toBe(false);
+
+    const second = await executeStandupCommand({ auto: true, file: standupFile }, deps());
+    expect(second.skipped).toEqual([]);
+    expect(second.results.length).toBe(1);
+    expect(second.results[0].sent).toBe(true);
+    expect(calls).toBe(2);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 

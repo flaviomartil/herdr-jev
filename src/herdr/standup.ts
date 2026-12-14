@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { readOverview } from "./overview.js";
@@ -566,12 +566,33 @@ export async function executeStandupCommand(
     }
   }
 
-  const results = await runStandup(targets, deps);
-
+  let results: StandupTargetResult[];
   try {
-    mkdir(join(stateDir, "standup"), { recursive: true, mode: 0o700 });
-    writeFile(stateFilePath, JSON.stringify(results, null, 2), { encoding: "utf-8", mode: 0o600 });
-  } catch {}
+    results = await runStandup(targets, deps);
+  } catch (err) {
+    if (options.auto) {
+      try {
+        unlinkSync(stateFilePath);
+      } catch {}
+    }
+    throw err;
+  }
+
+  const shouldReleaseClaim =
+    options.auto &&
+    !results.some((r) => r.sent) &&
+    !results.some((r) => /acknowledgement uncertain|acknowledgment uncertain/i.test(r.reason ?? ""));
+
+  if (shouldReleaseClaim) {
+    try {
+      unlinkSync(stateFilePath);
+    } catch {}
+  } else {
+    try {
+      mkdir(join(stateDir, "standup"), { recursive: true, mode: 0o700 });
+      writeFile(stateFilePath, JSON.stringify(results, null, 2), { encoding: "utf-8", mode: 0o600 });
+    } catch {}
+  }
 
   const resultObj = {
     date: dateIso,
