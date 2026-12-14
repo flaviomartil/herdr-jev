@@ -72,9 +72,13 @@ test("times out a queued request at its deadline without sending it", async () =
         return { status: "rejected" as const, error };
       },
     );
+    const thirdOutcome = client.request("third", {}, 5000).then(
+      (value: unknown) => ({ status: "resolved" as const, value }),
+      (error: unknown) => ({ status: "rejected" as const, error }),
+    );
     await new Promise((resolve) => setTimeout(resolve, 250));
     const settledBeforeRelease = secondSettled;
-    dateNowSpy = spyOn(Date, "now").mockImplementation(() => realDateNow() - 10000);
+    dateNowSpy = spyOn(Date, "now").mockImplementation(() => realDateNow() + 10000);
     performanceNowSpy = spyOn(performance, "now").mockImplementation(
       () => realPerformanceNow.call(performance) - 10000,
     );
@@ -88,7 +92,7 @@ test("times out a queued request at its deadline without sending it", async () =
       expect(err.message).toBe("timeout waiting for second");
     }
     expect(settledBeforeRelease).toBe(true);
-    await expect(client.request("third", {}, 2000)).resolves.toEqual({ ok: true });
+    expect(await thirdOutcome).toEqual({ status: "resolved", value: { ok: true } });
     expect(received).toEqual(["first", "third"]);
   } finally {
     releaseFirst?.();

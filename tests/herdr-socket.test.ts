@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -160,6 +160,8 @@ describe("HerdrSocketClient", () => {
   });
 
   it("times out a queued request at its deadline without sending it", async () => {
+    const realDateNow = Date.now;
+    let dateNowSpy: { mockRestore(): void } | null = null;
     const received: string[] = [];
     let releaseFirst: (() => void) | null = null;
     const firstGate = new Promise<void>((r) => {
@@ -188,8 +190,13 @@ describe("HerdrSocketClient", () => {
           return { status: "rejected" as const, error };
         },
       );
+      const thirdOutcome = client.request("third", {}, 5000).then(
+        (value) => ({ status: "resolved" as const, value }),
+        (error: unknown) => ({ status: "rejected" as const, error }),
+      );
       await new Promise((r) => setTimeout(r, 250));
       const settledBeforeRelease = secondSettled;
+      dateNowSpy = spyOn(Date, "now").mockImplementation(() => realDateNow() + 10000);
       releaseFirst!();
       await expect(firstOutcome).resolves.toEqual({ status: "resolved", value: { ok: true } });
       const second = await secondOutcome;
@@ -201,9 +208,11 @@ describe("HerdrSocketClient", () => {
           phase: "timeout",
         });
       }
+      expect(await thirdOutcome).toEqual({ status: "resolved", value: { ok: true } });
       expect(settledBeforeRelease).toBe(true);
-      expect(received).toEqual(["first"]);
+      expect(received).toEqual(["first", "third"]);
     } finally {
+      dateNowSpy?.mockRestore();
       releaseFirst?.();
       client.close();
     }
