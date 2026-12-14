@@ -221,6 +221,24 @@ test("a successful worker carries its answer in the exit event and result.txt", 
   expect(readFileSync(join(runDir("r-result", env), "result.txt"), "utf8").trim()).toBe("out from claude");
 });
 
+test("worker-run reconstructs a multibyte character split across stdout chunks", async () => {
+  const worker = makeFakes();
+  writeFileSync(join(worker.dir, "agy"), "#!/bin/sh\nprintf 'caf\\303'\nsleep 0.3\nprintf '\\251\\nerr\\303'\nsleep 0.3\nprintf '\\251\\n'\n");
+  chmodSync(join(worker.dir, "agy"), 0o755);
+  const env = worker.env({ HERDR_JEV_STATE_DIR: state.stateDir, HERDR_JEV_NO_TELEMETRY: "1" });
+  const lines: string[] = [];
+  const report = await runWorkerDetailed({ runId: "r-utf8-split", cli: "agy", model: "gemini-flash", promptFile, cwd: work, env, echo: (l) => lines.push(l) });
+  expect(report.outcome).toBe("done");
+  expect(lines).toContain("café");
+  expect(lines).toContain("erré");
+  expect(lines.join("\n")).not.toContain("�");
+  expect(report.output).toContain("café");
+  expect(report.result).toContain("café");
+  const events = readEvents("r-utf8-split", env);
+  expect(JSON.stringify(events)).toContain("café");
+  expect(JSON.stringify(events)).not.toContain("�");
+});
+
 test("opt-in turn diff captures the full redacted worker changes under its span", async () => {
   const repo = mkTmp("diff-repo");
   const worker = makeFakes();
