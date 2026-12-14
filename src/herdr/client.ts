@@ -130,6 +130,7 @@ export function createProcessCommandAdapter(
       let stdoutBytes = 0;
       let stderrBytes = 0;
       let timedOut = false;
+      let truncated = false;
       const nativeTimeout = Number(args[args.indexOf("--timeout") + 1]);
       const deadline = args.includes("--timeout") && Number.isSafeInteger(nativeTimeout) && nativeTimeout > 0
         ? Math.max(timeoutMs, nativeTimeout + 2000) : timeoutMs;
@@ -139,10 +140,14 @@ export function createProcessCommandAdapter(
       }, deadline);
 
       child.stdout?.on("data", (chunk: Buffer) => {
+        const before = stdoutBytes;
         stdoutBytes = appendCapped(stdoutChunks, stdoutBytes, chunk, maxOutputBytes);
+        if (stdoutBytes - before < chunk.length) truncated = true;
       });
       child.stderr?.on("data", (chunk: Buffer) => {
+        const before = stderrBytes;
         stderrBytes = appendCapped(stderrChunks, stderrBytes, chunk, maxOutputBytes);
+        if (stderrBytes - before < chunk.length) truncated = true;
       });
       child.on("error", (error) => {
         clearTimeout(timer);
@@ -158,7 +163,8 @@ export function createProcessCommandAdapter(
         const exit = code ?? 1;
         const stdout = Buffer.concat(stdoutChunks, stdoutBytes).toString("utf8");
         const stderr = Buffer.concat(stderrChunks, stderrBytes).toString("utf8");
-        resolve({ ok: exit === 0 && !timedOut, code: exit, stdout, stderr: timedOut ? `${stderr}\ncommand timed out; acknowledgement unknown` : stderr });
+        const timedOutStderr = timedOut ? `${stderr}\ncommand timed out; acknowledgement unknown` : stderr;
+        resolve({ ok: exit === 0 && !timedOut && !truncated, code: exit, stdout, stderr: truncated ? `${timedOutStderr}\noutput_truncated` : timedOutStderr });
       });
     });
 }
