@@ -364,6 +364,7 @@ describe("hud CLI", () => {
       const env = {
         ...process.env,
         HOME: tempHome,
+        USERPROFILE: tempHome,
         HERDR_JEV_STATE_DIR: tempState,
         HERDR_JEV_TEST_GUARD: "1",
       };
