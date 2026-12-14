@@ -1951,7 +1951,7 @@ program
     result.decision.why.forEach((w) => console.log(`  - ${w}`));
 
     if (options.prompt) {
-      const parts = systemPromptParts("SYSTEM_PROMPT_PREFIX_ROSTER", result.decision.skill);
+      const parts = systemPromptParts("SYSTEM_PROMPT_PREFIX_ROSTER", result.decision.skill, {}, result.decision.delegation);
       console.log(`\n=== Prompt Cache-Friendly Suffix ===`);
       console.log(parts.suffix);
     }

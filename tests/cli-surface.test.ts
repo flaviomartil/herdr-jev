@@ -299,6 +299,13 @@ describe("simplified human CLI surface and herdr-plugin.toml", () => {
       expect(delegated.status).toBe(0);
       expect(delegated.stdout).toContain("<delegation_route>");
 
+      const delegatedCli = runCli(
+        ["route-turn", "--client", "claude", "--mode", "off", "--cold", "--prompt", "implement a new auth endpoint across 4 files"],
+        env,
+      );
+      expect(delegatedCli.status).toBe(0);
+      expect(delegatedCli.stdout).toContain("<delegation_route>");
+
       const direct = runBin(["route-turn", "--client", "claude", "--mode", "off", "--cold", "--prompt", "continue"], env);
       expect(direct.status).toBe(0);
       expect(direct.stdout).not.toContain("<delegation_route>");
