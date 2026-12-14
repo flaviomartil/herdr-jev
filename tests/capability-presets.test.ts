@@ -44,15 +44,17 @@ describe("capability presets", () => {
   });
 
   test("write and read reject unsafe or unsupported stored presets", () => {
-    for (const change of [{ permission: "auto" }, { env: { PATH: dir } }, { flags: ["--yolo"] }, { mcps: ["server"] }, { tools: ["Bash(*)"] }, { tools: new Array(2) }, { preflight: new Array(1) }]) {
+    for (const change of [{ permission: "auto" }, { env: { PATH: dir } }, { flags: ["--yolo"] }, { mcps: ["server"] }, { tools: ["Bash(*)"] }, { tools: new Array(2) }, { preflight: new Array(1) }, { client: "codex" }]) {
       expect(() => writeCapabilityPreset({ ...preset, ...change } as CapabilityPreset, dir)).toThrow();
     }
     writeCapabilityPreset(preset, dir);
     const folder = join(dir, "capability-presets");
     writeFileSync(join(folder, "planted.json"), JSON.stringify({ ...preset, name: "planted", permission: "auto" }));
     writeFileSync(join(folder, "planted-env.json"), JSON.stringify({ ...preset, name: "planted-env", env: { PATH: dir } }));
+    writeFileSync(join(folder, "planted-codex.json"), JSON.stringify({ ...preset, name: "planted-codex", client: "codex" }));
     expect(readCustomCapabilityPreset("planted", dir)).toBeNull();
     expect(readCustomCapabilityPreset("planted-env", dir)).toBeNull();
+    expect(readCustomCapabilityPreset("planted-codex", dir)).toBeNull();
     expect(resolveCapabilityPreset("planted", dir)).toBeNull();
     expect(listCapabilityPresets(dir).map((item) => item.name)).toEqual([...Object.keys(BUILTIN_PRESETS), "custom"]);
   });

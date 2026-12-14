@@ -107,6 +107,7 @@ function validateCapabilityPreset(preset: CapabilityPreset): string[] {
   if (!["standard", "high", "xhigh", "max"].includes(preset.effort)) throw new Error("Invalid capability preset effort");
   if (preset.permission !== "ask") throw new Error("Capability preset permission must be ask; permission escalation is unsupported");
   if (preset.client !== undefined && (typeof preset.client !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(preset.client))) throw new Error("Invalid capability preset client");
+  if (preset.client !== undefined && resolveBaseClientKind(preset.client) !== "claude") throw new Error("Capability presets are supported only for Claude");
   if (preset.model !== undefined && (typeof preset.model !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*(?:\[1m\])?$/.test(preset.model))) throw new Error("Invalid capability preset model");
   if (preset.description !== undefined && typeof preset.description !== "string") throw new Error("Invalid capability preset description");
   if (preset.flags !== undefined && (!Array.isArray(preset.flags) || preset.flags.length > 0)) throw new Error("Capability preset flags are unsupported");
