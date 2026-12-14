@@ -142,7 +142,11 @@ async function withLock<T>($: EngineInterface, path: string, work: (owns: () => 
     const got = await attempt(() => $.process.run(['mkdir', lock], { timeoutMs: 3000 }))
     if (got?.exitCode === 0) {
       const token = `${Date.now().toString(36)}-${crypto.randomUUID()}-${lockSeq++}`
-      await attempt(() => $.fs.write(owner, token))
+      if ((await attempt(async () => { await $.fs.write(owner, token); return true })) !== true) {
+        await attempt(() => $.fs.remove(owner))
+        await attempt(() => $.process.run(['rmdir', lock], { timeoutMs: 3000 }))
+        continue
+      }
       const owns = async (): Promise<boolean> => (await attempt(() => $.fs.read(owner))) === token
       try {
         return await work(owns, token)

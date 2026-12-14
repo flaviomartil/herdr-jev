@@ -240,6 +240,25 @@ test('odd: a stale lock thief keeps its update when the first writer resumes', O
   expect([...w.files.keys()].filter(k => k.startsWith(`${DIR}/login.md.tmp-`))).toEqual([])
 })
 
+test('odd: a failed owner write does not leave the feature locked', ON, async ($, on) => {
+  reset()
+  const w = world(on)
+  await start($)
+  await cmd($, 'feature login build login')
+  let failed = false
+  w.writeGate = async path => {
+    if (!failed && path.endsWith('/owner')) {
+      failed = true
+      throw new Error('ENOSPC')
+    }
+  }
+  const out = await tool($, ADD, { title: 'alpha', spec: 'S1' })
+  expect(String(out.result)).toContain('added')
+  expect(w.locks.size).toBe(0)
+  expect([...w.files.keys()].filter(k => k.startsWith(`${DIR}/login.md.lock/`))).toEqual([])
+  expect(w.files.get(`${DIR}/login.md`)).toContain('alpha')
+})
+
 test('odd: session start scans at most 50 feature files', ON, async ($, on) => {
   reset()
   const files: Record<string, string> = {}
