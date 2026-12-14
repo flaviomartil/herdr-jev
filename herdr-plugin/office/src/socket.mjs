@@ -105,9 +105,31 @@ export class ApiClient {
     // break the chain, hence the bare catch on the link we hand to the next
     // caller: without it, one failed read would wedge every later call and the
     // office would quietly stop refreshing.
-    const result = this.#tail.then(() => this.#send(method, params, timeoutMs));
-    this.#tail = result.catch(() => {});
-    return result;
+    const deadline = Date.now() + timeoutMs;
+    const timeoutError = () => {
+      const err = new Error(`timeout waiting for ${method}`);
+      err.code = 'timeout';
+      return err;
+    };
+    const task = this.#tail.then(() => {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) throw timeoutError();
+      return this.#send(method, params, remainingMs);
+    });
+    this.#tail = task.catch(() => {});
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(timeoutError()), timeoutMs);
+      task.then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      );
+    });
   }
 
   // One socket, one request, one answer, then done. No retry: a request that has
