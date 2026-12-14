@@ -523,6 +523,38 @@ describe("resolveAgentRepoMetadata and readOverview snapshot optimization", () =
     });
   });
 
+  test("prefers the nearer worktree when a parent path has trailing separators", () => {
+    const agent = {
+      workspace_id: "w-unmatched",
+      foreground_cwd: "/repo/x/sub",
+      agent_status: "working",
+    };
+    const snapshot = {
+      workspaces: [],
+      worktrees: [
+        {
+          path: "/repo////",
+          branch: "feat/parent",
+          label: "parent-repo",
+          open_workspace_id: "w-parent",
+        },
+        {
+          path: "/repo/x",
+          branch: "feat/child",
+          label: "child-repo",
+          open_workspace_id: "w-child",
+        },
+      ],
+    };
+
+    expect(resolveAgentRepoMetadata(agent, snapshot)).toEqual({
+      project: "child-repo",
+      branch: "feat/child",
+      worktreePath: "/repo/x",
+      workspaceId: "w-unmatched",
+    });
+  });
+
   test("falls back to git rev-parse only when snapshot lacks branch metadata", async () => {
     const calls: string[][] = [];
     const run: RunCommand = async (argv) => {
