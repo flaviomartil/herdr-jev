@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { writeFileSync, unlinkSync, chmodSync, mkdtempSync, rmSync } from "node:fs";
+import { writeFileSync, unlinkSync, chmodSync, mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { afterAll } from "bun:test";
 import { resolve, join } from "node:path";
@@ -124,6 +124,51 @@ process.exit(1);
     }
     try { unlinkSync(fakeBin); } catch {}
     try { unlinkSync(failingBin); } catch {}
+  }
+});
+
+test("timeout escalates to SIGKILL when the classifier ignores SIGTERM", async () => {
+  const origBin = process.env.HERDR_JEV_BIN;
+  const stamp = Date.now();
+  const pidFile = resolve(tempDir, `term-ignoring-${stamp}.pid`);
+  const fakeBin = resolve(tempDir, `term-ignoring-${stamp}.sh`);
+  writeFileSync(fakeBin, `#!/bin/sh
+trap '' TERM
+echo $$ >> "${pidFile}"
+while true; do
+  printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+  sleep 0.05
+done
+`);
+  chmodSync(fakeBin, 0o755);
+  const pids = () => existsSync(pidFile)
+    ? readFileSync(pidFile, "utf8").trim().split(/\s+/).filter(Boolean).map(Number)
+    : [];
+  const alive = (pid) => {
+    try { process.kill(pid, 0); return true; } catch (e) { return false; }
+  };
+  const waitForDead = async (pid) => {
+    for (let i = 0; i < 50; i++) {
+      if (!alive(pid)) return true;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    return false;
+  };
+  try {
+    process.env.HERDR_JEV_BIN = fakeBin;
+    const first = await classifyPane("term-ignoring-pane", 1, {}, []);
+    expect(first.state).toBe(null);
+    const firstPid = pids()[0];
+    expect(firstPid).toBeGreaterThan(0);
+    expect(await waitForDead(firstPid)).toBe(true);
+  } finally {
+    if (origBin !== undefined) process.env.HERDR_JEV_BIN = origBin;
+    else delete process.env.HERDR_JEV_BIN;
+    for (const pid of pids()) {
+      try { process.kill(pid, "SIGKILL"); } catch (e) {}
+    }
+    try { unlinkSync(fakeBin); } catch (e) {}
+    try { unlinkSync(pidFile); } catch (e) {}
   }
 });
 
