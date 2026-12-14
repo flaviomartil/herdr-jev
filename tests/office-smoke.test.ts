@@ -133,8 +133,16 @@ test("F-01: demo compose never spawns child process", async () => {
     proc.stdin?.write("reply in demo mode\r");
     await waitFor(() => output, "demo mode: would send");
     proc.stdin?.write("q");
+    await Promise.race([
+      new Promise<void>((r) => proc.once("exit", () => r())),
+      new Promise<void>((r) => setTimeout(r, 5000)),
+    ]);
   } finally {
     proc.kill("SIGTERM");
+    const graceDeadline = Date.now() + 1000;
+    while (!existsSync(marker) && Date.now() < graceDeadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
     markerCreated = existsSync(marker);
     try { unlinkSync(mockBin); } catch {}
     try { unlinkSync(marker); } catch {}
