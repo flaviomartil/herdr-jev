@@ -15,6 +15,41 @@ import {
   resolveStandupEnvironment,
 } from "../src/herdr/standup.js";
 
+type StandupFixture = {
+  dir: string;
+  standupFile: string;
+  stateFilePath: string;
+  now: Date;
+  baseDeps: {
+    stateDir: string;
+    now: Date;
+    log: () => void;
+    overviewRows: Array<{ pane: string; agent: string; project: string; state: string }>;
+  };
+};
+
+async function withStandupFixture(
+  prefix: string,
+  fn: (fixture: StandupFixture) => Promise<void>,
+): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  const standupFile = join(dir, "standup.md");
+  writeFileSync(standupFile, "Daily task for {{agent}}.", "utf-8");
+  const now = new Date(2026, 9, 1);
+  const stateFilePath = join(dir, "standup", "2026-10-01.auto.json");
+  const baseDeps = {
+    stateDir: dir,
+    now,
+    log: () => {},
+    overviewRows: [{ pane: "%1", agent: "alice", project: "App", state: "idle" }],
+  };
+  try {
+    await fn({ dir, standupFile, stateFilePath, now, baseDeps });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 test("parseStandupFile parses front matter with custom states and max", () => {
   const content = `---
 states: idle, paused, done
@@ -953,22 +988,7 @@ test("Finding 8: executeStandupCommand auto mode with zero targets logs the resu
 });
 
 test("executeStandupCommand forced auto run keeps the earlier claim when no send is confirmed", async () => {
-  const tmpDir = join("/tmp", `standup-force-keep-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-  const standupFile = join(tmpDir, "standup.md");
-  mkdirSync(tmpDir, { recursive: true });
-  writeFileSync(standupFile, "Daily task for {{agent}}.", "utf-8");
-  const now = new Date(2026, 9, 1);
-  const stateFilePath = join(tmpDir, "standup", "2026-10-01.auto.json");
-  const baseDeps = {
-    stateDir: tmpDir,
-    now,
-    log: () => {},
-    overviewRows: [
-      { pane: "%1", agent: "alice", project: "App", state: "idle" },
-    ],
-  };
-
-  try {
+  await withStandupFixture("standup-force-keep-", async ({ standupFile, stateFilePath, baseDeps }) => {
     const first = await executeStandupCommand({ auto: true, file: standupFile }, {
       ...baseDeps,
       sendPeer: async () => ({ ok: true }),
@@ -992,34 +1012,21 @@ test("executeStandupCommand forced auto run keeps the earlier claim when no send
       sendPeer: async () => ({ ok: true }),
     });
     expect(next.skipped).toBe("already_ran_today");
-  } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
-  }
+  });
 });
 
 test("executeStandupCommand auto retries same day when no send is confirmed", async () => {
-  const tmpDir = join("/tmp", `standup-retry-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-  const standupFile = join(tmpDir, "standup.md");
-  mkdirSync(tmpDir, { recursive: true });
-  writeFileSync(standupFile, "Daily task for {{agent}}.", "utf-8");
-  const now = new Date(2026, 9, 1);
-  const stateFilePath = join(tmpDir, "standup", "2026-10-01.auto.json");
-  let calls = 0;
-  const deps = () => ({
-    stateDir: tmpDir,
-    now,
-    log: () => {},
-    overviewRows: [
-      { pane: "%1", agent: "alice", project: "App", state: "idle" },
-    ],
-    sendPeer: async () => {
-      calls++;
-      if (calls === 1) throw new Error("Peer is working; read or wait before sending another turn");
-      return { ok: true };
-    },
-  });
+  await withStandupFixture("standup-retry-", async ({ standupFile, stateFilePath, baseDeps }) => {
+    let calls = 0;
+    const deps = () => ({
+      ...baseDeps,
+      sendPeer: async () => {
+        calls++;
+        if (calls === 1) throw new Error("Peer is working; read or wait before sending another turn");
+        return { ok: true };
+      },
+    });
 
-  try {
     const first = await executeStandupCommand({ auto: true, file: standupFile }, deps());
     expect(first.results.length).toBe(1);
     expect(first.results[0].sent).toBe(false);
@@ -1030,27 +1037,13 @@ test("executeStandupCommand auto retries same day when no send is confirmed", as
     expect(second.results.length).toBe(1);
     expect(second.results[0].sent).toBe(true);
     expect(calls).toBe(2);
-  } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
-  }
+  });
 });
 
 test("executeStandupCommand auto run keeps the claim when acknowledgement is uncertain", async () => {
-  const tmpDir = join("/tmp", `standup-ack-uncertain-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-  const standupFile = join(tmpDir, "standup.md");
-  mkdirSync(tmpDir, { recursive: true });
-  writeFileSync(standupFile, "Daily task for {{agent}}.", "utf-8");
-  const now = new Date(2026, 9, 1);
-  const stateFilePath = join(tmpDir, "standup", "2026-10-01.auto.json");
-
-  try {
+  await withStandupFixture("standup-ack-uncertain-", async ({ standupFile, stateFilePath, baseDeps }) => {
     const result = await executeStandupCommand({ auto: true, file: standupFile }, {
-      stateDir: tmpDir,
-      now,
-      log: () => {},
-      overviewRows: [
-        { pane: "%1", agent: "alice", project: "App", state: "idle" },
-      ],
+      ...baseDeps,
       sendPeer: async () => {
         throw new Error("Message acknowledgement uncertain; inspect the existing peer before retrying");
       },
@@ -1058,46 +1051,22 @@ test("executeStandupCommand auto run keeps the claim when acknowledgement is unc
     expect(result.results.length).toBe(1);
     expect(result.results[0].sent).toBe(false);
     expect(existsSync(stateFilePath)).toBe(true);
-  } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
-  }
+  });
 });
 
 test("executeStandupCommand auto run removes the claim when runStandup rejects", async () => {
-  const tmpDir = join("/tmp", `standup-run-rejects-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-  const standupFile = join(tmpDir, "standup.md");
-  mkdirSync(tmpDir, { recursive: true });
-  writeFileSync(standupFile, "Daily task for {{agent}}.", "utf-8");
-  const now = new Date(2026, 9, 1);
-  const stateFilePath = join(tmpDir, "standup", "2026-10-01.auto.json");
-
-  try {
+  await withStandupFixture("standup-run-rejects-", async ({ standupFile, stateFilePath, baseDeps }) => {
     await expect(
-      executeStandupCommand({ auto: true, file: standupFile }, {
-        stateDir: tmpDir,
-        now,
-        log: () => {},
-        overviewRows: [
-          { pane: "%1", agent: "alice", project: "App", state: "idle" },
-        ],
-      }),
+      executeStandupCommand({ auto: true, file: standupFile }, baseDeps),
     ).rejects.toThrow("standup_requires_injected_deps_in_tests");
     expect(existsSync(stateFilePath)).toBe(false);
-  } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
-  }
+  });
 });
 
 test("executeStandupCommand forced run results survive overlapping auto run failure", async () => {
-  const tmpDir = mkdtempSync(join(tmpdir(), "standup-race-"));
-  const standupFile = join(tmpDir, "standup.md");
-  writeFileSync(standupFile, "Daily task for {{agent}}.", "utf-8");
-  const now = new Date(2026, 9, 1);
-  const stateFilePath = join(tmpDir, "standup", "2026-10-01.auto.json");
-  let totalSends = 0;
-  const overviewRows = [{ pane: "%1", agent: "alice", project: "App", state: "idle" }];
+  await withStandupFixture("standup-race-", async ({ standupFile, stateFilePath, baseDeps }) => {
+    let totalSends = 0;
 
-  try {
     let reachedSend!: () => void;
     const sending = new Promise<void>((resolveSending) => { reachedSend = resolveSending; });
     let releaseSend!: () => void;
@@ -1105,10 +1074,7 @@ test("executeStandupCommand forced run results survive overlapping auto run fail
     const runA = executeStandupCommand(
       { auto: true, file: standupFile },
       {
-        stateDir: tmpDir,
-        now,
-        log: () => {},
-        overviewRows,
+        ...baseDeps,
         sendPeer: async () => {
           reachedSend();
           await held;
@@ -1120,10 +1086,7 @@ test("executeStandupCommand forced run results survive overlapping auto run fail
     const runB = await executeStandupCommand(
       { auto: true, force: true, file: standupFile },
       {
-        stateDir: tmpDir,
-        now,
-        log: () => {},
-        overviewRows,
+        ...baseDeps,
         sendPeer: async () => {
           totalSends++;
           return { ok: true };
@@ -1141,10 +1104,7 @@ test("executeStandupCommand forced run results survive overlapping auto run fail
     const runC = await executeStandupCommand(
       { auto: true, file: standupFile },
       {
-        stateDir: tmpDir,
-        now,
-        log: () => {},
-        overviewRows,
+        ...baseDeps,
         sendPeer: async () => {
           totalSends++;
           return { ok: true };
@@ -1153,8 +1113,6 @@ test("executeStandupCommand forced run results survive overlapping auto run fail
     );
     expect(runC.skipped).toBe("already_ran_today");
     expect(totalSends).toBe(1);
-  } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
-  }
+  });
 });
 
