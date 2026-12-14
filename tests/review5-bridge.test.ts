@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
-  createHarnessProcessScope, harnessCommand, harnessProbe, harnessProbeAsync, hasExhaustedUsageQuota, interruptHarnessProcesses,
+  createHarnessProcessScope, harnessCommand, harnessCommandAsync, harnessProbe, harnessProbeAsync, hasExhaustedUsageQuota, interruptHarnessProcesses,
   readUsageQuota, resetHarnessCaches, terminateHarnessProcesses,
 } from "../src/harness/bridge.js";
 import { formatReviewReport, runReview } from "../src/harness/review.js";
@@ -42,6 +42,10 @@ if (process.env.FAKE5_HANG && process.env.FAKE5_HANG === command) {
   if (mode === "flood") {
     const chunk = "x".repeat(65536);
     for (let index = 0; index < 100; index++) process.stdout.write(chunk);
+  }
+  if (mode === "flood-stderr") {
+    const chunk = "x".repeat(65536);
+    for (let index = 0; index < 100; index++) process.stderr.write(chunk);
   }
   appendFileSync(join(dir, "tree.pids"), process.pid + " " + child.pid + "\\n");
   setInterval(() => {}, 1000);
@@ -291,6 +295,13 @@ describe("output overflow", () => {
     expect(entry).toBeDefined();
     await until(() => !alive(entry!.grandchild), "the detached group to stop");
   }, 60_000);
+
+  it("harnessCommandAsync rejects with harness_command_failed quickly when stderr exceeds 1 MiB", async () => {
+    install("flood-stderr", "review-judge");
+    const started = Date.now();
+    await expect(harnessCommandAsync(["review-judge"], 10_000)).rejects.toThrow("harness_command_failed");
+    expect(Date.now() - started).toBeLessThan(8_000);
+  }, 30_000);
 });
 
 describe("error codes", () => {

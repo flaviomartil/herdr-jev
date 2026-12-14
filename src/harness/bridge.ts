@@ -127,6 +127,7 @@ export function harnessCommandAsync<T = any>(args: string[], timeout = 15_000): 
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     let size = 0;
+    let errSize = 0;
     let failure: string | undefined;
     const stop = (reason: string) => {
       failure ??= reason;
@@ -138,7 +139,11 @@ export function harnessCommandAsync<T = any>(args: string[], timeout = 15_000): 
       if (size > 1024 * 1024) stop("harness_command_failed");
       else out.push(chunk);
     });
-    child.stderr.on("data", (chunk: Buffer) => err.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => {
+      errSize += chunk.length;
+      if (errSize > 1024 * 1024) stop("harness_command_failed");
+      else err.push(chunk);
+    });
     child.on("error", () => {
       clearTimeout(timer);
       reject(new Error(failure ?? "harness_command_failed"));
