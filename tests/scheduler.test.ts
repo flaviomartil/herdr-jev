@@ -197,6 +197,33 @@ describe("daily models sync scheduler", () => {
     }
   });
 
+  test("aborts crontab install without overwriting when crontab -l fails with a real error", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jev-sched-cron-read-fail-"));
+    try {
+      let writeCalls = 0;
+      const { deps } = createFakeDeps(dir, {
+        platform: "linux",
+        which: () => null,
+        run: (command, args) => {
+          if (command === "crontab" && args[0] === "-l") {
+            return { ok: false, stdout: "", stderr: "permission denied" };
+          }
+          if (command === "crontab" && args[0] === "-") {
+            writeCalls += 1;
+            return { ok: true, stdout: "", stderr: "" };
+          }
+          return { ok: false, stdout: "", stderr: "unexpected" };
+        },
+      });
+      const result = installModelsSyncSchedule({ backend: "crontab" }, deps);
+      expect(result.ok).toBe(false);
+      expect(result.installed).toBe(false);
+      expect(writeCalls).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("refuses to install on Windows instead of falling back to crontab", () => {
     const dir = mkdtempSync(join(tmpdir(), "jev-sched-win-"));
     try {

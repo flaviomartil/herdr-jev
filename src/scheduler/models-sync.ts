@@ -360,6 +360,17 @@ export function installModelsSyncSchedule(
 
   // Fallback: managed block in user crontab
   const current = deps.run("crontab", ["-l"]);
+  if (!current.ok && !/no crontab/i.test(current.stderr)) {
+    return {
+      ok: false,
+      backend: "crontab",
+      installed: false,
+      changed: false,
+      paths: [],
+      command,
+      message: `Failed to read crontab: ${(current.stderr || "crontab command failed").trim()}`,
+    };
+  }
   const existingText = current.ok ? current.stdout : "";
   const { cleaned } = stripCrontabBlock(existingText);
   const block = renderCrontabBlock(bin, hour, minute);
