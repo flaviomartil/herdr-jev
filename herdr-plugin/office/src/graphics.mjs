@@ -181,6 +181,7 @@ export class Graphics {
           log(`probe: giving up after ${this.#probeFailures} failures, text only from here`);
           this.off = true;
         } else {
+          for (const id of this.#drawn.keys()) this.#forget(id);
           log(`probe: ${code || 'transient'} failure, will retry`);
         }
       }
