@@ -952,6 +952,51 @@ test("Finding 8: executeStandupCommand auto mode with zero targets logs the resu
   expect(result.results).toEqual([]);
 });
 
+test("executeStandupCommand forced auto run keeps the earlier claim when no send is confirmed", async () => {
+  const tmpDir = join("/tmp", `standup-force-keep-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  const standupFile = join(tmpDir, "standup.md");
+  mkdirSync(tmpDir, { recursive: true });
+  writeFileSync(standupFile, "Daily task for {{agent}}.", "utf-8");
+  const now = new Date(2026, 9, 1);
+  const stateFilePath = join(tmpDir, "standup", "2026-10-01.auto.json");
+  const baseDeps = {
+    stateDir: tmpDir,
+    now,
+    log: () => {},
+    overviewRows: [
+      { pane: "%1", agent: "alice", project: "App", state: "idle" },
+    ],
+  };
+
+  try {
+    const first = await executeStandupCommand({ auto: true, file: standupFile }, {
+      ...baseDeps,
+      sendPeer: async () => ({ ok: true }),
+    });
+    expect(first.results.length).toBe(1);
+    expect(first.results[0].sent).toBe(true);
+    expect(existsSync(stateFilePath)).toBe(true);
+
+    const forced = await executeStandupCommand({ auto: true, force: true, file: standupFile }, {
+      ...baseDeps,
+      sendPeer: async () => {
+        throw new Error("Peer is working; read or wait before sending another turn");
+      },
+    });
+    expect(forced.results.length).toBe(1);
+    expect(forced.results[0].sent).toBe(false);
+    expect(existsSync(stateFilePath)).toBe(true);
+
+    const next = await executeStandupCommand({ auto: true, file: standupFile }, {
+      ...baseDeps,
+      sendPeer: async () => ({ ok: true }),
+    });
+    expect(next.skipped).toBe("already_ran_today");
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test("executeStandupCommand auto retries same day when no send is confirmed", async () => {
   const tmpDir = join("/tmp", `standup-retry-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   const standupFile = join(tmpDir, "standup.md");
@@ -985,6 +1030,59 @@ test("executeStandupCommand auto retries same day when no send is confirmed", as
     expect(second.results.length).toBe(1);
     expect(second.results[0].sent).toBe(true);
     expect(calls).toBe(2);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("executeStandupCommand auto run keeps the claim when acknowledgement is uncertain", async () => {
+  const tmpDir = join("/tmp", `standup-ack-uncertain-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  const standupFile = join(tmpDir, "standup.md");
+  mkdirSync(tmpDir, { recursive: true });
+  writeFileSync(standupFile, "Daily task for {{agent}}.", "utf-8");
+  const now = new Date(2026, 9, 1);
+  const stateFilePath = join(tmpDir, "standup", "2026-10-01.auto.json");
+
+  try {
+    const result = await executeStandupCommand({ auto: true, file: standupFile }, {
+      stateDir: tmpDir,
+      now,
+      log: () => {},
+      overviewRows: [
+        { pane: "%1", agent: "alice", project: "App", state: "idle" },
+      ],
+      sendPeer: async () => {
+        throw new Error("Message acknowledgement uncertain; inspect the existing peer before retrying");
+      },
+    });
+    expect(result.results.length).toBe(1);
+    expect(result.results[0].sent).toBe(false);
+    expect(existsSync(stateFilePath)).toBe(true);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("executeStandupCommand auto run removes the claim when runStandup rejects", async () => {
+  const tmpDir = join("/tmp", `standup-run-rejects-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  const standupFile = join(tmpDir, "standup.md");
+  mkdirSync(tmpDir, { recursive: true });
+  writeFileSync(standupFile, "Daily task for {{agent}}.", "utf-8");
+  const now = new Date(2026, 9, 1);
+  const stateFilePath = join(tmpDir, "standup", "2026-10-01.auto.json");
+
+  try {
+    await expect(
+      executeStandupCommand({ auto: true, file: standupFile }, {
+        stateDir: tmpDir,
+        now,
+        log: () => {},
+        overviewRows: [
+          { pane: "%1", agent: "alice", project: "App", state: "idle" },
+        ],
+      }),
+    ).rejects.toThrow("standup_requires_injected_deps_in_tests");
+    expect(existsSync(stateFilePath)).toBe(false);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }

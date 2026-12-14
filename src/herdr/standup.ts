@@ -570,7 +570,7 @@ export async function executeStandupCommand(
   try {
     results = await runStandup(targets, deps);
   } catch (err) {
-    if (options.auto) {
+    if (options.auto && !options.force) {
       try {
         unlinkSync(stateFilePath);
       } catch {}
@@ -580,6 +580,7 @@ export async function executeStandupCommand(
 
   const shouldReleaseClaim =
     options.auto &&
+    !options.force &&
     !results.some((r) => r.sent) &&
     !results.some((r) => /acknowledgement uncertain|acknowledgment uncertain/i.test(r.reason ?? ""));
 
