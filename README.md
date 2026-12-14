@@ -237,6 +237,14 @@ Thanks to everyone who has shipped to Herdr-Jev.
     <td align="center" valign="top" width="180"><a href="https://github.com/Git-of-abhay"><img src="https://wsrv.nl/?url=github.com/Git-of-abhay.png&w=200&h=200&fit=cover&mask=circle" width="80" alt="Git-of-abhay"/><br/><sub><b>@Git-of-abhay</b></sub></a><br/><sub><code>--version</code> from package.json (<a href="https://github.com/flaviomartil/herdr-jev/pull/30">#30</a>), office rooms tests (<a href="https://github.com/flaviomartil/herdr-jev/pull/32">#32</a>)</sub></td>
     <td align="center" valign="top" width="180"><a href="https://github.com/GiovanneMartil"><img src="https://wsrv.nl/?url=github.com/GiovanneMartil.png&w=200&h=200&fit=cover&mask=circle" width="80" alt="GiovanneMartil"/><br/><sub><b>@GiovanneMartil</b></sub></a><br/><sub>Fail-closed <code>HERDR_JEV_BYPASS</code> parsing (<a href="https://github.com/flaviomartil/herdr-jev/pull/38">#38</a>)</sub></td>
   </tr>
+  <tr>
+    <td align="center" valign="top" width="180"><a href="https://github.com/ktwu1997"><img src="https://wsrv.nl/?url=github.com/ktwu1997.png&w=200&h=200&fit=cover&mask=circle" width="80" alt="ktwu1997"/><br/><sub><b>@ktwu1997</b></sub></a><br/><sub>Office hire branch input and menu tests (<a href="https://github.com/flaviomartil/herdr-jev/pull/56">#56</a>)</sub></td>
+    <td align="center" valign="top" width="180"><a href="https://github.com/arturbordignon"><img src="https://wsrv.nl/?url=github.com/arturbordignon.png&w=200&h=200&fit=cover&mask=circle" width="80" alt="arturbordignon"/><br/><sub><b>@arturbordignon</b></sub></a><br/><sub>One-line error for invalid <code>hud</code> flags (<a href="https://github.com/flaviomartil/herdr-jev/pull/68">#68</a>)</sub></td>
+    <td align="center" valign="top" width="180"><a href="https://github.com/nabeelbaghoor"><img src="https://wsrv.nl/?url=github.com/nabeelbaghoor.png&w=200&h=200&fit=cover&mask=circle" width="80" alt="nabeelbaghoor"/><br/><sub><b>@nabeelbaghoor</b></sub></a><br/><sub>Office compose prompt and broadcast tests (<a href="https://github.com/flaviomartil/herdr-jev/pull/71">#71</a>)</sub></td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="180"><a href="https://github.com/antoleod"><img src="https://wsrv.nl/?url=github.com/antoleod.png&w=200&h=200&fit=cover&mask=circle" width="80" alt="antoleod"/><br/><sub><b>@antoleod</b></sub></a><br/><sub>Office display-width text helper tests (<a href="https://github.com/flaviomartil/herdr-jev/pull/73">#73</a>)</sub></td>
+  </tr>
 </table>
 
 Shipped a PR? Open another one adding yourself to this table.
