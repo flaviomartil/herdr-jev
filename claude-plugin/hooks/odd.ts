@@ -35,6 +35,7 @@ const oddAtom = atom({ plugin: 'herdr-jev', key: 'odd' } as const, EMPTY, { shap
 
 type Where = { home: string; cwd: string; root: string; repo: string; key: string }
 const LOCK_STALE_MS = 30_000
+let lockSeq = 0
 
 let current: string | null = null
 let asked = false
@@ -133,20 +134,28 @@ function ports($: EngineInterface, w: Where): EvidencePorts {
   }
 }
 
-async function withLock<T>($: EngineInterface, path: string, work: () => Promise<T>): Promise<T | null> {
+async function withLock<T>($: EngineInterface, path: string, work: (owns: () => Promise<boolean>, token: string) => Promise<T>): Promise<T | null> {
   const lock = `${path}.lock`
+  const owner = `${lock}/owner`
   await attempt(() => $.process.run(['mkdir', '-p', path.slice(0, path.lastIndexOf('/'))], { timeoutMs: 3000 }))
   for (let i = 0; i < 20; i++) {
     const got = await attempt(() => $.process.run(['mkdir', lock], { timeoutMs: 3000 }))
     if (got?.exitCode === 0) {
+      const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}-${lockSeq++}`
+      await attempt(() => $.fs.write(owner, token))
+      const owns = async (): Promise<boolean> => (await attempt(() => $.fs.read(owner))) === token
       try {
-        return await work()
+        return await work(owns, token)
       } finally {
-        await attempt(() => $.process.run(['rmdir', lock], { timeoutMs: 3000 }))
+        if (await owns()) {
+          await attempt(() => $.fs.remove(owner))
+          await attempt(() => $.process.run(['rmdir', lock], { timeoutMs: 3000 }))
+        }
       }
     }
     const st = await attempt(() => $.fs.stat(lock))
     if (st !== undefined && (await $.clock.now()) - st.mtimeMs > LOCK_STALE_MS) {
+      await attempt(() => $.fs.remove(owner))
       await attempt(() => $.process.run(['rmdir', lock], { timeoutMs: 3000 }))
       continue
     }
@@ -157,11 +166,12 @@ async function withLock<T>($: EngineInterface, path: string, work: () => Promise
 
 async function mutate($: EngineInterface, w: Where, name: string, change: (doc: FeatureDoc | null) => FeatureDoc | string): Promise<FeatureDoc | string> {
   const path = featurePath(w.home, w.key, name)
-  const out = await withLock($, path, async () => {
+  const out = await withLock($, path, async (owns, token) => {
     const next = change(await readDoc($, path))
     if (typeof next === 'string') return next
-    const tmp = `${path}.tmp`
+    const tmp = `${path}.tmp-${token}`
     await $.fs.write(tmp, renderDoc(next))
+    if (!(await owns())) return 'the feature document is locked by another writer, try again.'
     const moved = await $.process.run(['mv', '-f', tmp, path], { timeoutMs: 3000 })
     if (moved.exitCode !== 0) throw new Error('mv failed')
     return next
