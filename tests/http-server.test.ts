@@ -11,6 +11,28 @@ const token = crypto.randomUUID();
 const dir = () => mkdtempSync(join(tmpdir(), "http-"));
 const plan = { id: "approval-1", sessionId: "session-1", operationId: "operation-1", tool: "bash", summary: "run build" };
 const authorization = `Bearer ${token}`;
+const big = "x".repeat(17000);
+
+async function rawChunkedRequest(bodyTail: string): Promise<{ response: string; closedByServer: boolean }> {
+  const stateDir = dir();
+  const app = await startHttpServer({ enabled: true, token, stateDir });
+  const socket = connect(app.port, "127.0.0.1");
+  try {
+    return await new Promise((resolve) => {
+      let response = "";
+      const guard = setTimeout(() => resolve({ response, closedByServer: false }), 15000);
+      const finish = (closedByServer: boolean) => { clearTimeout(guard); resolve({ response, closedByServer }); };
+      socket.on("data", (chunk) => { response += chunk.toString(); });
+      socket.on("end", () => finish(true));
+      socket.on("error", () => finish(false));
+      socket.write(`POST /approvals/approval-1/decide HTTP/1.1\r\nHost: 127.0.0.1:${app.port}\r\nAuthorization: ${authorization}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n${bodyTail}`);
+    });
+  } finally {
+    socket.destroy();
+    await app.close();
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+}
 
 describe("HTTP server", () => {
   test("requires opt-in, a token and loopback", async () => {
@@ -61,74 +83,19 @@ describe("HTTP server", () => {
     } finally { await app.close(); }
   });
   test("rejects chunked body over limit without waiting for stream end", async () => {
-    const stateDir = dir();
-    const app = await startHttpServer({ enabled: true, token, stateDir });
-    const socket = connect(app.port, "127.0.0.1");
-    try {
-      const payload = "x".repeat(17000);
-      const outcome = await new Promise<string>((resolve) => {
-        let data = "";
-        const timer = setTimeout(() => resolve("timeout"), 3000);
-        const done = (value: string) => { clearTimeout(timer); resolve(value); };
-        socket.on("data", (chunk) => { data += chunk.toString(); if (data.includes("413")) done(data); });
-        socket.on("error", () => done(data || "aborted"));
-        socket.on("close", () => done(data || "closed"));
-        socket.on("end", () => done(data || "closed"));
-        socket.write(`POST /approvals/approval-1/decide HTTP/1.1\r\nHost: 127.0.0.1:${app.port}\r\nAuthorization: ${authorization}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n${payload.length.toString(16)}\r\n${payload}\r\n`);
-      });
-      expect(outcome).not.toBe("timeout");
-      expect(outcome === "closed" || outcome === "aborted" || outcome.includes("413")).toBe(true);
-    } finally {
-      socket.destroy();
-      await app.close();
-      rmSync(stateDir, { recursive: true, force: true });
-    }
+    const { response, closedByServer } = await rawChunkedRequest(`${big.length.toString(16)}\r\n${big}\r\n`);
+    expect(response).toContain(" 413 ");
+    expect(closedByServer).toBe(true);
   });
   test("aborts chunked body kept open without end after read timeout", async () => {
-    const stateDir = dir();
-    const app = await startHttpServer({ enabled: true, token, stateDir });
-    const socket = connect(app.port, "127.0.0.1");
-    try {
-      const outcome = await new Promise<string>((resolve) => {
-        let data = "";
-        const timer = setTimeout(() => resolve("timeout"), 15000);
-        const done = (value: string) => { clearTimeout(timer); resolve(value); };
-        socket.on("data", (chunk) => { data += chunk.toString(); if (data.includes("408")) done(data); });
-        socket.on("error", () => done(data || "aborted"));
-        socket.on("close", () => done(data || "closed"));
-        socket.on("end", () => done(data || "closed"));
-        socket.write(`POST /approvals/approval-1/decide HTTP/1.1\r\nHost: 127.0.0.1:${app.port}\r\nAuthorization: ${authorization}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\nx\r\n`);
-      });
-      expect(outcome).not.toBe("timeout");
-      expect(outcome === "closed" || outcome === "aborted" || outcome.includes("408")).toBe(true);
-    } finally {
-      socket.destroy();
-      await app.close();
-      rmSync(stateDir, { recursive: true, force: true });
-    }
+    const { response, closedByServer } = await rawChunkedRequest("1\r\nx\r\n");
+    expect(response).toContain(" 408 ");
+    expect(closedByServer).toBe(true);
   });
   test("replies 413 to a terminated chunked body over limit", async () => {
-    const stateDir = dir();
-    const app = await startHttpServer({ enabled: true, token, stateDir });
-    const socket = connect(app.port, "127.0.0.1");
-    try {
-      const payload = "x".repeat(17000);
-      const response = await new Promise<string>((resolve) => {
-        let data = "";
-        const timer = setTimeout(() => resolve(data || "timeout"), 3000);
-        const done = () => { clearTimeout(timer); resolve(data); };
-        socket.on("data", (chunk) => { data += chunk.toString(); });
-        socket.on("error", done);
-        socket.on("close", done);
-        socket.on("end", done);
-        socket.write(`POST /approvals/approval-1/decide HTTP/1.1\r\nHost: 127.0.0.1:${app.port}\r\nAuthorization: ${authorization}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n${payload.length.toString(16)}\r\n${payload}\r\n0\r\n\r\n`);
-      });
-      expect(response).toContain(" 413 ");
-    } finally {
-      socket.destroy();
-      await app.close();
-      rmSync(stateDir, { recursive: true, force: true });
-    }
+    const { response, closedByServer } = await rawChunkedRequest(`${big.length.toString(16)}\r\n${big}\r\n0\r\n\r\n`);
+    expect(response).toContain(" 413 ");
+    expect(closedByServer).toBe(true);
   });
   test("compares authorization hashes with fixed length for any supplied length", async () => {
     const spy = spyOn(crypto, "timingSafeEqual");
