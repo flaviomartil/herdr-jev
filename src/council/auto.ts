@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveStateDir } from "../herdr/state-dir.js";
 import { triageTaskWithJev } from "../triage/client.js";
@@ -65,6 +65,15 @@ export function recordCouncilRun(stateDir: string, repoRoot: string, diffHash: s
     const temporary = `${path}.${process.pid}.tmp`;
     writeFileSync(temporary, JSON.stringify({ diffHash, at }), { mode: 0o600 });
     renameSync(temporary, path);
+  } catch {
+  }
+}
+
+export function forgetCouncilRun(stateDir: string, repoRoot: string, diffHash: string): void {
+  try {
+    const path = statePath(stateDir, repoRoot);
+    const parsed = JSON.parse(readFileSync(path, "utf8"));
+    if (parsed?.diffHash === diffHash) rmSync(path, { force: true });
   } catch {
   }
 }

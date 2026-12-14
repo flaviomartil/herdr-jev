@@ -2,7 +2,7 @@ import { constants as osConstants } from "node:os";
 import { availableDelegationClients, type CrossHarnessConfig } from "../delegation/cross-harness.js";
 import { resolveDefaultBranch } from "../harness/review.js";
 import { resolveStateDir } from "../herdr/state-dir.js";
-import { decideAutoCouncil, parseCouncilCooldown, recordCouncilRun, type TriageFn } from "./auto.js";
+import { decideAutoCouncil, forgetCouncilRun, parseCouncilCooldown, recordCouncilRun, type TriageFn } from "./auto.js";
 import { formatCouncilSummary } from "./format.js";
 import { resolveCouncilApiKey } from "./key.js";
 import { MEMBER_NAMES } from "./members.js";
@@ -138,9 +138,12 @@ export async function consultCouncil(options: ConsultOptions, deps: ConsultDeps 
   } catch (error) {
     summary = { ...EMPTY_SUMMARY, messages: [`synthesis failed: ${message(error)}`.slice(0, 300)] };
   }
-  if (run.ran && run.diffHash && !options.signal?.aborted) {
+  if (run.ran && run.diffHash) {
     try {
-      recordCouncilRun(deps.stateDir ?? resolveStateDir(), await resolveRepoRoot(options.cwd), run.diffHash, (deps.now ?? Date.now)());
+      const stateDir = deps.stateDir ?? resolveStateDir();
+      const repoRoot = await resolveRepoRoot(options.cwd);
+      if (options.signal?.aborted) forgetCouncilRun(stateDir, repoRoot, run.diffHash);
+      else recordCouncilRun(stateDir, repoRoot, run.diffHash, (deps.now ?? Date.now)());
     } catch {
     }
   }
