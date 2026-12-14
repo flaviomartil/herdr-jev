@@ -417,11 +417,15 @@ export function integrateDiscoveredModel(input: {
     if (!chain.includes(input.modelName)) {
       chain.push(input.modelName);
     }
+    const persistedChain = resolvedEntry.fallbackChain ? [...resolvedEntry.fallbackChain] : [resolvedEntry.model];
+    if (!persistedChain.includes(input.modelName)) {
+      persistedChain.push(input.modelName);
+    }
     const targetClients = { ...(localCatalog?.clients ?? {}) };
     const targetClientRoles = { ...(targetClients[input.client] ?? targetClients[base] ?? {}) };
     targetClientRoles[input.role] = {
       model: resolvedEntry.model,
-      fallbackChain: chain,
+      fallbackChain: persistedChain,
       defaultEffort: resolvedEntry.defaultEffort,
       extraFlags: resolvedEntry.extraFlags,
       description: resolvedEntry.description,

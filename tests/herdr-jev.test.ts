@@ -313,6 +313,21 @@ describe("Model Discovery & Auto-Classification", () => {
     expect(active.entry.fallbackChain).toContain("claude-sonnet-9-9-discovered");
   });
 
+  it("does not persist user override in fallbackChain when integrating a discovered model", () => {
+    const configDir = process.env.HERDR_JEV_CONFIG_DIR!;
+    writeFileSync(join(configDir, "herdr-jev-models.json"), JSON.stringify({ "claude.implementer": "ovr-model" }));
+    integrateDiscoveredModel({
+      client: "claude",
+      modelName: "claude-sonnet-9-9-discovered",
+      role: "implementer",
+      effort: "xhigh",
+      replacePrimary: false,
+    });
+    const local = JSON.parse(readFileSync(join(configDir, "models.local.json"), "utf-8"));
+    expect(local.clients.claude.implementer.fallbackChain).not.toContain("ovr-model");
+    expect(local.clients.claude.implementer.fallbackChain).toContain("claude-sonnet-9-9-discovered");
+  });
+
   it("keeps base local entries for other roles when persisting an alias discovery", () => {
     const configDir = process.env.HERDR_JEV_CONFIG_DIR!;
     writeFileSync(
