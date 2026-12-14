@@ -115,8 +115,8 @@ export function installAdapter(target: string, options: InstallAdapterOptions = 
       } catch {
         void 0;
       }
-      renameSync(tmp, destPath);
       if (backupTmp) renameSync(backupTmp, backupPath);
+      renameSync(tmp, destPath);
     } catch (err) {
       try {
         unlinkSync(tmp);
