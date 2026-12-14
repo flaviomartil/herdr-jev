@@ -146,8 +146,8 @@ function assertNotSymlinkOrDir(filePath: string, label: string): void {
 }
 
 function readJsonObject(path: string): Record<string, unknown> {
-  if (!existsSync(path)) return {};
   assertNotSymlinkOrDir(path, "settings");
+  if (!existsSync(path)) return {};
   const raw = readFileSync(path, "utf8");
   if (!raw.trim()) return {};
   const parsed = JSON.parse(raw);

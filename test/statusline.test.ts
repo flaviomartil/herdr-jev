@@ -722,7 +722,7 @@ describe("statusline installer", () => {
     }
   });
 
-  test('target "all" leaves Claude settings untouched when AgY settings JSON is invalid', () => {
+  test('target "all" leaves Claude settings untouched when AgY settings are invalid JSON or a dangling symlink', () => {
     const tempHome = mkdtempSync(join(tmpdir(), "statusline-all-invalid-"));
     try {
       const env = { HOME: tempHome };
@@ -737,6 +737,12 @@ describe("statusline installer", () => {
       expect(() => installStatusLineForTargets({ target: "all", env })).toThrow();
       expect(readFileSync(claudePath, "utf8")).toBe(claudeOriginal);
       expect(readFileSync(agyPath, "utf8")).toBe("{invalid");
+
+      rmSync(agyPath);
+      symlinkSync(join(tempHome, "missing.json"), agyPath);
+
+      expect(() => installStatusLineForTargets({ target: "all", env })).toThrow();
+      expect(readFileSync(claudePath, "utf8")).toBe(claudeOriginal);
     } finally {
       rmSync(tempHome, { recursive: true, force: true });
     }
