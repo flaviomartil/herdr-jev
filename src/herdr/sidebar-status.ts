@@ -1,3 +1,4 @@
+import { sep } from "node:path";
 import { createProcessCommandAdapter, type RunCommand } from "./client.js";
 import { ANSI_PATTERN } from "./pane-text.js";
 import { HerdrSocketClient, isAllowedTestSocketPath, resolveHerdrSocketPath } from "./socket.js";
@@ -349,11 +350,18 @@ export function computeStickyBadgeState(input: ComputeStickyBadgeInput): StickyB
   };
 }
 
+function normalizePathForPrefix(value: string, separator: string): string {
+  const isWindowsPath = separator === "\\" || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("\\\\");
+  const normalized = isWindowsPath ? value.replaceAll("\\", "/") : value;
+  return normalized.replace(/\/+$/u, "");
+}
+
 function findMatchingWorktree(
   snapshot: any,
   workspace: any,
   workspaceId: string | null,
   cwd: string | null,
+  pathImpl: { sep: string },
 ): any | undefined {
   const worktrees = Array.isArray(snapshot?.worktrees) ? snapshot.worktrees : [];
   if (worktrees.length === 0) return undefined;
@@ -370,12 +378,16 @@ function findMatchingWorktree(
   }
 
   if (cwd) {
-    const exact = worktrees.find((wt: any) => wt?.path === cwd);
-    if (exact) return exact;
-    const prefixMatches = worktrees
-      .filter((wt: any) => typeof wt?.path === "string" && wt.path.length > 0 && cwd.startsWith(`${wt.path}/`))
-      .sort((a: any, b: any) => b.path.length - a.path.length);
-    if (prefixMatches[0]) return prefixMatches[0];
+    const normalizedCwd = normalizePathForPrefix(cwd, pathImpl.sep);
+    const candidates = worktrees
+      .filter((wt: any) => typeof wt?.path === "string")
+      .map((wt: any) => ({ wt, norm: normalizePathForPrefix(wt.path, pathImpl.sep) }));
+    const exact = candidates.find((candidate: any) => candidate.norm === normalizedCwd);
+    if (exact) return exact.wt;
+    const prefixMatches = candidates
+      .filter((candidate: any) => candidate.wt.path.length > 0 && normalizedCwd.startsWith(`${candidate.norm}/`))
+      .sort((a: any, b: any) => b.norm.length - a.norm.length);
+    if (prefixMatches[0]) return prefixMatches[0].wt;
   }
 
   return undefined;
@@ -385,14 +397,14 @@ function findMatchingWorktree(
  * Extract `{ project, branch, worktreePath, workspaceId }` directly from a Herdr snapshot
  * (`snapshot.workspaces`, `snapshot.worktrees`, and `agent` fields) without spawning `git`.
  */
-export function resolveAgentRepoMetadata(agent: any, snapshot?: any): AgentRepoMetadata {
+export function resolveAgentRepoMetadata(agent: any, snapshot?: any, pathImpl: { sep: string } = { sep }): AgentRepoMetadata {
   const workspaceId = nonEmptyString(agent?.workspace_id);
   const workspaces = Array.isArray(snapshot?.workspaces) ? snapshot.workspaces : [];
   const workspace = workspaceId
     ? workspaces.find((w: any) => w?.workspace_id === workspaceId)
     : undefined;
   const cwd = nonEmptyString(agent?.foreground_cwd) ?? nonEmptyString(agent?.cwd);
-  const matchedWorktree = findMatchingWorktree(snapshot, workspace, workspaceId, cwd);
+  const matchedWorktree = findMatchingWorktree(snapshot, workspace, workspaceId, cwd, pathImpl);
 
   const project =
     nonEmptyString(workspace?.label) ??

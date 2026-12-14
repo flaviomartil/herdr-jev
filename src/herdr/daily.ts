@@ -210,6 +210,7 @@ export async function buildDailyReport(
     string,
     Promise<{
       repoName: string;
+      repoKey: string;
       branch: string | null;
       commitsCount: number;
       commitSubjects: string[];
@@ -221,6 +222,7 @@ export async function buildDailyReport(
     if (!cwd) {
       return Promise.resolve({
         repoName: fallbackProject,
+        repoKey: fallbackProject,
         branch: null,
         commitsCount: 0,
         commitSubjects: [],
@@ -232,6 +234,7 @@ export async function buildDailyReport(
         cwd,
         (async () => {
           let repoName = fallbackProject;
+          let repoKey = fallbackProject;
           const commonDirRes = await execGit(
             git,
             ["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -241,6 +244,7 @@ export async function buildDailyReport(
             const commonDir = cleanGitLine(commonDirRes.stdout);
             if (commonDir && (commonDir.endsWith(".git") || commonDir.endsWith(".git/"))) {
               const absCommonDir = isAbsolute(commonDir) ? commonDir : resolve(cwd, commonDir);
+              repoKey = absCommonDir.replace(/\/+$/, "");
               const parent = dirname(absCommonDir.replace(/\/+$/, ""));
               const resolvedName =
                 basename(absCommonDir).endsWith(".git") && basename(absCommonDir) !== ".git"
@@ -286,13 +290,14 @@ export async function buildDailyReport(
             logRes = await execGit(git, ["log", gitSinceArg, "--pretty=%s"], cwd);
           }
 
-          const statusRes = await execGit(git, ["status", "--porcelain"], cwd);
+          const statusRes = await execGit(git, ["status", "--porcelain", "--untracked-files=all"], cwd);
 
           const commits = logRes.ok ? cleanGitLines(logRes.stdout) : [];
           const uncommittedCount = statusRes.ok ? cleanGitLines(statusRes.stdout).length : 0;
 
           return {
             repoName,
+            repoKey,
             branch,
             commitsCount: commits.length,
             commitSubjects: commits.slice(0, 3).map((s) => sanitizeText(redactSecrets(s))),
@@ -392,7 +397,7 @@ export async function buildDailyReport(
       workspaceProject: rawProject,
     };
 
-    const groupKey = `${cwdInfo.repoName}:::${branch ?? ""}`;
+    const groupKey = `${cwdInfo.repoKey}:::${branch ?? ""}`;
     let group = groupsMap.get(groupKey);
     if (!group) {
       group = {

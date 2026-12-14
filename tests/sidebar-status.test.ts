@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import {
   buildDisplayAgentArgs,
   clearHerdrSidebarCapabilitiesCache,
@@ -468,6 +468,90 @@ describe("resolveAgentRepoMetadata and readOverview snapshot optimization", () =
       project: "Core",
       branch: "feat/native-snap",
       pane: "w1:p1",
+    });
+  });
+
+  test("matches a POSIX worktree when the agent cwd is the worktree root with a trailing slash", () => {
+    const agent = {
+      workspace_id: "w-unmatched",
+      foreground_cwd: "/work/repo/",
+      agent_status: "working",
+    };
+    const snapshot = {
+      workspaces: [],
+      worktrees: [
+        {
+          path: "/work/repo",
+          branch: "feat/posix-path",
+          label: "posix-repo",
+          open_workspace_id: "w-other",
+        },
+      ],
+    };
+
+    expect(resolveAgentRepoMetadata(agent, snapshot)).toEqual({
+      project: "posix-repo",
+      branch: "feat/posix-path",
+      worktreePath: "/work/repo",
+      workspaceId: "w-unmatched",
+    });
+  });
+
+  test("matches a Windows worktree prefix when the agent cwd is nested inside it", () => {
+    const agent = {
+      workspace_id: "w-unmatched",
+      foreground_cwd: "C:\\work\\repo\\sub",
+      agent_status: "working",
+    };
+    const snapshot = {
+      workspaces: [],
+      worktrees: [
+        {
+          path: "C:\\work\\repo",
+          branch: "feat/win-path",
+          label: "win-repo",
+          open_workspace_id: "w-other",
+        },
+      ],
+    };
+
+    expect(resolveAgentRepoMetadata(agent, snapshot, win32)).toEqual({
+      project: "win-repo",
+      branch: "feat/win-path",
+      worktreePath: "C:\\work\\repo",
+      workspaceId: "w-unmatched",
+    });
+  });
+
+  test("prefers the nearer worktree when a parent path has trailing separators", () => {
+    const agent = {
+      workspace_id: "w-unmatched",
+      foreground_cwd: "/repo/x/sub",
+      agent_status: "working",
+    };
+    const snapshot = {
+      workspaces: [],
+      worktrees: [
+        {
+          path: "/repo////",
+          branch: "feat/parent",
+          label: "parent-repo",
+          open_workspace_id: "w-parent",
+        },
+        {
+          path: "/repo/x",
+          branch: "feat/child",
+          label: "child-repo",
+          open_workspace_id: "w-child",
+        },
+      ],
+    };
+
+    expect(resolveAgentRepoMetadata(agent, snapshot)).toEqual({
+      project: "child-repo",
+      branch: "feat/child",
+      worktreePath: "/repo/x",
+      workspaceId: "w-unmatched",
     });
   });
 

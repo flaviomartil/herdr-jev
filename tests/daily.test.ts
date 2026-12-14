@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync, unlinkSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync, unlinkSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -15,6 +15,71 @@ import type { GitRunner } from "../src/herdr/agents.js";
 import type { RunHistoryEntry } from "../src/orchestration/run-history.js";
 import { resolveStateDir } from "../src/herdr/state-dir.js";
 import { resolveStandupEnvironment } from "../src/herdr/standup.js";
+
+type FakeGitEntry = {
+  commonDir?: string;
+  branch?: string;
+  log?: string;
+  status?: string;
+};
+
+function makeFakeGit(perCwd: Record<string, FakeGitEntry> = {}): GitRunner {
+  return async (args, cwd) => {
+    const entry = perCwd[cwd ?? ""] ?? {};
+    if (args.includes("--git-common-dir")) {
+      if (!entry.commonDir) return { ok: false, stdout: "", stderr: "not git" };
+      return { ok: true, stdout: `${entry.commonDir}\n`, stderr: "" };
+    }
+    if (args.includes("--abbrev-ref")) {
+      return { ok: true, stdout: entry.branch ? `${entry.branch}\n` : "", stderr: "" };
+    }
+    if (args.includes("symbolic-ref")) {
+      return { ok: true, stdout: "origin/main\n", stderr: "" };
+    }
+    if (args[0] === "log") {
+      return { ok: true, stdout: entry.log ?? "", stderr: "" };
+    }
+    if (args[0] === "status") {
+      return { ok: true, stdout: entry.status ?? "", stderr: "" };
+    }
+    return { ok: true, stdout: "", stderr: "" };
+  };
+}
+
+function makeOverviewRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    project: "workspace",
+    pane: "pane-1",
+    agent: "codex",
+    model: "gpt-6.1-sol",
+    state: "working",
+    handle: "agent-1",
+    cwd: "/repos/project",
+    ...overrides,
+  };
+}
+
+const FIXED_NOW = new Date("2026-10-01T15:00:00Z").getTime();
+
+async function buildFixtureReport(
+  rows: Record<string, unknown>[],
+  gitByCwd: Record<string, FakeGitEntry> = {},
+  runs: RunHistoryEntry[] = [],
+  readPane: (paneId: string) => Promise<string> = async () => "",
+  paneList: readonly Record<string, unknown>[] = [],
+) {
+  return buildDailyReport(
+    {
+      overview: rows.map((row) => makeOverviewRow(row)),
+      git: makeFakeGit(gitByCwd),
+      runs,
+      readPane,
+      paneList,
+      now: FIXED_NOW,
+    },
+    { now: FIXED_NOW },
+  );
+}
 
 test("lastMeaningfulLine filters terminal chrome and leaves only the Ran python3 line from real Codex tail", () => {
   const codexTail = [
@@ -278,65 +343,11 @@ test("buildDailyReport resolves repository from main worktree git-common-dir, re
 });
 
 test("formatDailyMarkdown formats in Brazilian Portuguese, prints repo facts under heading, omits empty fields, collapses inactive agents, and asserts no emoji and no en/em dashes", async () => {
-  const fixedNow = new Date("2026-10-01T15:00:00Z").getTime();
-
-  const overview = [
-    {
-      project: "workspace-label",
-      pane: "pane-active",
-      agent: "codex",
-      model: "gpt-6.1-sol",
-      state: "working",
-      handle: "codex-active",
-      cwd: "/repos/herdr-jev-wt",
-      branch: "feat/daily",
-    },
-    {
-      project: "workspace-label",
-      pane: "pane-idle-1",
-      agent: "claude",
-      model: "opus-5",
-      state: "idle",
-      handle: "claude-idle",
-      cwd: "/repos/herdr-jev-wt",
-      branch: "feat/daily",
-    },
-    {
-      project: "workspace-label",
-      pane: "pane-done-2",
-      agent: "antigravity",
-      model: "gemini-3.8-flash",
-      state: "done",
-      handle: "agy-done",
-      cwd: "/repos/herdr-jev-wt",
-      branch: "feat/daily",
-    },
-  ];
-
-  const fakeGit: GitRunner = async (args, cwd) => {
-    if (args.includes("--git-common-dir")) {
-      return { ok: true, stdout: "/repos/herdr-jev/.git\n", stderr: "" };
-    }
-    if (args.includes("--abbrev-ref")) {
-      return { ok: true, stdout: "feat/daily\n", stderr: "" };
-    }
-    if (args.includes("symbolic-ref")) {
-      return { ok: true, stdout: "origin/main\n", stderr: "" };
-    }
-    if (args[0] === "log") {
-      return { ok: true, stdout: "feat: add daily summary\nfix: sanitize text – detail\n", stderr: "" };
-    }
-    if (args[0] === "status") {
-      return { ok: true, stdout: " M file.ts\n", stderr: "" };
-    }
-    return { ok: true, stdout: "", stderr: "" };
-  };
-
   const runs: RunHistoryEntry[] = [
     {
       id: "run-1",
-      timestampMs: fixedNow - 1000,
-      mtimeMs: fixedNow - 1000,
+      timestampMs: FIXED_NOW - 1000,
+      mtimeMs: FIXED_NOW - 1000,
       projection: {
         agent: "codex-active",
         tasks: [{ id: "implementer", state: "working" }],
@@ -356,18 +367,23 @@ test("formatDailyMarkdown formats in Brazilian Portuguese, prints repo facts und
     return "";
   };
 
-  const report = await buildDailyReport(
+  const report = await buildFixtureReport(
+    [
+      { project: "workspace-label", pane: "pane-active", agent: "codex", model: "gpt-6.1-sol", state: "working", handle: "codex-active", cwd: "/repos/herdr-jev-wt", branch: "feat/daily" },
+      { project: "workspace-label", pane: "pane-idle-1", agent: "claude", model: "opus-5", state: "idle", handle: "claude-idle", cwd: "/repos/herdr-jev-wt", branch: "feat/daily" },
+      { project: "workspace-label", pane: "pane-done-2", agent: "antigravity", model: "gemini-3.8-flash", state: "done", handle: "agy-done", cwd: "/repos/herdr-jev-wt", branch: "feat/daily" },
+    ],
     {
-      overview,
-      git: fakeGit,
-      runs,
-      readPane,
-      paneList,
-      now: fixedNow,
+      "/repos/herdr-jev-wt": {
+        commonDir: "/repos/herdr-jev/.git",
+        branch: "feat/daily",
+        log: "feat: add daily summary\nfix: sanitize text – detail\n",
+        status: " M file.ts\n",
+      },
     },
-    {
-      now: fixedNow,
-    },
+    runs,
+    readPane,
+    paneList,
   );
 
   const markdown = formatDailyMarkdown(report);
@@ -936,7 +952,7 @@ test("Finding 17: redactSecrets covers AWS access key ids, user:pass@host URLs, 
 test("Finding 18: commit subjects in daily report are redacted before sanitization", async () => {
   const fixedNow = new Date("2026-10-01T12:00:00Z").getTime();
   const overview = [
-    {
+    makeOverviewRow({
       pane: "w1:p1",
       workspace_id: "w1",
       pane_id: "w1:p1",
@@ -945,16 +961,14 @@ test("Finding 18: commit subjects in daily report are redacted before sanitizati
       agent_status: "idle",
       cwd: "/repos/proj-commits",
       model: "gpt-6.1-sol",
-    },
+    }),
   ];
 
-  const fakeGit: GitRunner = async (args) => {
-    if (args[0] === "rev-parse" && args[1] === "--show-toplevel") return "/repos/proj-commits";
-    if (args[0] === "branch" && args[1] === "--show-current") return "main";
-    if (args[0] === "status") return "";
-    if (args[0] === "log") return "feat: add password=supersecretpassword123 to config\n";
-    return "";
-  };
+  const fakeGit = makeFakeGit({
+    "/repos/proj-commits": {
+      log: "feat: add password=supersecretpassword123 to config\n",
+    },
+  });
 
   const report = await buildDailyReport(
     {
@@ -974,6 +988,47 @@ test("Finding 18: commit subjects in daily report are redacted before sanitizati
   expect(subject).toBeDefined();
   expect(subject).not.toContain("supersecretpassword123");
   expect(subject).toContain("password=[REDACTED]");
+});
+
+test("buildDailyReport separates distinct repositories sharing basename and branch", async () => {
+  const report = await buildFixtureReport(
+    [
+      { project: "workspace-a", pane: "pane-a", agent: "codex", model: "gpt-6.1-sol", state: "working", handle: "agent-a", cwd: "/a/api", branch: "main" },
+      { project: "workspace-b", pane: "pane-b", agent: "claude", model: "claude-sonnet-5", state: "working", handle: "agent-b", cwd: "/b/api", branch: "main" },
+    ],
+    {
+      "/a/api": {
+        commonDir: "/a/api/.git",
+        branch: "main",
+        log: "feat: a one\nfeat: a two\n",
+        status: " M a1.ts\n M a2.ts\n?? a3.ts\n",
+      },
+      "/b/api": {
+        commonDir: "/b/api/.git",
+        branch: "main",
+        log: "fix: b one\n",
+        status: " M b1.ts\n",
+      },
+    },
+  );
+
+  expect(report.projects.length).toBe(2);
+  const groupA = report.projects.find((p) => p.agents.some((a) => a.handle === "agent-a"));
+  const groupB = report.projects.find((p) => p.agents.some((a) => a.handle === "agent-b"));
+  expect(groupA).toBeDefined();
+  expect(groupB).toBeDefined();
+  expect(groupA?.project).toBe("api");
+  expect(groupB?.project).toBe("api");
+  expect(groupA?.branch).toBe("main");
+  expect(groupB?.branch).toBe("main");
+  expect(groupA?.agents.length).toBe(1);
+  expect(groupB?.agents.length).toBe(1);
+  expect(groupA?.commitsCount).toBe(2);
+  expect(groupA?.commitSubjects).toEqual(["feat: a one", "feat: a two"]);
+  expect(groupA?.uncommittedCount).toBe(3);
+  expect(groupB?.commitsCount).toBe(1);
+  expect(groupB?.commitSubjects).toEqual(["fix: b one"]);
+  expect(groupB?.uncommittedCount).toBe(1);
 });
 
 test("Finding 19: daily honours HERDR_PLUGIN_STATE_DIR via resolveStateDir helper and writes to same state directory as standup", () => {
@@ -1030,5 +1085,54 @@ process.exit(0);
     try { unlinkSync(fakeHerdr); } catch {}
     rmSync(tempState, { recursive: true, force: true });
   }
+});
+
+test("buildDailyReport counts each file in an untracked directory as uncommitted", async () => {
+  const tempDir = mkdtempSync(join(tmpdir(), "herdr-jev-daily-untracked-"));
+  const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  try {
+    const gitInit = spawnSync("git", ["init"], { cwd: tempDir, encoding: "utf8", env: gitEnv });
+    expect(gitInit.status, gitInit.stderr).toBe(0);
+    writeFileSync(join(tempDir, "README.md"), "hi\n");
+    const gitAdd = spawnSync("git", ["add", "README.md"], { cwd: tempDir, encoding: "utf8", env: gitEnv });
+    expect(gitAdd.status, gitAdd.stderr).toBe(0);
+    const gitCommit = spawnSync("git", ["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", "init"], { cwd: tempDir, encoding: "utf8", env: gitEnv });
+    expect(gitCommit.status, gitCommit.stderr).toBe(0);
+    mkdirSync(join(tempDir, "newdir"));
+    writeFileSync(join(tempDir, "newdir", "a.txt"), "a\n");
+    writeFileSync(join(tempDir, "newdir", "b.txt"), "b\n");
+    writeFileSync(join(tempDir, "newdir", "c.txt"), "c\n");
+    const fixedNow = new Date("2026-10-01T15:00:00Z").getTime();
+    const report = await buildDailyReport(
+      {
+        overview: [makeOverviewRow({ project: "p", handle: "w1", cwd: tempDir })],
+        runs: [],
+        readPane: async () => "",
+        paneList: [],
+        now: fixedNow,
+        git: async (args, cwd) => {
+          const p = spawnSync("git", args, { cwd, encoding: "utf8", env: gitEnv });
+          return { ok: p.status === 0, stdout: p.stdout ?? "", stderr: p.stderr ?? "" };
+        },
+      },
+      { now: fixedNow },
+    );
+    expect(report.projects[0]?.uncommittedCount).toBe(3);
+    expect(report.projects[0]?.agents[0]?.uncommittedCount).toBe(3);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("buildDailyReport groups agents from different non-git directories under one project", async () => {
+  const report = await buildFixtureReport([
+    { project: "notes", pane: "pane-1", agent: "codex", model: "gpt-6.1-sol", state: "working", handle: "agent-1", cwd: "/x/notes" },
+    { project: "notes", pane: "pane-2", agent: "claude", model: "claude-sonnet-5", state: "working", handle: "agent-2", cwd: "/x/notes/sub" },
+  ]);
+
+  expect(report.projects.length).toBe(1);
+  expect(report.projects[0]?.project).toBe("notes");
+  expect(report.projects[0]?.branch).toBeNull();
+  expect(report.projects[0]?.agents.length).toBe(2);
 });
 
