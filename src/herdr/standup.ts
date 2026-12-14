@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { randomUUID } from "node:crypto";
 import { readOverview } from "./overview.js";
 import { converseWithPeer } from "./peer.js";
 import { createHerdrClient, type HerdrClient } from "./client.js";
@@ -539,6 +540,7 @@ export async function executeStandupCommand(
     return planResult;
   }
 
+  let claimOwner: string | undefined;
   if (options.auto) {
     if (targets.length === 0) {
       const resultObj = { date: dateIso, file: filePath, results: [], skipped };
@@ -549,7 +551,8 @@ export async function executeStandupCommand(
       mkdir(join(stateDir, "standup"), { recursive: true, mode: 0o700 });
     } catch {}
 
-    const claimPayload = JSON.stringify({ status: "running", date: dateIso }, null, 2);
+    claimOwner = randomUUID();
+    const claimPayload = JSON.stringify({ status: "running", date: dateIso, owner: claimOwner }, null, 2);
     if (!options.force) {
       try {
         writeFile(stateFilePath, claimPayload, { flag: "wx", mode: 0o600 });
@@ -566,14 +569,20 @@ export async function executeStandupCommand(
     }
   }
 
+  const releaseClaimIfOwned = () => {
+    if (!claimOwner) return;
+    try {
+      const current = JSON.parse(readFileSync(stateFilePath, "utf-8"));
+      if (current?.owner === claimOwner) unlinkSync(stateFilePath);
+    } catch {}
+  };
+
   let results: StandupTargetResult[];
   try {
     results = await runStandup(targets, deps);
   } catch (err) {
     if (options.auto && !options.force) {
-      try {
-        unlinkSync(stateFilePath);
-      } catch {}
+      releaseClaimIfOwned();
     }
     throw err;
   }
@@ -585,9 +594,7 @@ export async function executeStandupCommand(
     !results.some((r) => /acknowledgement uncertain|acknowledgment uncertain/i.test(r.reason ?? ""));
 
   if (shouldReleaseClaim) {
-    try {
-      unlinkSync(stateFilePath);
-    } catch {}
+    releaseClaimIfOwned();
   } else {
     try {
       mkdir(join(stateDir, "standup"), { recursive: true, mode: 0o700 });

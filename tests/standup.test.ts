@@ -1088,3 +1088,73 @@ test("executeStandupCommand auto run removes the claim when runStandup rejects",
   }
 });
 
+test("executeStandupCommand forced run results survive overlapping auto run failure", async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), "standup-race-"));
+  const standupFile = join(tmpDir, "standup.md");
+  writeFileSync(standupFile, "Daily task for {{agent}}.", "utf-8");
+  const now = new Date(2026, 9, 1);
+  const stateFilePath = join(tmpDir, "standup", "2026-10-01.auto.json");
+  let totalSends = 0;
+  const overviewRows = [{ pane: "%1", agent: "alice", project: "App", state: "idle" }];
+
+  try {
+    let reachedSend!: () => void;
+    const sending = new Promise<void>((resolveSending) => { reachedSend = resolveSending; });
+    let releaseSend!: () => void;
+    const held = new Promise<void>((resolveHeld) => { releaseSend = resolveHeld; });
+    const runA = executeStandupCommand(
+      { auto: true, file: standupFile },
+      {
+        stateDir: tmpDir,
+        now,
+        log: () => {},
+        overviewRows,
+        sendPeer: async () => {
+          reachedSend();
+          await held;
+          throw new Error("Peer is working; read or wait before sending another turn");
+        },
+      },
+    );
+    await sending;
+    const runB = await executeStandupCommand(
+      { auto: true, force: true, file: standupFile },
+      {
+        stateDir: tmpDir,
+        now,
+        log: () => {},
+        overviewRows,
+        sendPeer: async () => {
+          totalSends++;
+          return { ok: true };
+        },
+      },
+    );
+    releaseSend();
+    const resultA = await runA;
+    expect(runB.results[0].sent).toBe(true);
+    expect(resultA.results[0].sent).toBe(false);
+    expect(existsSync(stateFilePath)).toBe(true);
+    const stateObj = JSON.parse(readFileSync(stateFilePath, "utf-8"));
+    expect(Array.isArray(stateObj)).toBe(true);
+    expect(stateObj[0].sent).toBe(true);
+    const runC = await executeStandupCommand(
+      { auto: true, file: standupFile },
+      {
+        stateDir: tmpDir,
+        now,
+        log: () => {},
+        overviewRows,
+        sendPeer: async () => {
+          totalSends++;
+          return { ok: true };
+        },
+      },
+    );
+    expect(runC.skipped).toBe("already_ran_today");
+    expect(totalSends).toBe(1);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
