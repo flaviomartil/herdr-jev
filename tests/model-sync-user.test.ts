@@ -300,6 +300,9 @@ max_context = 128000
       expect(report.status).toBe("validation_failed");
       expect(readFileSync(localPath, "utf8")).toBe(localBefore);
       expect(report.applied).toBe(false);
+      const formatted = formatUserSyncReport(report);
+      expect(formatted).toContain("not updated (repo validation failed)");
+      expect(formatted).not.toContain("dry run");
       expect(readFileSync(join(harnessRoot, "harness.yml"), "utf8")).toBe(harnessYaml);
     } finally {
       rmSync(root, { recursive: true, force: true });

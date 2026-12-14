@@ -961,7 +961,7 @@ export function formatUserSyncReport(report: UserSyncReport): string {
   for (const pin of report.stalePins) {
     lines.push(`warning: stale pin ${pin.key} -> ${pin.client}/${pin.model} (${pin.reason})`);
   }
-  lines.push(`models.local.json: ${report.applied ? "updated" : "dry run"} (${report.modelsLocalPath})`);
+  lines.push(`models.local.json: ${report.status === "validation_failed" ? "not updated (repo validation failed)" : report.applied ? "updated" : "dry run"} (${report.modelsLocalPath})`);
   if (report.repoSync) {
     lines.push("--- repo sync (--update-repo) ---");
     lines.push(formatSyncReport(report.repoSync));
