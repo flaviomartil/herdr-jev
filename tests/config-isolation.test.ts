@@ -71,7 +71,7 @@ describe("test suite never touches the real configuration directory", () => {
     }
     const result = spawnSync(
       process.execPath,
-      ["test", "tests/herdr-jev.test.ts", "tests/harness-models.test.ts", "tests/resilient-router.test.ts", "tests/tool-env.test.ts"],
+      ["test", "--timeout", "30000", "tests/herdr-jev.test.ts", "tests/harness-models.test.ts", "tests/resilient-router.test.ts", "tests/tool-env.test.ts"],
       { cwd: repo, env: env as NodeJS.ProcessEnv, encoding: "utf8", timeout: 240_000 },
     );
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);

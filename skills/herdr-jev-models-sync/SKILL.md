@@ -57,7 +57,7 @@ It adds ids and repairs dead assignments. It does not decide that a newer model 
 ```bash
 ai-harness model-resolve --root <path-to-ai-harness-core> --client claude --model fable-5
 herdr-jev models list --json
-cd <path-to-herdr-jev> && bunx tsc --noEmit && bun test
+cd <path-to-herdr-jev> && bunx tsc --noEmit && bun run test
 ```
 
 `model-resolve` must answer `known: true` with the expected `cliModel`. Tests pin model ids in `tests/claude-models.test.ts`, `tests/herdr-jev.test.ts`, `tests/reader-role.test.ts`, `tests/review-fixes.test.ts`, `tests/role-matrix.test.ts`, `tests/harness-models.test.ts` and `tests/fake-harness.ts`; update the expectations when a role changes model. The full suite takes about 8 minutes.

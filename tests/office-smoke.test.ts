@@ -100,6 +100,16 @@ test("classification helper separates primaries and subagents", async () => {
   expect(badgeEmpty).toBeNull();
 });
 
+async function waitFor(get: () => string, text: string, ms = 15000) {
+  const deadline = Date.now() + ms;
+  while (!get().includes(text)) {
+    if (Date.now() >= deadline) {
+      throw new Error(`timed out waiting for ${JSON.stringify(text)}; last output: ${get().slice(-300)}`);
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
 test("F-01: demo compose never spawns child process", async () => {
   const officeScript = resolve(import.meta.dir, "../herdr-plugin/office/office.mjs");
   const marker = resolve(import.meta.dir, `../.test-demo-marker-${Date.now()}.tmp`);
@@ -114,20 +124,21 @@ test("F-01: demo compose never spawns child process", async () => {
   });
 
   let output = "";
-  proc.stdout?.on("data", (d) => { output += d.toString("utf8"); });
-
-  await new Promise((r) => setTimeout(r, 200));
-  proc.stdin?.write("s");
-  await new Promise((r) => setTimeout(r, 200));
-  proc.stdin?.write("reply in demo mode\r");
-  await new Promise((r) => setTimeout(r, 200));
-  proc.stdin?.write("q");
-  await new Promise((r) => setTimeout(r, 200));
-  proc.kill("SIGTERM");
-
-  try { unlinkSync(mockBin); } catch {}
-  const markerCreated = existsSync(marker);
-  try { unlinkSync(marker); } catch {}
+  let markerCreated = false;
+  try {
+    proc.stdout?.on("data", (d) => { output += d.toString("utf8"); });
+    await waitFor(() => output, "JEV OFFICE");
+    proc.stdin?.write("s");
+    await waitFor(() => output, "type your answer");
+    proc.stdin?.write("reply in demo mode\r");
+    await waitFor(() => output, "demo mode: would send");
+    proc.stdin?.write("q");
+  } finally {
+    proc.kill("SIGTERM");
+    markerCreated = existsSync(marker);
+    try { unlinkSync(mockBin); } catch {}
+    try { unlinkSync(marker); } catch {}
+  }
 
   expect(markerCreated).toBe(false);
   expect(output).toContain("demo mode: would send");

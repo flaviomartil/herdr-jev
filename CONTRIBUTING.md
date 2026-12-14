@@ -32,7 +32,7 @@ No `.env` is needed: without `TYPESAFE_API_KEY`, triage uses the local fallback.
 Before you push:
 
 ```bash
-bun run typecheck && bun test
+bun run typecheck && bun run test
 ```
 
 Stuck on setup? Open an [issue](https://github.com/flaviomartil/herdr-jev/issues/new/choose). Setup questions mean the docs need work, so they're always welcome.
@@ -55,7 +55,7 @@ bun run start -- triage "fix a typo in the README" --json   # "rawAnswers": { "f
 | `mcp-profile` | Uses the fallback triage (`"fallback": true` in `--json`) |
 | `filter-capabilities` | Lexical ranking (`source=lexical-fallback (missing_key)`) |
 | `status`, `models`, `pin`, `statusline`, `hud`, `agents`, `detect` | Don't call TypeSafe at all |
-| `bun test`, `bun run typecheck` | Tests use fakes and the test guard, so no key is needed |
+| `bun run test`, `bun run typecheck` | Tests use fakes and the test guard, so no key is needed |
 
 To see the Jev Office with sample data, run `node herdr-plugin/office/office.mjs --demo` (a fake roster, no Herdr server needed; this is demo mode, not related to the key).
 
@@ -91,7 +91,7 @@ Copy `.env.example` to `.env` and set `TYPESAFE_API_KEY`, or set `TYPESAFE_VAULT
 ## What reviewers look for
 
 - It solves the linked issue and nothing else.
-- It works: `bun run typecheck && bun test` passes locally, CI is green, and you've tried it yourself.
+- It works: `bun run typecheck && bun run test` passes locally, CI is green, and you've tried it yourself.
 - Tests cover the change, and they fail without it.
 - Code reads like the code around it.
 - You can explain every line.
