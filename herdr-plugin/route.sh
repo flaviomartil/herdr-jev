@@ -25,7 +25,7 @@ read -r -p "layout (split/tab) [split]: " layout || layout=""
 if [ "${layout:-split}" = "tab" ]; then args+=(--tab); fi
 
 echo
-if jev_cli route "$task" "${args[@]}"; then
+if jev_cli route "$task" "${args[@]+"${args[@]}"}"; then
   notify "Herdr-Jev" "Launched agent for: ${task:0:60}" done
 else
   notify "Herdr-Jev" "Routing failed (see pane for details)" request
