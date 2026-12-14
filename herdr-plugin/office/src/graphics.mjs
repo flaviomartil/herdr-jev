@@ -98,6 +98,7 @@ export class Graphics {
   #drawn = new Map();
   #inflight = false;
   #failures = 0;
+  #probeFailures = 0;
   #probedAt = 0;
   #probing = false;
 
@@ -163,6 +164,7 @@ export class Graphics {
         log('probe: came back into view, no longer sure what is drawn');
         for (const id of this.#drawn.keys()) this.#forget(id);
       }
+      this.#probeFailures = 0;
       if (was !== this.caps.visible) log(`probe: visible=${this.caps.visible} cell=${cellW}x${cellH} layers=${this.caps.maxLayers}`);
       return this.caps;
     } catch (err) {
@@ -174,7 +176,13 @@ export class Graphics {
         log('probe: no graphics on this server, text only from here');
         this.off = true;
       } else {
-        log(`probe: ${code || 'transient'} failure, will retry`);
+        this.#probeFailures += 1;
+        if (this.#probeFailures >= GIVE_UP_AFTER) {
+          log(`probe: giving up after ${this.#probeFailures} failures, text only from here`);
+          this.off = true;
+        } else {
+          log(`probe: ${code || 'transient'} failure, will retry`);
+        }
       }
       return null;
     }
