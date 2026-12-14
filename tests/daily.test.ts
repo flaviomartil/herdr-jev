@@ -59,6 +59,28 @@ function makeOverviewRow(overrides: Record<string, unknown> = {}): Record<string
   };
 }
 
+const FIXED_NOW = new Date("2026-10-01T15:00:00Z").getTime();
+
+async function buildFixtureReport(
+  rows: Record<string, unknown>[],
+  gitByCwd: Record<string, FakeGitEntry> = {},
+  runs: RunHistoryEntry[] = [],
+  readPane: (paneId: string) => Promise<string> = async () => "",
+  paneList: readonly Record<string, unknown>[] = [],
+) {
+  return buildDailyReport(
+    {
+      overview: rows.map((row) => makeOverviewRow(row)),
+      git: makeFakeGit(gitByCwd),
+      runs,
+      readPane,
+      paneList,
+      now: FIXED_NOW,
+    },
+    { now: FIXED_NOW },
+  );
+}
+
 test("lastMeaningfulLine filters terminal chrome and leaves only the Ran python3 line from real Codex tail", () => {
   const codexTail = [
     "pane title: Investigar lentidão",
@@ -321,28 +343,11 @@ test("buildDailyReport resolves repository from main worktree git-common-dir, re
 });
 
 test("formatDailyMarkdown formats in Brazilian Portuguese, prints repo facts under heading, omits empty fields, collapses inactive agents, and asserts no emoji and no en/em dashes", async () => {
-  const fixedNow = new Date("2026-10-01T15:00:00Z").getTime();
-
-  const overview = [
-    makeOverviewRow({ project: "workspace-label", pane: "pane-active", agent: "codex", model: "gpt-6.1-sol", state: "working", handle: "codex-active", cwd: "/repos/herdr-jev-wt", branch: "feat/daily" }),
-    makeOverviewRow({ project: "workspace-label", pane: "pane-idle-1", agent: "claude", model: "opus-5", state: "idle", handle: "claude-idle", cwd: "/repos/herdr-jev-wt", branch: "feat/daily" }),
-    makeOverviewRow({ project: "workspace-label", pane: "pane-done-2", agent: "antigravity", model: "gemini-3.8-flash", state: "done", handle: "agy-done", cwd: "/repos/herdr-jev-wt", branch: "feat/daily" }),
-  ];
-
-  const fakeGit = makeFakeGit({
-    "/repos/herdr-jev-wt": {
-      commonDir: "/repos/herdr-jev/.git",
-      branch: "feat/daily",
-      log: "feat: add daily summary\nfix: sanitize text – detail\n",
-      status: " M file.ts\n",
-    },
-  });
-
   const runs: RunHistoryEntry[] = [
     {
       id: "run-1",
-      timestampMs: fixedNow - 1000,
-      mtimeMs: fixedNow - 1000,
+      timestampMs: FIXED_NOW - 1000,
+      mtimeMs: FIXED_NOW - 1000,
       projection: {
         agent: "codex-active",
         tasks: [{ id: "implementer", state: "working" }],
@@ -362,18 +367,23 @@ test("formatDailyMarkdown formats in Brazilian Portuguese, prints repo facts und
     return "";
   };
 
-  const report = await buildDailyReport(
+  const report = await buildFixtureReport(
+    [
+      { project: "workspace-label", pane: "pane-active", agent: "codex", model: "gpt-6.1-sol", state: "working", handle: "codex-active", cwd: "/repos/herdr-jev-wt", branch: "feat/daily" },
+      { project: "workspace-label", pane: "pane-idle-1", agent: "claude", model: "opus-5", state: "idle", handle: "claude-idle", cwd: "/repos/herdr-jev-wt", branch: "feat/daily" },
+      { project: "workspace-label", pane: "pane-done-2", agent: "antigravity", model: "gemini-3.8-flash", state: "done", handle: "agy-done", cwd: "/repos/herdr-jev-wt", branch: "feat/daily" },
+    ],
     {
-      overview,
-      git: fakeGit,
-      runs,
-      readPane,
-      paneList,
-      now: fixedNow,
+      "/repos/herdr-jev-wt": {
+        commonDir: "/repos/herdr-jev/.git",
+        branch: "feat/daily",
+        log: "feat: add daily summary\nfix: sanitize text – detail\n",
+        status: " M file.ts\n",
+      },
     },
-    {
-      now: fixedNow,
-    },
+    runs,
+    readPane,
+    paneList,
   );
 
   const markdown = formatDailyMarkdown(report);
@@ -981,30 +991,25 @@ test("Finding 18: commit subjects in daily report are redacted before sanitizati
 });
 
 test("buildDailyReport separates distinct repositories sharing basename and branch", async () => {
-  const fixedNow = new Date("2026-10-01T15:00:00Z").getTime();
-  const overview = [
-    makeOverviewRow({ project: "workspace-a", pane: "pane-a", agent: "codex", model: "gpt-6.1-sol", state: "working", handle: "agent-a", cwd: "/a/api", branch: "main" }),
-    makeOverviewRow({ project: "workspace-b", pane: "pane-b", agent: "claude", model: "claude-sonnet-5", state: "working", handle: "agent-b", cwd: "/b/api", branch: "main" }),
-  ];
-
-  const fakeGit = makeFakeGit({
-    "/a/api": {
-      commonDir: "/a/api/.git",
-      branch: "main",
-      log: "feat: a one\nfeat: a two\n",
-      status: " M a1.ts\n M a2.ts\n?? a3.ts\n",
+  const report = await buildFixtureReport(
+    [
+      { project: "workspace-a", pane: "pane-a", agent: "codex", model: "gpt-6.1-sol", state: "working", handle: "agent-a", cwd: "/a/api", branch: "main" },
+      { project: "workspace-b", pane: "pane-b", agent: "claude", model: "claude-sonnet-5", state: "working", handle: "agent-b", cwd: "/b/api", branch: "main" },
+    ],
+    {
+      "/a/api": {
+        commonDir: "/a/api/.git",
+        branch: "main",
+        log: "feat: a one\nfeat: a two\n",
+        status: " M a1.ts\n M a2.ts\n?? a3.ts\n",
+      },
+      "/b/api": {
+        commonDir: "/b/api/.git",
+        branch: "main",
+        log: "fix: b one\n",
+        status: " M b1.ts\n",
+      },
     },
-    "/b/api": {
-      commonDir: "/b/api/.git",
-      branch: "main",
-      log: "fix: b one\n",
-      status: " M b1.ts\n",
-    },
-  });
-
-  const report = await buildDailyReport(
-    { overview, git: fakeGit, runs: [], readPane: async () => "", paneList: [], now: fixedNow },
-    { now: fixedNow },
   );
 
   expect(report.projects.length).toBe(2);
