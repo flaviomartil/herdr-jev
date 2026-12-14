@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "node:net";
+import * as crypto from "node:crypto";
 import { createApproval } from "../src/gate/approvals.js";
 import { handleRequest, startHttpServer } from "../src/server/http-server.js";
 
@@ -79,6 +80,27 @@ describe("HTTP server", () => {
     } finally {
       socket.destroy();
       await app.close();
+    }
+  });
+  test("compares authorization hashes with fixed length for any supplied length", async () => {
+    const spy = spyOn(crypto, "timingSafeEqual");
+    try {
+      const cases: Array<{ supplied: string; status: number }> = [
+        { supplied: "Bearer short", status: 401 },
+        { supplied: `Bearer ${token}extra`, status: 401 },
+        { supplied: `Bearer ${"0".repeat(token.length)}`, status: 401 },
+        { supplied: authorization, status: 200 },
+      ];
+      for (const { supplied, status } of cases) {
+        spy.mockClear();
+        const result = await handleRequest({ path: "/health", authorization: supplied }, { token, stateDir: dir() });
+        expect(result.status).toBe(status);
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(spy.mock.calls[0]?.[0]).toHaveLength(32);
+        expect(spy.mock.calls[0]?.[1]).toHaveLength(32);
+      }
+    } finally {
+      spy.mockRestore();
     }
   });
 });

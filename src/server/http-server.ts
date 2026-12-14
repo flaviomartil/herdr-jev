@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveStateDir } from "../herdr/state-dir.js";
@@ -33,9 +33,9 @@ export interface HttpRequest {
 }
 
 function authenticated(header: string | undefined, token: string): boolean {
-  const supplied = Buffer.from(header ?? "");
-  const expected = Buffer.from(`Bearer ${token}`);
-  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+  const supplied = createHash("sha256").update(header ?? "").digest();
+  const expected = createHash("sha256").update(`Bearer ${token}`).digest();
+  return timingSafeEqual(supplied, expected);
 }
 function readStateFile(path: string, fallback: unknown): unknown {
   try { return JSON.parse(readFileSync(path, "utf8")); }
