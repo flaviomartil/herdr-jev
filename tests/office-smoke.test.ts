@@ -236,6 +236,39 @@ test.skipIf(process.platform === "win32")("F-08: stalled child in pollJevOvervie
   }
 });
 
+test.skipIf(process.platform === "win32")("F-10: a valid overview is kept when agents times out", async () => {
+  const tempDir = mkdtempSync(join(tmpdir(), "herdr-jev-agents-timeout-"));
+  const mockBin = join(tempDir, "mock-jev.mjs");
+  writeFileSync(
+    mockBin,
+    `#!/usr/bin/env node\nif (process.argv[2] === "overview") {\n  process.stdout.write(JSON.stringify([{ pane: "w1:p1", model: "claude", state: "working" }]));\n  process.exit(0);\n}\nsetInterval(() => {}, 1000);\n`,
+  );
+  chmodSync(mockBin, 0o755);
+
+  const savedBin = process.env.HERDR_JEV_BIN;
+  const savedTimeout = process.env.HERDR_JEV_TIMEOUT_MS;
+  const savedUnit = process.env.HERDR_OFFICE_TEST_UNIT;
+  process.env.HERDR_JEV_BIN = mockBin;
+  process.env.HERDR_JEV_TIMEOUT_MS = "300";
+  process.env.HERDR_OFFICE_TEST_UNIT = "1";
+
+  try {
+    const office = await import("../herdr-plugin/office/office.mjs");
+    const hooks = office._testHooks;
+    const cache = await hooks.pollJevOverview(true);
+    expect(cache.get("w1:p1")?.model).toBe("claude");
+    expect(hooks.jevPolling).toBe(false);
+  } finally {
+    if (savedBin === undefined) delete process.env.HERDR_JEV_BIN;
+    else process.env.HERDR_JEV_BIN = savedBin;
+    if (savedTimeout === undefined) delete process.env.HERDR_JEV_TIMEOUT_MS;
+    else process.env.HERDR_JEV_TIMEOUT_MS = savedTimeout;
+    if (savedUnit === undefined) delete process.env.HERDR_OFFICE_TEST_UNIT;
+    else process.env.HERDR_OFFICE_TEST_UNIT = savedUnit;
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 test.skipIf(process.platform === "win32")("F-09: JEV poll timer survives a failing overview and retries", async () => {
   const officeScript = resolve(import.meta.dir, "../herdr-plugin/office/office.mjs");
   const rosterFixture = resolve(import.meta.dir, "fixtures/office/empty.json");
