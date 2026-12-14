@@ -2281,7 +2281,15 @@ program
   .option("--tab <tab>", "Initial tab: agents, evidence, or health", "agents")
   .option("--interval <ms>", "Refresh interval in milliseconds", "1000")
   .action(async (options: { once?: boolean; json?: boolean; tab?: string; interval?: string }) => {
-    const { runHud } = await import("./hud/runner.js");
+    const { runHud, parseHudTab, parseHudInterval } = await import("./hud/runner.js");
+    try {
+      parseHudTab(options.tab);
+      parseHudInterval(options.interval);
+    } catch (error) {
+      console.error(`hud: ${error instanceof Error ? error.message : String(error)}`);
+      process.exitCode = 1;
+      return;
+    }
     const code = await runHud({
       once: Boolean(options.once),
       json: Boolean(options.json),
