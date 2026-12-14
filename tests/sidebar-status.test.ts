@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import {
   buildDisplayAgentArgs,
   clearHerdrSidebarCapabilitiesCache,
@@ -468,6 +468,32 @@ describe("resolveAgentRepoMetadata and readOverview snapshot optimization", () =
       project: "Core",
       branch: "feat/native-snap",
       pane: "w1:p1",
+    });
+  });
+
+  test("matches a Windows worktree prefix when the agent cwd is nested inside it", () => {
+    const agent = {
+      workspace_id: "w-unmatched",
+      foreground_cwd: "C:\\work\\repo\\sub",
+      agent_status: "working",
+    };
+    const snapshot = {
+      workspaces: [],
+      worktrees: [
+        {
+          path: "C:\\work\\repo",
+          branch: "feat/win-path",
+          label: "win-repo",
+          open_workspace_id: "w-other",
+        },
+      ],
+    };
+
+    expect(resolveAgentRepoMetadata(agent, snapshot, win32)).toEqual({
+      project: "win-repo",
+      branch: "feat/win-path",
+      worktreePath: "C:\\work\\repo",
+      workspaceId: "w-unmatched",
     });
   });
 
