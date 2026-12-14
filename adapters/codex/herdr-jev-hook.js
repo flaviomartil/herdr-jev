@@ -4,6 +4,7 @@ import {
   chmodSync,
   closeSync,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -50,13 +51,41 @@ function isStaleLock(lockPath) {
   }
 }
 
-function acquireFileLock(lockPath, timeoutMs = LOCK_TIMEOUT_MS) {
+function reclaimStaleLock(lockPath) {
+  const guardPath = `${lockPath}.reclaim`;
+  let guard;
+  try {
+    guard = openSync(guardPath, "wx", 0o600);
+  } catch (err) {
+    if (!err || err.code !== "EEXIST") throw err;
+    try {
+      if (Date.now() - statSync(guardPath).mtimeMs > LOCK_STALE_MS) unlinkSync(guardPath);
+    } catch {}
+    return;
+  }
+  try {
+    if (isStaleLock(lockPath)) unlinkSync(lockPath);
+  } catch (err) {
+    if (err && err.code !== "ENOENT") throw err;
+  } finally {
+    try {
+      closeSync(guard);
+    } catch {}
+    try {
+      unlinkSync(guardPath);
+    } catch {}
+  }
+}
+
+export function acquireFileLock(lockPath, timeoutMs = LOCK_TIMEOUT_MS) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     try {
       const fd = openSync(lockPath, "wx", 0o600);
+      let ino;
       try {
         writeSync(fd, String(process.pid));
+        ino = fstatSync(fd).ino;
       } catch (err) {
         try {
           closeSync(fd);
@@ -68,23 +97,15 @@ function acquireFileLock(lockPath, timeoutMs = LOCK_TIMEOUT_MS) {
       }
       return () => {
         try {
-          closeSync(fd);
+          if (statSync(lockPath).ino === ino) unlinkSync(lockPath);
         } catch {}
         try {
-          unlinkSync(lockPath);
+          closeSync(fd);
         } catch {}
       };
     } catch (err) {
       if (!err || err.code !== "EEXIST") throw err;
-      if (isStaleLock(lockPath)) {
-        try {
-          unlinkSync(lockPath);
-        } catch (unlinkErr) {
-          if (unlinkErr && unlinkErr.code !== "ENOENT") throw unlinkErr;
-        }
-        if (Date.now() >= deadline) throw new Error(`timed out waiting for ${lockPath}`);
-        continue;
-      }
+      if (isStaleLock(lockPath)) reclaimStaleLock(lockPath);
       if (Date.now() >= deadline) throw new Error(`timed out waiting for ${lockPath}`);
       sleepSync(LOCK_RETRY_MS);
     }
