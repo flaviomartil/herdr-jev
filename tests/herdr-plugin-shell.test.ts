@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -27,6 +27,28 @@ test("route.sh and triad.sh avoid bare empty-array expansion under set -u", () =
     expect(run("route.sh", "do the thing\n\n\n\n\n")).toEqual(["route", "do the thing"]);
     expect(run("route.sh", "do the thing\ncodex\nsome-model\ntab\n\n")).toEqual(["route", "do the thing", "--client", "codex", "--model", "some-model", "--tab"]);
     expect(run("triad.sh", "triad task\n\n\n\nchecks.json\n\n")).toEqual(["route", "triad task", "--triad", "--wait", "--verify-command-json", "checks.json"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30000);
+
+test("overview.sh and assistant.sh preserve failure exit code after hold", () => {
+  const repoDir = join(import.meta.dir, "..");
+  const dir = mkdtempSync(join(tmpdir(), "herdr-plugin-shell-fail-"));
+  const binDir = join(dir, "path-bin");
+  mkdirSync(binDir);
+  const fakeJev = join(dir, "jev-fail");
+  const fakeClaude = join(binDir, "claude");
+  writeFileSync(fakeJev, "#!/usr/bin/env bash\nexit 7\n", "utf8");
+  writeFileSync(fakeClaude, "#!/usr/bin/env bash\nexit 7\n", "utf8");
+  chmodSync(fakeJev, 0o755);
+  chmodSync(fakeClaude, 0o755);
+  const env = { ...process.env, HERDR_JEV_BIN: fakeJev, HERDR_PLUGIN_ROOT: repoDir, PATH: `${binDir}:${process.env.PATH}` };
+  try {
+    const overview = spawnSync("bash", [join(repoDir, "herdr-plugin", "overview.sh")], { env, cwd: repoDir, encoding: "utf8", input: "\n", timeout: 30000 });
+    expect(overview.status, `${overview.stdout}\n${overview.stderr}`).toBe(7);
+    const assistant = spawnSync("bash", [join(repoDir, "herdr-plugin", "assistant.sh")], { env, cwd: repoDir, encoding: "utf8", input: "\n", timeout: 30000 });
+    expect(assistant.status, `${assistant.stdout}\n${assistant.stderr}`).toBe(7);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
