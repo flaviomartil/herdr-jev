@@ -224,6 +224,34 @@ describe("daily models sync scheduler", () => {
     }
   });
 
+  test("installs crontab when crontab -l reports no crontab for a first-time install", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jev-sched-cron-no-crontab-"));
+    try {
+      const writes: string[] = [];
+      const { deps } = createFakeDeps(dir, {
+        platform: "linux",
+        which: () => null,
+        run: (command, args, input) => {
+          if (command === "crontab" && args[0] === "-l") {
+            return { ok: false, stdout: "", stderr: "no crontab for tester" };
+          }
+          if (command === "crontab" && args[0] === "-") {
+            writes.push(input ?? "");
+            return { ok: true, stdout: "", stderr: "" };
+          }
+          return { ok: false, stdout: "", stderr: "unexpected" };
+        },
+      });
+      const result = installModelsSyncSchedule({ backend: "crontab" }, deps);
+      expect(result.ok).toBe(true);
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).toContain(CRONTAB_BEGIN);
+      expect(writes[0]).toContain(CRONTAB_END);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("does not overwrite crontab with unterminated managed block on install or remove", () => {
     const dir = mkdtempSync(join(tmpdir(), "jev-sched-cron-unterminated-"));
     try {
