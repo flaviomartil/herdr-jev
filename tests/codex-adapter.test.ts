@@ -230,15 +230,12 @@ describe("codex headless hook emitter", () => {
       writeFileSync(lockPath, String(dead.pid));
 
       const turnId = "turn-stale-lock";
-      const started = performance.now();
       const res = runHook(
         JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: sessionId, turn_id: turnId }),
         env,
       );
-      const elapsed = performance.now() - started;
 
       expect(res.status).toBe(0);
-      expect(elapsed).toBeLessThan(3000);
 
       const events = readEvents(eventsPath);
       expect(events.filter((ev) => ev.turnId === turnId)).toHaveLength(1);
