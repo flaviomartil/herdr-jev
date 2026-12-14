@@ -35,6 +35,10 @@ test("MCP briefFile is accepted inside cwd, the state dir or the temp dir, and r
   expect(validateMcpBriefFile(write(join(fakeTmp, "c.md")), opts())).toBe(join(fakeTmp, "c.md"));
 });
 
+test("MCP briefFile accepts a file named ..brief.md inside cwd", () => {
+  expect(validateMcpBriefFile(write(join(cwd, "..brief.md")), opts())).toBe(join(cwd, "..brief.md"));
+});
+
 test("MCP briefFile outside the allowed roots, through .. or via a symlinked directory is rejected", () => {
   const secret = write(join(outside, "secret.md"));
   expect(() => validateMcpBriefFile(secret, opts())).toThrow("must be inside");

@@ -27,7 +27,7 @@ function realOrNull(path: string): string | null {
 
 function within(root: string, path: string): boolean {
   const rel = relative(root, path);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
