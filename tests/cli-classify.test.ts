@@ -39,9 +39,9 @@ test("classify-pane prints a readable classification without --json", () => {
       encoding: "utf8", timeout: 30000,
     });
     expect(result.status).toBe(0);
-    const output = result.stdout.toLowerCase();
+    const output = result.stdout.trim();
     expect(output).not.toBe("");
-    for (const expected of ["state", "attention", "blocked", "approval"]) {
+    for (const expected of ["state=blocked", "attention=now", "blockedReason=approval", "activity=unknown"]) {
       expect(output).toContain(expected);
     }
   } finally {
