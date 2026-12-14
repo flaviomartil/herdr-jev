@@ -873,6 +873,31 @@ describe("runProve stale workspace sweep", () => {
     expectClean(report);
   });
 
+  it("keeps an old copy when its live orphan cannot be inspected", async () => {
+    const dir = entry("old-uninspectable", { startedAt: Date.now() - 10 * hours, timeoutMs: 600000, owner: 2147483000 });
+    const child = orphan("30", dir);
+    writeMetaFile("old-uninspectable", { startedAt: Date.now() - 10 * hours, timeoutMs: 600000, owner: 2147483000, pid: child.pid, argv: ["sleep", "30"] });
+    const savedGetuid = process.getuid;
+    try {
+      (process as unknown as { getuid: unknown }).getuid = undefined;
+      await sweepRun();
+      expect(existsSync(join(dir, "file"))).toBe(true);
+      expect(() => process.kill(child.pid!, 0)).not.toThrow();
+    } finally {
+      (process as unknown as { getuid: unknown }).getuid = savedGetuid;
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+      } catch {
+      }
+      try {
+        child.kill("SIGKILL");
+      } catch {
+      }
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(join(parent, "old-uninspectable.meta.json"), { force: true });
+    }
+  });
+
   it("refuses to kill pid 1 or a missing pid and still removes the copy", async () => {
     const one = entry("old-init", { startedAt: Date.now() - 10 * hours, timeoutMs: 600000, pid: 1 });
     const gone = entry("old-gone", { startedAt: Date.now() - 10 * hours, timeoutMs: 600000, pid: 2147483000 });

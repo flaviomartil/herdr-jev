@@ -452,6 +452,16 @@ function sweepStale(parent: string): void {
           process.kill(-meta.pid!, "SIGKILL");
         } catch {
         }
+      } else if (
+        meta &&
+        dirStat?.isDirectory() &&
+        typeof meta.pid === "number" &&
+        Number.isInteger(meta.pid) &&
+        meta.pid > 1 &&
+        processAlive(meta.pid) &&
+        (uid === null || !existsSync(`/proc/${meta.pid}`))
+      ) {
+        continue;
       }
       rmSync(dir, { recursive: true, force: true });
       rmSync(metaPath(dir), { force: true });
