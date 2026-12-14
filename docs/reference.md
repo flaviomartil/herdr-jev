@@ -570,7 +570,7 @@ Proves that tests changed by a diff fail without the source change and pass with
 ### Testing
 
 ```sh
-bun test
+bun run test
 bun test ./test/
 bun run typecheck
 bun run smoke

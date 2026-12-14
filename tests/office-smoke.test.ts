@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, unlinkSync, writeFileSync, chmodSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, mkdtempSync, rmSync, unlinkSync, writeFileSync, chmodSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { Command } from "commander";
 
 test("office smoke runs once with demo data and exits cleanly", () => {
@@ -100,12 +101,26 @@ test("classification helper separates primaries and subagents", async () => {
   expect(badgeEmpty).toBeNull();
 });
 
+async function waitFor(get: () => string, text: string, deadline: number, getExited: () => { code: number | null; signal: NodeJS.Signals | null } | null, getStderr: () => string) {
+  while (true) {
+    const exited = getExited();
+    if (exited) {
+      throw new Error(`office exited (code=${exited.code} signal=${exited.signal}) while waiting for ${JSON.stringify(text)}; last stdout: ${get().slice(-300)}; last stderr: ${getStderr().slice(-300)}`);
+    }
+    if (get().includes(text)) return;
+    if (Date.now() >= deadline) {
+      throw new Error(`timed out waiting for ${JSON.stringify(text)}; last stdout: ${get().slice(-300)}; last stderr: ${getStderr().slice(-300)}`);
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
 test("F-01: demo compose never spawns child process", async () => {
   const officeScript = resolve(import.meta.dir, "../herdr-plugin/office/office.mjs");
-  const marker = resolve(import.meta.dir, `../.test-demo-marker-${Date.now()}.tmp`);
-  const mockBin = resolve(import.meta.dir, `../.test-mock-bin-${Date.now()}.mjs`);
-  try { unlinkSync(marker); } catch {}
-  writeFileSync(mockBin, `#!/usr/bin/env node\nimport fs from "fs";\nfs.writeFileSync("${marker}", "SPAWNED");\nprocess.exit(0);\n`);
+  const tmpDir = mkdtempSync(join(tmpdir(), "herdr-jev-f01-"));
+  const marker = join(tmpDir, "marker");
+  const mockBin = join(tmpDir, "mock-bin");
+  writeFileSync(mockBin, `#!/bin/sh\nprintf 'SPAWNED' > "${marker}"\n`);
   chmodSync(mockBin, 0o755);
 
   const proc = spawn("node", [officeScript, "--demo"], {
@@ -114,24 +129,38 @@ test("F-01: demo compose never spawns child process", async () => {
   });
 
   let output = "";
-  proc.stdout?.on("data", (d) => { output += d.toString("utf8"); });
-
-  await new Promise((r) => setTimeout(r, 200));
-  proc.stdin?.write("s");
-  await new Promise((r) => setTimeout(r, 200));
-  proc.stdin?.write("reply in demo mode\r");
-  await new Promise((r) => setTimeout(r, 200));
-  proc.stdin?.write("q");
-  await new Promise((r) => setTimeout(r, 200));
-  proc.kill("SIGTERM");
-
-  try { unlinkSync(mockBin); } catch {}
-  const markerCreated = existsSync(marker);
-  try { unlinkSync(marker); } catch {}
+  let stderr = "";
+  let exitInfo: { code: number | null; signal: NodeJS.Signals | null } | null = null;
+  let markerCreated = false;
+  try {
+    proc.stdout?.on("data", (d) => { output += d.toString("utf8"); });
+    proc.stderr?.on("data", (d) => { stderr += d.toString("utf8"); });
+    proc.once("exit", (code, signal) => { exitInfo = { code, signal }; });
+    const deadline = Date.now() + 20000;
+    await waitFor(() => output, "JEV OFFICE", deadline, () => exitInfo, () => stderr);
+    proc.stdin?.write("s");
+    await waitFor(() => output, "type your answer", deadline, () => exitInfo, () => stderr);
+    proc.stdin?.write("reply in demo mode\r");
+    await waitFor(() => output, "demo mode: would send", deadline, () => exitInfo, () => stderr);
+    proc.stdin?.write("q");
+    await Promise.race([
+      exitInfo ? Promise.resolve() : new Promise<void>((r) => proc.once("exit", () => r())),
+      new Promise<void>((r) => setTimeout(r, 5000)),
+    ]);
+  } finally {
+    proc.kill("SIGTERM");
+    const graceDeadline = Date.now() + 1000;
+    while (!existsSync(marker) && Date.now() < graceDeadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    markerCreated = existsSync(marker);
+    try { rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
 
   expect(markerCreated).toBe(false);
   expect(output).toContain("demo mode: would send");
-});
+  expect(exitInfo?.code).toBe(0);
+}, 35000);
 
 test("F-03: argv contains '--' before the prompt for subagent and peer-message", () => {
   const officeContent = readFileSync(resolve(import.meta.dir, "../herdr-plugin/office/office.mjs"), "utf8");

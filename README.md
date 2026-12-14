@@ -219,7 +219,7 @@ Then pick something small:
 
 1. Find an [open issue](https://github.com/flaviomartil/herdr-jev/issues?q=is%3Aissue+is%3Aopen+no%3Aassignee), comment `/assign` and a bot assigns you if it's free.
 2. Branch from `main` in your fork and make your change.
-3. Run `bun run typecheck && bun test` and open a PR that says `Closes #<issue>`.
+3. Run `bun run typecheck && bun run test` and open a PR that says `Closes #<issue>`.
 
 **[CONTRIBUTING.md](./CONTRIBUTING.md)** has setup, style and what reviewers look for.
 
