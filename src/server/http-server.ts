@@ -94,9 +94,9 @@ async function readBody(req: IncomingMessage): Promise<string> {
   for await (const chunk of req) {
     const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += data.length;
-    if (size <= 16384) chunks.push(data);
+    if (size > 16384) { req.destroy(); throw new Error("body_too_large"); }
+    chunks.push(data);
   }
-  if (size > 16384) throw new Error("body_too_large");
   return Buffer.concat(chunks).toString("utf8");
 }
 export function startHttpServer(opts: HttpServerOptions = {}): Promise<StartedHttpServer> {

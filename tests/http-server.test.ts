@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { connect } from "node:net";
 import { createApproval } from "../src/gate/approvals.js";
 import { handleRequest, startHttpServer } from "../src/server/http-server.js";
 
@@ -57,5 +58,27 @@ describe("HTTP server", () => {
       expect((await decide(plan.id, { ...body, decision: "reject" })).status).toBe(409);
       expect((await fetch(`http://127.0.0.1:${app.port}/health`, { headers: auth })).status).toBe(404);
     } finally { await app.close(); }
+  });
+  test("rejects chunked body over limit without waiting for stream end", async () => {
+    const app = await startHttpServer({ enabled: true, token, stateDir: dir() });
+    const socket = connect(app.port, "127.0.0.1");
+    try {
+      const payload = "x".repeat(17000);
+      const outcome = await new Promise<string>((resolve) => {
+        let data = "";
+        const timer = setTimeout(() => resolve("timeout"), 3000);
+        const done = (value: string) => { clearTimeout(timer); resolve(value); };
+        socket.on("data", (chunk) => { data += chunk.toString(); if (data.includes("413")) done(data); });
+        socket.on("error", () => done(data || "aborted"));
+        socket.on("close", () => done(data || "closed"));
+        socket.on("end", () => done(data || "closed"));
+        socket.write(`POST /approvals/approval-1/decide HTTP/1.1\r\nHost: 127.0.0.1:${app.port}\r\nAuthorization: ${authorization}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n${payload.length.toString(16)}\r\n${payload}\r\n`);
+      });
+      expect(outcome).not.toBe("timeout");
+      expect(outcome === "closed" || outcome === "aborted" || outcome.includes("413")).toBe(true);
+    } finally {
+      socket.destroy();
+      await app.close();
+    }
   });
 });
