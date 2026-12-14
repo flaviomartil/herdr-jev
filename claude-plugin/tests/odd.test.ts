@@ -254,9 +254,26 @@ test('odd: a failed owner write does not leave the feature locked', ON, async ($
   }
   const out = await tool($, ADD, { title: 'alpha', spec: 'S1' })
   expect(String(out.result)).toContain('added')
+  expect(failed).toBe(true)
   expect(w.locks.size).toBe(0)
   expect([...w.files.keys()].filter(k => k.startsWith(`${DIR}/login.md.lock/`))).toEqual([])
   expect(w.files.get(`${DIR}/login.md`)).toContain('alpha')
+})
+
+test('odd: an owner write that always fails ends locked and leaves nothing behind', ON, async ($, on) => {
+  reset()
+  const w = world(on)
+  await start($)
+  await cmd($, 'feature login build login')
+  const before = w.files.get(`${DIR}/login.md`)
+  w.writeGate = async path => {
+    if (path.endsWith('/owner')) throw new Error('ENOSPC')
+  }
+  const out = await tool($, ADD, { title: 'alpha', spec: 'S1' })
+  expect(String(out.result)).toContain('locked by another writer')
+  expect(w.locks.size).toBe(0)
+  expect([...w.files.keys()].filter(k => k.startsWith(`${DIR}/login.md.lock/`))).toEqual([])
+  expect(w.files.get(`${DIR}/login.md`)).toEqual(before)
 })
 
 test('odd: session start scans at most 50 feature files', ON, async ($, on) => {
