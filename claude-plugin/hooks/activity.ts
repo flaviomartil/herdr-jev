@@ -366,8 +366,8 @@ async function flush($: EngineInterface, now: number): Promise<void> {
   const snap = snapshotActivity()
   const json = JSON.stringify(snap)
   if (json !== lastFlushedJson) {
-    lastFlushedJson = json
-    await update($, activityAtom, () => snap).catch(() => undefined)
+    const published = await update($, activityAtom, () => snap).then(() => true, () => false)
+    if (published) lastFlushedJson = json
   }
   if (hasRunning()) ensureTicker($)
 }
