@@ -168,8 +168,8 @@ export class Graphics {
       if (was !== this.caps.visible) log(`probe: visible=${this.caps.visible} cell=${cellW}x${cellH} layers=${this.caps.maxLayers}`);
       return this.caps;
     } catch (err) {
-      // A method the server does not have is a terminal without graphics. Anything
-      // else may be temporary, so poll() gets to ask again.
+      // No such method, or a server that would rather not say. Either way this is
+      // a terminal without graphics, and the text floor is already correct.
       this.caps = null;
       const code = err?.code;
       if (code === 'method_not_found' || code === 'unknown_command' || code === 'unsupported') {

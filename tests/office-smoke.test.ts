@@ -272,8 +272,9 @@ test.skipIf(process.platform === "win32")("F-10: a valid overview is kept when a
 test.skipIf(process.platform === "win32")("F-09: JEV poll timer survives a failing overview and retries", async () => {
   const officeScript = resolve(import.meta.dir, "../herdr-plugin/office/office.mjs");
   const rosterFixture = resolve(import.meta.dir, "fixtures/office/empty.json");
-  const mockBin = resolve(import.meta.dir, `../.test-failing-jev-${Date.now()}.mjs`);
-  const attemptLog = resolve(import.meta.dir, `../.test-attempts-${Date.now()}.tmp`);
+  const tempDir = mkdtempSync(join(tmpdir(), "herdr-jev-jev-poll-"));
+  const mockBin = join(tempDir, `failing-jev-${Date.now()}.mjs`);
+  const attemptLog = join(tempDir, `attempts-${Date.now()}.tmp`);
 
   writeFileSync(
     mockBin,
@@ -306,8 +307,7 @@ test.skipIf(process.platform === "win32")("F-09: JEV poll timer survives a faili
     expect(attempts()).toBeGreaterThanOrEqual(2);
   } finally {
     proc.kill("SIGKILL");
-    try { unlinkSync(mockBin); } catch {}
-    try { unlinkSync(attemptLog); } catch {}
+    rmSync(tempDir, { recursive: true, force: true });
   }
 });
 
