@@ -977,7 +977,10 @@ describe("Harness & Quota Detection & Auto-Config", () => {
   it("rewrites every active occurrence when updating .env", () => {
     const tmp = mkdtempSync(join(tmpdir(), "herdr-jev-autoconfig-"));
     const envFile = join(tmp, ".env");
-    writeFileSync(envFile, "# HERDR_JEV_ALLOW_ALIASES=0\nHERDR_JEV_ALLOW_ALIASES=1\n");
+    writeFileSync(
+      envFile,
+      "# HERDR_JEV_ALLOW_ALIASES=0\nHERDR_JEV_ALLOW_ALIASES=1\nHERDR_JEV_SPLIT_SUBAGENTS=1\n\nHERDR_JEV_ALLOW_ALIASES=2\n",
+    );
 
     const rec = {
       crossHarness: "",
@@ -990,10 +993,12 @@ describe("Harness & Quota Detection & Auto-Config", () => {
 
     writeAutoConfigEnv(envFile, rec);
 
-    const activeAliasLines = readFileSync(envFile, "utf-8")
+    const content = readFileSync(envFile, "utf-8");
+    expect(content).toContain("# HERDR_JEV_ALLOW_ALIASES=0");
+    const activeAliasLines = content
       .split("\n")
       .filter((line) => /^\s*HERDR_JEV_ALLOW_ALIASES=/.test(line));
-    expect(activeAliasLines).toEqual(["HERDR_JEV_ALLOW_ALIASES=0"]);
+    expect(activeAliasLines).toEqual(["HERDR_JEV_ALLOW_ALIASES=0", "HERDR_JEV_ALLOW_ALIASES=0"]);
 
     rmSync(tmp, { recursive: true, force: true });
   });
