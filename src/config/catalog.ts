@@ -418,7 +418,7 @@ export function integrateDiscoveredModel(input: {
       chain.push(input.modelName);
     }
     const targetClients = { ...(localCatalog?.clients ?? {}) };
-    const targetClientRoles = { ...(targetClients[input.client] ?? {}) };
+    const targetClientRoles = { ...(targetClients[input.client] ?? targetClients[base] ?? {}) };
     targetClientRoles[input.role] = {
       model: resolvedEntry.model,
       fallbackChain: chain,

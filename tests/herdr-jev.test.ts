@@ -312,6 +312,33 @@ describe("Model Discovery & Auto-Classification", () => {
     expect(active.model).toBe("claude-sonnet-5-5");
     expect(active.entry.fallbackChain).toContain("claude-sonnet-9-9-discovered");
   });
+
+  it("keeps base local entries for other roles when persisting an alias discovery", () => {
+    const configDir = process.env.HERDR_JEV_CONFIG_DIR!;
+    writeFileSync(
+      join(configDir, "models.local.json"),
+      JSON.stringify({
+        updatedAt: "2026-12-13T00:00:00.000Z",
+        clients: {
+          claude: {
+            reviewer: {
+              model: "claude-local-reviewer",
+              fallbackChain: ["claude-local-reviewer"],
+            },
+          },
+        },
+      }),
+    );
+    expect(resolveActiveModel("claude-work", "reviewer").model).toBe("claude-local-reviewer");
+    integrateDiscoveredModel({
+      client: "claude-work",
+      modelName: "claude-sonnet-9-9-discovered",
+      role: "implementer",
+      effort: "xhigh",
+      replacePrimary: false,
+    });
+    expect(resolveActiveModel("claude-work", "reviewer").model).toBe("claude-local-reviewer");
+  });
 });
 
 describe("Subagent Execution Mode: Split vs Inline", () => {
