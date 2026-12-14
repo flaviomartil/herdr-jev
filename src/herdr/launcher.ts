@@ -214,6 +214,9 @@ export interface GridWorkerRecord {
   runId?: string | null;
   layout?: WorkerLayoutKind;
   gitDir?: string | null;
+  client?: string | null;
+  model?: string | null;
+  role?: string | null;
   settleAttempts?: number;
   decide?: DecideMode;
   objective?: string;
@@ -292,6 +295,9 @@ function parseGridFile(filePath: string): ParsedGridFile {
           ...(typeof rec.runId === "string" && rec.runId ? { runId: rec.runId } : {}),
           ...(workerLayoutKind(rec.layout) ? { layout: workerLayoutKind(rec.layout) } : {}),
           ...(typeof rec.gitDir === "string" && rec.gitDir ? { gitDir: rec.gitDir } : {}),
+          ...(typeof rec.client === "string" && rec.client ? { client: rec.client } : {}),
+          ...(typeof rec.model === "string" && rec.model ? { model: rec.model } : {}),
+          ...(typeof rec.role === "string" && rec.role ? { role: rec.role } : {}),
           ...(Number.isInteger(rec.settleAttempts) && (rec.settleAttempts as number) > 0 ? { settleAttempts: rec.settleAttempts as number } : {}),
           ...(workerDecideMode(rec.decide) ? { decide: workerDecideMode(rec.decide) } : {}),
           ...(typeof rec.objective === "string" && rec.objective ? { objective: rec.objective } : {}),
@@ -415,6 +421,9 @@ function toGridRecords(workers: ReadonlyArray<string | GridWorkerRecord>): GridW
               ...(item.runId ? { runId: item.runId } : {}),
               ...(workerLayoutKind(item.layout) ? { layout: workerLayoutKind(item.layout) } : {}),
               ...(item.gitDir ? { gitDir: item.gitDir } : {}),
+              ...(typeof item.client === "string" && item.client ? { client: item.client } : {}),
+              ...(typeof item.model === "string" && item.model ? { model: item.model } : {}),
+              ...(typeof item.role === "string" && item.role ? { role: item.role } : {}),
               ...(item.settleAttempts && item.settleAttempts > 0 ? { settleAttempts: item.settleAttempts } : {}),
               ...(workerDecideMode(item.decide) ? { decide: workerDecideMode(item.decide) } : {}),
               ...(item.objective ? { objective: item.objective } : {}),
@@ -1323,6 +1332,7 @@ type LaunchInput = {
   sourcePaneId?: string;
   workspaceId?: string;
   cwd?: string;
+  runId?: string;
   supervision?: { decide: DecideMode; objective: string };
   clock?: { now: () => number; sleep: (ms: number) => Promise<void> };
 };
@@ -1489,10 +1499,20 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
   }
 
   // 1. Split current pane with resolved direction
-  const splitEnv = input.stage.capabilityLaunch?.env;
+  const stateDir = (() => {
+    try { return resolveStateDir(); } catch { return undefined; }
+  })();
+  const launchRunId = input.runId?.trim() || undefined;
+  const splitEnv: Record<string, string> = {
+    ...(stateDir ? { HERDR_JEV_STATE_DIR: stateDir } : {}),
+    ...(callerPaneId ? { HERDR_JEV_PARENT: callerPaneId } : {}),
+    ...(launchRunId ? { HERDR_JEV_RUN_ID: launchRunId } : {}),
+    ...(input.stage.capabilityLaunch?.env ?? {}),
+  };
+  const envOpt = Object.keys(splitEnv).length > 0 ? { env: splitEnv } : {};
   const split = input.layout === "tab"
-    ? await herdr.createTab?.({ label: agentName, cwd: workerCwd, workspaceId: input.workspaceId, ...(splitEnv ? { env: splitEnv } : {}) })
-    : await herdr.splitCurrent({ direction: splitDirection, paneId: splitPaneId, ratio: splitRatio, cwd: launchCwd, ...(splitEnv ? { env: splitEnv } : {}) });
+    ? await herdr.createTab?.({ label: agentName, cwd: workerCwd, workspaceId: input.workspaceId, ...envOpt })
+    : await herdr.splitCurrent({ direction: splitDirection, paneId: splitPaneId, ratio: splitRatio, cwd: launchCwd, ...envOpt });
   if (!split) { releaseFence(); return { ok: false, ackStatus: "rejected", error: "Tab creation unavailable", commandText }; }
   if (!split.ok) {
     const splitAck = classifyHerdrCommandFailure(split);
@@ -1516,6 +1536,10 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
       branch: gitInfo.branch,
       forkSha: gitInfo.forkSha,
       ...(gitInfo.gitDir ? { gitDir: gitInfo.gitDir } : {}),
+      ...(launchRunId ? { runId: launchRunId } : {}),
+      ...(effectiveClient ? { client: effectiveClient } : {}),
+      ...(input.stage.model ? { model: input.stage.model } : {}),
+      ...(input.stage.role ? { role: input.stage.role } : {}),
       layout: input.layout === "tab" ? "tab" : splitLayout === "grid" ? "grid" : "split",
       ...(input.stage.capabilityLaunch?.slimCleanup ? { slimCleanup: input.stage.capabilityLaunch.slimCleanup } : {}),
     };
@@ -1596,6 +1620,7 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
     try {
       const observed = await herdr.reportSpawn(paneId, {
         jev_parent: input.sourcePaneId ?? process.env.HERDR_PANE_ID ?? "unknown",
+        jev_client: effectiveClient,
         jev_role: input.stage.role,
         jev_model: input.stage.model,
         jev_handle: agentName,

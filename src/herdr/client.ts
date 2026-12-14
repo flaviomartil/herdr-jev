@@ -313,6 +313,12 @@ export function createHerdrClient(runCommand: RunCommand = createProcessCommandA
         ...(options?.ratio === undefined ? [] : ["--ratio", String(options.ratio)]),
         "--cwd",
         options?.cwd ?? process.cwd(),
+        "--env",
+        "CLAUDECODE=",
+        "--env",
+        "CLAUDE_CODE_SESSION_ID=",
+        "--env",
+        "CODEX_THREAD_ID=",
         ...extraEnv,
         "--no-focus",
       ]);

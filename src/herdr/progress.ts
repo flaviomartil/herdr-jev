@@ -137,10 +137,11 @@ export async function reportProgress(
     const report: ProgressReport = { ...source, activity: cleanActivity(input.activity), percent: input.percent ?? null,
       reason: reason as ProgressReason, reportedAt: now, inbox: null };
     if (reason !== "none") {
-      if (agent.agent_session?.kind !== "id" || !["claude", "codex", "kimi", "opencode"].includes(source.agent)) throw new Error("Inbox requires an indexed native source session");
+      if (agent.agent_session?.kind !== "id" || !["claude", "codex", "kimi", "opencode", "agy", "antigravity"].includes(source.agent)) throw new Error("Inbox requires an indexed native source session");
       const session = `${source.agent}:${source.sessionId}`;
       const shown = await history(["show", "--session", session, "--no-index", "--limit", "1", "--budget", "512"]);
-      if (shown.session?.native_id !== source.sessionId || shown.session?.client !== source.agent || shown.session?.cwd !== source.cwd) throw new Error("Progress source session does not match its repository");
+      const normClient = (c: unknown) => c === "agy" ? "antigravity" : c;
+      if (shown.session?.native_id !== source.sessionId || normClient(shown.session?.client) !== normClient(source.agent) || shown.session?.cwd !== source.cwd) throw new Error("Progress source session does not match its repository");
       const event = input.event ?? createHash("sha256").update(JSON.stringify([reason, report.activity])).digest("hex");
       const pending = await history(["work-event", "--session", shown.session.key, "--event", event, "--kind", reason, "--title", report.activity]);
       if (typeof pending.work?.id !== "string" || !/^[a-zA-Z0-9:_-]{1,128}$/.test(pending.work.id)) throw new Error("Inbox acknowledgement invalid; inspect pending work before retrying");

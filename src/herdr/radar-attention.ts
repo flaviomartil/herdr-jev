@@ -51,6 +51,21 @@ export function sharedWorktreeFiles(
   return [...shared].sort();
 }
 
+const ALLOWED_CLIENTS = new Set(["claude", "codex", "kimi", "opencode", "agy", "antigravity"]);
+
+function normalizeClient(client: string): string {
+  return client === "agy" ? "antigravity" : client;
+}
+
+function matchesNativeSession(agent: Source, client: string, nativeId: string): boolean {
+  if (!agent.nativeSession) return false;
+  if (agent.nativeSession === `${client}:${nativeId}`) return true;
+  const sepIdx = agent.nativeSession.indexOf(":");
+  if (sepIdx <= 0) return false;
+  return agent.nativeSession.slice(sepIdx + 1) === nativeId
+    && normalizeClient(agent.nativeSession.slice(0, sepIdx)) === normalizeClient(client);
+}
+
 export function radarAttention(agents: Source[], items: unknown, workspaceRoots: Array<{ path: string; workspaceId: string }> = [], sessionRoots: ReadonlyMap<string, string | null> = new Map()): RadarAttention[] {
   const roots = [...workspaceRoots, ...agents.flatMap(a => [...(a.workspaceRoots || []), ...(a.worktreePath && a.workspaceId ? [{ path: a.worktreePath, workspaceId: a.workspaceId }] : [])])];
   const result: RadarAttention[] = [];
@@ -59,8 +74,8 @@ export function radarAttention(agents: Source[], items: unknown, workspaceRoots:
   if (Array.isArray(items)) for (const item of items) {
     if (!item || typeof item.id !== "string" || !/^[\w:-]{1,128}$/.test(item.id) || !["question", "approval", "error", "review"].includes(item.event?.kind)) continue;
     const session = Array.isArray(item.sessions) && item.sessions.length === 1 ? item.sessions[0] : null;
-    if (!session || typeof session.key !== "string" || !/^[\w:-]+$/.test(session.key) || typeof session.native_id !== "string" || !session.native_id || !["claude", "codex", "kimi", "opencode"].includes(session.client) || typeof session.cwd !== "string" || !isAbsolute(session.cwd)) continue;
-    const matches = agents.filter(a => a.nativeSession === `${session.client}:${session.native_id}` && a.cwd && canonical(a.cwd) === canonical(session.cwd));
+    if (!session || typeof session.key !== "string" || !/^[\w:-]+$/.test(session.key) || typeof session.native_id !== "string" || !session.native_id || !ALLOWED_CLIENTS.has(session.client) || typeof session.cwd !== "string" || !isAbsolute(session.cwd)) continue;
+    const matches = agents.filter(a => matchesNativeSession(a, session.client, session.native_id) && a.cwd && canonical(a.cwd) === canonical(session.cwd));
     const agent = matches.length === 1 ? matches[0] : undefined;
     const sessionRoot = sessionRoots.get(session.cwd);
     const candidates = roots.filter(root => sessionRoot ? canonical(sessionRoot) === canonical(root.path)

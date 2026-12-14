@@ -589,6 +589,41 @@ describe("statusline state loading & git parsing", () => {
     }
   });
 
+  test("preserves start metadata from head chunk on >256KB x<base36>-<n> logs and renders leaf model for slash-prefixed IDs", () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "statusline-headtail-"));
+    try {
+      const now = 1_700_000_000_000;
+      const runDir = join(stateDir, "runs", "xabc999-1");
+      mkdirSync(runDir, { recursive: true });
+      const startLine = JSON.stringify({ t: now - 15_000, type: "start", cli: "opencode", model: "opencode-go/muse-ember-1.1-free" }) + "\n";
+      const padding = (JSON.stringify({ t: now - 8_000, type: "out", line: "z".repeat(500) }) + "\n").repeat(600);
+      const tailLine = JSON.stringify({ t: now - 1_000, type: "tool", phase: "start", tool: "Bash", summary: "bun test" }) + "\n";
+      writeFileSync(join(runDir, "events.jsonl"), startLine + padding + tailLine);
+
+      const state = loadStatusLineState(undefined, { HERDR_JEV_STATE_DIR: stateDir }, now);
+      expect(state.activeRuns).toBe(1);
+      expect(state.activeWorkers).toHaveLength(1);
+      expect(state.activeWorkers![0]).toMatchObject({
+        name: "opencode",
+        model: "opencode-go/muse-ember-1.1-free",
+        activity: "Bash: bun test",
+        elapsedMs: 15_000,
+        status: "running",
+      });
+
+      const rendered = renderStatusLine(
+        { model: { display_name: "Opus" }, context_window: { used_percentage: 10 } },
+        { ...state, noColor: true, hud: "auto" },
+        160,
+        { env: CLEAN_ENV },
+      );
+      expect(rendered).toContain("opencode [muse-ember-1.1-free]");
+      expect(rendered).not.toContain("[opencode-go/muse]");
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
   test("readGitStatus reports branch, dirty counts, and ahead count on a real temp git repo", () => {
     const root = mkdtempSync(join(tmpdir(), "statusline-git-"));
     try {

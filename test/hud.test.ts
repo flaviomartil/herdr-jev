@@ -156,6 +156,57 @@ describe("hud state aggregator", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("handles blocked/retry statuses, usage aggregation, receipt.ok, and head+tail >256KB start metadata on x<base36>-<n> runs", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hud-contract-"));
+    try {
+      const now = 1_700_000_000_000;
+      const bigRun = join(dir, "runs", "xabc123-1");
+      mkdirSync(bigRun, { recursive: true });
+      const startLine = JSON.stringify({ t: now - 10_000, type: "start", cli: "opencode", model: "opencode-go/muse-ember-1.1-free", cwd: "/tmp/oc-proj" }) + "\n";
+      const padding = (JSON.stringify({ t: now - 5_000, type: "out", line: "y".repeat(500) }) + "\n").repeat(600);
+      const tailLines = [
+        JSON.stringify({ t: now - 3_000, type: "tool", phase: "start", callId: "call_1", tool: "Bash", summary: "bun test" }),
+        JSON.stringify({ t: now - 2_500, type: "tool", phase: "done", callId: "call_1", tool: "Bash", exitCode: 0, summary: "bun test" }),
+        JSON.stringify({ t: now - 2_000, type: "usage", inputTokens: 1200, outputTokens: 300, cacheReadTokens: 400, costUsd: 0.05 }),
+        JSON.stringify({ t: now - 1_500, type: "usage", inputTokens: 800, outputTokens: 100, costUsd: 0.02 }),
+        JSON.stringify({ t: now - 1_000, type: "receipt", kind: "test", ok: true, tool: "bun", summary: "all green" }),
+        JSON.stringify({ t: now - 500, type: "status", status: "blocked", reason: "approval", message: "Need OK" }),
+      ].join("\n") + "\n";
+      writeFileSync(join(bigRun, "events.jsonl"), startLine + padding + tailLines);
+
+      const retryRun = join(dir, "runs", "xabc123-2");
+      mkdirSync(retryRun, { recursive: true });
+      writeFileSync(
+        join(retryRun, "events.jsonl"),
+        [
+          JSON.stringify({ t: now - 4_000, type: "start", cli: "agy", model: "gemini-3-pro", cwd: "/tmp/agy-proj" }),
+          JSON.stringify({ t: now - 1_000, type: "status", status: "retry", reason: "rate_limit" }),
+        ].join("\n") + "\n",
+      );
+
+      const state = loadHudState({ stateDir: dir, sessionsDbPath: join(dir, "none.sqlite3"), now });
+      const ocRun = state.agents.runs.find((r) => r.runId === "xabc123-1");
+      expect(ocRun).toMatchObject({
+        harness: "opencode",
+        model: "opencode-go/muse-ember-1.1-free",
+        cwd: "/tmp/oc-proj",
+        state: "blocked",
+        lastActivity: "blocked: approval",
+        toolCount: 1,
+        usage: { inputTokens: 2000, outputTokens: 400, cacheReadTokens: 400 },
+      });
+      expect(ocRun?.usage?.costUsd).toBeCloseTo(0.07, 6);
+      expect(state.agents.harnesses.find((h) => h.harness === "opencode")).toMatchObject({ active: 1, blocked: 1 });
+      expect(state.evidence.find((e) => e.runId === "xabc123-1" && e.kind === "test")).toMatchObject({ status: "pass", summary: "all green" });
+
+      const agyRun = state.agents.runs.find((r) => r.runId === "xabc123-2");
+      expect(agyRun).toMatchObject({ harness: "agy", state: "retry", lastActivity: "retry: rate_limit" });
+      expect(state.agents.harnesses.find((h) => h.harness === "agy")).toMatchObject({ active: 1, retry: 1 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("hud renderer and runner", () => {

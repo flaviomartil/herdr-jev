@@ -88,6 +88,108 @@ test('ended view', () => {
   }
 });
 
+import { parseGauge } from '../herdr-plugin/office/src/head.mjs';
+import { renderFrame } from '../herdr-plugin/office/src/render.mjs';
+
+test('parseGauge handles opencode-go slash-prefixed muse/deepseek/minimax/glm models', () => {
+  expect(parseGauge('opencode-go/muse-ember-1.1-free | context: 42%')?.model).toBe('muse-ember-1.1-free');
+  expect(parseGauge('opencode-go/deepseek-v4.1-flash | ◑ 55%')?.model).toBe('deepseek-v4.1-flash');
+  expect(parseGauge('opencode-go/glm-5.3-flash · Context: 18%')?.model).toBe('glm-5.3-flash');
+  expect(parseGauge('opencode-go/minimax-m2 | context: 12%')?.model).toBe('minimax');
+  expect(parseGauge('opencode | context: 9%')?.model).toBe('opencode');
+});
+
+test('compactFloor and swarmPanel preserve readable slash-prefixed model names', () => {
+  const now = CLOCK;
+  const person = {
+    id: 'w1:p1',
+    name: 'Nova',
+    kind: 'opencode',
+    jevModel: 'opencode-go/muse-ember-1.1-free',
+    status: 'working',
+    title: 'fix tests',
+    tabName: 'worker',
+    since: now - 5000,
+    cwd: '/repo',
+  };
+  const listOut = stripAnsi(renderFrame({
+    size: { cols: 120, rows: 24 },
+    people: [person],
+    now,
+    frame: 0,
+    zoom: 'list',
+    counts: { working: 1 },
+    stats: {},
+  }).lines.join('\n'));
+  expect(listOut).toContain('muse-ember-1.1-free');
+  expect(listOut).not.toContain('opencode…');
+
+  const swarmOut = stripAnsi(renderFrame({
+    size: { cols: 120, rows: 24 },
+    people: [person],
+    now,
+    frame: 0,
+    swarm: {
+      id: 'w1:p1',
+      subagents: [
+        { slot: 1, state: 'working', handle: 'sub-1', client: 'opencode', model: 'opencode-go/muse-ember-1.1-free', branch: 'main' },
+      ],
+    },
+    counts: { working: 1 },
+    stats: {},
+  }).lines.join('\n'));
+  expect(swarmOut).toContain('opencode/muse-ember-1.1-free');
+});
+
+test('office.mjs resolves state dir via HERDR_PLUGIN_STATE_DIR, tool-env.json, and XDG_STATE_HOME', () => {
+  const root = mkdtempSync(join(tmpdir(), 'office-statedir-'));
+  const d = new Date(CLOCK);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const todayStr = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const writeEnded = (dir: string, label: string) => {
+    mkdirSync(join(dir, 'office'), { recursive: true });
+    writeFileSync(
+      join(dir, 'office', `ended-${todayStr}.json`),
+      JSON.stringify([{ name: label, kind: 'opencode', project: 'web', branch: 'main', task: 'run', state: 'done', firstSeen: CLOCK - 1000, lastSeen: CLOCK, worked: 1000, waiting: 0 }]),
+    );
+  };
+  try {
+    const pluginDir = join(root, 'plugin-state');
+    const toolEnvDir = join(root, 'tool-env-state');
+    const genDir = join(root, 'generated');
+    const xdgDir = join(root, 'xdg');
+    writeEnded(pluginDir, 'PluginDir');
+    writeEnded(toolEnvDir, 'ToolEnvDir');
+    writeEnded(join(xdgDir, 'herdr-jev'), 'XdgStateDir');
+    mkdirSync(genDir, { recursive: true });
+    writeFileSync(join(genDir, 'tool-env.json'), JSON.stringify({ tools: { 'herdr-jev': { stateDir: toolEnvDir } } }));
+
+    const baseEnv = { ...process.env, COLUMNS: '120', NO_COLOR: '1', HERDR_SOCKET_PATH: '/fake/sock', HERDR_ENV: 'live', AI_HARNESS_GENERATED_DIR: genDir };
+    delete (baseEnv as Record<string, string | undefined>).HERDR_JEV_STATE_DIR;
+    delete (baseEnv as Record<string, string | undefined>).HERDR_PLUGIN_STATE_DIR;
+    delete (baseEnv as Record<string, string | undefined>).HERDR_JEV_TEST_GUARD;
+    delete (baseEnv as Record<string, string | undefined>).AI_HARNESS_TEST_GUARD;
+    delete (baseEnv as Record<string, string | undefined>).HERDR_PLUGIN_ID;
+
+    const fromPlugin = spawnSync('node', [OFFICE_SCRIPT, '--once', `--clock=${CLOCK}`, '--roster', join(FIXTURES_DIR, 'empty.json'), '--ended'], {
+      env: { ...baseEnv, HERDR_PLUGIN_STATE_DIR: pluginDir, XDG_STATE_HOME: xdgDir },
+    }).stdout.toString('utf8');
+    expect(fromPlugin).toContain('PluginDir');
+
+    const fromToolEnv = spawnSync('node', [OFFICE_SCRIPT, '--once', `--clock=${CLOCK}`, '--roster', join(FIXTURES_DIR, 'empty.json'), '--ended'], {
+      env: { ...baseEnv, XDG_STATE_HOME: xdgDir },
+    }).stdout.toString('utf8');
+    expect(fromToolEnv).toContain('ToolEnvDir');
+
+    const fromXdg = spawnSync('node', [OFFICE_SCRIPT, '--once', `--clock=${CLOCK}`, '--roster', join(FIXTURES_DIR, 'empty.json'), '--ended'], {
+      env: { ...baseEnv, AI_HARNESS_GENERATED_DIR: join(root, 'missing-gen'), XDG_STATE_HOME: xdgDir },
+    }).stdout.toString('utf8');
+    expect(fromXdg).toContain('XdgStateDir');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('reduced motion (two frames at different clocks are identical)', () => {
   // If reduced motion is on, the clock tick does not show seconds, so a small time delta produces identical output
   for (const w of widths) {

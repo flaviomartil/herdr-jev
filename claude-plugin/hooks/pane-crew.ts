@@ -1,6 +1,6 @@
 import { atom, update } from 'claude-code'
 import type { EngineInterface, PluginOptions, Timer } from 'claude-code'
-import { noteEnd, publishActivity, snapshotActivity } from './activity'
+import { isExternalActivityActive, noteEnd, publishActivity, snapshotActivity } from './activity'
 import { cachedArt, frameFor } from './art-core'
 import type { ArtSpec } from './art-core'
 import { SIGNAL_VIEW } from './pane-signal'
@@ -174,10 +174,19 @@ export async function reconcileNow($: EngineInterface): Promise<void> {
   if (crewPatched) crew = { ...crew, waiting: nextWaiting, gone: nextGone }
   if (endedAny) await publishActivity($)
 
+  const snap = snapshotActivity()
   const listed: Listed[] = raw
     .filter(a => a.status === undefined || ACTIVE_AGENT_STATUS.has(a.status))
     .map(a => ({ id: a.id, status: a.status, ...(a.parentId === undefined ? {} : { parentId: a.parentId }) }))
+  const listedIds = new Set(listed.map(l => l.id))
   const tracked = trackedIds()
+  // Protect active external runs (live PID or fresh events) from missing-agent reaping.
+  for (const id of tracked) {
+    if (!listedIds.has(id) && isExternalActivityActive(snap[id], now)) {
+      listed.push({ id, status: 'running' })
+      listedIds.add(id)
+    }
+  }
   const result = reconcileCrew(crew, misses, listed, tracked, known)
   misses = result.misses
   known = result.known

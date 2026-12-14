@@ -249,7 +249,7 @@ describe("formatSidebarBadge and buildDisplayAgentArgs", () => {
     }
   });
 
-  test("buildDisplayAgentArgs emits --display-agent only when enabled and sanitized label <= 20 chars", () => {
+  test("buildDisplayAgentArgs emits --display-agent and truncates sanitized labels > 20 chars cleanly", () => {
     expect(buildDisplayAgentArgs("!! approval", false)).toEqual([]);
     expect(buildDisplayAgentArgs("!! approval", { displayAgentFlag: false })).toEqual([]);
     expect(buildDisplayAgentArgs("!! approval", true)).toEqual(["--display-agent", "!! approval"]);
@@ -257,7 +257,11 @@ describe("formatSidebarBadge and buildDisplayAgentArgs", () => {
       "--display-agent",
       "working",
     ]);
-    expect(buildDisplayAgentArgs("this label is over twenty chars", true)).toEqual([]);
+    const truncated = buildDisplayAgentArgs("this label is over twenty chars", true);
+    expect(truncated).toHaveLength(2);
+    expect(truncated[0]).toBe("--display-agent");
+    expect(truncated[1]!.length).toBeLessThanOrEqual(MAX_SIDEBAR_BADGE_CHARS);
+    expect(truncated[1]).toBe("this label is over t");
     expect(buildDisplayAgentArgs("   \n\t ", true)).toEqual([]);
     expect(buildDisplayAgentArgs("done ✓", true)).toEqual(["--display-agent", "done ✓"]);
     expect(buildDisplayAgentArgs("review ✗", true)).toEqual(["--display-agent", "review ✗"]);

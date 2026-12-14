@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHerdrClient, readHerdrObservedState, type HerdrClient } from "../src/herdr/client.js";
-import { buildAgentCommand, buildInlineCommand, launchStageInHerdr, parseHerdrPaneId, resolveAntigravityModel } from "../src/herdr/launcher.js";
+import { buildAgentCommand, buildInlineCommand, formatHerdrAgentName, launchStageInHerdr, parseHerdrPaneId, readGridWorkerRecords, resolveAntigravityModel } from "../src/herdr/launcher.js";
 import { converseWithPeer, resolvePeerStage } from "../src/herdr/peer.js";
 import type { HerdrCommandResult, StageSpec } from "../src/types/index.js";
 import { createTestStateDir, assertNoRealHomeStateLeaks, windowsShim } from "./helpers.js";
@@ -76,7 +76,7 @@ describe("Herdr launch acknowledgement", () => {
     herdr.reportSpawn = async (pane, tokens) => {
       reports++;
       expect(pane).toBe("pane-42");
-      expect(tokens).toEqual({ jev_parent: "parent-1", jev_role: stage.role, jev_model: stage.model, jev_handle: agentName });
+      expect(tokens).toEqual({ jev_parent: "parent-1", jev_client: "codex", jev_role: stage.role, jev_model: stage.model, jev_handle: agentName });
       return commandResult(false, "", "metadata unavailable");
     };
     const result = await launchStageInHerdr({ client: "codex", stage, handoffPrompt: "private task", sourcePaneId: "parent-1", agentName, herdr });
@@ -660,6 +660,110 @@ describe("Antigravity model and effort resolution", () => {
     expect(cmd).not.toContain("--auto");
     expect(cmd).not.toContain("--mode");
     expect(cmd).not.toContain("plan");
+  });
+});
+
+describe("cross-harness launcher env and metadata propagation", () => {
+  it("clears stale Claude/Codex session env vars in splitCurrent just like createTab", async () => {
+    const calls: string[][] = [];
+    const client = createHerdrClient(async (argv) => {
+      calls.push([...argv]);
+      return commandResult(true, JSON.stringify({ result: { pane: { pane_id: "pane-split" } } }));
+    });
+    await client.splitCurrent({ direction: "right", cwd: "/tmp", env: { HERDR_JEV_PARENT: "caller-1" } });
+    const argv = calls[0]!;
+    expect(argv).toContain("CLAUDECODE=");
+    expect(argv).toContain("CLAUDE_CODE_SESSION_ID=");
+    expect(argv).toContain("CODEX_THREAD_ID=");
+    expect(argv).toContain("HERDR_JEV_PARENT=caller-1");
+  });
+
+  it("injects HERDR_JEV_STATE_DIR, HERDR_JEV_PARENT, and explicit HERDR_JEV_RUN_ID without leaking caller HERDR_JEV_RUN_ID, and records client/model/role", async () => {
+    process.env.HERDR_ENV = "1";
+    const prevRunId = process.env.HERDR_JEV_RUN_ID;
+    process.env.HERDR_JEV_RUN_ID = "caller-run-should-not-leak";
+    try {
+      const seenEnvs: Array<Record<string, string> | undefined> = [];
+      const seenTokens: Array<Record<string, string>> = [];
+      const herdr = fakeHerdr(commandResult(true));
+      herdr.splitCurrent = async (opts) => {
+        seenEnvs.push(opts?.env);
+        return commandResult(true, JSON.stringify({ result: { pane: { pane_id: "pane-oc" } } }));
+      };
+      herdr.reportSpawn = async (_pane, tokens) => {
+        seenTokens.push(tokens);
+        return commandResult(true);
+      };
+      const opencodeStage: StageSpec = {
+        role: "implementer",
+        model: "opencode-go/muse-ember-1.1-free",
+        effort: "high",
+        extraFlags: [],
+        description: "opencode stage",
+      };
+      const resNoRun = await launchStageInHerdr({
+        client: "opencode",
+        stage: opencodeStage,
+        handoffPrompt: "run task",
+        sourcePaneId: "parent-pane-1",
+        herdr,
+      });
+      expect(resNoRun.ok).toBe(true);
+      expect(seenEnvs[0]).toEqual({
+        HERDR_JEV_STATE_DIR: testEnv.stateDir,
+        HERDR_JEV_PARENT: "parent-pane-1",
+      });
+      expect(seenEnvs[0]?.HERDR_JEV_RUN_ID).toBeUndefined();
+      expect(seenTokens[0]?.jev_client).toBe("opencode");
+      expect(seenTokens[0]?.jev_model).toBe("opencode-go/muse-ember-1.1-free");
+      const rec1 = readGridWorkerRecords("parent-pane-1", testEnv.stateDir).find((r) => r.paneId === "pane-oc");
+      expect(rec1).toMatchObject({
+        paneId: "pane-oc",
+        client: "opencode",
+        model: "opencode-go/muse-ember-1.1-free",
+        role: "implementer",
+      });
+
+      const resWithRun = await launchStageInHerdr({
+        client: "opencode",
+        stage: opencodeStage,
+        handoffPrompt: "run task 2",
+        sourcePaneId: "parent-pane-2",
+        runId: "child-run-99",
+        herdr,
+      });
+      expect(resWithRun.ok).toBe(true);
+      expect(seenEnvs[1]).toEqual({
+        HERDR_JEV_STATE_DIR: testEnv.stateDir,
+        HERDR_JEV_PARENT: "parent-pane-2",
+        HERDR_JEV_RUN_ID: "child-run-99",
+      });
+      const rec2 = readGridWorkerRecords("parent-pane-2", testEnv.stateDir).find((r) => r.paneId === "pane-oc");
+      expect(rec2).toMatchObject({
+        runId: "child-run-99",
+        client: "opencode",
+        model: "opencode-go/muse-ember-1.1-free",
+        role: "implementer",
+      });
+    } finally {
+      if (prevRunId === undefined) delete process.env.HERDR_JEV_RUN_ID;
+      else process.env.HERDR_JEV_RUN_ID = prevRunId;
+    }
+  });
+
+  it("keeps slash-prefixed opencode models verbatim and formats a valid agent handle", () => {
+    const model = "opencode-go/muse-ember-1.1-free";
+    const cmd = buildAgentCommand("opencode", {
+      role: "implementer",
+      model,
+      effort: "standard",
+      extraFlags: [],
+      description: "opencode slash model",
+    });
+    expect(cmd).toEqual(["opencode", "--model", model, "--auto"]);
+    const handle = formatHerdrAgentName("opencode", "implementer", model, "abcd1234");
+    expect(handle).toMatch(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
+    expect(handle).toBe("jev-impl-opencodegomuse-abcd1234");
   });
 });
 

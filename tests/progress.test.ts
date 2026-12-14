@@ -101,3 +101,23 @@ test("overview prioritizes native blocks, explicit questions and review without 
   expect(rows.find(row => row.pane === "review")).toMatchObject({ state: "idle", attention: "soon", report: { expiresAt: now + PROGRESS_TTL_MS } });
   expect((await readOverview(run, [], now + PROGRESS_TTL_MS)).filter(row => row.attention !== "none").map(row => row.pane)).toEqual(["blocked"]);
 });
+
+test("reportProgress accepts agy agents matched against antigravity indexed sessions", async () => {
+  const saved = process.env.HERDR_PANE_ID;
+  const agySource = { pane_id: "w1:p-agy", terminal_id: "term-agy", cwd: "/tmp/repo", agent: "agy",
+    agent_status: "working", agent_session: { kind: "id", value: "conv-1" }, tokens: {} as Record<string, string> };
+  process.env.HERDR_PANE_ID = agySource.pane_id;
+  const run: RunCommand = async (argv) => argv.includes("get")
+    ? { ok: true, code: 0, stderr: "", stdout: JSON.stringify({ result: { agent: agySource } }) }
+    : { ok: true, code: 0, stderr: "", stdout: "" };
+  const history = async (argv: string[]) => argv[0] === "show"
+    ? { session: { native_id: "conv-1", client: "antigravity", cwd: agySource.cwd, key: "antigravity:conv-1" } }
+    : { work: { id: "agy-event-1", status: "open" } };
+  try {
+    const res = await reportProgress({ pane: agySource.pane_id, activity: "Need review", reason: "review" }, run, history, unlocked, 1_000_000);
+    expect(res.report).toMatchObject({ agent: "agy", reason: "review", inbox: "agy-event-1" });
+  } finally {
+    if (saved === undefined) delete process.env.HERDR_PANE_ID;
+    else process.env.HERDR_PANE_ID = saved;
+  }
+});

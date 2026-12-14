@@ -496,4 +496,137 @@ describe("codex headless hook emitter", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("resolves HERDR_PLUGIN_STATE_DIR and tool-env.json, emits env metadata, model updates, non-shell summaries, durationMs, and usage", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-hook-contract-"));
+    try {
+      const pluginState = join(dir, "plugin-state");
+      expect(resolveStateRoot({ HERDR_PLUGIN_STATE_DIR: pluginState })).toBe(pluginState);
+      expect(
+        resolveStateRoot({
+          HERDR_PLUGIN_ID: "other-plugin",
+          HERDR_PLUGIN_STATE_DIR: pluginState,
+          XDG_STATE_HOME: join(dir, "xdg"),
+        }),
+      ).toBe(join(dir, "xdg", "herdr-jev"));
+
+      const cfgHome = join(dir, "cfg");
+      const toolState = join(dir, "tool-state");
+      mkdirSync(join(cfgHome, "herdr-jev"), { recursive: true });
+      writeFileSync(
+        join(cfgHome, "herdr-jev", "tool-env.json"),
+        JSON.stringify({ HERDR_JEV_STATE_DIR: toolState }),
+      );
+      expect(resolveStateRoot({ XDG_CONFIG_HOME: cfgHome })).toBe(toolState);
+
+      const stateDir = join(dir, "state");
+      const env = {
+        ...process.env,
+        HERDR_JEV_STATE_DIR: stateDir,
+        HERDR_PANE_ID: "w1:p2",
+        HERDR_JEV_PARENT: "w1:p1",
+        HERDR_JEV_PARENT_RUN_ID: "parent-run-9",
+      };
+      const base = { session_id: "sess-contract", cwd: "/tmp/project" };
+
+      processCodexHookInput(
+        JSON.stringify({ ...base, hook_event_name: "SessionStart", model: "gpt-5.6-luna" }),
+        { env, now: 1000 },
+      );
+      processCodexHookInput(
+        JSON.stringify({
+          ...base,
+          hook_event_name: "PreToolUse",
+          model: "gpt-5.6-luna",
+          call_id: "c-edit",
+          tool_name: "Edit",
+          tool_input: {
+            file_path: "/tmp/project/src/auth.ts",
+            new_string: "SECRET_BODY_DO_NOT_LOG",
+          },
+        }),
+        { env, now: 1100 },
+      );
+      processCodexHookInput(
+        JSON.stringify({
+          ...base,
+          hook_event_name: "PostToolUse",
+          model: "gpt-6.1-terra",
+          call_id: "c-edit",
+          tool_name: "apply_patch",
+          tool_input: {
+            patch: "*** Begin Patch\n*** Update File: /tmp/project/src/app.ts\n+SECRET_PATCH_LINE\n*** End Patch",
+          },
+          duration_ms: 42,
+          usage: { input_tokens: 120, output_tokens: 30, cache_read_tokens: 50, cost_usd: 0.002 },
+        }),
+        { env, now: 1142 },
+      );
+      processCodexHookInput(
+        JSON.stringify({
+          ...base,
+          hook_event_name: "PostToolUse",
+          model: "gpt-6.1-terra",
+          tool_name: "Bash",
+          tool_input: { command: "bun test" },
+          tool_response: { stdout: "2 pass", exit_code: 0 },
+        }),
+        { env, now: 1300 },
+      );
+
+      const eventsPath = join(stateDir, "runs", sanitizeRunId(base.session_id), "events.jsonl");
+      const raw = readFileSync(eventsPath, "utf8");
+      expect(raw).not.toContain("SECRET_BODY_DO_NOT_LOG");
+      expect(raw).not.toContain("SECRET_PATCH_LINE");
+
+      const events = readEvents(eventsPath);
+      const start = events.find((e) => e.type === "start");
+      expect(start).toMatchObject({
+        cli: "codex",
+        sessionId: "sess-contract",
+        model: "gpt-5.6-luna",
+        paneId: "w1:p2",
+        parent: "w1:p1",
+        parentRunId: "parent-run-9",
+      });
+      expect(typeof start.pid).toBe("number");
+
+      const editStart = events.find((e) => e.type === "tool" && e.phase === "start");
+      expect(editStart).toMatchObject({
+        callId: "c-edit",
+        tool: "Edit",
+        status: "start",
+        summary: "src/auth.ts",
+      });
+      expect(editStart.model).toBeUndefined();
+
+      const patchDone = events.find((e) => e.type === "tool" && e.tool === "apply_patch");
+      expect(patchDone).toMatchObject({
+        phase: "done",
+        status: "done",
+        durationMs: 42,
+        summary: "src/app.ts",
+      });
+
+      const usage = events.find((e) => e.type === "usage");
+      expect(usage).toMatchObject({
+        inputTokens: 120,
+        outputTokens: 30,
+        cacheReadTokens: 50,
+        costUsd: 0.002,
+        model: "gpt-6.1-terra",
+      });
+
+      const receipt = events.find((e) => e.type === "receipt");
+      expect(receipt).toMatchObject({
+        kind: "test",
+        ok: true,
+        status: "pass",
+        tool: "Bash",
+        exitCode: 0,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

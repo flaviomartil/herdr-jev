@@ -18,11 +18,12 @@ import type {
   JevTab,
   OddView,
 } from '../types'
-import { CLI_THEME, avatar, cliKind, nameFor, parseRosterFile } from './identity-core'
+import { CLI_THEME, avatar, cliKind, nameFor, normalizeCliName, parseRosterFile } from './identity-core'
 import type { CliKind } from './identity-core'
 import { proposalAction, toggleDiff, visibleProposals } from './improve'
 import { noteAgents } from './jev-state'
 import { elapsedWord, isGenericHeartbeat, percentOf, resetActivity, tokensDown } from './activity'
+import type { RichActivity } from './activity'
 import { markUserClosed, paneWanted, resetAutoOpen } from './activity-hooks'
 import { ArcDiffCard, parseUnifiedDiffFiles } from './arc-diff-card'
 import { renderArcShimmerFallback } from './arc-shimmer-client'
@@ -56,7 +57,7 @@ import {
 } from './pane-tabs'
 import type { TabBadges } from './pane-tabs'
 import { latestByKind, redactSecrets } from './receipts'
-import { invalidateModelCache } from './delegation'
+import { discoverExternalRuns, discoveredExternalActivities, invalidateModelCache } from './delegation'
 import {
   formatPinnedLine,
   formatPinsReport,
@@ -79,11 +80,17 @@ export type AgentRow = {
   effort: string | null
   title?: string | null
   phase: string
+  status?: string | null
   state: AgentState
   percent: number | null
   detail: string
+  toolCount?: number
+  lastTool?: string | null
+  costUsd?: number | null
+  eventsFile?: string | null
+  source?: 'delegation' | 'external-run'
   role: RoleMark | null
-  act: Activity | null
+  act: RichActivity | null
 }
 export type ModData = {
   delegations: DelegationRow[]
@@ -93,7 +100,7 @@ export type ModData = {
   workers: Record<string, HarnessWorkerRow>
   external: Record<string, HarnessExternalRow>
   usage: HarnessUsage | null
-  activity?: Record<string, Activity>
+  activity?: Record<string, RichActivity>
   costs?: Record<string, HarnessCost>
 }
 
@@ -174,26 +181,98 @@ function meaningfulText(...candidates: (string | null | undefined)[]): string {
   return ''
 }
 
+const normalizeFileKey = (path: string | undefined): string | undefined =>
+  path === undefined || path.trim() === '' ? undefined : path.trim().replace(/\/+/g, '/').replace(/\/$/, '')
+
+function inferUnclaimedCli(act: RichActivity): string {
+  const fromMeta = normalizeCliName(act.cli)
+  if (fromMeta !== '') return fromMeta
+  const idLower = act.id.toLowerCase()
+  if (idLower.startsWith('opencode-') || idLower === 'opencode') return 'opencode'
+  if (idLower.startsWith('codex-') || idLower === 'codex') return 'codex'
+  if (idLower.startsWith('agy-') || idLower.startsWith('antigravity-')) return 'agy'
+  if (idLower.startsWith('kimi-')) return 'kimi'
+  const modelLower = (act.model ?? '').toLowerCase()
+  if (modelLower.includes('opencode')) return 'opencode'
+  if (modelLower.startsWith('antigravity') || modelLower.startsWith('gemini')) return 'agy'
+  return 'claude'
+}
+
+function formatCostUsd(cost: number | null | undefined): string {
+  if (typeof cost !== 'number' || !Number.isFinite(cost) || cost <= 0) return ''
+  return cost < 0.01 ? `$${cost.toFixed(4)}` : `$${cost.toFixed(2)}`
+}
+
+function formatToolsCount(act: RichActivity | null): string {
+  if (act === null || act.toolCount <= 0) return ''
+  return `${act.toolCount} ${act.toolCount === 1 ? 'tool' : 'tools'}`
+}
+
+function statusWordFor(row: AgentRow, viewWord: string): string {
+  if (row.state === 'queued') return STATE_WORD.queued
+  if (row.state === 'done') return 'done'
+  if (row.state === 'failed') return row.status === 'error' ? 'error' : 'failed'
+  if (row.status === 'blocked' || row.status === 'retry' || row.status === 'idle' || row.status === 'error') return row.status
+  return viewWord
+}
+
+function mergeActivityMaps(
+  base: Record<string, RichActivity> | undefined,
+  extra: Record<string, RichActivity>,
+): Record<string, RichActivity> {
+  const out: Record<string, RichActivity> = { ...(base ?? {}) }
+  for (const [id, next] of Object.entries(extra)) {
+    const prev = out[id]
+    if (
+      prev === undefined ||
+      next.updatedAt > prev.updatedAt ||
+      next.toolCount > prev.toolCount ||
+      (next.end !== null && prev.end === null)
+    ) {
+      out[id] = next
+    }
+  }
+  return out
+}
+
 export function agentRows(data: ModData): AgentRow[] {
   const rows = new Map<string, AgentRow>()
   for (const run of data.delegations) {
-    const cli = WORKER_CLI[run.worker as keyof typeof WORKER_CLI] ?? run.worker
-    const state: AgentState =
-      run.state === 'running' ? 'working' : run.state === 'queued' ? 'queued' : run.state === 'done' ? 'done' : 'failed'
+    const rawCli = WORKER_CLI[run.worker as keyof typeof WORKER_CLI] ?? run.worker
+    const cli = normalizeCliName(rawCli) || rawCli
     const act = data.activity?.[run.act ?? ''] ?? null
+    const state: AgentState =
+      run.state === 'running'
+        ? act?.end === 'done'
+          ? 'done'
+          : act?.end === 'failed'
+            ? 'failed'
+            : 'working'
+        : run.state === 'queued'
+          ? 'queued'
+          : run.state === 'done'
+            ? 'done'
+            : 'failed'
     const cleanTask = clip(cleanSnippet(run.task), 60)
+    const model = run.model && run.model !== '?' ? run.model : (act?.model ?? '?')
     rows.set(run.id, {
       id: run.id,
       actId: act?.id ?? run.act ?? null,
-      kind: cliKind(cli, run.model),
+      kind: cliKind(cli, model === '?' ? null : model),
       cli,
-      model: run.model,
+      model,
       effort: run.effort,
       title: act?.title ?? (cleanTask !== '' ? cleanTask : null),
-      phase: run.class,
+      phase: act?.status ?? run.class,
+      status: act?.status ?? null,
       state,
       percent: percentOf(act ?? undefined),
-      detail: cleanTask,
+      detail: cleanTask !== '' ? cleanTask : clip(act?.lastToolSummary ?? act?.line ?? '', 60),
+      toolCount: act?.toolCount ?? 0,
+      lastTool: act?.lastTool ?? null,
+      costUsd: act?.costUsd ?? null,
+      eventsFile: act?.eventsFile ?? null,
+      source: act?.source ?? 'delegation',
       role: roleMarkOf(run.class),
       act,
     })
@@ -210,45 +289,88 @@ export function agentRows(data: ModData): AgentRow[] {
       effort: task?.effort ?? act?.effort ?? null,
       title: taskTitle ?? act?.title ?? null,
       phase: task?.state ?? 'running',
+      status: act?.status ?? null,
       state: task?.state === 'failed' ? 'failed' : task?.state === 'done' ? 'done' : 'working',
       percent: percentOf(act ?? undefined),
       detail: worker.lastTool ?? taskTitle ?? '',
+      toolCount: act?.toolCount ?? worker.toolCount ?? 0,
+      lastTool: act?.lastTool ?? worker.lastTool ?? null,
       role: WORKER_ROLE[worker.role] ?? null,
       act,
     })
   }
   for (const ext of Object.values(data.external)) {
+    const cli = normalizeCliName(ext.client) || ext.client
     const act = data.activity?.[ext.agentId] ?? null
+    const model = ext.model ?? act?.model ?? '?'
     rows.set(ext.agentId, {
       id: ext.agentId,
-      kind: cliKind(ext.client, ext.model ?? act?.model ?? null),
-      cli: ext.client,
-      model: ext.model ?? act?.model ?? '?',
+      kind: cliKind(cli, model === '?' ? null : model),
+      cli,
+      model,
       effort: act?.effort ?? null,
       title: act?.title ?? null,
-      phase: ext.status,
-      state: ext.status === 'running' ? 'working' : ext.status === 'done' ? 'done' : 'failed',
+      phase: act?.status ?? ext.status,
+      status: act?.status ?? null,
+      state:
+        act?.end === 'done'
+          ? 'done'
+          : act?.end === 'failed'
+            ? 'failed'
+            : ext.status === 'running'
+              ? 'working'
+              : ext.status === 'done'
+                ? 'done'
+                : 'failed',
       percent: percentOf(act ?? undefined),
-      detail: clip(ext.lastLine, 60),
+      detail: clip(act?.lastToolSummary || act?.line || ext.lastLine, 60),
+      toolCount: act?.toolCount ?? 0,
+      lastTool: act?.lastTool ?? null,
+      costUsd: act?.costUsd ?? null,
+      eventsFile: act?.eventsFile ?? null,
       role: null,
       act,
     })
   }
-  const claimed = new Set([...rows.values()].map(r => r.act?.id).filter((id): id is string => id !== undefined))
+  const claimed = new Set<string>()
+  const claimedFiles = new Set<string>()
+  for (const r of rows.values()) {
+    if (r.act?.id !== undefined) claimed.add(r.act.id)
+    if (r.actId != null && r.actId !== '') claimed.add(r.actId)
+    const fileKey = normalizeFileKey(r.eventsFile ?? r.act?.eventsFile)
+    if (fileKey !== undefined) claimedFiles.add(fileKey)
+  }
   for (const act of Object.values(data.activity ?? {})) {
-    if (claimed.has(act.id)) continue
+    const fileKey = normalizeFileKey(act.eventsFile)
+    if (claimed.has(act.id) || (fileKey !== undefined && claimedFiles.has(fileKey))) continue
+    const cli = inferUnclaimedCli(act)
     const model = act.model && act.model !== '' ? act.model : '?'
+    const status = act.status ?? null
+    const state: AgentState =
+      act.end === 'done'
+        ? 'done'
+        : act.end === 'failed'
+          ? 'failed'
+          : status === 'error'
+            ? 'failed'
+            : 'working'
     rows.set(`act-${act.id}`, {
       id: act.id,
-      kind: cliKind('claude', model === '?' ? null : model),
-      cli: 'claude',
+      kind: cliKind(cli, model === '?' ? null : model),
+      cli,
       model,
       effort: act.effort ?? null,
       title: act.title ?? null,
-      phase: 'subagent',
-      state: act.end === 'done' ? 'done' : act.end === 'failed' ? 'failed' : 'working',
+      phase: status ?? act.phase ?? (cli === 'claude' ? 'subagent' : 'running'),
+      status,
+      state,
       percent: percentOf(act),
-      detail: clip(act.line, 60),
+      detail: clip(act.lastToolSummary || act.line || act.snippet, 60),
+      toolCount: act.toolCount,
+      lastTool: act.lastTool ?? null,
+      costUsd: act.costUsd ?? null,
+      eventsFile: act.eventsFile ?? null,
+      source: act.source,
       role: null,
       act,
     })
@@ -257,16 +379,28 @@ export function agentRows(data: ModData): AgentRow[] {
 }
 
 export async function readModData($: EngineInterface): Promise<ModData> {
+  const [delegations, roster, plan, asks, workers, external, usage, atomActivity, costs] = await Promise.all([
+    read($, delegationsAtom),
+    read($, rosterIdsAtom),
+    read($, planAtom),
+    read($, needsYouAtom),
+    read($, workersAtom),
+    read($, externalAtom),
+    read($, usageAtom),
+    read($, activityAtom),
+    read($, costsAtom),
+  ])
+  const liveExternal = discoveredExternalActivities()
   return {
-    delegations: await read($, delegationsAtom),
-    roster: await read($, rosterIdsAtom),
-    plan: await read($, planAtom),
-    asks: await read($, needsYouAtom),
-    workers: await read($, workersAtom),
-    external: await read($, externalAtom),
-    usage: await read($, usageAtom),
-    activity: await read($, activityAtom),
-    costs: await read($, costsAtom),
+    delegations,
+    roster,
+    plan,
+    asks,
+    workers,
+    external,
+    usage,
+    activity: Object.keys(liveExternal).length === 0 ? atomActivity : mergeActivityMaps(atomActivity as Record<string, RichActivity>, liveExternal),
+    costs,
   }
 }
 
@@ -313,7 +447,10 @@ export function needsRows(data: ModData, rows: AgentRow[]): string[] {
     if (task.state === 'needs_you') lines.push(`Needs you: ${clip(task.title, 70)}`)
     if (task.state === 'failed') lines.push(`Failed: ${clip(task.title, 70)}`)
   }
-  for (const row of rows) if (row.state === 'failed' && row.cli !== 'claude') lines.push(`Error: ${row.cli} ${clip(row.detail, 60)}`)
+  for (const row of rows) {
+    if (row.state === 'failed' && row.cli !== 'claude') lines.push(`Error: ${row.cli} ${clip(row.detail, 60)}`)
+    else if (row.status === 'blocked' && row.state === 'working') lines.push(`Blocked: ${row.cli} ${clip(row.detail || row.act?.statusReason || 'waiting approval', 60)}`)
+  }
   return lines
 }
 
@@ -633,6 +770,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const innerW = Math.max(20, columns - 2)
     const barW = columns >= 52 ? 12 : columns >= 38 ? 10 : 8
     const activeTab = await read($, jevTabAtom)
+    if (activeTab === 'agents') await discoverExternalRuns($, { publish: false, options }).catch(() => undefined)
     const data = await readModData($)
     const odd = await read($, oddAtom)
     const flow = await read($, progressAtom)
@@ -640,6 +778,13 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const doctorChecks = await read($, doctorChecksAtom)
     const rows = agentRows(data)
     const crew = await read($, crewAtom)
+    const effectiveWaiting: Record<string, true> = { ...crew.waiting }
+    for (const r of rows) {
+      if (r.status === 'blocked' && r.state === 'working') {
+        effectiveWaiting[r.act?.id ?? r.actId ?? r.id] = true
+      }
+    }
+    const effectiveCrew = { ...crew, waiting: effectiveWaiting }
     const isGoneRow = (r: AgentRow) => crew.gone[r.act?.id ?? r.actId ?? r.id] === true || crew.gone[r.id] === true
     const isReapedRow = (r: AgentRow) => r.state === 'failed' && isReapedLine(r.act?.snippet || r.act?.line || r.detail)
     const goneRows = rows.filter(r => (r.state === 'working' || r.state === 'queued') && isGoneRow(r))
@@ -817,15 +962,15 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const inputById = new Map(allInputs.map(input => [input.id, input]))
     const activeModel = buildCrew(
       activeAndGoneRows.map(r => inputById.get(r.id)!),
-      { ...crew, now, page: 0, pageSize: Math.max(1, activeAndGoneRows.length) },
+      { ...effectiveCrew, now, page: 0, pageSize: Math.max(1, activeAndGoneRows.length) },
     )
     const finishedModel = buildCrew(
       realFinishedRows.map(r => inputById.get(r.id)!),
-      { ...crew, parents: {}, now, page: 0, pageSize: Math.max(1, realFinishedRows.length) },
+      { ...effectiveCrew, parents: {}, now, page: 0, pageSize: Math.max(1, realFinishedRows.length) },
     )
     const reapedModel = buildCrew(
       reapedRows.map(r => inputById.get(r.id)!),
-      { ...crew, parents: {}, now, page: 0, pageSize: Math.max(1, reapedRows.length) },
+      { ...effectiveCrew, parents: {}, now, page: 0, pageSize: Math.max(1, reapedRows.length) },
     )
     const allKnownIds = new Set(rows.flatMap(r => [r.id, ...(r.act?.id ? [r.act.id] : [])]))
     const unknownIds = crew.listed.filter(id => !allKnownIds.has(id))
@@ -869,17 +1014,17 @@ export function registerModPane(on: On, options: PluginOptions): void {
           const act = row.act
           const name = view?.name ?? nameFor(data.roster, row.id, 0, names.length > 0 ? names : undefined)
           const signal = view?.signal ?? (row.state === 'done' ? 'done' : row.state === 'failed' ? 'failed' : 'running')
-          const statusWord = row.state === 'queued' ? STATE_WORD.queued : (view?.word ?? STATE_WORD[row.state])
+          const statusWord = statusWordFor(row, view?.word ?? STATE_WORD[row.state])
           const rawSnippet =
             row.state === 'done'
-              ? meaningfulText(act?.snippet, row.title, act?.line, row.detail)
+              ? meaningfulText(act?.snippet, row.title, act?.lastToolSummary, act?.line, row.detail)
               : row.state === 'failed'
                 ? meaningfulText(act?.snippet, act?.line, row.detail, row.title, 'failed')
                 : row.state === 'queued'
                   ? meaningfulText(row.title, row.detail, 'queued')
                   : signal === 'waiting'
-                    ? meaningfulText(act?.line, 'waiting approval')
-                    : meaningfulText(act?.line, row.title, row.detail)
+                    ? meaningfulText(act?.statusReason, act?.line, 'waiting approval')
+                    : meaningfulText(act?.lastToolSummary, act?.line, row.title, row.detail)
           const elapsed = act === null ? '' : elapsedWord((act.endedAt ?? now) - act.startedAt)
           const tokens = act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''
           return {
@@ -893,7 +1038,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
             signal,
             statusWord,
             percent: realPercent(row.percent),
-            steps: act?.steps ?? 0,
+            steps: act !== null && act.steps > 0 ? act.steps : (act?.toolCount ?? 0),
             snippet: rawSnippet,
             title: row.title ? cleanSnippet(row.title) : null,
             elapsed,
@@ -941,7 +1086,13 @@ export function registerModPane(on: On, options: PluginOptions): void {
       const agentId = act?.id ?? row.id
       const cost = data.costs?.[agentId] ?? data.costs?.[row.id]
       const costLine = costText(cost)
-      const tokenSummary = costLine !== '' ? costLine : act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''
+      const usdText = formatCostUsd(act?.costUsd ?? row.costUsd)
+      const baseTokens = costLine !== '' ? costLine : act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''
+      const tokenSummary = [baseTokens, usdText].filter(Boolean).join(' · ')
+      const receiptLine =
+        act?.lastReceipt !== undefined
+          ? `${act.lastReceipt.kind} ${act.lastReceipt.ok ? '✓' : '✗'}${act.lastReceipt.summary ? ` ${cleanSnippet(act.lastReceipt.summary)}` : ''}`
+          : ''
 
       if (arcSkin.mode === 'off') {
         return (
@@ -949,6 +1100,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
             {act !== null && act.line !== '' && <Text dimColor wrap="truncate-end">{`now: ${cleanSnippet(act.line)}`}</Text>}
             {tools !== '' && <Text dimColor wrap="truncate-end">{`tools: ${tools}`}</Text>}
             {tokenSummary !== '' && <Text dimColor tabular wrap="truncate-end">{`tokens: ${tokenSummary}`}</Text>}
+            {receiptLine !== '' && <Text dimColor wrap="truncate-end">{`receipt: ${receiptLine}`}</Text>}
             {act !== null && act.log.slice(-EXPAND_LINES).map((line, i) => (
               <Text key={`${row.id}-l${i}`} dimColor wrap="truncate-end">{cleanSnippet(line)}</Text>
             ))}
@@ -972,15 +1124,19 @@ export function registerModPane(on: On, options: PluginOptions): void {
       const elapsedMs = act === null ? 0 : Math.max(0, (act.endedAt ?? now) - act.startedAt)
       const clockText = formatClockTimer(elapsedMs)
       const statusBadge: { text: string; color?: string; dimColor?: boolean } =
-        signal === 'waiting'
-          ? { text: `✋ Waiting ${clockText}`, color: 'warning' }
-          : row.state === 'working'
-            ? { text: `◔ ${clockText}`, color: 'success' }
-            : row.state === 'queued'
-              ? { text: '○ Queued', dimColor: true }
-              : row.state === 'done'
-                ? { text: `✓ Done ${clockText}`, color: 'success' }
-                : { text: `✗ Failed ${clockText}`, color: 'error' }
+        row.status === 'blocked' || signal === 'waiting'
+          ? { text: `✋ ${row.status === 'blocked' ? 'Blocked' : 'Waiting'} ${clockText}`, color: 'warning' }
+          : row.status === 'retry'
+            ? { text: `↻ Retry ${clockText}`, color: 'warning' }
+            : row.status === 'idle' && row.state === 'working'
+              ? { text: `○ Idle ${clockText}`, dimColor: true }
+              : row.state === 'working'
+                ? { text: `◔ ${clockText}`, color: 'success' }
+                : row.state === 'queued'
+                  ? { text: '○ Queued', dimColor: true }
+                  : row.state === 'done'
+                    ? { text: `✓ Done ${clockText}`, color: 'success' }
+                    : { text: `✗ ${row.status === 'error' ? 'Error' : 'Failed'} ${clockText}`, color: 'error' }
 
       const timeline = act?.timeline ?? []
       const completedSteps = timeline.filter(step => step.endedAt !== undefined)
@@ -1126,6 +1282,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
           {act !== null && act.line !== '' && <Text dimColor wrap="truncate-end">{`now: ${cleanSnippet(act.line)}`}</Text>}
           {tools !== '' && <Text dimColor wrap="truncate-end">{`tools: ${tools}`}</Text>}
           {tokenSummary !== '' && <Text dimColor tabular wrap="truncate-end">{`tokens: ${tokenSummary}`}</Text>}
+          {receiptLine !== '' && <Text dimColor wrap="truncate-end">{`receipt: ${receiptLine}`}</Text>}
           {act !== null && timeline.length === 0 && act.log.slice(-EXPAND_LINES).map((line, i) => (
             <Text key={`${row.id}-l${i}`} dimColor wrap="truncate-end">{cleanSnippet(line)}</Text>
           ))}
@@ -1160,24 +1317,28 @@ export function registerModPane(on: On, options: PluginOptions): void {
           : row.cli !== 'claude' && rawDetail !== '' && !isGenericHeartbeat(rawDetail)
             ? rawDetail
             : view.name
-      const statusWord = row.state === 'queued' ? STATE_WORD.queued : view.word
+      const statusWord = statusWordFor(row, view.word)
       const elapsedMs = act === null ? 0 : Math.max(0, (act.endedAt ?? now) - act.startedAt)
       const clockText = act === null ? '' : formatClockTimer(elapsedMs)
       const headerStatus: { text: string; color?: string; dimColor?: boolean } =
-        view.signal === 'waiting'
+        row.status === 'blocked' || view.signal === 'waiting'
           ? {
-              text: clockText !== '' ? (btnInnerW >= 34 ? `✋ Waiting ${clockText}` : `✋ ${clockText}`) : '✋ Waiting',
+              text: clockText !== '' ? (btnInnerW >= 34 ? `✋ ${row.status === 'blocked' ? 'Blocked' : 'Waiting'} ${clockText}` : `✋ ${clockText}`) : (row.status === 'blocked' ? '✋ Blocked' : '✋ Waiting'),
               color: pal.warning,
             }
-          : view.signal === 'gone'
-            ? { text: '○ Missing', color: pal.textMuted }
-            : row.state === 'queued'
-              ? { text: '○ Queued', color: pal.textMuted }
-              : view.signal === 'slow'
-                ? { text: clockText !== '' ? `◔ ${clockText}` : '◔ Slow', color: pal.warning }
-                : view.signal === 'quiet'
-                  ? { text: clockText !== '' ? `◔ ${clockText}` : '◔ Quiet', color: pal.textMuted }
-                  : { text: clockText !== '' ? `◔ ${clockText}` : '◔', color: pal.success }
+          : row.status === 'retry'
+            ? { text: clockText !== '' ? `↻ Retry ${clockText}` : '↻ Retry', color: pal.warning }
+            : row.status === 'idle'
+              ? { text: clockText !== '' ? `○ Idle ${clockText}` : '○ Idle', color: pal.textMuted }
+              : view.signal === 'gone'
+                ? { text: '○ Missing', color: pal.textMuted }
+                : row.state === 'queued'
+                  ? { text: '○ Queued', color: pal.textMuted }
+                  : view.signal === 'slow'
+                    ? { text: clockText !== '' ? `◔ ${clockText}` : '◔ Slow', color: pal.warning }
+                    : view.signal === 'quiet'
+                      ? { text: clockText !== '' ? `◔ ${clockText}` : '◔ Quiet', color: pal.textMuted }
+                      : { text: clockText !== '' ? `◔ ${clockText}` : '◔', color: pal.success }
 
       const isClaude = row.cli === 'claude'
       const claudeModelLabel = isClaude
@@ -1191,7 +1352,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
       const pct = realPercent(row.percent)
       const hasRealPct = pct !== null && pct > 0
       const tokensStr = act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''
-      const stepsStr = steps > 0 ? `${steps} ${steps === 1 ? 'step' : 'steps'}` : ''
+      const stepsStr = steps > 0 ? `${steps} ${steps === 1 ? 'step' : 'steps'}` : !isClaude ? formatToolsCount(act) : ''
       const rightMetricsText =
         tokensStr !== '' && stepsStr !== ''
           ? `${tokensStr} · ${stepsStr}`
@@ -1217,11 +1378,21 @@ export function registerModPane(on: On, options: PluginOptions): void {
       let shimmerText = 'Planning next steps...'
       let shimmerPhase: 'working' | 'thinking' | 'waiting' = 'thinking'
       let shimmerRightGlyph = '◔'
-      if (view.signal === 'waiting') {
+      if (row.status === 'blocked' || view.signal === 'waiting') {
         shimmerIcon = '✋'
-        shimmerText = 'Waiting for approval'
+        shimmerText = cleanSnippet(act?.statusMessage || act?.statusReason || 'Waiting for approval')
         shimmerPhase = 'waiting'
         shimmerRightGlyph = '✋'
+      } else if (row.status === 'retry') {
+        shimmerIcon = '↻'
+        shimmerText = cleanSnippet(act?.statusMessage || act?.statusReason || 'Retrying…')
+        shimmerPhase = 'waiting'
+        shimmerRightGlyph = '↻'
+      } else if (row.status === 'idle') {
+        shimmerIcon = '○'
+        shimmerText = cleanSnippet(act?.statusMessage || 'Idle')
+        shimmerPhase = 'thinking'
+        shimmerRightGlyph = '○'
       } else if (inFlightStep !== undefined) {
         shimmerIcon = toolStepIcon(inFlightStep.kind, e.surface)
         shimmerText = cleanSnippet(inFlightStep.label) || 'Working…'
@@ -1236,7 +1407,13 @@ export function registerModPane(on: On, options: PluginOptions): void {
       const tools = act === null ? '' : Object.entries(act.tools).map(([tool, n]) => `${tool} ${n}`).join(' · ')
       const cost = data.costs?.[agentId] ?? data.costs?.[row.id]
       const costLine = costText(cost)
-      const tokenSummary = costLine !== '' ? costLine : act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''
+      const usdText = formatCostUsd(act?.costUsd ?? row.costUsd)
+      const baseTokens = costLine !== '' ? costLine : act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''
+      const tokenSummary = [baseTokens, usdText].filter(Boolean).join(' · ')
+      const receiptLine =
+        act?.lastReceipt !== undefined
+          ? `${act.lastReceipt.kind} ${act.lastReceipt.ok ? '✓' : '✗'}${act.lastReceipt.summary ? ` ${cleanSnippet(act.lastReceipt.summary)}` : ''}`
+          : ''
       const canKill = view.signal === 'gone' || view.signal === 'quiet' || view.signal === 'slow'
       const cardBorderColor =
         view.signal === 'waiting' ? pal.warning : view.signal === 'gone' ? pal.borderSubtle : pal.border
@@ -1456,6 +1633,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
 
             {isOpen && tools !== '' && <Text dimColor wrap="truncate-end">{`tools: ${tools}`}</Text>}
             {isOpen && tokenSummary !== '' && <Text dimColor tabular wrap="truncate-end">{`tokens: ${tokenSummary}`}</Text>}
+            {isOpen && receiptLine !== '' && <Text dimColor wrap="truncate-end">{`receipt: ${receiptLine}`}</Text>}
             {isOpen && act !== null && timeline.length === 0 && act.log.slice(-EXPAND_LINES).map((line, i) => (
               <Text key={`${row.id}-l${i}`} dimColor wrap="truncate-end">{cleanSnippet(line)}</Text>
             ))}
@@ -1494,7 +1672,8 @@ export function registerModPane(on: On, options: PluginOptions): void {
       const act = row.act
       const isOpen = expanded[row.id] === true
       const elapsed = act === null ? '' : elapsedWord((act.endedAt ?? now) - act.startedAt)
-      const rightMetric = [elapsed, act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''].filter(Boolean).join(' · ')
+      const toolsStr = row.cli !== 'claude' ? formatToolsCount(act) : ''
+      const rightMetric = [elapsed, toolsStr, act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''].filter(Boolean).join(' · ')
       const toggle = () => update($, expandedAtom, cur => ({ ...cur, [row.id]: !cur[row.id] }))
       const steps = act === null ? 0 : act.steps
       const pct = realPercent(row.percent)
@@ -1509,8 +1688,8 @@ export function registerModPane(on: On, options: PluginOptions): void {
       const doing = isGenericHeartbeat(rawDoing) && cleanTitle !== '' ? '' : rawDoing
       const snippet = act !== null && act.snippet !== '' ? cleanSnippet(act.snippet) : ''
       const showDoing = doing !== '' && doing !== headline
-      const statusWord = row.state === 'queued' ? STATE_WORD.queued : view.word
-      const showStatusWord = row.state === 'queued' || view.signal !== 'running'
+      const statusWord = statusWordFor(row, view.word)
+      const showStatusWord = row.state === 'queued' || view.signal !== 'running' || row.status === 'blocked' || row.status === 'retry' || row.status === 'idle' || row.status === 'error'
       const canKill = view.signal === 'gone' || view.signal === 'quiet' || view.signal === 'slow'
       const narrowModelLabel =
         row.cli === 'claude'
@@ -1594,7 +1773,8 @@ export function registerModPane(on: On, options: PluginOptions): void {
       const act = row.act
       const isOpen = expanded[row.id] === true
       const elapsed = act === null ? '' : elapsedWord((act.endedAt ?? now) - act.startedAt)
-      const rightMetric = [elapsed, act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''].filter(Boolean).join(' · ')
+      const toolsStr = row.cli !== 'claude' ? formatToolsCount(act) : ''
+      const rightMetric = [elapsed, toolsStr, act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''].filter(Boolean).join(' · ')
       const finishedW = Math.max(18, innerW - 1)
       const mark = row.state === 'done' ? '✓' : '✗'
       const chip = row.effort === null || row.effort === '' ? row.model : `${row.model}·${row.effort}`
@@ -1858,6 +2038,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
                       const rightMetric = [elapsed, act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''].filter(Boolean).join(' · ')
                       const toggle = () => update($, expandedAtom, cur => ({ ...cur, [row.id]: !cur[row.id] }))
                       const steps = act === null ? 0 : act.steps
+                      const toolsMetric = steps > 0 ? `${steps} ${steps === 1 ? 'step' : 'steps'}` : row.cli !== 'claude' ? formatToolsCount(act) : ''
                       const pct = realPercent(row.percent)
                       const indent = view.depth * 2
                       const cardW = Math.max(18, innerW - indent - 1)
@@ -1872,7 +2053,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
                           </Box>
                         ) : row.state === 'queued' ? null : (
                           <Box key={`pr-${row.id}`} flexShrink={0}>
-                            <Text dimColor tabular>{`· ${steps > 0 ? `${steps} ${steps === 1 ? 'step' : 'steps'}` : 'starting'}`}</Text>
+                            <Text dimColor tabular>{`· ${toolsMetric !== '' ? toolsMetric : 'starting'}`}</Text>
                           </Box>
                         )
                       const title = row.title ? cleanSnippet(row.title) : ''
@@ -1880,8 +2061,8 @@ export function registerModPane(on: On, options: PluginOptions): void {
                       const doing = isGenericHeartbeat(rawDoing) && title !== '' ? '' : rawDoing
                       const snippet = act !== null && act.snippet !== '' ? cleanSnippet(act.snippet) : ''
                       const showDoing = doing !== '' && doing !== title
-                      const statusWord = row.state === 'queued' ? STATE_WORD.queued : view.word
-                      const showStatusWord = row.state === 'queued' || view.signal !== 'running'
+                      const statusWord = statusWordFor(row, view.word)
+                      const showStatusWord = row.state === 'queued' || view.signal !== 'running' || row.status === 'blocked' || row.status === 'retry' || row.status === 'idle' || row.status === 'error'
                       const canKill = view.signal === 'gone' || view.signal === 'quiet' || view.signal === 'slow'
                       const line2 = title !== '' && showDoing ? `${title} · ${doing}` : title !== '' ? title : doing !== '' ? doing : snippet
 

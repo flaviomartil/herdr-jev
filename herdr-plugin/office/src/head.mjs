@@ -75,15 +75,19 @@ const MOONED = /[◐◑◒◓◔◕○●]\s*(\d{1,3})\s*%/u;
 // the point is to recognise, not to guess: an unrecognised model is a card with no model
 // row on it, which is the correct outcome and not a gap worth filling with a token
 // scraped out of somebody's status bar.
-const FAMILIES = ['opus', 'sonnet', 'haiku', 'gpt', 'codex', 'gemini', 'grok', 'kimi', 'qwen', 'glm', 'llama', 'mistral'];
+const FAMILIES = ['opus', 'sonnet', 'haiku', 'gpt', 'codex', 'gemini', 'grok', 'kimi', 'qwen', 'glm', 'llama', 'mistral', 'muse', 'deepseek', 'minimax', 'opencode'];
+const SUBMODEL = '(?:-(?:ember|spark|flash|pro|lite|mini|chat|coder|reasoner|turbo|ultra|plus|free|fast|beta|alpha|v\\d+))*';
+const MODEL_SEG = `(?:${FAMILIES.join('|')})${SUBMODEL}(?:[-.\\s]?\\d+(?:\\.\\d+)?)*${SUBMODEL}`;
 // An optional `claude-` prefix comes off, because the family is the informative half and
-// the row is nine cells wide. A trailing version stays: `opus-4.8` and `opus` are
-// genuinely different answers to "what is this desk running".
-const MODEL = new RegExp(`\\b(?:claude[-\\s])?((?:${FAMILIES.join('|')})(?:[-.\\s]?\\d+(?:\\.\\d+)?)*)`, 'i');
+// the row is compact. A trailing version stays: `opus-4.8` and `opus` are genuinely
+// different answers to "what is this desk running", and slash-prefixed IDs such as
+// `opencode-go/muse-ember-1.1-free` keep the model segment after the provider prefix.
+const SLASH_MODEL = new RegExp(`\\b[a-z0-9][a-z0-9._-]{0,24}/(${MODEL_SEG})`, 'i');
+const MODEL = new RegExp(`\\b(?:claude[-\\s])?(${MODEL_SEG})`, 'i');
 // A cap on what can reach a card, in case a version string turns out to be longer than
 // anybody expects. The card gives this row about forty cells; this is a long way inside
 // that.
-const MODEL_MAX = 16;
+const MODEL_MAX = 24;
 
 // What one screen says about how full a head is, or null if it says nothing this
 // recognises. `session` is carried through untouched so the caller can tell a window
@@ -105,7 +109,7 @@ export function parseGauge(text, session = null) {
     // A three digit number that is not a percentage is a number that was never this
     // gauge, so it is skipped rather than clamped.
     if (!Number.isInteger(used) || used < 0 || used > 100) continue;
-    const model = MODEL.exec(line);
+    const model = SLASH_MODEL.exec(line) || MODEL.exec(line);
     return {
       used,
       model: model ? model[1].toLowerCase().slice(0, MODEL_MAX) : null,

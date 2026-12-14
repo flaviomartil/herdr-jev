@@ -68,6 +68,16 @@ export function radarAge(timestamp: number, now = Date.now()): string {
   return `há ${Math.floor(seconds / 86400)} d`;
 }
 
+function liveRunActivity(agent: Agent): string {
+  const lr = agent.liveRun;
+  if (!lr) return "";
+  const statusText = lr.status === "blocked" && lr.reason ? `blocked (${lr.reason})` : (lr.status || "");
+  const toolText = lr.tool && lr.summary
+    ? (lr.summary.startsWith(`${lr.tool}:`) || lr.summary.startsWith(`${lr.tool} `) ? lr.summary : `${lr.tool}: ${lr.summary}`)
+    : (lr.tool || lr.summary || "");
+  return [statusText, toolText].filter(Boolean).map(clean).join(" · ");
+}
+
 function selectedAgent(agents: Agent[], view: View): Agent | undefined {
   const item = view.attention?.find(entry => entry.id === view.selected);
   return agents.find(agent => agent.pane === (item?.pane || view.selected));
@@ -194,7 +204,10 @@ export function renderRadar(agents: Agent[], view: View, columns: number, rows: 
       const filled = Math.round((percent ?? 0) / 10);
       const bar = percent === null ? "" : `  ${paint(tone.running, "━".repeat(filled))}${paint(tone.rule, "─".repeat(10 - filled))} ${percent}% reported`;
       top.push(`  ${clean(selected.report.activity)}${bar}`);
-    } else top.push("  Update unavailable");
+    } else {
+      const liveText = liveRunActivity(selected);
+      top.push(`  ${liveText || "Update unavailable"}`);
+    }
     const peers = scoped.filter(agent => agent.pane !== selected.pane && sameRadarWorktree(selected, agent));
     if (peers.length) {
       const shared = sharedWorktreeFiles(selected.pane, peers.map(peer => peer.pane), view.worktreeEditedFiles);
@@ -222,7 +235,7 @@ export function renderRadar(agents: Agent[], view: View, columns: number, rows: 
   if (useSwarmGrid) {
     const swarmItems: SwarmGridAgent[] = swarmPool.map((agent) => {
       const label = agent.handle && agent.handle !== agent.agent ? clean(agent.handle) : clean(agent.agent || agent.pane);
-      const activityText = agent.report ? clean(agent.report.activity) : "";
+      const activityText = agent.report ? clean(agent.report.activity) : liveRunActivity(agent);
       const projectSuffix = (view.global || !current) && agent.project ? clean(agent.project) : "";
       const snippet = [label, activityText || (agent.agent && agent.agent !== label ? clean(agent.agent) : ""), projectSuffix].filter(Boolean).join(" · ");
       const state: SwarmAgentState = agent.state === "failed" || agent.state === "error"
@@ -259,7 +272,8 @@ export function renderRadar(agents: Agent[], view: View, columns: number, rows: 
       const handle = agent.handle && agent.handle !== agent.agent ? clean(agent.handle) : pane;
       const identity = width >= 54 ? `${client} · ${shorten(handle, 23)}` : `${shorten(pane, 13)} ${client}`;
       const project = view.global || !current ? ` · ${clean(agent.project)}` : "";
-      const activity = width >= 74 && agent.report ? `  ·  ${clean(agent.report.activity)}` : "";
+      const rowActivity = agent.report ? clean(agent.report.activity) : liveRunActivity(agent);
+      const activity = width >= 74 && rowActivity ? `  ·  ${rowActivity}` : "";
       let label = ` ${isSelected ? "❯" : " "} ${marker}  ${identity}  ·  ${status}${project}${activity} `;
       if (isSelected) {
         const padTarget = Math.max(0, width - 1);

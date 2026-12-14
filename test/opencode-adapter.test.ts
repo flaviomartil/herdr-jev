@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import pluginModule, { HerdrJevPlugin, classifyVerificationCommand, redactSecrets } from "../adapters/opencode/herdr-jev.js";
+import pluginModule, { HerdrJevPlugin, acquireFileLock, classifyVerificationCommand, redactSecrets, resolveStateRoot, sanitizeRunId } from "../adapters/opencode/herdr-jev.js";
+import { spyOn } from "bun:test";
 import { defaultOpencodePluginDest, defaultOpencodePluginSource, installAdapter } from "../src/adapters/install.js";
 import { loadHudState } from "../src/hud/state.js";
 
@@ -289,6 +291,274 @@ describe("opencode v2 adapter plugin", () => {
       if (prevStateDir === undefined) delete process.env.HERDR_JEV_STATE_DIR;
       else process.env.HERDR_JEV_STATE_DIR = prevStateDir;
       rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test("emits slash-prefixed model IDs, blocked/working permission & question events, summaries, durationMs, usage, and child subSessionId", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "opencode-rich-events-"));
+    const stateDir = join(dir, "state");
+    const prevEnv = {
+      HERDR_JEV_STATE_DIR: process.env.HERDR_JEV_STATE_DIR,
+      HERDR_PANE_ID: process.env.HERDR_PANE_ID,
+      HERDR_JEV_PARENT: process.env.HERDR_JEV_PARENT,
+      HERDR_JEV_PARENT_RUN_ID: process.env.HERDR_JEV_PARENT_RUN_ID,
+    };
+    process.env.HERDR_JEV_STATE_DIR = stateDir;
+    process.env.HERDR_PANE_ID = "w2:p4";
+    process.env.HERDR_JEV_PARENT = "w2:p1";
+    process.env.HERDR_JEV_PARENT_RUN_ID = "parent-oc-1";
+
+    try {
+      let currentMs = 2000;
+      const hooks = await HerdrJevPlugin({ directory: "/tmp/demo-app", now: () => currentMs });
+
+      await hooks["chat.message"]({
+        sessionID: "ses_root",
+        model: { providerID: "opencode-go", modelID: "muse-ember-1.1-free" },
+      });
+      await hooks.event({
+        event: {
+          type: "session.updated",
+          properties: { info: { id: "ses_child", parentID: "ses_root" } },
+        },
+      });
+
+      // Non-shell tool call in child session preserves subSessionId under root log path.
+      await hooks["tool.execute.before"](
+        { sessionID: "ses_child", callID: "edit-1", tool: "edit" },
+        { args: { file_path: "/tmp/demo-app/src/index.ts", new_string: "NEVER_STORE_BODY" } },
+      );
+      currentMs += 75;
+      await hooks["tool.execute.after"](
+        { sessionID: "ses_child", callID: "edit-1", tool: "edit" },
+        { output: "updated" },
+      );
+
+      // Permission & question lifecycle -> blocked / working.
+      await hooks.event({
+        event: {
+          type: "permission.asked",
+          properties: { sessionID: "ses_child", permission: "bash: bun test" },
+        },
+      });
+      await hooks.event({
+        event: {
+          type: "permission.replied",
+          properties: { sessionID: "ses_child", reply: "allow" },
+        },
+      });
+      await hooks.event({
+        event: {
+          type: "question.asked",
+          properties: { sessionID: "ses_root", title: "Pick branch" },
+        },
+      });
+      await hooks.event({
+        event: {
+          type: "question.rejected",
+          properties: { sessionID: "ses_root" },
+        },
+      });
+
+      // Real usage from message.updated (deduped) + step-finish + failover model change.
+      await hooks.event({
+        event: {
+          type: "message.updated",
+          properties: {
+            info: {
+              id: "msg-1",
+              sessionID: "ses_root",
+              role: "assistant",
+              providerID: "opencode-go",
+              modelID: "muse-ember-1.1-free",
+              tokens: { input: 240, output: 60, cache: { read: 80 } },
+              cost: 0.001,
+            },
+          },
+        },
+      });
+      await hooks.event({
+        event: {
+          type: "message.updated",
+          properties: {
+            info: {
+              id: "msg-1",
+              sessionID: "ses_root",
+              role: "assistant",
+              providerID: "opencode-go",
+              modelID: "muse-ember-1.1-free",
+              tokens: { input: 240, output: 60, cache: { read: 80 } },
+              cost: 0.001,
+            },
+          },
+        },
+      });
+      await hooks.event({
+        event: {
+          type: "message.part.updated",
+          properties: {
+            part: {
+              id: "sf-1",
+              messageID: "msg-1",
+              sessionID: "ses_child",
+              type: "step-finish",
+              tokens: { input: 100, output: 20, cache: { read: 10 } },
+              cost: 0.0004,
+            },
+          },
+        },
+      });
+      // Identical message.updated + step-finish sharing messageID must emit once.
+      await hooks.event({
+        event: {
+          type: "message.updated",
+          properties: {
+            info: {
+              id: "msg-dup",
+              sessionID: "ses_root",
+              role: "assistant",
+              providerID: "opencode-go",
+              modelID: "muse-ember-1.1-free",
+              tokens: { input: 1200, output: 300, cache: { read: 500 } },
+              cost: 0.0042,
+            },
+          },
+        },
+      });
+      await hooks.event({
+        event: {
+          type: "message.part.updated",
+          properties: {
+            part: {
+              id: "part_sf1",
+              messageID: "msg-dup",
+              sessionID: "ses_root",
+              type: "step-finish",
+              tokens: { input: 1200, output: 300, cache: { read: 500 } },
+              cost: 0.0042,
+            },
+          },
+        },
+      });
+      await hooks.event({
+        event: {
+          type: "model.failover",
+          properties: {
+            sessionID: "ses_root",
+            to: { providerID: "opencode-go", modelID: "beam-free" },
+            reason: "rate limit",
+          },
+        },
+      });
+
+      const eventsPath = join(stateDir, "runs", sanitizeRunId("ses_root"), "events.jsonl");
+      expect(existsSync(eventsPath)).toBe(true);
+      expect(existsSync(join(stateDir, "runs", sanitizeRunId("ses_child"), "events.jsonl"))).toBe(false);
+      const raw = readFileSync(eventsPath, "utf8");
+      expect(raw).not.toContain("NEVER_STORE_BODY");
+      const events = raw.trim().split("\n").map((line) => JSON.parse(line));
+
+      const start = events.find((e) => e.type === "start");
+      expect(start).toMatchObject({
+        cli: "opencode",
+        sessionId: "ses_root",
+        model: "opencode-go/muse-ember-1.1-free",
+        paneId: "w2:p4",
+        parent: "w2:p1",
+        parentRunId: "parent-oc-1",
+        pid: process.pid,
+      });
+
+      const editDone = events.find((e) => e.type === "tool" && e.phase === "done");
+      expect(editDone).toMatchObject({
+        sessionId: "ses_root",
+        subSessionId: "ses_child",
+        tool: "edit",
+        summary: "src/index.ts",
+        durationMs: 75,
+        model: "opencode-go/muse-ember-1.1-free",
+      });
+
+      expect(events.some((e) => e.type === "status" && e.status === "blocked" && e.reason === "approval" && e.subSessionId === "ses_child")).toBe(true);
+      expect(events.some((e) => e.type === "status" && e.status === "working" && e.reason === "approval_replied" && e.subSessionId === "ses_child")).toBe(true);
+      expect(events.some((e) => e.type === "status" && e.status === "blocked" && e.reason === "question")).toBe(true);
+      expect(events.some((e) => e.type === "status" && e.status === "working" && e.reason === "question_rejected")).toBe(true);
+      expect(events.some((e) => e.type === "status" && e.status === "retry" && e.model === "opencode-go/beam-free")).toBe(true);
+
+      const usages = events.filter((e) => e.type === "usage");
+      expect(usages).toHaveLength(3);
+      expect(usages[0]).toMatchObject({ inputTokens: 240, outputTokens: 60, cacheReadTokens: 80, costUsd: 0.001, model: "opencode-go/muse-ember-1.1-free" });
+      expect(usages[1]).toMatchObject({ inputTokens: 100, outputTokens: 20, cacheReadTokens: 10, costUsd: 0.0004, subSessionId: "ses_child" });
+      expect(usages[2]).toMatchObject({ inputTokens: 1200, outputTokens: 300, cacheReadTokens: 500, costUsd: 0.0042, model: "opencode-go/muse-ember-1.1-free" });
+
+      // Bounded URL userinfo redaction must not span across a second '@' or backtrack.
+      const fakeUrlInput = ["https://u", ":", "p@host.example/path email@domain.example"].join("");
+      const fakeUrlRedacted = ["https://u", ":", "[REDACTED]@host.example/path email@domain.example"].join("");
+      expect(redactSecrets(fakeUrlInput)).toBe(fakeUrlRedacted);
+      expect(redactSecrets(`https://a:${":".repeat(3000)}end`).startsWith("https://a:")).toBe(true);
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("resolves HERDR_PLUGIN_STATE_DIR/tool-env.json, rotates 2MB->1MB, and protects displaced lock holders", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "opencode-lock-rotate-"));
+    const prevStateDir = process.env.HERDR_JEV_STATE_DIR;
+    try {
+      const pluginState = join(dir, "plugin-state");
+      expect(resolveStateRoot({ HERDR_PLUGIN_STATE_DIR: pluginState })).toBe(pluginState);
+
+      const cfgHome = join(dir, "cfg");
+      const toolState = join(dir, "tool-state");
+      mkdirSync(join(cfgHome, "herdr-jev"), { recursive: true });
+      writeFileSync(join(cfgHome, "herdr-jev", "tool-env.json"), JSON.stringify({ HERDR_JEV_STATE_DIR: toolState }));
+      expect(resolveStateRoot({ XDG_CONFIG_HOME: cfgHome })).toBe(toolState);
+
+      const stateDir = join(dir, "state");
+      process.env.HERDR_JEV_STATE_DIR = stateDir;
+      const runDir = join(stateDir, "runs", sanitizeRunId("ses_rot"));
+      mkdirSync(runDir, { recursive: true });
+      const eventsPath = join(runDir, "events.jsonl");
+      const lockPath = join(runDir, "events.lock");
+      const pad = Array.from({ length: 18000 }, (_, i) => JSON.stringify({ t: 1, type: "status", pad: `${i}-${"x".repeat(96)}` }));
+      writeFileSync(eventsPath, `${pad.join("\n")}\n`);
+      expect(statSync(eventsPath).size).toBeGreaterThan(2 * 1024 * 1024);
+
+      const hooks = await HerdrJevPlugin({ directory: dir });
+      await hooks["chat.message"]({ sessionID: "ses_rot" });
+      const afterSize = statSync(eventsPath).size;
+      expect(afterSize).toBeLessThan(1.5 * 1024 * 1024);
+
+      // Displaced lock holder must not overwrite newer events.
+      const realWrite = fs.writeFileSync;
+      let displaced = false;
+      const spy = spyOn(fs, "writeFileSync").mockImplementation(((path: unknown, data: unknown, options?: unknown) => {
+        if (!displaced && String(path).endsWith(".tmp")) {
+          displaced = true;
+          const old = (Date.now() - 31_000) / 1000;
+          utimesSync(lockPath, old, old);
+          const lock = acquireFileLock(lockPath);
+          realWrite(eventsPath, `${JSON.stringify({ t: 99, type: "status", marker: "winner" })}\n`, { mode: 0o600 });
+          lock();
+        }
+        return realWrite(path as never, data as never, options as never);
+      }) as typeof fs.writeFileSync);
+      try {
+        await hooks["chat.message"]({ sessionID: "ses_rot" });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(displaced).toBe(true);
+      expect(readFileSync(eventsPath, "utf8")).toContain('"marker":"winner"');
+      expect(readdirSync(runDir).filter((name) => name.endsWith(".tmp") || name.startsWith("events.lock"))).toEqual([]);
+    } finally {
+      if (prevStateDir === undefined) delete process.env.HERDR_JEV_STATE_DIR;
+      else process.env.HERDR_JEV_STATE_DIR = prevStateDir;
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

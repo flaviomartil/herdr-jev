@@ -1,9 +1,10 @@
-export type CliKind = "claude" | "codex" | "agy" | "haiku" | "other";
+export type CliKind = "claude" | "codex" | "agy" | "opencode" | "haiku" | "other";
 
 export const CLI_COLORS: Record<CliKind, string> = {
   claude: "#d97757",
   codex: "#4c6ef5",
   agy: "#15aabf",
+  opencode: "#ae3ec9",
   haiku: "#40c057",
   other: "#868e96",
 };
@@ -12,8 +13,18 @@ export const CLI_THEME: Record<CliKind, string> = {
   claude: "claude",
   codex: "suggestion",
   agy: "success",
+  opencode: "warning",
   haiku: "remember",
   other: "subtle",
+};
+
+export const CLI_LABELS: Record<CliKind, string> = {
+  claude: "claude",
+  codex: "codex",
+  agy: "agy",
+  opencode: "opencode",
+  haiku: "haiku",
+  other: "agent",
 };
 
 const TILE_BG = "#212529";
@@ -25,11 +36,20 @@ export const NAMES: readonly string[] = [
   "Ezra", "Fay", "Gil", "Hux", "Ivo", "Juno", "Kai", "Lior", "Mika", "Nix",
 ];
 
+export function normalizeCliName(client: string | null | undefined): string {
+  const c = (client ?? "").trim().toLowerCase();
+  if (c === "") return "";
+  if (c === "antigravity" || c === "agy") return "agy";
+  if (c === "claude-subagent") return "claude";
+  return c;
+}
+
 export function cliKind(client: string | null | undefined, model?: string | null): CliKind {
-  const c = (client ?? "").toLowerCase();
+  const c = normalizeCliName(client);
   const m = (model ?? "").toLowerCase();
   if (c.includes("codex")) return "codex";
   if (c.includes("agy") || c.includes("antigravity") || c.includes("gemini")) return "agy";
+  if (c.includes("opencode") || (c === "" && m.includes("opencode"))) return "opencode";
   if (c.includes("haiku") || m.includes("haiku")) return "haiku";
   if (c.includes("claude") || c === "") return m.includes("haiku") ? "haiku" : "claude";
   return "other";
@@ -92,6 +112,7 @@ const SHAPES: Record<CliKind, readonly string[]> = {
   claude: [".HHHH.", ".SeeS.", ".SSSS.", "BBBBBB"],
   codex: ["HHHHHH", "BBBBBB", ".SSSS.", ".BBBB."],
   agy: ["..HH..", ".SeeS.", ".SSSS.", "BB..BB"],
+  opencode: [".HHHH.", "BSSSSB", ".SeeS.", ".BBBB."],
   haiku: ["......", ".HHHH.", ".SeeS.", "..BB.."],
   other: ["......", ".SSSS.", ".SeeS.", ".BBBB."],
 };

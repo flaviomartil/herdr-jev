@@ -82,3 +82,31 @@ test("interactive falls back to existing plain overview when redirected", async 
     expect(JSON.parse(await invoke(["--json", "--interactive"]))).toEqual(JSON.parse(await invoke(["--json"])));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("radar renders liveRun status/tool/summary/model from events.jsonl when progress report is absent", async () => {
+  const enriched = (await readOverview(run, runs, now, { radar: true })).map((agent) =>
+    agent.pane === "p2"
+      ? {
+          ...agent,
+          model: "opencode-go/muse-ember-1.1-free",
+          report: null,
+          liveRun: {
+            runId: "xm1",
+            cli: "opencode",
+            model: "opencode-go/muse-ember-1.1-free",
+            status: "working",
+            reason: null,
+            tool: "Bash",
+            toolPhase: "start",
+            summary: "bun test",
+            active: true,
+            lastEventAt: now,
+          },
+        }
+      : agent,
+  );
+  const screen = renderRadar(enriched, { global: false, expanded: false, selected: "p2", notice: "" }, 120, 24, false, {});
+  expect(screen).toContain("opencode-go/muse-ember-1.1-free");
+  expect(screen).toContain("working · Bash: bun test");
+  expect(screen).not.toContain("Update unavailable");
+});

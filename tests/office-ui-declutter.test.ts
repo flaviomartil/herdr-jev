@@ -216,6 +216,9 @@ import { formatCommand } from "../herdr-plugin/office/src/render.mjs";
 test("formatCommand parses raw command strings", () => {
   expect(formatCommand("node /home/user/.nvm/versions/node/v22.22.2/bin/node /home/user/.local/share/codex.js", "")).toBe("codex");
   expect(formatCommand("claude --model something bun test", "claude")).toBe("claude · bun test");
+  expect(formatCommand("/usr/local/bin/agy -p=review", "")).toBe("agy");
+  expect(formatCommand("node /tmp/antigravity/run.js", "")).toBe("agy");
+  expect(formatCommand("python3 strategy.py", "")).toBe("python3 strategy.py");
 });
 
 import { renderFrame } from "../herdr-plugin/office/src/render.mjs";

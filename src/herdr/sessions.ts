@@ -35,7 +35,7 @@ export async function previewSession(key: string, query?: string) {
 
 export async function openSession(session: any, run: RunCommand = createProcessCommandAdapter(), options: { workspaceId?: string | null; verifyIdentity?: boolean; pane?: { pane: string; terminalId?: string | null; workspaceId?: string | null } } = {}) {
   sessionRow(session);
-  if (!["claude", "codex", "kimi", "opencode"].includes(session.client) || !isAbsolute(session.cwd)) throw new Error("Unsupported session destination");
+  if (!["claude", "codex", "kimi", "opencode", "agy", "antigravity"].includes(session.client) || !isAbsolute(session.cwd)) throw new Error("Unsupported session destination");
   if (options.verifyIdentity) {
     const data = await historyCommand(["list", "--no-index", "--client", session.client, "--search", session.native_id, "--limit", "10000"], run);
     if (!Array.isArray(data.sessions) || data.sessions.length >= 10000) throw new Error("Session alias unresolved");

@@ -196,3 +196,31 @@ test("editedFilesFromHistory and readWorktreeEditedFiles normalize subdir paths 
   );
   expect(map.get("p1")).toEqual(["sub/radar.ts"]);
 });
+
+test("readRadarActivity accepts agy refs against antigravity sessions and handles missing DB gracefully", async () => {
+  const root = mkdtempSync(join(tmpdir(), "radar-activity-agy-"));
+  try {
+    const historyPath = join(root, "index.sqlite3");
+    const db = new Database(historyPath);
+    db.run("CREATE TABLE sessions (key TEXT, client TEXT, native_id TEXT)");
+    db.run("CREATE TABLE messages (session_key TEXT, event_id TEXT, seq INTEGER, role TEXT, kind TEXT, timestamp TEXT, text TEXT, meta TEXT)");
+    db.run("INSERT INTO sessions VALUES ('antigravity:conv-1', 'antigravity', 'conv-1')");
+    db.run("INSERT INTO messages VALUES ('antigravity:conv-1', 'u1', 1, 'user', 'text', '2026-01-01T00:00:00Z', 'hi', '{}')");
+    db.run("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ["antigravity:conv-1", "c1", 2, "assistant", "tool_call", "2026-01-01T00:00:01Z", JSON.stringify({ tool: "edit_file", arguments: { Path: "/repo/a.ts" } }), JSON.stringify({ callId: "c1" })]);
+    db.close();
+
+    const entries = await readRadarActivity(
+      { pane: "p-agy", session: "agy:conv-1", cwd: "/repo" },
+      { stateDir: root, historyPath, runs: [], uniqueHandle: false, receipts: () => [] },
+    );
+    expect(entries.some((e) => e.kind === "turn")).toBe(true);
+
+    const missing = await readRadarActivity(
+      { pane: "p-agy", session: "agy:missing", cwd: "/repo" },
+      { stateDir: join(root, "none"), historyPath: join(root, "none.sqlite3"), runs: [], uniqueHandle: false, receipts: () => [] },
+    );
+    expect(missing.some((e) => e.id === "history-unavailable:agy:missing")).toBe(true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

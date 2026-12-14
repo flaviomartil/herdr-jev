@@ -380,7 +380,22 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
   const startedAt = Date.now();
 
   return new Promise<WorkerReport>((resolve) => {
-    const child = spawn(bin, args, { cwd: opts.cwd, detached: SPAWN_DETACHED, stdio: ["pipe", "pipe", "pipe"], env, windowsHide: true });
+    const paneId = env.HERDR_PANE_ID?.trim() || undefined;
+    const parent = env.HERDR_JEV_PARENT?.trim() || undefined;
+    const parentRunId = env.HERDR_JEV_PARENT_RUN_ID?.trim() || undefined;
+    const stateDir = (() => {
+      try { return traceStateDir(env); } catch { return undefined; }
+    })();
+    const childEnv: NodeJS.ProcessEnv = { ...env };
+    // Never share worker-run's own run ID with the child CLI so worker-run stays single-writer
+    // on its events.jsonl while adapter hooks link their own run dir back via parentRunId.
+    delete childEnv.HERDR_JEV_RUN_ID;
+    if (stateDir) childEnv.HERDR_JEV_STATE_DIR = stateDir;
+    const childParent = parent ?? paneId;
+    if (childParent) childEnv.HERDR_JEV_PARENT = childParent;
+    childEnv.HERDR_JEV_PARENT_RUN_ID = opts.runId;
+
+    const child = spawn(bin, args, { cwd: opts.cwd, detached: SPAWN_DETACHED, stdio: ["pipe", "pipe", "pipe"], env: childEnv, windowsHide: true });
     const pid = child.pid ?? 0;
     let finished = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
@@ -402,7 +417,20 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
     const tail: string[] = [];
     const raw: string[] = [];
 
-    appendEvent(opts.runId, { type: "start", pid, pgid: pid, wrapperPid: process.pid, cli: opts.cli, model: opts.model, effort: opts.effort ?? null, argv: [bin, ...shownArgs], cwd: opts.cwd ?? process.cwd() }, env);
+    appendEvent(opts.runId, {
+      type: "start",
+      pid,
+      pgid: pid,
+      wrapperPid: process.pid,
+      cli: opts.cli,
+      model: opts.model,
+      effort: opts.effort ?? null,
+      argv: [bin, ...shownArgs],
+      cwd: opts.cwd ?? process.cwd(),
+      ...(paneId ? { paneId } : {}),
+      ...(parent ? { parent } : {}),
+      ...(parentRunId ? { parentRunId } : {}),
+    }, env);
     reportHerdr(env, opts.cli, "working", `${opts.cli} ${opts.model}`);
 
     let authKilled = false;

@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { formatOverviewRun, matchRunForPane, readOverview, cleanModel } from "../src/herdr/overview.js";
 
 test("overview joins projects, deduplicates branch reads and excludes transcripts", async () => {
@@ -201,4 +204,70 @@ test("matchRunForPane and readOverview fail closed on ambiguous sibling CWDs wit
   const byPane = new Map(agents.map((a) => [a.pane, a]));
   expect(byPane.get("p1")?.run).toBe("reviewer:working 20s ago");
   expect(byPane.get("p2")?.run).toBe("");
+});
+
+test("readOverview includes agy/antigravity nativeSession and enriches missing model/progress from runs/*/events.jsonl", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "overview-events-"));
+  try {
+    const now = 2_000_000;
+    const mkRun = (id: string, lines: object[]) => {
+      const dir = join(stateDir, "runs", id);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "events.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    };
+
+    mkRun("xm1-pane", [
+      { t: now - 10_000, type: "start", cli: "opencode", model: "opencode-go/muse-ember-1.1-free", cwd: "/tmp/oc", paneId: "p-oc" },
+      { t: now - 2_000, type: "tool", phase: "start", tool: "Bash", summary: "bun test" },
+    ]);
+    mkRun("xm2-session", [
+      { t: now - 12_000, type: "start", cli: "antigravity", sessionId: "agy-sess-1", model: "gemini-3-pro", cwd: "/tmp/agy" },
+      { t: now - 1_500, type: "status", status: "blocked", reason: "approval", message: "Approve deploy" },
+    ]);
+    const bigDir = join(stateDir, "runs", "xm3-big");
+    mkdirSync(bigDir, { recursive: true });
+    const startLine = JSON.stringify({ t: now - 20_000, type: "start", cli: "codex", pid: 4242, model: "gpt-6.1-sol", cwd: "/tmp/big" }) + "\n";
+    const pad = (JSON.stringify({ t: now - 10_000, type: "out", line: "x".repeat(500) }) + "\n").repeat(600);
+    const tailLine = JSON.stringify({ t: now - 500, type: "tool", phase: "start", tool: "Edit", summary: "src/app.ts" }) + "\n";
+    writeFileSync(join(bigDir, "events.jsonl"), startLine + pad + tailLine);
+    mkRun("xm4-clicwd", [
+      { t: now - 8_000, type: "start", cli: "codex", model: "gpt-6.1-terra", cwd: "/tmp/solo" },
+      { t: now - 1_000, type: "status", status: "working", message: "Running checks" },
+    ]);
+
+    const snapshot = {
+      workspaces: [{ workspace_id: "w1", label: "Demo", branch: "main" }],
+      agents: [
+        { workspace_id: "w1", pane_id: "p-oc", cwd: "/tmp/oc", agent: "opencode", agent_status: "working", tokens: { jev_handle: "opencode" } },
+        { workspace_id: "w1", pane_id: "p-agy", cwd: "/tmp/agy", agent: "agy", agent_status: "idle", agent_session: { kind: "id", value: "agy-sess-1" }, tokens: { jev_handle: "agy" } },
+        { workspace_id: "w1", pane_id: "p-big", cwd: "/tmp/big", agent: "codex", pid: 4242, agent_status: "working", tokens: {} },
+        { workspace_id: "w1", pane_id: "p-solo", cwd: "/tmp/solo", agent: "codex", agent_status: "working", tokens: {} },
+      ],
+    };
+    const runCommand = async () => ({ ok: true, code: 0, stderr: "", stdout: JSON.stringify({ result: { snapshot } }) });
+    const rows = await readOverview(runCommand, stateDir, now, { radar: true });
+    const byPane = new Map(rows.map((r) => [r.pane, r]));
+
+    expect(byPane.get("p-oc")).toMatchObject({
+      model: "opencode-go/muse-ember-1.1-free",
+      liveRun: { runId: "xm1-pane", tool: "Bash", summary: "bun test", status: "working", active: true },
+    });
+    expect(byPane.get("p-agy")).toMatchObject({
+      nativeSession: "agy:agy-sess-1",
+      model: "gemini-3-pro",
+      attention: "now",
+      attentionReason: "approval",
+      liveRun: { runId: "xm2-session", status: "blocked", reason: "approval", active: true },
+    });
+    expect(byPane.get("p-big")).toMatchObject({
+      model: "gpt-6.1-sol",
+      liveRun: { runId: "xm3-big", tool: "Edit", summary: "src/app.ts", active: true },
+    });
+    expect(byPane.get("p-solo")).toMatchObject({
+      model: "gpt-6.1-terra",
+      liveRun: { runId: "xm4-clicwd", status: "working", summary: "Running checks", active: true },
+    });
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true });
+  }
 });

@@ -16,8 +16,8 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { homedir, userInfo } from "node:os";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const MAX_STDIN_BYTES = 256 * 1024;
@@ -174,13 +174,95 @@ function looksLikeHostAndPort(user, rest) {
   return /^\d{1,5}\//.test(rest) && (user === "localhost" || user.includes("."));
 }
 
-export function resolveStateRoot(env = process.env) {
+function safeUserHome(override) {
+  if (typeof override === "string" && override.trim()) return override.trim();
+  try {
+    return userInfo().homedir;
+  } catch {
+    return homedir();
+  }
+}
+
+function isIsolatedAccountDir(value) {
+  if (typeof value !== "string" || !value.trim()) return false;
+  return /[\\/]ai-harness[\\/]accounts[\\/]/.test(value);
+}
+
+function expandHomePath(value, baseHome) {
+  if (value === "~") return baseHome;
+  if (value.startsWith("~/")) return join(baseHome, value.slice(2));
+  return value;
+}
+
+function readToolEnvStateDir(filePath, baseHome) {
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf8"));
+    const candidates = [parsed?.HERDR_JEV_STATE_DIR, parsed?.tools?.["herdr-jev"]?.stateDir];
+    for (const raw of candidates) {
+      if (typeof raw !== "string") continue;
+      const expanded = expandHomePath(raw.trim(), baseHome);
+      if (expanded && isAbsolute(expanded)) return expanded;
+    }
+  } catch {}
+  return null;
+}
+
+function isTestGuardActive(env) {
+  return env.HERDR_JEV_TEST_GUARD === "1" || env.AI_HARNESS_TEST_GUARD === "1";
+}
+
+export function resolveStateRoot(env = process.env, options = {}) {
   const explicit = env.HERDR_JEV_STATE_DIR?.trim();
   if (explicit) return explicit;
-  const xdg = env.XDG_STATE_HOME?.trim();
+
+  const isForeignPlugin = Boolean(env.HERDR_PLUGIN_ID && env.HERDR_PLUGIN_ID !== "herdr-jev");
+  const pluginState = isForeignPlugin ? "" : (env.HERDR_PLUGIN_STATE_DIR?.trim() || "");
+  if (pluginState) return pluginState;
+
+  const envHome = env.HOME?.trim() || "";
+  const baseHome = envHome || homedir();
+  const xdgConfig = env.XDG_CONFIG_HOME?.trim() || "";
+  const configHome = xdgConfig && isAbsolute(xdgConfig) ? xdgConfig : join(baseHome, ".config");
+
+  const configToolEnv = readToolEnvStateDir(join(configHome, "herdr-jev", "tool-env.json"), baseHome);
+  if (configToolEnv) return configToolEnv;
+
+  const explicitGenerated = env.AI_HARNESS_GENERATED_DIR?.trim() || "";
+  if (explicitGenerated) {
+    const generatedToolEnv = readToolEnvStateDir(join(explicitGenerated, "tool-env.json"), baseHome);
+    if (generatedToolEnv) return generatedToolEnv;
+  }
+
+  const xdg = env.XDG_STATE_HOME?.trim() || "";
+  if (xdg && !isIsolatedAccountDir(xdg)) return join(xdg, "herdr-jev");
+
+  if (!xdg && !isIsolatedAccountDir(baseHome) && !isTestGuardActive(env)) {
+    const generatedToolEnv = readToolEnvStateDir(
+      join(baseHome, ".local", "share", "ai-harness", "generated", "tool-env.json"),
+      baseHome,
+    );
+    if (generatedToolEnv) return generatedToolEnv;
+  }
+
+  if (isIsolatedAccountDir(xdg) || isIsolatedAccountDir(envHome)) {
+    const realHome = safeUserHome(options.realHome);
+    if (realHome && !isIsolatedAccountDir(realHome)) {
+      const realConfigToolEnv = readToolEnvStateDir(join(realHome, ".config", "herdr-jev", "tool-env.json"), realHome);
+      if (realConfigToolEnv) return realConfigToolEnv;
+      if (!isTestGuardActive(env)) {
+        const realGeneratedToolEnv = readToolEnvStateDir(
+          join(realHome, ".local", "share", "ai-harness", "generated", "tool-env.json"),
+          realHome,
+        );
+        if (realGeneratedToolEnv) return realGeneratedToolEnv;
+      }
+      const realState = join(realHome, ".local", "state", "herdr-jev");
+      if (existsSync(realState)) return realState;
+    }
+  }
+
   if (xdg) return join(xdg, "herdr-jev");
-  const home = env.HOME?.trim() || homedir();
-  return join(home, ".local", "state", "herdr-jev");
+  return join(baseHome, ".local", "state", "herdr-jev");
 }
 
 export function sanitizeRunId(sessionId) {
@@ -277,6 +359,163 @@ function nonEmptyString(value) {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function finiteNonNegative(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function extractEnvContext(env = process.env) {
+  const paneId = nonEmptyString(env?.HERDR_PANE_ID);
+  const parent = nonEmptyString(env?.HERDR_JEV_PARENT);
+  const parentRunId = nonEmptyString(env?.HERDR_JEV_PARENT_RUN_ID);
+  const pid = Number.isInteger(process.ppid) && process.ppid > 1 ? process.ppid : process.pid;
+  return {
+    ...(paneId ? { paneId } : {}),
+    ...(parent ? { parent } : {}),
+    ...(parentRunId ? { parentRunId } : {}),
+    ...(Number.isInteger(pid) && pid > 0 ? { pid } : {}),
+  };
+}
+
+function compactPathForSummary(rawPath, cwd) {
+  const clean = nonEmptyString(rawPath);
+  if (!clean) return null;
+  if (cwd) {
+    const normCwd = cwd.replace(/\/+$/, "");
+    if (normCwd && clean.startsWith(`${normCwd}/`)) {
+      return clean.slice(normCwd.length + 1);
+    }
+  }
+  const parts = clean.split(/[\\/]+/).filter(Boolean);
+  if (parts.length >= 2 && isAbsolute(clean)) {
+    return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+  }
+  return basename(clean) || clean;
+}
+
+function extractPatchTargets(rawPatch, cwd) {
+  if (typeof rawPatch !== "string" || !rawPatch) return null;
+  const targets = [];
+  for (const line of rawPatch.split(/\r?\n/)) {
+    const match = line.match(/^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(.+?)\s*$/);
+    if (match) {
+      const compact = compactPathForSummary(match[1], cwd);
+      if (compact && !targets.includes(compact)) targets.push(compact);
+    }
+    if (targets.length >= 4) break;
+  }
+  return targets.length > 0 ? targets.join(", ") : null;
+}
+
+function extractToolSummary(toolName, toolInput, rawCommand, cwd) {
+  if (rawCommand) {
+    return redactSummary(rawCommand, 160) || null;
+  }
+  const lower = String(toolName || "").toLowerCase();
+  if (typeof toolInput === "string") {
+    if (lower.includes("patch")) {
+      const targets = extractPatchTargets(toolInput, cwd);
+      return targets ? redactSummary(targets, 160) : null;
+    }
+    return null;
+  }
+  if (!toolInput || typeof toolInput !== "object") return null;
+  if (lower.includes("patch")) {
+    const patchText = toolInput.patch ?? toolInput.input ?? toolInput.command ?? "";
+    const targets = extractPatchTargets(typeof patchText === "string" ? patchText : "", cwd);
+    if (targets) return redactSummary(targets, 160);
+  }
+  const pathKeys = [
+    "file_path",
+    "filePath",
+    "path",
+    "Path",
+    "TargetFile",
+    "AbsolutePath",
+    "SearchPath",
+    "DirectoryPath",
+    "SearchDirectory",
+    "directory",
+    "dir",
+  ];
+  for (const key of pathKeys) {
+    const compact = compactPathForSummary(toolInput[key], cwd);
+    if (compact) return redactSummary(compact, 160);
+  }
+  const valueKeys = ["pattern", "Pattern", "query", "Query", "url", "Url", "target", "glob"];
+  for (const key of valueKeys) {
+    const val = nonEmptyString(toolInput[key]);
+    if (val) return redactSummary(val, 160);
+  }
+  return null;
+}
+
+function extractCallId(payload) {
+  const candidates = [
+    payload?.tool_use_id,
+    payload?.toolUseId,
+    payload?.call_id,
+    payload?.callID,
+    payload?.callId,
+    payload?.tool_call_id,
+  ];
+  for (const val of candidates) {
+    const s = nonEmptyString(val);
+    if (s) return s.slice(0, 120);
+  }
+  return null;
+}
+
+function extractDurationMs(payload, toolResponse) {
+  const sources = [toolResponse, toolResponse?.metadata, payload];
+  for (const src of sources) {
+    if (!src || typeof src !== "object") continue;
+    for (const key of ["durationMs", "duration_ms", "elapsedMs", "elapsed_ms"]) {
+      const n = finiteNonNegative(src[key]);
+      if (n !== null) return Math.round(n);
+    }
+  }
+  return null;
+}
+
+function extractUsage(payload, toolResponse) {
+  const candidates = [payload?.usage, toolResponse?.usage, toolResponse?.metadata?.usage];
+  for (const src of candidates) {
+    if (!src || typeof src !== "object") continue;
+    const inputTokens = finiteNonNegative(src.inputTokens ?? src.input_tokens);
+    const outputTokens = finiteNonNegative(src.outputTokens ?? src.output_tokens);
+    const cacheReadTokens = finiteNonNegative(
+      src.cacheReadTokens ?? src.cache_read_tokens ?? src.cache_read_input_tokens ?? src.cache?.read,
+    );
+    const costUsd = finiteNonNegative(src.costUsd ?? src.cost_usd ?? src.cost);
+    const hasPositive = (inputTokens ?? 0) > 0
+      || (outputTokens ?? 0) > 0
+      || (cacheReadTokens ?? 0) > 0
+      || (costUsd ?? 0) > 0;
+    if (!hasPositive) continue;
+    return {
+      ...(inputTokens !== null ? { inputTokens } : {}),
+      ...(outputTokens !== null ? { outputTokens } : {}),
+      ...(cacheReadTokens !== null ? { cacheReadTokens } : {}),
+      ...(costUsd !== null ? { costUsd } : {}),
+    };
+  }
+  return null;
+}
+
+function findLastModel(existing) {
+  if (!existing) return null;
+  const lines = existing.split("\n");
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i].trim();
+    if (!line || !line.includes('"model"')) continue;
+    try {
+      const ev = JSON.parse(line);
+      if (typeof ev?.model === "string" && ev.model.trim()) return ev.model.trim();
+    } catch {}
+  }
+  return null;
+}
+
 function extractShellCommand(toolName, toolInput) {
   const lower = String(toolName || "").toLowerCase();
   if (!["bash", "shell", "exec", "exec_command", "local_shell", "terminal", "run_command"].includes(lower)) {
@@ -339,7 +578,7 @@ function redactSummary(raw, maxChars = 240) {
   return redacted.length > maxChars ? redacted.slice(-maxChars) : redacted;
 }
 
-export function normalizeCodexHookEvent(payload, now = Date.now()) {
+export function normalizeCodexHookEvent(payload, now = Date.now(), options = {}) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return null;
   }
@@ -359,14 +598,19 @@ export function normalizeCodexHookEvent(payload, now = Date.now()) {
   const cwd = nonEmptyString(payload.cwd) ?? nonEmptyString(payload.workspace_dir);
   const model = nonEmptyString(payload.model);
   const turnId = nonEmptyString(payload.turn_id) ?? nonEmptyString(payload.turnId);
+  const callId = extractCallId(payload);
   const toolInput = payload.tool_input ?? payload.input ?? null;
   const toolResponse = payload.tool_response ?? payload.tool_output ?? payload.output ?? null;
   const safeCwd = cwd ? redactSecrets(cwd).slice(0, 300) : null;
-  const safeModel = model ? redactSecrets(model).slice(0, 120) : null;
+  const safeModel = model ? redactSecrets(model).slice(0, 160) : null;
   const safeTool = toolName ? redactSecrets(toolName).slice(0, 120) : null;
+  const envCtx = extractEnvContext(options.env ?? process.env);
 
   const rawCommand = extractShellCommand(safeTool, toolInput);
   const redactedCommand = rawCommand ? redactSecrets(rawCommand).slice(0, 300) : null;
+  const toolSummary = extractToolSummary(safeTool, toolInput, rawCommand, cwd);
+  const durationMs = extractDurationMs(payload, toolResponse);
+  const usage = extractUsage(payload, toolResponse);
   const events = [];
 
   const kind = (hookEvent || "").trim();
@@ -379,6 +623,7 @@ export function normalizeCodexHookEvent(payload, now = Date.now()) {
         sessionId,
         ...(safeModel ? { model: safeModel } : {}),
         ...(safeCwd ? { cwd: safeCwd } : {}),
+        ...envCtx,
       });
       break;
     }
@@ -390,6 +635,7 @@ export function normalizeCodexHookEvent(payload, now = Date.now()) {
         cli: "codex",
         sessionId,
         state: "working",
+        status: "working",
         ...(turnId ? { turnId } : {}),
       });
       break;
@@ -402,23 +648,28 @@ export function normalizeCodexHookEvent(payload, now = Date.now()) {
         cli: "codex",
         sessionId,
         ...(turnId ? { turnId } : {}),
+        ...(callId ? { callId } : {}),
         tool: safeTool || "unknown",
+        phase: "start",
         status: "start",
+        ...(toolSummary ? { summary: toolSummary } : {}),
         ...(redactedCommand ? { command: redactedCommand } : {}),
       });
       break;
     }
 
     case "PermissionRequest": {
+      const detail = toolSummary || redactedCommand;
       events.push({
         t: now,
         type: "status",
         cli: "codex",
         sessionId,
         state: "blocked",
+        status: "blocked",
         reason: "approval",
         ...(safeTool ? { tool: safeTool } : {}),
-        ...(redactedCommand ? { tail: redactedCommand } : {}),
+        ...(detail ? { message: detail, tail: redactedCommand || detail } : {}),
       });
       break;
     }
@@ -442,9 +693,13 @@ export function normalizeCodexHookEvent(payload, now = Date.now()) {
         cli: "codex",
         sessionId,
         ...(turnId ? { turnId } : {}),
+        ...(callId ? { callId } : {}),
         tool: safeTool || "unknown",
+        phase: failed ? "error" : "done",
         status: failed ? "error" : "done",
         exitCode,
+        ...(durationMs !== null ? { durationMs } : {}),
+        ...(toolSummary ? { summary: toolSummary } : {}),
         ...(redactedCommand ? { command: redactedCommand } : {}),
       });
 
@@ -457,7 +712,9 @@ export function normalizeCodexHookEvent(payload, now = Date.now()) {
           cli: "codex",
           sessionId,
           kind: receiptKind,
+          ok: !failed,
           status: failed ? "fail" : "pass",
+          tool: safeTool || "unknown",
           exitCode: exitCode ?? (failed ? 1 : 0),
           command: redactedCommand,
           summary: summary || `${receiptKind} ${failed ? "failed" : "passed"}`,
@@ -483,8 +740,9 @@ export function normalizeCodexHookEvent(payload, now = Date.now()) {
         cli: "codex",
         sessionId,
         state: failed ? "error" : "idle",
+        status: failed ? "error" : "idle",
         ...(turnId ? { turnId } : {}),
-        ...(tail ? { tail } : {}),
+        ...(tail ? { message: tail, tail } : {}),
       });
       break;
     }
@@ -498,6 +756,7 @@ export function normalizeCodexHookEvent(payload, now = Date.now()) {
         || (typeof exitCode === "number" && exitCode !== 0),
       );
       const tail = redactSummary(extractOutputText(payload, toolResponse), 240);
+      const reason = nonEmptyString(payload.reason) ?? nonEmptyString(payload.stop_reason);
       events.push({
         t: now,
         type: "exit",
@@ -505,6 +764,7 @@ export function normalizeCodexHookEvent(payload, now = Date.now()) {
         sessionId,
         outcome: failed ? "failed" : "done",
         code: exitCode ?? (failed ? 1 : 0),
+        ...(reason ? { reason: redactSecrets(reason).slice(0, 120) } : {}),
         ...(tail ? { tail } : {}),
       });
       break;
@@ -517,11 +777,23 @@ export function normalizeCodexHookEvent(payload, now = Date.now()) {
         cli: "codex",
         sessionId,
         state: "working",
+        status: "working",
         ...(kind ? { hookEvent: redactSecrets(kind).slice(0, 64) } : {}),
         ...(safeTool ? { tool: safeTool } : {}),
       });
       break;
     }
+  }
+
+  if (usage) {
+    events.push({
+      t: now,
+      type: "usage",
+      cli: "codex",
+      sessionId,
+      ...usage,
+      ...(safeModel ? { model: safeModel } : {}),
+    });
   }
 
   return {
@@ -560,7 +832,7 @@ export function appendNormalizedEvents(normalized, options = {}) {
     return null;
   }
   const env = options.env ?? process.env;
-  const stateRoot = resolveStateRoot(env);
+  const stateRoot = resolveStateRoot(env, options);
   const runsRoot = join(stateRoot, "runs");
   const runDir = join(runsRoot, normalized.runId);
   const filePath = join(runDir, "events.jsonl");
@@ -591,7 +863,7 @@ export function appendNormalizedEvents(normalized, options = {}) {
       if (existing && !existing.endsWith("\n")) existing += "\n";
     }
 
-    const outgoing = [...normalized.events];
+    const outgoing = normalized.events.map((ev) => ({ ...ev }));
     const hasStart = existing.includes('"type":"start"') || outgoing.some((ev) => ev.type === "start");
     if (!hasStart) {
       const firstTs = typeof outgoing[0]?.t === "number" ? outgoing[0].t : Date.now();
@@ -602,7 +874,15 @@ export function appendNormalizedEvents(normalized, options = {}) {
         sessionId: normalized.sessionId,
         ...(normalized.model ? { model: normalized.model } : {}),
         ...(normalized.cwd ? { cwd: normalized.cwd } : {}),
+        ...extractEnvContext(env),
       });
+    } else if (normalized.model) {
+      const lastModel = findLastModel(existing);
+      const alreadyHasModel = outgoing.some((ev) => ev.model === normalized.model);
+      if (normalized.model !== lastModel && !alreadyHasModel) {
+        const target = outgoing.find((ev) => ev.type === "status" || ev.type === "tool" || ev.type === "exit") ?? outgoing[0];
+        if (target) target.model = normalized.model;
+      }
     }
 
     const addition = `${outgoing.map((ev) => JSON.stringify(ev)).join("\n")}\n`;
@@ -633,7 +913,7 @@ export function processCodexHookInput(rawStdin, options = {}) {
   } catch {
     return null;
   }
-  const normalized = normalizeCodexHookEvent(payload, options.now ?? Date.now());
+  const normalized = normalizeCodexHookEvent(payload, options.now ?? Date.now(), options);
   if (!normalized) return null;
   return appendNormalizedEvents(normalized, options);
 }

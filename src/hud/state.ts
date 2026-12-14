@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { existsSync, readdirSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { healthFile, type HealthData } from "../failover/health.js";
@@ -14,10 +14,19 @@ export interface HudHarnessSummary {
   harness: string;
   active: number;
   running: number;
+  blocked?: number;
+  retry?: number;
   recoverable: number;
   reconcileRequired: number;
   completed: number;
   total: number;
+}
+
+export interface HudRunUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  costUsd: number;
 }
 
 export interface HudRunEntry {
@@ -31,6 +40,7 @@ export interface HudRunEntry {
   lastEventAt: number | null;
   lastActivity: string | null;
   toolCount: number;
+  usage?: HudRunUsage;
 }
 
 export interface HudSessionEntry {
@@ -144,6 +154,49 @@ function inferHarnessFromRunId(runId: string, events: Array<{ type: string; [key
   return "unknown";
 }
 
+const EVENTS_TAIL_BYTES = 256 * 1024;
+const EVENTS_HEAD_BYTES = 8 * 1024;
+
+function readHeadChunk(path: string, maxBytes: number): string {
+  try {
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size === 0) return "";
+    const length = Math.min(stat.size, maxBytes);
+    const fd = openSync(path, "r");
+    try {
+      const buf = Buffer.allocUnsafe(length);
+      let offset = 0;
+      while (offset < length) {
+        const bytesRead = readSync(fd, buf, offset, length - offset, offset);
+        if (bytesRead <= 0) break;
+        offset += bytesRead;
+      }
+      const text = buf.subarray(0, offset).toString("utf8");
+      if (length === stat.size) return text;
+      const lastNewline = text.lastIndexOf("\n");
+      return lastNewline === -1 ? "" : text.slice(0, lastNewline);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return "";
+  }
+}
+
+function readEventFileHeadAndTail(path: string): { headRaw: string; tailRaw: string } | null {
+  try {
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink() || !stat.isFile()) return null;
+    if (stat.size === 0) return null;
+    const tailRaw = readBoundedTail(path, EVENTS_TAIL_BYTES);
+    if (!tailRaw) return null;
+    const headRaw = stat.size > EVENTS_TAIL_BYTES ? readHeadChunk(path, EVENTS_HEAD_BYTES) : "";
+    return { headRaw, tailRaw };
+  } catch {
+    return null;
+  }
+}
+
 function readRunsAndEvidence(stateDir: string | null): {
   runs: HudRunEntry[];
   evidence: HudEvidenceEntry[];
@@ -166,39 +219,97 @@ function readRunsAndEvidence(stateDir: string | null): {
 
   for (const runId of entries) {
     const evPath = join(runsRoot, runId, "events.jsonl");
-    const raw = readBoundedTail(evPath, 256 * 1024);
-    if (!raw) continue;
+    const chunks = readEventFileHeadAndTail(evPath);
+    if (!chunks) continue;
+    let headEvents: Array<{ t: number; type: string; [key: string]: unknown }> = [];
     let events: Array<{ t: number; type: string; [key: string]: unknown }>;
     try {
-      events = parseEvents(raw);
+      if (chunks.headRaw) headEvents = parseEvents(chunks.headRaw);
+      events = parseEvents(chunks.tailRaw);
     } catch {
       continue;
     }
-    if (events.length === 0) continue;
+    if (events.length === 0 && headEvents.length === 0) continue;
 
-    const sum = summarize(runId, events as RunEvent[]);
-    const harness = inferHarnessFromRunId(runId, events);
-    const startEv = [...events].reverse().find((e) => e.type === "start");
-    const lastEv = events[events.length - 1];
+    const tailHasStart = events.some((e) => e.type === "start");
+    const headStart = !tailHasStart ? [...headEvents].reverse().find((e) => e.type === "start") : undefined;
+    const summaryEvents = headStart ? [headStart, ...events] : events;
+    const allMeta = headEvents.length > 0 ? [...headEvents, ...events] : events;
+
+    const sum = summarize(runId, summaryEvents as RunEvent[]);
+    const startEv = [...events].reverse().find((e) => e.type === "start") ?? headStart;
+    const harness = inferHarnessFromRunId(runId, startEv ? [startEv, ...allMeta] : allMeta);
+    const lastEv = events[events.length - 1] ?? headEvents[headEvents.length - 1];
     const lastStatus = [...events].reverse().find((e) => e.type === "status");
+    const statusValue = typeof lastStatus?.status === "string"
+      ? lastStatus.status
+      : typeof lastStatus?.state === "string"
+        ? lastStatus.state
+        : null;
     let effectiveState: string = sum.state;
-    if (effectiveState === "running" && lastStatus && typeof lastStatus.state === "string") {
-      if (lastStatus.state === "idle") effectiveState = "idle";
-      else if (lastStatus.state === "error") effectiveState = "failed";
+    if (effectiveState === "running" && statusValue) {
+      if (statusValue === "idle") effectiveState = "idle";
+      else if (statusValue === "error") effectiveState = "failed";
+      else if (statusValue === "blocked") effectiveState = "blocked";
+      else if (statusValue === "retry") effectiveState = "retry";
     }
 
     const toolEvents = events.filter((e) => e.type === "tool");
     const lastTool = toolEvents[toolEvents.length - 1];
     const lastOut = [...events].reverse().find((e) => e.type === "out");
     let lastActivity: string | null = null;
-    if (lastTool && typeof lastTool.tool === "string") {
-      lastActivity = redactSecrets(`${lastTool.tool}${lastTool.command ? `: ${String(lastTool.command)}` : ""}`).slice(0, 100);
+    if ((effectiveState === "blocked" || effectiveState === "retry") && lastStatus) {
+      const detail = typeof lastStatus.reason === "string" && lastStatus.reason.trim()
+        ? lastStatus.reason.trim()
+        : typeof lastStatus.message === "string" && lastStatus.message.trim()
+          ? lastStatus.message.trim()
+          : "";
+      lastActivity = redactSecrets(detail ? `${effectiveState}: ${detail}` : effectiveState).slice(0, 100);
+    } else if (lastTool && typeof lastTool.tool === "string") {
+      const toolDetail = typeof lastTool.summary === "string" && lastTool.summary.trim()
+        ? lastTool.summary.trim()
+        : typeof lastTool.command === "string" && lastTool.command.trim()
+          ? lastTool.command.trim()
+          : "";
+      lastActivity = redactSecrets(`${lastTool.tool}${toolDetail ? `: ${toolDetail}` : ""}`).slice(0, 100);
     } else if (lastOut && typeof lastOut.line === "string") {
       lastActivity = redactSecrets(lastOut.line).slice(0, 100);
     }
 
-    const model = typeof startEv?.model === "string" && startEv.model.trim() ? startEv.model.trim() : null;
+    let model: string | null = null;
+    for (let i = allMeta.length - 1; i >= 0; i--) {
+      const candidate = allMeta[i]?.model;
+      if (typeof candidate === "string" && candidate.trim()) {
+        model = candidate.trim();
+        break;
+      }
+    }
     const cwd = typeof startEv?.cwd === "string" && startEv.cwd.trim() ? startEv.cwd.trim() : null;
+
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let cacheReadTokens = 0;
+    let costUsd = 0;
+    let hasUsage = false;
+    for (const ev of events) {
+      if (ev.type !== "usage") continue;
+      if (typeof ev.inputTokens === "number" && Number.isFinite(ev.inputTokens) && ev.inputTokens >= 0) {
+        inputTokens += ev.inputTokens;
+        hasUsage = true;
+      }
+      if (typeof ev.outputTokens === "number" && Number.isFinite(ev.outputTokens) && ev.outputTokens >= 0) {
+        outputTokens += ev.outputTokens;
+        hasUsage = true;
+      }
+      if (typeof ev.cacheReadTokens === "number" && Number.isFinite(ev.cacheReadTokens) && ev.cacheReadTokens >= 0) {
+        cacheReadTokens += ev.cacheReadTokens;
+        hasUsage = true;
+      }
+      if (typeof ev.costUsd === "number" && Number.isFinite(ev.costUsd) && ev.costUsd >= 0) {
+        costUsd += ev.costUsd;
+        hasUsage = true;
+      }
+    }
 
     runs.push({
       runId,
@@ -210,7 +321,8 @@ function readRunsAndEvidence(stateDir: string | null): {
       endedAt: sum.endedAt,
       lastEventAt: typeof lastEv?.t === "number" ? lastEv.t : null,
       lastActivity,
-      toolCount: toolEvents.length,
+      toolCount: sum.toolCount,
+      ...(hasUsage ? { usage: { inputTokens, outputTokens, cacheReadTokens, costUsd } } : {}),
     });
 
     for (const ev of events) {
@@ -220,7 +332,9 @@ function readRunsAndEvidence(stateDir: string | null): {
         const exitCode = typeof ev.exitCode === "number" ? ev.exitCode : null;
         const status = ev.status === "pass" || ev.status === "fail"
           ? ev.status
-          : (exitCode === 0 ? "pass" : "fail");
+          : typeof ev.ok === "boolean"
+            ? (ev.ok ? "pass" : "fail")
+            : (exitCode === 0 ? "pass" : "fail");
         const command = typeof ev.command === "string" ? redactSecrets(ev.command).slice(0, 200) : null;
         const summaryText = typeof ev.summary === "string"
           ? redactSecrets(ev.summary).slice(0, 240)
@@ -410,16 +524,20 @@ export function loadHudState(options: LoadHudStateOptions = {}): HudState {
     const dbCounts = dbData.counts.get(harness) ?? {};
     const hRuns = runs.filter((r) => r.harness === harness);
     const running = hRuns.filter((r) => r.state === "running").length;
+    const blocked = hRuns.filter((r) => r.state === "blocked").length;
+    const retry = hRuns.filter((r) => r.state === "retry").length;
     const localDone = hRuns.filter((r) => r.state === "done").length;
     const activeDb = dbCounts.active ?? 0;
     const recoverable = dbCounts.recoverable ?? 0;
     const reconcileRequired = dbCounts.reconcile_required ?? 0;
     const completed = (dbCounts.completed ?? 0) + localDone;
-    const total = activeDb + recoverable + reconcileRequired + completed + running;
+    const total = activeDb + recoverable + reconcileRequired + completed + running + blocked + retry;
     harnesses.push({
       harness,
-      active: activeDb + running,
+      active: activeDb + running + blocked + retry,
       running,
+      blocked,
+      retry,
       recoverable,
       reconcileRequired,
       completed,
