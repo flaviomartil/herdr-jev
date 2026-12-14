@@ -471,6 +471,32 @@ describe("resolveAgentRepoMetadata and readOverview snapshot optimization", () =
     });
   });
 
+  test("matches a POSIX worktree when the agent cwd is the worktree root with a trailing slash", () => {
+    const agent = {
+      workspace_id: "w-unmatched",
+      foreground_cwd: "/work/repo/",
+      agent_status: "working",
+    };
+    const snapshot = {
+      workspaces: [],
+      worktrees: [
+        {
+          path: "/work/repo",
+          branch: "feat/posix-path",
+          label: "posix-repo",
+          open_workspace_id: "w-other",
+        },
+      ],
+    };
+
+    expect(resolveAgentRepoMetadata(agent, snapshot)).toEqual({
+      project: "posix-repo",
+      branch: "feat/posix-path",
+      worktreePath: "/work/repo",
+      workspaceId: "w-unmatched",
+    });
+  });
+
   test("matches a Windows worktree prefix when the agent cwd is nested inside it", () => {
     const agent = {
       workspace_id: "w-unmatched",

@@ -378,9 +378,9 @@ function findMatchingWorktree(
   }
 
   if (cwd) {
-    const exact = worktrees.find((wt: any) => wt?.path === cwd);
-    if (exact) return exact;
     const normalizedCwd = normalizePathForPrefix(cwd, pathImpl.sep);
+    const exact = worktrees.find((wt: any) => typeof wt?.path === "string" && normalizePathForPrefix(wt.path, pathImpl.sep) === normalizedCwd);
+    if (exact) return exact;
     const prefixMatches = worktrees
       .filter((wt: any) => typeof wt?.path === "string" && wt.path.length > 0 && normalizedCwd.startsWith(`${normalizePathForPrefix(wt.path, pathImpl.sep)}/`))
       .sort((a: any, b: any) => b.path.length - a.path.length);
