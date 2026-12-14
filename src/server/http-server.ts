@@ -88,16 +88,27 @@ function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
   res.end(JSON.stringify(body));
 }
-async function readBody(req: IncomingMessage): Promise<string> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    size += data.length;
-    if (size > 16384) { req.destroy(); throw new Error("body_too_large"); }
-    chunks.push(data);
-  }
-  return Buffer.concat(chunks).toString("utf8");
+function readBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const cleanup = () => {
+      req.off("data", onData);
+      req.off("end", onEnd);
+      req.off("error", onError);
+    };
+    const onData = (chunk: Buffer | string) => {
+      const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += data.length;
+      if (size > 16384) { cleanup(); reject(new Error("body_too_large")); return; }
+      chunks.push(data);
+    };
+    const onEnd = () => { cleanup(); resolve(Buffer.concat(chunks).toString("utf8")); };
+    const onError = (error: Error) => { cleanup(); reject(error); };
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", onError);
+  });
 }
 export function startHttpServer(opts: HttpServerOptions = {}): Promise<StartedHttpServer> {
   if (opts.enabled !== true) return Promise.reject(new Error("http_server_disabled"));
@@ -120,7 +131,14 @@ export function startHttpServer(opts: HttpServerOptions = {}): Promise<StartedHt
       const payload = await readBody(req);
       const result = await handleRequest({ method: req.method, path, query: url.search, body: payload, authorization: req.headers.authorization, origin: req.headers.origin, contentType: req.headers["content-type"] }, { token, stateDir: opts.stateDir });
       json(res, result.status, result.body);
-    } catch (error) { json(res, error instanceof Error && error.message === "body_too_large" ? 413 : 500, { error: "request failed" }); }
+    } catch (error) {
+      if (error instanceof Error && error.message === "body_too_large") {
+        res.once("finish", () => req.destroy());
+        res.setHeader("connection", "close");
+        return json(res, 413, { error: "request failed" });
+      }
+      json(res, 500, { error: "request failed" });
+    }
   });
   return new Promise((resolve, reject) => {
     server.once("error", reject);

@@ -82,6 +82,27 @@ describe("HTTP server", () => {
       await app.close();
     }
   });
+  test("replies 413 to a terminated chunked body over limit", async () => {
+    const app = await startHttpServer({ enabled: true, token, stateDir: dir() });
+    const socket = connect(app.port, "127.0.0.1");
+    try {
+      const payload = "x".repeat(17000);
+      const response = await new Promise<string>((resolve) => {
+        let data = "";
+        const timer = setTimeout(() => resolve(data || "timeout"), 3000);
+        const done = () => { clearTimeout(timer); resolve(data); };
+        socket.on("data", (chunk) => { data += chunk.toString(); });
+        socket.on("error", done);
+        socket.on("close", done);
+        socket.on("end", done);
+        socket.write(`POST /approvals/approval-1/decide HTTP/1.1\r\nHost: 127.0.0.1:${app.port}\r\nAuthorization: ${authorization}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n${payload.length.toString(16)}\r\n${payload}\r\n0\r\n\r\n`);
+      });
+      expect(response).toContain(" 413 ");
+    } finally {
+      socket.destroy();
+      await app.close();
+    }
+  });
   test("compares authorization hashes with fixed length for any supplied length", async () => {
     const spy = spyOn(crypto, "timingSafeEqual");
     try {
