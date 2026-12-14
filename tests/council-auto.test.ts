@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_COUNCIL_COOLDOWN_MS, decideAutoCouncil, forgetCouncilRun, parseCouncilCooldown, readLastCouncilRun, readRunObjective, recordCouncilRun, type TriageFn } from "../src/council/auto.js";
@@ -288,6 +288,12 @@ describe("decideAutoCouncil", () => {
       encoding: "utf8",
     });
     expect(child.status).toBe(0);
+    const records = readdirSync(join(state.stateDir, "council-auto")).filter((entry) => entry.endsWith(".json"));
+    expect(records).toHaveLength(1);
+    const record = JSON.parse(readFileSync(join(state.stateDir, "council-auto", records[0]!), "utf8"));
+    expect(record.pending).toBe(true);
+    expect(record.pid).toBe(child.pid);
+    expect(record.diffHash).toBe(hash);
     const gate = await decideAutoCouncil({ task: "migrate", cwd: repo, cooldownMs: 0 }, { triage: triageOf("moderate"), stateDir: state.stateDir, now: () => clock });
     expect(gate.run).toBe(true);
   });
