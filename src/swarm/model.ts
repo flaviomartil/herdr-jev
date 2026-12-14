@@ -67,6 +67,7 @@ export function validatePlan(tasks: unknown): PlanTask[] {
       if (!ids.has(d)) throw new Error(`tarefa ${t.id} depende de "${d}", que não existe`)
       if (d === t.id) throw new Error(`tarefa ${t.id} depende de si mesma`)
     }
+  for (const t of list) if (t.depends_on) t.depends_on = [...new Set(t.depends_on)]
   const indeg = new Map(list.map(t => [t.id, (t.depends_on ?? []).length]))
   const queue = list.filter(t => !(t.depends_on ?? []).length).map(t => t.id)
   let seen = 0
