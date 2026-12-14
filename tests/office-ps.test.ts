@@ -1,7 +1,6 @@
 import { test, expect } from 'bun:test';
 import { parseElapsed, parseProcessTable, descendantsOf } from '../herdr-plugin/office/src/ps.mjs';
 
-// A `ps -axo pid=,ppid=,etime=,ucomm=,args=` table, written by hand.
 const SAMPLE = [
   '  100     1       01:02:03 zsh          -zsh',
   '  200   100          05:00 node         node agent.js --flag',
@@ -101,7 +100,6 @@ test('descendantsOf returns every process below the roots, deepest first, withou
 });
 
 test('descendantsOf terminates on a cycle created by pid reuse', () => {
-  // 10 and 11 each claim the other as parent; 12 hangs below 11.
   const table = parseProcessTable(
     ['  10  11  00:01 a  a', '  11  10  00:01 b  b', '  12  11  00:01 c  c'].join('\n'),
     { self: 0 },
