@@ -51,6 +51,25 @@ function createFakeDeps(
   return { deps, calls };
 }
 
+function createCrontabDeps(dir: string, initial: string): { deps: SchedulerDeps; read: () => string } {
+  let crontabContent = initial;
+  const { deps } = createFakeDeps(dir, {
+    platform: "linux",
+    which: () => null,
+    run: (command, args, input) => {
+      if (command === "crontab" && args[0] === "-l") {
+        return { ok: true, stdout: crontabContent, stderr: "" };
+      }
+      if (command === "crontab" && args[0] === "-") {
+        crontabContent = input ?? "";
+        return { ok: true, stdout: "", stderr: "" };
+      }
+      return { ok: false, stdout: "", stderr: "unexpected" };
+    },
+  });
+  return { deps, read: () => crontabContent };
+}
+
 describe("daily models sync scheduler", () => {
   test("installs, checks status, stays idempotent, and removes systemd --user timer on Linux", () => {
     const dir = mkdtempSync(join(tmpdir(), "jev-sched-systemd-"));
@@ -149,21 +168,7 @@ describe("daily models sync scheduler", () => {
   test("falls back to idempotent managed crontab block while preserving existing entries", () => {
     const dir = mkdtempSync(join(tmpdir(), "jev-sched-cron-"));
     try {
-      let crontabContent = "0 6 * * * /usr/local/bin/other-job\n";
-      const { deps } = createFakeDeps(dir, {
-        platform: "linux",
-        which: () => null,
-        run: (command, args, input) => {
-          if (command === "crontab" && args[0] === "-l") {
-            return { ok: true, stdout: crontabContent, stderr: "" };
-          }
-          if (command === "crontab" && args[0] === "-") {
-            crontabContent = input ?? "";
-            return { ok: true, stdout: "", stderr: "" };
-          }
-          return { ok: false, stdout: "", stderr: "unexpected" };
-        },
-      });
+      const { deps, read: readCrontab } = createCrontabDeps(dir, "0 6 * * * /usr/local/bin/other-job\n");
 
       expect(detectSchedulerBackend(deps)).toBe("crontab");
 
@@ -171,15 +176,15 @@ describe("daily models sync scheduler", () => {
       expect(first.ok).toBe(true);
       expect(first.backend).toBe("crontab");
       expect(first.changed).toBe(true);
-      expect(crontabContent).toContain("0 6 * * * /usr/local/bin/other-job");
-      expect(crontabContent).toContain(CRONTAB_BEGIN);
-      expect(crontabContent).toContain(CRONTAB_END);
+      expect(readCrontab()).toContain("0 6 * * * /usr/local/bin/other-job");
+      expect(readCrontab()).toContain(CRONTAB_BEGIN);
+      expect(readCrontab()).toContain(CRONTAB_END);
 
       // Idempotent second install does not duplicate the managed block.
       const second = installModelsSyncSchedule({}, deps);
       expect(second.ok).toBe(true);
       expect(second.changed).toBe(false);
-      expect(crontabContent.split(CRONTAB_BEGIN)).toHaveLength(2);
+      expect(readCrontab().split(CRONTAB_BEGIN)).toHaveLength(2);
 
       const status = getModelsSyncScheduleStatus({}, deps);
       expect(status.installed).toBe(true);
@@ -188,7 +193,7 @@ describe("daily models sync scheduler", () => {
       const removed = removeModelsSyncSchedule({}, deps);
       expect(removed.ok).toBe(true);
       expect(removed.changed).toBe(true);
-      expect(crontabContent).toBe("0 6 * * * /usr/local/bin/other-job\n");
+      expect(readCrontab()).toBe("0 6 * * * /usr/local/bin/other-job\n");
 
       const statusAfter = getModelsSyncScheduleStatus({}, deps);
       expect(statusAfter.installed).toBe(false);
@@ -256,29 +261,15 @@ describe("daily models sync scheduler", () => {
     const dir = mkdtempSync(join(tmpdir(), "jev-sched-cron-unterminated-"));
     try {
       const original = `${CRONTAB_BEGIN}\n17 9 * * * /usr/local/bin/herdr-jev models sync --quiet\n0 6 * * * /usr/local/bin/other-job\n`;
-      let crontabContent = original;
-      const { deps } = createFakeDeps(dir, {
-        platform: "linux",
-        which: () => null,
-        run: (command, args, input) => {
-          if (command === "crontab" && args[0] === "-l") {
-            return { ok: true, stdout: crontabContent, stderr: "" };
-          }
-          if (command === "crontab" && args[0] === "-") {
-            crontabContent = input ?? "";
-            return { ok: true, stdout: "", stderr: "" };
-          }
-          return { ok: false, stdout: "", stderr: "unexpected" };
-        },
-      });
+      const { deps, read: readCrontab } = createCrontabDeps(dir, original);
       const installed = installModelsSyncSchedule({ backend: "crontab" }, deps);
       expect(installed.ok).toBe(false);
       expect(installed.installed).toBe(false);
-      expect(crontabContent).toBe(original);
+      expect(readCrontab()).toBe(original);
       const removed = removeModelsSyncSchedule({ backend: "crontab" }, deps);
       expect(removed.ok).toBe(false);
-      expect(crontabContent).toBe(original);
-      expect(crontabContent).toContain("0 6 * * * /usr/local/bin/other-job");
+      expect(readCrontab()).toBe(original);
+      expect(readCrontab()).toContain("0 6 * * * /usr/local/bin/other-job");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
