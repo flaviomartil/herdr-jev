@@ -484,7 +484,12 @@ export class HerdrWakeWatcher {
         // Fallback below if snapshot probe fails.
       }
     }
-    this.trackedPaneIds.clear();
+    this.onError?.(
+      new HerdrSocketError("pane_not_found without a resolvable pane id; keeping tracked panes", {
+        code: "pane_not_found",
+        phase: "rpc",
+      }),
+    );
     return true;
   }
 

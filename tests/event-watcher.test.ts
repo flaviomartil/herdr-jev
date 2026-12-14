@@ -238,6 +238,56 @@ describe("HerdrWakeWatcher", () => {
     watcher.stop();
   });
 
+  test("keeps tracked panes when pane_not_found has no pane id and the fallback snapshot fails", async () => {
+    const subscribeRequests: Array<Array<Record<string, unknown>>> = [];
+    const errors: Error[] = [];
+    let streamSocket: Socket | null = null;
+
+    const socketPath = await startMockHerdrServer((req, sock) => {
+      if (req.method === "session.snapshot") {
+        sock.end(`${JSON.stringify({ id: req.id, error: { code: "rpc_error", message: "snapshot unavailable" } })}\n`);
+        return;
+      }
+      if (req.method === "events.subscribe") {
+        subscribeRequests.push(req.params.subscriptions as Array<Record<string, unknown>>);
+        streamSocket = sock;
+        sock.write(`${JSON.stringify({ id: req.id, result: { type: "subscription_started" } })}\n`);
+      }
+    });
+
+    const watcher = new HerdrWakeWatcher({
+      socketPath,
+      paneIds: ["w1:p1", "w1:p2"],
+      resyncOnStart: false,
+      debounceMs: 20,
+      reconnectDelayMs: 15,
+      onWake: () => {},
+      onError: (err) => errors.push(err),
+    });
+
+    const started = await watcher.start();
+    expect(started.started).toBe(true);
+
+    (streamSocket as Socket | null)?.write(
+      `${JSON.stringify({ error: { code: "pane_not_found", message: "no such pane" } })}\n`,
+    );
+
+    const deadline = Date.now() + 2000;
+    while (subscribeRequests.length < 2 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    try {
+      expect(watcher.getTrackedPaneIds().sort()).toEqual(["w1:p1", "w1:p2"]);
+      expect(errors.length).toBeGreaterThan(0);
+      const latest = subscribeRequests[subscribeRequests.length - 1]!;
+      expect(latest).toContainEqual({ type: "pane.agent_status_changed", pane_id: "w1:p1" });
+      expect(latest).toContainEqual({ type: "pane.agent_status_changed", pane_id: "w1:p2" });
+    } finally {
+      watcher.stop();
+    }
+  });
+
   test("prunes delimited pane_not_found without mistaking w1:p1 for w1:p10, tracks pane.moved, and stops on terminal ENOENT", async () => {
     const subscribeRequests: Array<Array<Record<string, unknown>>> = [];
     const wakeBatches: Array<{ keys: string[]; types: string[] }> = [];
