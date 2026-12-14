@@ -182,6 +182,14 @@ test("attempt ceiling is checked before waiting on the only locked target", asyn
   expect(s.sleeps).toEqual([]);
 });
 
+test("no transient backoff is slept once the attempt ceiling is reached", async () => {
+  const s = setup(() => bad("429 Too Many Requests retry-after: 100"));
+  (s.deps as { maxAttempts?: number }).maxAttempts = 1;
+  expect(await runChain([A], s.deps)).toBe(1);
+  expect(s.ran.length).toBe(1);
+  expect(s.sleeps).toEqual([]);
+});
+
 test("an attempt that throws is recorded as a failure and the chain falls to the next target", async () => {
   const s = setup((t) => {
     if (t.cli === "codex") throw new Error("spawn ENOENT");

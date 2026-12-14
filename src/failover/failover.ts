@@ -176,6 +176,7 @@ export async function runChain(chain: Target[], deps: ChainDeps): Promise<number
         health.lock(key, "quota", capParsedLockoutEnd(now() + outcome.retryAfterMs!, now()));
         advance();
       } else if (retries < MAX_TRANSIENT_RETRIES) {
+        if (attempts >= maxAttempts) return finish(lastCode);
         const base = outcome.retryAfterMs ?? BACKOFF_MS[retries]! * (0.75 + random() * 0.5);
         retries += 1;
         echo(`[failover] transient on ${key}, retry ${retries} in ${Math.ceil(base / 1000)}s`);
