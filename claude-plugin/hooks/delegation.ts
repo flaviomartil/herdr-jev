@@ -49,6 +49,7 @@ const MAX_RUNS = 200
 const MAX_QUEUE = 100
 const WAIT_DEFAULT_MS = 120_000
 const EXT_POLL_MS = 1000
+const MIN_PUMP_MS = 5000
 const WAIT_MARGIN_MS = 2500
 const MODELS_FILE = '.config/jev/models.local.yml'
 const CLASSES: readonly string[] = ['explore', 'search', 'summary', 'mechanical', 'feature', 'fix', 'review', 'architecture']
@@ -899,7 +900,7 @@ async function waitRuns($: EngineInterface, input: Record<string, unknown>, opti
       if (settled()) break
       let left = await remainingMs()
       if (left <= 0 || waited >= windowMs) break
-      if (waited % (EXT_POLL_MS * 5) === 0) {
+      if (waited % (EXT_POLL_MS * 5) === 0 && left >= MIN_PUMP_MS) {
         await pumpPanes($, options, left)
         left = await remainingMs()
         if (left <= 0) break
