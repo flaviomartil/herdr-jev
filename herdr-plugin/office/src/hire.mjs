@@ -52,7 +52,12 @@ export function sanitizeBranch(raw, max = 80) {
   out = out.replace(/\.{2,}/g, '.').replace(/\/{2,}/g, '/');
   out = out.replace(/^[./-]+/, '').replace(/[./]+$/, '');
   out = out.replace(/\.lock$/i, '');
-  return out.slice(0, max);
+  out = out.slice(0, max);
+  for (let prev = null; prev !== out; ) {
+    prev = out;
+    out = out.replace(/[./]+$/, '').replace(/\.lock$/i, '');
+  }
+  return out;
 }
 
 // The name offered before anyone types anything. Prefixed so a session's worth of
