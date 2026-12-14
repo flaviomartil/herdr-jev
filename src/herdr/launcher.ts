@@ -699,7 +699,10 @@ function reapDeadRecords(callerPaneId: string, deadPaneIds: ReadonlySet<string>)
   for (const record of claimed) removeSlimDir(record.slimCleanup);
   const { kept } = settleDeadRecords(claimed);
   if (kept.size === 0) return;
-  updateGridWorkers(callerPaneId, (records) => [...records.filter((r) => !kept.has(r.paneId)), ...kept.values()]);
+  updateGridWorkers(callerPaneId, (records) => {
+    const present = new Set(records.map((r) => r.paneId));
+    return [...records, ...[...kept.values()].filter((r) => !present.has(r.paneId))];
+  });
 }
 
 export async function closeWorkerPanes(
