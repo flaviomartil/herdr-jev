@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -45,13 +45,22 @@ test("times out a queued request at its deadline without sending it", async () =
   });
   await new Promise<void>((resolve) => server.listen(socketPath, resolve));
   process.env.HERDR_SOCKET_PATH = socketPath;
+  const realDateNow = Date.now;
+  const realPerformanceNow = performance.now;
+  let dateNowSpy: { mockRestore(): void } | null = null;
+  let performanceNowSpy: { mockRestore(): void } | null = null;
   const client = new ApiClient();
   try {
     const firstOutcome = client.request("first", {}, 5000).then(
       (value: unknown) => ({ status: "resolved" as const, value }),
       (error: unknown) => ({ status: "rejected" as const, error }),
     );
-    await firstReceived;
+    await Promise.race([
+      firstReceived,
+      firstOutcome.then((outcome) => {
+        throw new Error(`first request settled before the server received it: ${outcome.status}`);
+      }),
+    ]);
     let secondSettled = false;
     const secondOutcome = client.request("second", {}, 60).then(
       (value: unknown) => {
@@ -65,6 +74,10 @@ test("times out a queued request at its deadline without sending it", async () =
     );
     await new Promise((resolve) => setTimeout(resolve, 250));
     const settledBeforeRelease = secondSettled;
+    dateNowSpy = spyOn(Date, "now").mockImplementation(() => realDateNow() - 10000);
+    performanceNowSpy = spyOn(performance, "now").mockImplementation(
+      () => realPerformanceNow.call(performance) - 10000,
+    );
     releaseFirst!();
     await expect(firstOutcome).resolves.toEqual({ status: "resolved", value: { ok: true } });
     const second = await secondOutcome;
@@ -75,9 +88,12 @@ test("times out a queued request at its deadline without sending it", async () =
       expect(err.message).toBe("timeout waiting for second");
     }
     expect(settledBeforeRelease).toBe(true);
-    expect(received).toEqual(["first"]);
+    await expect(client.request("third", {}, 2000)).resolves.toEqual({ ok: true });
+    expect(received).toEqual(["first", "third"]);
   } finally {
     releaseFirst?.();
+    dateNowSpy?.mockRestore();
+    performanceNowSpy?.mockRestore();
     client.close();
     for (const socket of serverSockets) socket.destroy();
     await new Promise<void>((resolve) => server.close(() => resolve()));

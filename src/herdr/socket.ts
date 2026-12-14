@@ -154,11 +154,11 @@ export class HerdrSocketClient {
       );
     }
     if (this.active < this.maxConcurrent) {
-      if (Date.now() >= deadline) return Promise.reject(timeoutError());
+      if (performance.now() >= deadline) return Promise.reject(timeoutError());
       this.active += 1;
       return Promise.resolve();
     }
-    const remainingMs = deadline - Date.now();
+    const remainingMs = deadline - performance.now();
     if (remainingMs <= 0) return Promise.reject(timeoutError());
     return new Promise<void>((resolve, reject) => {
       const entry: {
@@ -197,7 +197,7 @@ export class HerdrSocketClient {
         phase: "connect",
       });
     }
-    const deadline = Date.now() + timeoutMs;
+    const deadline = performance.now() + timeoutMs;
     await this.acquireSlot(deadline, method);
     try {
       if (this.closed) {
@@ -206,7 +206,7 @@ export class HerdrSocketClient {
           phase: "io",
         });
       }
-      const remainingMs = deadline - Date.now();
+      const remainingMs = deadline - performance.now();
       if (remainingMs <= 0) {
         throw new HerdrSocketError(`timeout waiting for ${method}`, {
           code: "timeout",

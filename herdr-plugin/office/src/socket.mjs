@@ -105,20 +105,27 @@ export class ApiClient {
     // break the chain, hence the bare catch on the link we hand to the next
     // caller: without it, one failed read would wedge every later call and the
     // office would quietly stop refreshing.
-    const deadline = Date.now() + timeoutMs;
+    const deadline = performance.now() + timeoutMs;
     const timeoutError = () => {
       const err = new Error(`timeout waiting for ${method}`);
       err.code = 'timeout';
       return err;
     };
+    let started = false;
+    let expired = false;
     const task = this.#tail.then(() => {
-      const remainingMs = deadline - Date.now();
-      if (remainingMs <= 0) throw timeoutError();
+      const remainingMs = deadline - performance.now();
+      if (expired || remainingMs <= 0) throw timeoutError();
+      started = true;
       return this.#send(method, params, remainingMs);
     });
     this.#tail = task.catch(() => {});
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(timeoutError()), timeoutMs);
+      const timer = setTimeout(() => {
+        if (started) return;
+        expired = true;
+        reject(timeoutError());
+      }, timeoutMs);
       task.then(
         (value) => {
           clearTimeout(timer);
