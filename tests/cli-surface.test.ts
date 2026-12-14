@@ -179,6 +179,20 @@ describe("simplified human CLI surface and herdr-plugin.toml", () => {
     }
   });
 
+  test("calibrate exits non-zero when calibration fails", () => {
+    const root = mkdtempSync(join(tmpdir(), "jev-cli-calibrate-"));
+    try {
+      const env = makeIsolatedEnv(root);
+      env.TYPESAFE_API_KEY = "";
+      env.TYPESAFE_VAULT_ENTRY = "";
+      const res = runCli(["calibrate", "--samples", "1", "--spacing", "0"], env);
+      expect(res.stderr).toContain("Calibration failed");
+      expect(res.status).not.toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("setup --dry-run --no-sync --json runs cleanly in isolated temp HOME", () => {
     const root = mkdtempSync(join(tmpdir(), "jev-cli-setup-"));
     try {
@@ -268,6 +282,33 @@ describe("simplified human CLI surface and herdr-plugin.toml", () => {
       const missingTurn = runBin(["route-turn", "--client", "claude", "--json"], env);
       expect(missingTurn.status).toBe(1);
       expect(missingTurn.stderr).toContain("missing required argument");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("route-turn --prompt (bin and src/cli.ts) includes the delegation route block only when delegating", () => {
+    const root = mkdtempSync(join(tmpdir(), "jev-route-turn-prompt-"));
+    try {
+      const env = makeIsolatedEnv(root);
+
+      const delegated = runBin(
+        ["route-turn", "--client", "claude", "--mode", "off", "--cold", "--prompt", "implement a new auth endpoint across 4 files"],
+        env,
+      );
+      expect(delegated.status).toBe(0);
+      expect(delegated.stdout).toContain("<delegation_route>");
+
+      const delegatedCli = runCli(
+        ["route-turn", "--client", "claude", "--mode", "off", "--cold", "--prompt", "implement a new auth endpoint across 4 files"],
+        env,
+      );
+      expect(delegatedCli.status).toBe(0);
+      expect(delegatedCli.stdout).toContain("<delegation_route>");
+
+      const direct = runBin(["route-turn", "--client", "claude", "--mode", "off", "--cold", "--prompt", "continue"], env);
+      expect(direct.status).toBe(0);
+      expect(direct.stdout).not.toContain("<delegation_route>");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

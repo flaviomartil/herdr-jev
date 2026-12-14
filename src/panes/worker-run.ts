@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { AGY_AUTH_EARLY } from "../failover/outcome/agy.js";
 import { bypassEnabled, resolveAntigravityModel } from "../herdr/launcher.js";
 import { killChildTree, killProcessTree, SPAWN_DETACHED } from "../herdr/process-tree.js";
@@ -450,9 +451,9 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
     };
     const splitter = (fromStdout: boolean) => {
       let buf = "";
-      return (chunk: Buffer) => {
-        arm();
-        buf += chunk.toString("utf8");
+      const decoder = new StringDecoder("utf8");
+      const push = (text: string) => {
+        buf += text;
         let at = buf.indexOf("\n");
         while (at >= 0) {
           line(buf.slice(0, at).replace(/\r$/, ""), fromStdout);
@@ -464,9 +465,24 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
           buf = "";
         }
       };
+      return {
+        write: (chunk: Buffer) => {
+          arm();
+          push(decoder.write(chunk));
+        },
+        flush: () => {
+          push(decoder.end());
+          if (buf) {
+            line(buf.replace(/\r$/, ""), fromStdout);
+            buf = "";
+          }
+        },
+      };
     };
-    child.stdout.on("data", splitter(true));
-    child.stderr.on("data", splitter(false));
+    const stdoutSplitter = splitter(true);
+    const stderrSplitter = splitter(false);
+    child.stdout.on("data", stdoutSplitter.write);
+    child.stderr.on("data", stderrSplitter.write);
 
     const onSignal = (sig: NodeJS.Signals) => {
       appendEvent(opts.runId, { type: "interrupted", signal: sig }, env);
@@ -477,6 +493,8 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
 
     const finish = (code: number | null, signal: string | null) => {
       if (finished) return;
+      stdoutSplitter.flush();
+      stderrSplitter.flush();
       finished = true;
       clearTimeout(absolute);
       clearTimeout(idle);
@@ -485,7 +503,7 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
       kill("SIGKILL");
       if (invocation.cleanup) rmSync(invocation.cleanup, { recursive: true, force: true });
       for (const [s, h] of handlers) process.off(s, h);
-      if (outcome === "failed" && code === 0) outcome = "done";
+      if (outcome === "failed" && code === 0 && !authKilled) outcome = "done";
       const exitCode = outcome === "timeout" ? 124 : outcome === "interrupted" ? 130 : authKilled ? 1 : code ?? 1;
       const joined = redactSecrets(tail.join("\n"));
       const result = outcome === "done" ? boundResult(collectResult(resultFile, raw)) : "";

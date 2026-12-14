@@ -1894,6 +1894,7 @@ program
       console.log();
     } catch (err) {
       console.error(`\nCalibration failed: ${String(err)}`);
+      process.exitCode = 1;
     }
   });
 
@@ -1950,7 +1951,7 @@ program
     result.decision.why.forEach((w) => console.log(`  - ${w}`));
 
     if (options.prompt) {
-      const parts = systemPromptParts("SYSTEM_PROMPT_PREFIX_ROSTER", result.decision.skill);
+      const parts = systemPromptParts("SYSTEM_PROMPT_PREFIX_ROSTER", result.decision.skill, {}, result.decision.delegation);
       console.log(`\n=== Prompt Cache-Friendly Suffix ===`);
       console.log(parts.suffix);
     }
@@ -2077,6 +2078,8 @@ program.command("classify-pane", { hidden: true })
     }
     if (options.json) {
       console.log(JSON.stringify(result));
+    } else {
+      console.log(`state=${result.state} attention=${result.attention} blockedReason=${result.blockedReason} activity=${result.activity}`);
     }
   });
 

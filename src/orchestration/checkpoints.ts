@@ -48,8 +48,12 @@ export function checkpointStatePath(stateDir?: string): string {
   return join(checkpointsDir(stateDir), "index.json");
 }
 
+function runGitResult(args: string[], cwd: string, opts: { env?: NodeJS.ProcessEnv; input?: string | Buffer } = {}) {
+  return spawnSync(Bun.which("git", { PATH: opts.env?.PATH ?? process.env.PATH ?? "" }) ?? "git", args, { cwd, timeout: 60_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...opts.env }, input: opts.input });
+}
+
 function runGitBytes(args: string[], cwd: string, opts: { env?: NodeJS.ProcessEnv; input?: string | Buffer } = {}): Buffer {
-  const result = spawnSync(Bun.which("git", { PATH: opts.env?.PATH ?? process.env.PATH ?? "" }) ?? "git", args, { cwd, timeout: 60_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...opts.env }, input: opts.input });
+  const result = runGitResult(args, cwd, opts);
   if (result.status !== 0) throw new Error(result.stderr?.toString("utf8").trim() || result.error?.message || `git ${args[0]} failed`);
   return result.stdout;
 }
@@ -230,14 +234,37 @@ export function rollbackTo(checkpoint: Checkpoint, opts: { cwd?: string; confirm
   }
 }
 
+function isStaleCheckpoint(cp: Checkpoint): boolean {
+  const actual = repository(cp.repo);
+  if (actual.repo !== cp.repo || actual.gitDir !== cp.gitDir) return true;
+  try {
+    return runGit(["rev-parse", "--verify", cp.ref], cp.repo).trim() !== cp.commit;
+  } catch {
+    const result = runGitResult(["for-each-ref", "--format=%(objectname)", cp.ref], cp.repo);
+    if (result.error) throw result.error;
+    if (result.status !== 0 || result.stderr?.toString("utf8").trim()) throw new Error(result.stderr?.toString("utf8").trim() || `git for-each-ref failed`);
+    return result.stdout.toString("utf8").trim() !== cp.commit;
+  }
+}
+
 export function deleteCheckpoint(id: string, opts: { stateDir?: string; deleteBranch?: boolean } = {}): boolean {
   return withIndexLock(opts.stateDir, () => {
     const index = loadIndex(opts.stateDir);
     const cp = index[id];
     if (!cp) return false;
     if (cp.ref && cp.repo && gitAvailable(cp.repo)) {
-      validateCheckpoint(cp, cp.repo);
-      runGit(["update-ref", "-d", cp.ref, cp.commit], cp.repo);
+      try {
+        validateCheckpoint(cp, cp.repo);
+        runGit(["update-ref", "-d", cp.ref, cp.commit], cp.repo);
+      } catch (error) {
+        let stale: boolean;
+        try {
+          stale = isStaleCheckpoint(cp);
+        } catch {
+          stale = false;
+        }
+        if (!stale) throw error;
+      }
     }
     delete index[id];
     saveIndex(index, opts.stateDir);

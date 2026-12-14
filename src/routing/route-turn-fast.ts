@@ -238,7 +238,7 @@ export async function main(argv: readonly string[]): Promise<number> {
 
   if (parsed.options.prompt) {
     const { systemPromptParts } = await import("./prompt.js");
-    const parts = systemPromptParts("SYSTEM_PROMPT_PREFIX_ROSTER", result.decision.skill);
+    const parts = systemPromptParts("SYSTEM_PROMPT_PREFIX_ROSTER", result.decision.skill, {}, result.decision.delegation);
     lines.push("", "=== Prompt Cache-Friendly Suffix ===", parts.suffix);
   }
   lines.push("");

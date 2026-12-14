@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -174,6 +174,50 @@ describe("checkpoints", () => {
       git(f.dir, "update-ref", cp.ref, git(f.dir, "rev-parse", "HEAD"));
       expect(() => previewRollback(cp, { cwd: f.dir })).toThrow("reference does not match");
     } finally { f.cleanup(); }
+  });
+
+  test("deletes index entries whose checkpoint reference was removed or moved", () => {
+    const f = fixture();
+    try {
+      const moved = createCheckpoint({ id: "moved", message: "snapshot" }, { cwd: f.dir, stateDir: f.state });
+      const removed = createCheckpoint({ id: "removed", message: "snapshot" }, { cwd: f.dir, stateDir: f.state });
+      const divergent = git(f.dir, "rev-parse", "HEAD");
+      git(f.dir, "update-ref", moved.ref, divergent);
+      git(f.dir, "update-ref", "-d", removed.ref);
+      expect(deleteCheckpoint(moved.id, { stateDir: f.state })).toBe(true);
+      expect(deleteCheckpoint(removed.id, { stateDir: f.state })).toBe(true);
+      expect(getCheckpoint(moved.id, f.state)).toBeNull();
+      expect(getCheckpoint(removed.id, f.state)).toBeNull();
+      expect(git(f.dir, "rev-parse", moved.ref)).toBe(divergent);
+      expect(listCheckpoints(f.state)).toEqual([]);
+    } finally { f.cleanup(); }
+  });
+
+  test("keeps the index entry when the checkpoint reference cannot be deleted", () => {
+    const f = fixture();
+    try {
+      const cp = createCheckpoint({ id: "locked", message: "snapshot" }, { cwd: f.dir, stateDir: f.state });
+      writeFileSync(join(cp.gitDir, `${cp.ref}.lock`), "");
+      expect(() => deleteCheckpoint(cp.id, { stateDir: f.state })).toThrow();
+      expect(getCheckpoint(cp.id, f.state)).toEqual(cp);
+      expect(git(f.dir, "rev-parse", cp.ref)).toBe(cp.commit);
+    } finally { f.cleanup(); }
+  });
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("keeps the index entry when the checkpoint reference is unreadable", () => {
+    const f = fixture();
+    let refPath: string | undefined;
+    try {
+      const cp = createCheckpoint({ id: "unreadable", message: "snapshot" }, { cwd: f.dir, stateDir: f.state });
+      refPath = join(cp.gitDir, cp.ref);
+      if (!existsSync(refPath)) return;
+      chmodSync(refPath, 0o000);
+      expect(() => deleteCheckpoint(cp.id, { stateDir: f.state })).toThrow();
+      expect(getCheckpoint(cp.id, f.state)).toEqual(cp);
+    } finally {
+      if (refPath && existsSync(refPath)) chmodSync(refPath, 0o644);
+      f.cleanup();
+    }
   });
 
   test("validates worktree and stable identifiers", () => {
