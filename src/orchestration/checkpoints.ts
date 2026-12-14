@@ -230,6 +230,16 @@ export function rollbackTo(checkpoint: Checkpoint, opts: { cwd?: string; confirm
   }
 }
 
+function isStaleCheckpoint(cp: Checkpoint): boolean {
+  try {
+    const actual = repository(cp.repo);
+    if (actual.repo !== cp.repo || actual.gitDir !== cp.gitDir) return true;
+    return runGit(["rev-parse", "--verify", cp.ref], cp.repo).trim() !== cp.commit;
+  } catch {
+    return true;
+  }
+}
+
 export function deleteCheckpoint(id: string, opts: { stateDir?: string; deleteBranch?: boolean } = {}): boolean {
   return withIndexLock(opts.stateDir, () => {
     const index = loadIndex(opts.stateDir);
@@ -239,7 +249,9 @@ export function deleteCheckpoint(id: string, opts: { stateDir?: string; deleteBr
       try {
         validateCheckpoint(cp, cp.repo);
         runGit(["update-ref", "-d", cp.ref, cp.commit], cp.repo);
-      } catch {}
+      } catch (error) {
+        if (!isStaleCheckpoint(cp)) throw error;
+      }
     }
     delete index[id];
     saveIndex(index, opts.stateDir);

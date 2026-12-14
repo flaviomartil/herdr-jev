@@ -193,6 +193,17 @@ describe("checkpoints", () => {
     } finally { f.cleanup(); }
   });
 
+  test("keeps the index entry when the checkpoint reference cannot be deleted", () => {
+    const f = fixture();
+    try {
+      const cp = createCheckpoint({ id: "locked", message: "snapshot" }, { cwd: f.dir, stateDir: f.state });
+      writeFileSync(join(cp.gitDir, `${cp.ref}.lock`), "");
+      expect(() => deleteCheckpoint(cp.id, { stateDir: f.state })).toThrow();
+      expect(getCheckpoint(cp.id, f.state)).toEqual(cp);
+      expect(git(f.dir, "rev-parse", cp.ref)).toBe(cp.commit);
+    } finally { f.cleanup(); }
+  });
+
   test("validates worktree and stable identifiers", () => {
     const dir = mkdtempSync(join(tmpdir(), "checkpoint-outside-"));
     try {
