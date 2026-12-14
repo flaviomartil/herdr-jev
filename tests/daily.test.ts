@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync, unlinkSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync, unlinkSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -1103,6 +1103,38 @@ process.exit(0);
   } finally {
     try { unlinkSync(fakeHerdr); } catch {}
     rmSync(tempState, { recursive: true, force: true });
+  }
+});
+
+test("buildDailyReport counts each file in an untracked directory as uncommitted", async () => {
+  const tempDir = mkdtempSync(join(tmpdir(), "herdr-jev-daily-untracked-"));
+  try {
+    const gitInit = spawnSync("git", ["init"], { cwd: tempDir, encoding: "utf8" });
+    expect(gitInit.status, gitInit.stderr).toBe(0);
+    writeFileSync(join(tempDir, "README.md"), "hi\n");
+    const gitAdd = spawnSync("git", ["add", "README.md"], { cwd: tempDir, encoding: "utf8" });
+    expect(gitAdd.status, gitAdd.stderr).toBe(0);
+    const gitCommit = spawnSync("git", ["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", "init"], { cwd: tempDir, encoding: "utf8" });
+    expect(gitCommit.status, gitCommit.stderr).toBe(0);
+    mkdirSync(join(tempDir, "newdir"));
+    writeFileSync(join(tempDir, "newdir", "a.txt"), "a\n");
+    writeFileSync(join(tempDir, "newdir", "b.txt"), "b\n");
+    writeFileSync(join(tempDir, "newdir", "c.txt"), "c\n");
+    const fixedNow = new Date("2026-10-01T15:00:00Z").getTime();
+    const report = await buildDailyReport(
+      {
+        overview: [{ project: "p", pane: "pane-1", agent: "codex", state: "working", handle: "w1", cwd: tempDir }],
+        runs: [],
+        readPane: async () => "",
+        paneList: [],
+        now: fixedNow,
+      },
+      { now: fixedNow },
+    );
+    expect(report.projects[0]?.uncommittedCount).toBe(3);
+    expect(report.projects[0]?.agents[0]?.uncommittedCount).toBe(3);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
   }
 });
 

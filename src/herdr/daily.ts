@@ -290,7 +290,7 @@ export async function buildDailyReport(
             logRes = await execGit(git, ["log", gitSinceArg, "--pretty=%s"], cwd);
           }
 
-          const statusRes = await execGit(git, ["status", "--porcelain"], cwd);
+          const statusRes = await execGit(git, ["status", "--porcelain", "--untracked-files=all"], cwd);
 
           const commits = logRes.ok ? cleanGitLines(logRes.stdout) : [];
           const uncommittedCount = statusRes.ok ? cleanGitLines(statusRes.stdout).length : 0;
