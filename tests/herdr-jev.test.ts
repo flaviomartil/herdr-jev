@@ -27,7 +27,7 @@ import {
   writeAutoConfigEnv,
   type DetectedHarness,
 } from "../src/discovery/harness-detector.js";
-import { existsSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -338,6 +338,39 @@ describe("Model Discovery & Auto-Classification", () => {
       replacePrimary: false,
     });
     expect(resolveActiveModel("claude-work", "reviewer").model).toBe("claude-local-reviewer");
+  });
+
+  it("backs up a corrupt models.local.json before integrating a discovered model", () => {
+    const configDir = process.env.HERDR_JEV_CONFIG_DIR!;
+    writeFileSync(join(configDir, "models.local.json"), "{not json");
+    integrateDiscoveredModel({
+      client: "claude",
+      modelName: "claude-sonnet-9-9-discovered",
+      role: "implementer",
+      effort: "xhigh",
+      replacePrimary: false,
+    });
+    const backups = readdirSync(configDir).filter((name) => name.startsWith("models.local.json.corrupt-"));
+    expect(backups.length).toBe(1);
+    expect(readFileSync(join(configDir, backups[0]!), "utf-8")).toBe("{not json");
+  });
+
+  it("keeps other top-level keys when models.local.json has no clients", () => {
+    const configDir = process.env.HERDR_JEV_CONFIG_DIR!;
+    const classified = {
+      "claude-sonnet-9-9-discovered": { role: "implementer", effort: "xhigh" },
+    };
+    writeFileSync(join(configDir, "models.local.json"), JSON.stringify({ classified }));
+    integrateDiscoveredModel({
+      client: "claude",
+      modelName: "claude-sonnet-9-9-discovered",
+      role: "implementer",
+      effort: "xhigh",
+      replacePrimary: false,
+    });
+    const rewritten = JSON.parse(readFileSync(join(configDir, "models.local.json"), "utf-8"));
+    expect(rewritten.classified).toEqual(classified);
+    expect(rewritten.clients).toBeDefined();
   });
 });
 

@@ -13,7 +13,7 @@ import {
   type ReasoningEffort,
 } from "../types/index.js";
 import { resolveBaseClientKind } from "./aliases.js";
-import { getPinFor, loadModelsLocal, loadRoutingConfig, resolveModelAlias, resolveModelsLocalPath } from "./pins.js";
+import { assertNotSymlink, backupIfCorrupt, getPinFor, loadModelsLocal, loadRoutingConfig, readExistingJsonObject, resolveModelAlias, resolveModelsLocalPath } from "./pins.js";
 
 export interface ModelCatalogEntry {
   model: string;
@@ -429,8 +429,12 @@ export function integrateDiscoveredModel(input: {
     targetClients[input.client] = targetClientRoles;
     const target = resolveModelsLocalPath();
     mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    assertNotSymlink(target);
+    backupIfCorrupt(target);
+    const existing = readExistingJsonObject(target);
     writeAtomicJson(target, {
       ...(localCatalog ?? {}),
+      ...(existing ?? {}),
       updatedAt: new Date().toISOString(),
       clients: targetClients,
     });

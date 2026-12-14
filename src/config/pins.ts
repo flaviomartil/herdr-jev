@@ -125,7 +125,7 @@ export function resolveModelsLocalPath(configDir?: string): string {
   return join(effectiveConfigDir(configDir), "models.local.json");
 }
 
-function assertNotSymlink(filePath: string): void {
+export function assertNotSymlink(filePath: string): void {
   try {
     const st = lstatSync(filePath);
     if (st.isSymbolicLink()) {
@@ -236,11 +236,16 @@ function readJsonObject(path: string): Record<string, unknown> | null {
 }
 
 /** Copy an unreadable config aside so a rewrite cannot destroy what was in it. */
-function backupIfCorrupt(path: string): void {
+export function backupIfCorrupt(path: string): void {
   if (readJsonFile(path).kind !== "corrupt") return;
   const backup = `${path}.corrupt-${new Date().toISOString().replace(/[:.]/g, "-")}`;
   copyFileSync(path, backup);
   process.stderr.write(`herdr-jev: saved the unreadable ${path} to ${backup} before rewriting it\n`);
+}
+
+export function readExistingJsonObject(path: string): Record<string, unknown> | null {
+  const read = readJsonFile(path);
+  return read.kind === "ok" ? read.value : null;
 }
 
 export function loadModelsLocal(configDir?: string): ModelsLocalCatalog | null {
