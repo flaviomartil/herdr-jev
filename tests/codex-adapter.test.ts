@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { POSIX_MODES } from "./helpers.js";
 import {
   existsSync,
@@ -144,6 +144,56 @@ describe("codex headless hook emitter", () => {
       rmSync(stateDir, { recursive: true, force: true });
     }
   });
+
+  test("persists every event when concurrent hook processes append to one run", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "codex-hook-concurrent-"));
+    try {
+      const env = { ...process.env, HERDR_JEV_STATE_DIR: stateDir };
+      const sessionId = "concurrent-session";
+      const runDir = join(stateDir, "runs", sanitizeRunId(sessionId));
+      mkdirSync(runDir, { recursive: true });
+      const eventsPath = join(runDir, "events.jsonl");
+      const padding = Array.from({ length: 12000 }, (_, i) =>
+        JSON.stringify({
+          t: 1,
+          type: "status",
+          cli: "codex",
+          sessionId,
+          state: "working",
+          pad: `${i}-${"x".repeat(96)}`,
+        }),
+      );
+      writeFileSync(eventsPath, `${padding.join("\n")}\n`);
+
+      const count = 24;
+      const children = Array.from({ length: count }, (_, i) => ({
+        turnId: `turn-${i}`,
+        child: spawn(process.execPath, [HOOK_SCRIPT], {
+          cwd: REPO_DIR,
+          env,
+          stdio: ["pipe", "ignore", "ignore"],
+        }),
+      }));
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      for (const { child, turnId } of children) {
+        child.stdin!.end(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: sessionId, turn_id: turnId }));
+      }
+      const codes = await Promise.all(
+        children.map(({ child }) => new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)))),
+      );
+      expect(codes).toEqual(Array(count).fill(0));
+
+      const events = readFileSync(eventsPath, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      for (let i = 0; i < count; i++) {
+        expect(events.filter((ev) => ev.turnId === `turn-${i}`)).toHaveLength(1);
+      }
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  }, 20000);
 
   test("strips ANSI and redacts secrets including bounded URL userinfo without ReDoS", () => {
     const fakeSk = ["s", "k-codexsecret9876543210"].join("");
