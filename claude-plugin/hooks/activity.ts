@@ -210,14 +210,6 @@ export function noteToolEnd(
       break
     }
   }
-  if (target === undefined) {
-    for (let i = list.length - 1; i >= 0; i -= 1) {
-      if (list[i]!.endedAt === undefined) {
-        target = list[i]
-        break
-      }
-    }
-  }
   if (target === undefined) return
   target.endedAt = Math.max(target.startedAt, now)
   target.ok = outcome.ok

@@ -253,6 +253,22 @@ test('activity: tokensDown omits space, heartbeats never clobber real tool lines
   expect(capped.at(-1)?.id).toBe('c-29')
 })
 
+test('activity: an end for a step evicted by the timeline cap leaves every open step alone', () => {
+  resetActivity()
+  const orphan = noteTool('evict', 1000, 'Read', 'Read old.ts', { stepId: 'old-step' })
+  for (let i = 0; i < TIMELINE_CAP; i += 1) noteTool('evict', 1100 + i, 'Bash', `Bash cmd${i}`, { stepId: `new-${i}` })
+  noteToolEnd('evict', orphan, 9000, { ok: false, detail: 'late failure', diff: '--- a/x.ts\n+++ b/x.ts' })
+  const tl = snapshotActivity().evict?.timeline ?? []
+  expect(tl).toHaveLength(TIMELINE_CAP)
+  const last = tl.at(-1)
+  expect(last?.id).toBe('new-23')
+  expect(last?.endedAt).toBeUndefined()
+  expect(last?.ok).toBeUndefined()
+  expect(last?.detail).toBeUndefined()
+  expect(last?.diff).toBeUndefined()
+  expect(tl.every(step => step.endedAt === undefined)).toBe(true)
+})
+
 test('activity, activity-hooks and sanitizeCode strip ANSI CSI/OSC sequences and redact secrets', () => {
   resetActivity()
   const skTok = ['sk', '-proj-', 'abcdefghijklmnop123456'].join('')
