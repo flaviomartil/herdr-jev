@@ -19,8 +19,7 @@ import { resolveStandupEnvironment } from "../src/herdr/standup.js";
 type FakeGitEntry = {
   commonDir?: string;
   branch?: string;
-  defaultBranch?: string;
-  log?: string | ((args: string[]) => string);
+  log?: string;
   status?: string;
 };
 
@@ -35,11 +34,10 @@ function makeFakeGit(perCwd: Record<string, FakeGitEntry> = {}): GitRunner {
       return { ok: true, stdout: entry.branch ? `${entry.branch}\n` : "", stderr: "" };
     }
     if (args.includes("symbolic-ref")) {
-      return { ok: true, stdout: `${entry.defaultBranch ?? "origin/main"}\n`, stderr: "" };
+      return { ok: true, stdout: "origin/main\n", stderr: "" };
     }
     if (args[0] === "log") {
-      const log = typeof entry.log === "function" ? entry.log(args) : entry.log;
-      return { ok: true, stdout: log ?? "", stderr: "" };
+      return { ok: true, stdout: entry.log ?? "", stderr: "" };
     }
     if (args[0] === "status") {
       return { ok: true, stdout: entry.status ?? "", stderr: "" };
