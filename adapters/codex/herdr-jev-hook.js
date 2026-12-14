@@ -2,13 +2,18 @@
 import { randomBytes } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -19,6 +24,93 @@ const STDIN_TIMEOUT_MS = 2000;
 const MAX_REDACT_CHARS = 4096;
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const KEEP_LOG_BYTES = 1024 * 1024;
+const LOCK_TIMEOUT_MS = 5000;
+const LOCK_RETRY_MS = 2;
+const LOCK_STALE_MS = 30000;
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function isStaleLock(lockPath) {
+  let pid = 0;
+  try {
+    pid = Number(readFileSync(lockPath, "utf8").trim());
+  } catch {}
+  if (Number.isInteger(pid) && pid > 0) {
+    try {
+      process.kill(pid, 0);
+    } catch (err) {
+      if (err && err.code === "ESRCH") return true;
+    }
+  }
+  try {
+    return Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS;
+  } catch {
+    return false;
+  }
+}
+
+function reclaimStaleLock(lockPath) {
+  const guardPath = `${lockPath}.reclaim`;
+  let guard;
+  try {
+    guard = openSync(guardPath, "wx", 0o600);
+  } catch (err) {
+    if (!err || err.code !== "EEXIST") throw err;
+    try {
+      if (Date.now() - statSync(guardPath).mtimeMs > LOCK_STALE_MS) unlinkSync(guardPath);
+    } catch {}
+    return;
+  }
+  try {
+    if (isStaleLock(lockPath)) unlinkSync(lockPath);
+  } catch (err) {
+    if (err && err.code !== "ENOENT") throw err;
+  } finally {
+    try {
+      closeSync(guard);
+    } catch {}
+    try {
+      unlinkSync(guardPath);
+    } catch {}
+  }
+}
+
+export function acquireFileLock(lockPath, timeoutMs = LOCK_TIMEOUT_MS) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      const fd = openSync(lockPath, "wx", 0o600);
+      let ino;
+      try {
+        writeSync(fd, String(process.pid));
+        ino = fstatSync(fd).ino;
+      } catch (err) {
+        try {
+          closeSync(fd);
+        } catch {}
+        try {
+          unlinkSync(lockPath);
+        } catch {}
+        throw err;
+      }
+      return () => {
+        try {
+          if (statSync(lockPath).ino === ino) unlinkSync(lockPath);
+        } catch {}
+        try {
+          closeSync(fd);
+        } catch {}
+      };
+    } catch (err) {
+      if (!err || err.code !== "EEXIST") throw err;
+      if (isStaleLock(lockPath)) reclaimStaleLock(lockPath);
+      if (Date.now() >= deadline) throw new Error(`timed out waiting for ${lockPath}`);
+      sleepSync(LOCK_RETRY_MS);
+    }
+  }
+}
 
 export const ANSI_PATTERN = new RegExp(
   [
@@ -473,44 +565,49 @@ export function appendNormalizedEvents(normalized, options = {}) {
   mkdirSync(runDir, { recursive: true, mode: 0o700 });
   chmodSync(runDir, 0o700);
 
-  let existing = "";
-  if (existsSync(filePath)) {
-    const raw = readFileSync(filePath, "utf8");
-    if (Buffer.byteLength(raw, "utf8") > MAX_LOG_BYTES) {
-      const sliced = raw.slice(-KEEP_LOG_BYTES);
-      const nl = sliced.indexOf("\n");
-      existing = nl >= 0 ? sliced.slice(nl + 1) : sliced;
-    } else {
-      existing = raw;
-    }
-    if (existing && !existing.endsWith("\n")) existing += "\n";
-  }
-
-  const outgoing = [...normalized.events];
-  const hasStart = existing.includes('"type":"start"') || outgoing.some((ev) => ev.type === "start");
-  if (!hasStart) {
-    const firstTs = typeof outgoing[0]?.t === "number" ? outgoing[0].t : Date.now();
-    outgoing.unshift({
-      t: firstTs,
-      type: "start",
-      cli: "codex",
-      sessionId: normalized.sessionId,
-      ...(normalized.model ? { model: normalized.model } : {}),
-      ...(normalized.cwd ? { cwd: normalized.cwd } : {}),
-    });
-  }
-
-  const addition = `${outgoing.map((ev) => JSON.stringify(ev)).join("\n")}\n`;
-  const tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  const releaseLock = acquireFileLock(join(runDir, "events.lock"));
   try {
-    writeFileSync(tmpPath, existing + addition, { mode: 0o600 });
-    chmodSync(tmpPath, 0o600);
-    renameSync(tmpPath, filePath);
-  } catch (err) {
+    let existing = "";
+    if (existsSync(filePath)) {
+      const raw = readFileSync(filePath, "utf8");
+      if (Buffer.byteLength(raw, "utf8") > MAX_LOG_BYTES) {
+        const sliced = raw.slice(-KEEP_LOG_BYTES);
+        const nl = sliced.indexOf("\n");
+        existing = nl >= 0 ? sliced.slice(nl + 1) : sliced;
+      } else {
+        existing = raw;
+      }
+      if (existing && !existing.endsWith("\n")) existing += "\n";
+    }
+
+    const outgoing = [...normalized.events];
+    const hasStart = existing.includes('"type":"start"') || outgoing.some((ev) => ev.type === "start");
+    if (!hasStart) {
+      const firstTs = typeof outgoing[0]?.t === "number" ? outgoing[0].t : Date.now();
+      outgoing.unshift({
+        t: firstTs,
+        type: "start",
+        cli: "codex",
+        sessionId: normalized.sessionId,
+        ...(normalized.model ? { model: normalized.model } : {}),
+        ...(normalized.cwd ? { cwd: normalized.cwd } : {}),
+      });
+    }
+
+    const addition = `${outgoing.map((ev) => JSON.stringify(ev)).join("\n")}\n`;
+    const tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
     try {
-      if (existsSync(tmpPath)) unlinkSync(tmpPath);
-    } catch {}
-    throw err;
+      writeFileSync(tmpPath, existing + addition, { mode: 0o600 });
+      chmodSync(tmpPath, 0o600);
+      renameSync(tmpPath, filePath);
+    } catch (err) {
+      try {
+        if (existsSync(tmpPath)) unlinkSync(tmpPath);
+      } catch {}
+      throw err;
+    }
+  } finally {
+    releaseLock();
   }
 
   return filePath;

@@ -1,8 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { spawn as spawnChild } from "node:child_process";
+import * as fs from "node:fs";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readLastCouncilRun } from "../src/council/auto.js";
 import { runCouncil } from "../src/council/run.js";
 import { fakeSpawn, git, gitRaw, makeRepo, ok, writeIn } from "./council-helpers.js";
 import { createTestStateDir, POSIX_MODES } from "./helpers.js";
@@ -274,6 +276,24 @@ describe("runCouncil", () => {
     expect(done.ran).toBe(true);
     const third = await runCouncil({ cwd: repo, spawn: fake.spawn, stateDir: state.stateDir, members: ["codex", "kimi"] });
     expect(third.ran).toBe(true);
+  });
+
+  it("records the run before releasing the repository lock", async () => {
+    const fake = fakeSpawn({ codex: () => ok("NO_FINDINGS"), kimi: () => ok("NO_FINDINGS") });
+    const lockDir = join(state.stateDir, "council-locks");
+    let recordedAtRelease: boolean | undefined;
+    const realRm = fs.rmSync;
+    const spy = spyOn(fs, "rmSync").mockImplementation(((target: Parameters<typeof fs.rmSync>[0], options?: Parameters<typeof fs.rmSync>[1]) => {
+      if (typeof target === "string" && target.startsWith(lockDir) && target.endsWith(".lock")) recordedAtRelease = readLastCouncilRun(state.stateDir, repo) !== undefined;
+      return realRm(target, options);
+    }) as typeof fs.rmSync);
+    try {
+      const run = await runCouncil({ cwd: repo, spawn: fake.spawn, stateDir: state.stateDir, members: ["codex", "kimi"] });
+      expect(run.ran).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(recordedAtRelease).toBe(true);
   });
 
   it("sweeps stale review directories at the start of a run", async () => {

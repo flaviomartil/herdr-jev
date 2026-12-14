@@ -106,7 +106,7 @@ export function sweepStale(stateDir: string, maxAgeMs: number = STALE_AGE_MS): s
   return swept;
 }
 
-function alive(pid: number): boolean {
+export function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;

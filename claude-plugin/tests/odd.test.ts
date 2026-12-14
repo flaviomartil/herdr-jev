@@ -15,10 +15,10 @@ const DIR = `${HOME}/.local/state/herdr-jev/features/${repoKey('demo', CWD)}`
 const DONE = 'mcp__herdr-jev__harness_task_done'
 const ADD = 'mcp__herdr-jev__harness_task_add'
 
-type World = { seen: Seen; files: Map<string, string>; writes: string[]; ok: Set<string>; reruns: string[]; locks: Map<string, number> }
+type World = { seen: Seen; files: Map<string, string>; writes: string[]; ok: Set<string>; reruns: string[]; locks: Map<string, number>; writeGate: ((path: string) => Promise<void>) | null }
 
 function world(on: On, files: Record<string, string> = {}): World {
-  const w = { files: new Map(Object.entries(files)), writes: [], ok: new Set(), reruns: [], locks: new Map() } as unknown as World
+  const w = { files: new Map(Object.entries(files)), writes: [], ok: new Set(), reruns: [], locks: new Map(), writeGate: null } as unknown as World
   on('tool.call', { tool: 'Bash' }, (_$, e) => {
     const command = String((e as { command?: string }).command)
     w.reruns.push(command)
@@ -33,9 +33,14 @@ function world(on: On, files: Record<string, string> = {}): World {
     if (text === undefined) throw new Error('ENOENT')
     return { value: text } as never
   })
-  on('fs.write', (_$, e) => {
+  on('fs.write', async (_$, e) => {
+    if (w.writeGate !== null) await w.writeGate(e.path)
     w.files.set(e.path, e.text)
     w.writes.push(e.path)
+    return { value: undefined } as never
+  })
+  on('fs.remove', (_$, e) => {
+    w.files.delete((e as unknown as { path: string }).path)
     return { value: undefined } as never
   })
   on('fs.list', (_$, e) => {
@@ -126,7 +131,9 @@ test('odd: /harness feature writes the doc outside the repo in fixed order', ON,
   const request = 'Add login with\ntwo factor'
   await cmd($, `feature login ${request}`)
   const path = `${DIR}/login.md`
-  expect(w.writes).toEqual([`${path}.tmp`])
+  expect(w.writes).toHaveLength(2)
+  expect(w.writes[0]).toBe(`${path}.lock/owner`)
+  expect(w.writes[1].startsWith(`${path}.tmp-`)).toBe(true)
   expect(path.startsWith(CWD)).toBe(false)
   const text = w.files.get(path) as string
   const at = ['# Feature: login', '## Specs', '## Tasks', '## Log'].map(h => text.indexOf(h))
@@ -199,6 +206,74 @@ test('odd: titles cannot forge evidence and a stale lock expires', ON, async ($,
   w.locks.set(`${DIR}/login.md.lock`, 0)
   expect(String((await tool($, ADD, { title: 'after stale', spec: 'S1' })).result)).toContain('added')
   expect(w.locks.size).toBe(0)
+})
+
+test('odd: a stale lock thief keeps its update when the first writer resumes', ON, async ($, on) => {
+  reset()
+  const w = world(on)
+  await start($)
+  await cmd($, 'feature login build login')
+  let releaseA: () => void = () => undefined
+  let enteredA: () => void = () => undefined
+  const gateA = new Promise<void>(resolve => { releaseA = resolve })
+  const entered = new Promise<void>(resolve => { enteredA = resolve })
+  let held = false
+  w.writeGate = async path => {
+    if (!held && path.startsWith(`${DIR}/login.md.tmp`)) {
+      held = true
+      enteredA()
+      await gateA
+    }
+  }
+  const a = tool($, ADD, { title: 'alpha', spec: 'S1' })
+  await entered
+  await w.seen.clock.advance(31_000)
+  const b = await tool($, ADD, { title: 'beta', spec: 'S1' })
+  expect(String(b.result)).toContain('added')
+  releaseA()
+  const aResult = await a
+  expect(String(aResult.result)).toContain('locked')
+  const text = w.files.get(`${DIR}/login.md`) as string
+  expect(text).toContain('beta')
+  expect(text).not.toContain('alpha')
+  expect(w.locks.size).toBe(0)
+  expect([...w.files.keys()].filter(k => k.startsWith(`${DIR}/login.md.tmp-`))).toEqual([])
+})
+
+test('odd: a failed owner write does not leave the feature locked', ON, async ($, on) => {
+  reset()
+  const w = world(on)
+  await start($)
+  await cmd($, 'feature login build login')
+  let failed = false
+  w.writeGate = async path => {
+    if (!failed && path.endsWith('/owner')) {
+      failed = true
+      throw new Error('ENOSPC')
+    }
+  }
+  const out = await tool($, ADD, { title: 'alpha', spec: 'S1' })
+  expect(String(out.result)).toContain('added')
+  expect(failed).toBe(true)
+  expect(w.locks.size).toBe(0)
+  expect([...w.files.keys()].filter(k => k.startsWith(`${DIR}/login.md.lock/`))).toEqual([])
+  expect(w.files.get(`${DIR}/login.md`)).toContain('alpha')
+})
+
+test('odd: an owner write that always fails ends locked and leaves nothing behind', ON, async ($, on) => {
+  reset()
+  const w = world(on)
+  await start($)
+  await cmd($, 'feature login build login')
+  const before = w.files.get(`${DIR}/login.md`)
+  w.writeGate = async path => {
+    if (path.endsWith('/owner')) throw new Error('ENOSPC')
+  }
+  const out = await tool($, ADD, { title: 'alpha', spec: 'S1' })
+  expect(String(out.result)).toContain('locked by another writer')
+  expect(w.locks.size).toBe(0)
+  expect([...w.files.keys()].filter(k => k.startsWith(`${DIR}/login.md.lock/`))).toEqual([])
+  expect(w.files.get(`${DIR}/login.md`)).toEqual(before)
 })
 
 test('odd: session start scans at most 50 feature files', ON, async ($, on) => {

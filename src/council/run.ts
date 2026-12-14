@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveStateDir } from "../herdr/state-dir.js";
+import { forgetCouncilRun, recordCouncilRun } from "./auto.js";
 import { commandOf, DIFF_CAP, MEMBER_BINARIES, MEMBER_NAMES, PROMPT_FILE_NAME, VERSION_SIGNATURES } from "./members.js";
 import { parseMemberOutput } from "./parse.js";
 import { acquireRepoLock, councilInterruptedSince, STALE_AGE_MS, sweepStale } from "./scope.js";
@@ -229,6 +230,9 @@ export async function runCouncil(opts: RunCouncilOptions): Promise<CouncilRun> {
     const notes = [...leftOut];
     if (unbounded) notes.push("the timeout command was not found; members are not bounded if this process is killed");
     if (patch.promptDiff.length > DIFF_CAP) notes.push(`prompt diff truncated from ${patch.promptDiff.length} to ${DIFF_CAP} characters`);
+    const recordedAt = Date.now();
+    recordCouncilRun(stateDir, patch.repoRoot, patch.hash, recordedAt, { pending: true });
+    opts.signal?.addEventListener("abort", () => forgetCouncilRun(stateDir, patch.repoRoot, patch.hash, recordedAt), { once: true });
     return withPaths({ members: ordered(results), diffHash: patch.hash, ran: true, ...(notes.length > 0 ? { note: notes.join("; ") } : {}) });
   } finally {
     lock.release();

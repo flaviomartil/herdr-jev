@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { POSIX_MODES } from "./helpers.js";
 import {
   existsSync,
@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  acquireFileLock,
   classifyVerificationCommand,
   processCodexHookInput,
   redactSecrets,
@@ -33,6 +34,51 @@ function runHook(payload: string, env: NodeJS.ProcessEnv) {
     input: payload,
     encoding: "utf8",
   });
+}
+
+function padEventsFile(eventsPath: string, sessionId: string) {
+  const padding = Array.from({ length: 12000 }, (_, i) =>
+    JSON.stringify({
+      t: 1,
+      type: "status",
+      cli: "codex",
+      sessionId,
+      state: "working",
+      pad: `${i}-${"x".repeat(96)}`,
+    }),
+  );
+  writeFileSync(eventsPath, `${padding.join("\n")}\n`);
+}
+
+function spawnPromptHooks(env: NodeJS.ProcessEnv, sessionId: string, turnIds: string[]) {
+  const children = turnIds.map((turnId) => ({
+    turnId,
+    child: spawn(process.execPath, [HOOK_SCRIPT], {
+      cwd: REPO_DIR,
+      env,
+      stdio: ["pipe", "ignore", "ignore"],
+    }),
+  }));
+  const exits = children.map(
+    ({ child }) => new Promise<number | null>((resolveExit) => child.on("exit", (code) => resolveExit(code))),
+  );
+  return {
+    send() {
+      for (const { child, turnId } of children) {
+        child.stdin!.end(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: sessionId, turn_id: turnId }));
+      }
+    },
+    exits() {
+      return Promise.all(exits);
+    },
+  };
+}
+
+function readEvents(eventsPath: string) {
+  return readFileSync(eventsPath, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
 }
 
 describe("codex headless hook emitter", () => {
@@ -126,7 +172,7 @@ describe("codex headless hook emitter", () => {
       expect(rawLog).not.toContain("secret prompt text");
       expect(rawLog).not.toContain("\x1b[32m");
 
-      const events = rawLog.trim().split("\n").map((line) => JSON.parse(line));
+      const events = readEvents(eventsPath);
       expect(events.some((e) => e.type === "start" && e.cli === "codex" && e.model === "gpt-5.6-luna")).toBe(true);
       expect(events.some((e) => e.type === "status" && e.state === "blocked" && e.reason === "approval")).toBe(true);
       expect(events.some((e) => e.type === "exit" && e.outcome === "done" && e.code === 0)).toBe(true);
@@ -144,6 +190,109 @@ describe("codex headless hook emitter", () => {
       rmSync(stateDir, { recursive: true, force: true });
     }
   });
+
+  test("persists every event when concurrent hook processes append to one run", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "codex-hook-concurrent-"));
+    try {
+      const env = { ...process.env, HERDR_JEV_STATE_DIR: stateDir };
+      const sessionId = "concurrent-session";
+      const runDir = join(stateDir, "runs", sanitizeRunId(sessionId));
+      mkdirSync(runDir, { recursive: true });
+      const eventsPath = join(runDir, "events.jsonl");
+      padEventsFile(eventsPath, sessionId);
+
+      const count = 24;
+      const turnIds = Array.from({ length: count }, (_, i) => `turn-${i}`);
+      const hooks = spawnPromptHooks(env, sessionId, turnIds);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      hooks.send();
+      expect(await hooks.exits()).toEqual(Array(count).fill(0));
+
+      const events = readEvents(eventsPath);
+      for (let i = 0; i < count; i++) {
+        expect(events.filter((ev) => ev.turnId === `turn-${i}`)).toHaveLength(1);
+      }
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  }, 20000);
+
+  test("reclaims an events lock left by a dead hook process", () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "codex-hook-stale-lock-"));
+    try {
+      const env = { ...process.env, HERDR_JEV_STATE_DIR: stateDir };
+      const sessionId = "stale-lock-session";
+      const runDir = join(stateDir, "runs", sanitizeRunId(sessionId));
+      mkdirSync(runDir, { recursive: true });
+      const eventsPath = join(runDir, "events.jsonl");
+      const lockPath = join(runDir, "events.lock");
+      const dead = spawnSync(process.execPath, ["-e", "0"]);
+      writeFileSync(lockPath, String(dead.pid));
+
+      const turnId = "turn-stale-lock";
+      const res = runHook(
+        JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: sessionId, turn_id: turnId }),
+        env,
+      );
+
+      expect(res.status).toBe(0);
+
+      const events = readEvents(eventsPath);
+      expect(events.filter((ev) => ev.turnId === turnId)).toHaveLength(1);
+      expect(existsSync(lockPath)).toBe(false);
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  }, 20000);
+
+  test("releases the events lock only while this process still owns it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-hook-lock-owner-"));
+    try {
+      const lockPath = join(dir, "events.lock");
+      const release = acquireFileLock(lockPath);
+      rmSync(lockPath);
+      writeFileSync(lockPath, "4242");
+      release();
+      expect(readFileSync(lockPath, "utf8")).toBe("4242");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps every event when concurrent hooks reclaim the lock of a hook that died", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "codex-hook-reclaim-race-"));
+    try {
+      const env = { ...process.env, HERDR_JEV_STATE_DIR: stateDir };
+      for (let round = 0; round < 5; round++) {
+        const sessionId = `reclaim-race-${round}`;
+        const runDir = join(stateDir, "runs", sanitizeRunId(sessionId));
+        mkdirSync(runDir, { recursive: true });
+        const eventsPath = join(runDir, "events.jsonl");
+        const lockPath = join(runDir, "events.lock");
+        padEventsFile(eventsPath, sessionId);
+        const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
+        writeFileSync(lockPath, String(holder.pid));
+
+        const turnIds = Array.from({ length: 24 }, (_, i) => `turn-${round}-${i}`);
+        const hooks = spawnPromptHooks(env, sessionId, turnIds);
+        hooks.send();
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        const holderExited = new Promise<void>((resolve) => holder.on("exit", () => resolve()));
+        holder.kill("SIGKILL");
+        await holderExited;
+
+        expect(await hooks.exits()).toEqual(Array(24).fill(0));
+        const events = readEvents(eventsPath);
+        for (const turnId of turnIds) {
+          expect(events.filter((ev) => ev.turnId === turnId)).toHaveLength(1);
+        }
+        expect(existsSync(lockPath)).toBe(false);
+        expect(existsSync(`${lockPath}.reclaim`)).toBe(false);
+      }
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  }, 60000);
 
   test("strips ANSI and redacts secrets including bounded URL userinfo without ReDoS", () => {
     const fakeSk = ["s", "k-codexsecret9876543210"].join("");

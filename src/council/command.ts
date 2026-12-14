@@ -140,7 +140,9 @@ export async function consultCouncil(options: ConsultOptions, deps: ConsultDeps 
   }
   if (run.ran && run.diffHash && !options.signal?.aborted) {
     try {
-      recordCouncilRun(deps.stateDir ?? resolveStateDir(), await resolveRepoRoot(options.cwd), run.diffHash, (deps.now ?? Date.now)());
+      const stateDir = deps.stateDir ?? resolveStateDir();
+      const repoRoot = await resolveRepoRoot(options.cwd);
+      if (!options.signal?.aborted) recordCouncilRun(stateDir, repoRoot, run.diffHash, (deps.now ?? Date.now)());
     } catch {
     }
   }

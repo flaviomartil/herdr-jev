@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveStateDir } from "../herdr/state-dir.js";
 import { triageTaskWithJev } from "../triage/client.js";
 import { buildReviewPatch } from "./review-dir.js";
+import { alive } from "./scope.js";
 
 export const DEFAULT_COUNCIL_COOLDOWN_MS = 10 * 60 * 1000;
 export const MAX_COUNCIL_COOLDOWN_MS = 24 * 60 * 60 * 1000;
@@ -47,24 +48,70 @@ function statePath(stateDir: string, repoRoot: string): string {
   return join(stateDir, AUTO_DIR, `${createHash("sha256").update(repoRoot).digest("hex")}.json`);
 }
 
-export function readLastCouncilRun(stateDir: string, repoRoot: string): LastCouncilRun | undefined {
+interface StoredCouncilRun extends LastCouncilRun {
+  pending?: boolean;
+  pid?: number;
+  previous?: LastCouncilRun;
+}
+
+function readStoredCouncilRun(stateDir: string, repoRoot: string): StoredCouncilRun | undefined {
   try {
-    const parsed = JSON.parse(readFileSync(statePath(stateDir, repoRoot), "utf8"));
-    if (typeof parsed?.diffHash === "string" && typeof parsed?.at === "number" && Number.isFinite(parsed.at)) return { diffHash: parsed.diffHash, at: parsed.at };
+    const raw = JSON.parse(readFileSync(statePath(stateDir, repoRoot), "utf8")) as { diffHash?: unknown; at?: unknown; pending?: unknown; pid?: unknown; previous?: { diffHash?: unknown; at?: unknown } } | undefined;
+    if (typeof raw?.diffHash !== "string" || typeof raw?.at !== "number" || !Number.isFinite(raw.at)) return undefined;
+    const stored: StoredCouncilRun = { diffHash: raw.diffHash, at: raw.at };
+    if (raw.pending === true) stored.pending = true;
+    if (typeof raw.pid === "number" && Number.isSafeInteger(raw.pid) && raw.pid > 0) stored.pid = raw.pid;
+    const previous = raw.previous;
+    if (typeof previous?.diffHash === "string" && typeof previous?.at === "number" && Number.isFinite(previous.at)) stored.previous = { diffHash: previous.diffHash, at: previous.at };
+    return stored;
   } catch {
   }
   return undefined;
 }
 
-export function recordCouncilRun(stateDir: string, repoRoot: string, diffHash: string, at: number): void {
+export function readLastCouncilRun(stateDir: string, repoRoot: string): LastCouncilRun | undefined {
+  const stored = readStoredCouncilRun(stateDir, repoRoot);
+  if (!stored) return undefined;
+  if (stored.pending && (stored.pid === undefined || !alive(stored.pid))) {
+    return stored.previous ? { diffHash: stored.previous.diffHash, at: stored.previous.at } : undefined;
+  }
+  return { diffHash: stored.diffHash, at: stored.at };
+}
+
+function writeRecord(path: string, record: object): void {
+  const temporary = `${path}.${process.pid}.tmp`;
+  writeFileSync(temporary, JSON.stringify(record), { mode: 0o600 });
+  renameSync(temporary, path);
+}
+
+export function recordCouncilRun(stateDir: string, repoRoot: string, diffHash: string, at: number, options: { pending?: boolean } = {}): void {
   try {
     const dir = join(stateDir, AUTO_DIR);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     chmodSync(dir, 0o700);
     const path = statePath(stateDir, repoRoot);
-    const temporary = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify({ diffHash, at }), { mode: 0o600 });
-    renameSync(temporary, path);
+    const current = readStoredCouncilRun(stateDir, repoRoot);
+    const previous = current?.pending ? current.previous : current ? { diffHash: current.diffHash, at: current.at } : undefined;
+    const record: StoredCouncilRun = { diffHash, at };
+    if (options.pending) {
+      record.pending = true;
+      record.pid = process.pid;
+    }
+    if (previous) record.previous = { diffHash: previous.diffHash, at: previous.at };
+    writeRecord(path, record);
+  } catch {
+  }
+}
+
+export function forgetCouncilRun(stateDir: string, repoRoot: string, diffHash: string, at: number): void {
+  try {
+    const path = statePath(stateDir, repoRoot);
+    const stored = readStoredCouncilRun(stateDir, repoRoot);
+    if (stored?.pending === true && stored.diffHash === diffHash && stored.at === at) {
+      const previous = stored.previous;
+      if (previous) writeRecord(path, { diffHash: previous.diffHash, at: previous.at });
+      else rmSync(path, { force: true });
+    }
   } catch {
   }
 }
