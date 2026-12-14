@@ -176,6 +176,23 @@ describe("checkpoints", () => {
     } finally { f.cleanup(); }
   });
 
+  test("deletes index entries whose checkpoint reference was removed or moved", () => {
+    const f = fixture();
+    try {
+      const moved = createCheckpoint({ id: "moved", message: "snapshot" }, { cwd: f.dir, stateDir: f.state });
+      const removed = createCheckpoint({ id: "removed", message: "snapshot" }, { cwd: f.dir, stateDir: f.state });
+      const divergent = git(f.dir, "rev-parse", "HEAD");
+      git(f.dir, "update-ref", moved.ref, divergent);
+      git(f.dir, "update-ref", "-d", removed.ref);
+      expect(deleteCheckpoint(moved.id, { stateDir: f.state })).toBe(true);
+      expect(deleteCheckpoint(removed.id, { stateDir: f.state })).toBe(true);
+      expect(getCheckpoint(moved.id, f.state)).toBeNull();
+      expect(getCheckpoint(removed.id, f.state)).toBeNull();
+      expect(git(f.dir, "rev-parse", moved.ref)).toBe(divergent);
+      expect(listCheckpoints(f.state)).toEqual([]);
+    } finally { f.cleanup(); }
+  });
+
   test("validates worktree and stable identifiers", () => {
     const dir = mkdtempSync(join(tmpdir(), "checkpoint-outside-"));
     try {

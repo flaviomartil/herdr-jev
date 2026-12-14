@@ -236,8 +236,10 @@ export function deleteCheckpoint(id: string, opts: { stateDir?: string; deleteBr
     const cp = index[id];
     if (!cp) return false;
     if (cp.ref && cp.repo && gitAvailable(cp.repo)) {
-      validateCheckpoint(cp, cp.repo);
-      runGit(["update-ref", "-d", cp.ref, cp.commit], cp.repo);
+      try {
+        validateCheckpoint(cp, cp.repo);
+        runGit(["update-ref", "-d", cp.ref, cp.commit], cp.repo);
+      } catch {}
     }
     delete index[id];
     saveIndex(index, opts.stateDir);
