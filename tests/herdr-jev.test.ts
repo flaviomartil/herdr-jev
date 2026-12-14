@@ -979,7 +979,7 @@ describe("Harness & Quota Detection & Auto-Config", () => {
     const envFile = join(tmp, ".env");
     writeFileSync(
       envFile,
-      "# HERDR_JEV_ALLOW_ALIASES=0\nHERDR_JEV_ALLOW_ALIASES=1\nHERDR_JEV_SPLIT_SUBAGENTS=1\n\nHERDR_JEV_ALLOW_ALIASES=2\n",
+      "# HERDR_JEV_ALLOW_ALIASES=9\nHERDR_JEV_ALLOW_ALIASES=1\nHERDR_JEV_SPLIT_SUBAGENTS=1\n\nHERDR_JEV_ALLOW_ALIASES=2\n",
     );
 
     const rec = {
@@ -994,11 +994,16 @@ describe("Harness & Quota Detection & Auto-Config", () => {
     writeAutoConfigEnv(envFile, rec);
 
     const content = readFileSync(envFile, "utf-8");
-    expect(content).toContain("# HERDR_JEV_ALLOW_ALIASES=0");
-    const activeAliasLines = content
-      .split("\n")
-      .filter((line) => /^\s*HERDR_JEV_ALLOW_ALIASES=/.test(line));
-    expect(activeAliasLines).toEqual(["HERDR_JEV_ALLOW_ALIASES=0", "HERDR_JEV_ALLOW_ALIASES=0"]);
+    expect(content).toEqual(
+      "# HERDR_JEV_ALLOW_ALIASES=9\n" +
+        "HERDR_JEV_ALLOW_ALIASES=0\n" +
+        "HERDR_JEV_SPLIT_SUBAGENTS=0\n" +
+        "\n" +
+        "HERDR_JEV_ALLOW_ALIASES=0\n" +
+        "\n" +
+        "HERDR_JEV_CROSS_HARNESS=\n" +
+        "HERDR_JEV_SPLIT_DIRECTION=auto\n",
+    );
 
     rmSync(tmp, { recursive: true, force: true });
   });

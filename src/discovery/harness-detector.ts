@@ -263,7 +263,7 @@ export function writeAutoConfigEnv(targetPath: string, rec: AutoConfigRecommenda
   let newContent = content;
 
   for (const [key, val] of Object.entries(updates)) {
-    const regex = new RegExp(`^\\s*${key}=.*$`, "gm");
+    const regex = new RegExp(`^[ \\t]*${key}=.*$`, "gm");
     if (regex.test(newContent)) {
       newContent = newContent.replace(regex, `${key}=${val}`);
     } else {
