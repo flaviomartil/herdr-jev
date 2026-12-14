@@ -811,6 +811,17 @@ describe("statusline CLI & performance", () => {
     }
   });
 
+  test("readBoundedStdin stops the stream when the timeout fires", async () => {
+    const stdin = new PassThrough();
+    try {
+      const result = await readBoundedStdin(stdin, 1024, 100);
+      expect(result).toBe("");
+      expect(stdin.destroyed || stdin.isPaused()).toBe(true);
+    } finally {
+      stdin.destroy();
+    }
+  });
+
   test("renders well within <30ms performance budget", () => {
     const input = sampleRichInput();
     const state = sampleIdleState({ activeRuns: 2 });

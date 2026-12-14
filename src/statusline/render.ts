@@ -2235,6 +2235,7 @@ export async function readBoundedStdin(
       stdin.removeListener("data", onData);
       stdin.removeListener("end", finish);
       stdin.removeListener("error", finish);
+      if (typeof (stdin as any).pause === "function") (stdin as any).pause();
       resolvePromise(Buffer.concat(chunks).toString("utf8"));
     };
     const onData = (chunk: Buffer | string) => {
