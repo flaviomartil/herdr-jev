@@ -68,6 +68,22 @@ test("native deadlines can exceed the adapter default", async () => {
   expect(classifyHerdrCommandFailure(timedOut)).toBe("unknown");
 });
 
+test("output beyond the adapter cap is reported instead of silently discarded", async () => {
+  const run = createProcessCommandAdapter({ maxOutputBytes: 64 });
+  const result = await run([process.execPath, "-e", "process.stdout.write('x'.repeat(500))"]);
+  expect(result.ok).toBe(false);
+  expect(result.stderr).toContain("output_truncated");
+});
+
+test("truncated output is unknown and a truncated stderr alone keeps the exit result", async () => {
+  const run = createProcessCommandAdapter({ maxOutputBytes: 64 });
+  const truncated = await run([process.execPath, "-e", "process.stdout.write('x'.repeat(500))"]);
+  expect(classifyHerdrCommandFailure(truncated)).toBe("unknown");
+  const stderrOnly = await run([process.execPath, "-e", "process.stderr.write('y'.repeat(500))"]);
+  expect(stderrOnly.ok).toBe(true);
+  expect(stderrOnly.stderr).toContain("output_truncated");
+});
+
 test("a blocked submission cannot become a working launch acknowledgement", async () => {
   let command: readonly string[] = [];
   const client = createHerdrClient(async args => {

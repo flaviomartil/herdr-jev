@@ -35,8 +35,9 @@ afterEach(async () => {
 
 async function startMockHerdrServer(
   onRequest: (req: { id: string; method: string; params: Record<string, any> }, socket: Socket) => void | Promise<void>,
+  existingSocketPath?: string,
 ): Promise<string> {
-  const socketPath = join(sockDir, `herdr-${servers.length + 1}.sock`);
+  const socketPath = existingSocketPath ?? join(sockDir, `herdr-${servers.length + 1}.sock`);
   const server = createServer((socket) => {
     let buf = "";
     socket.on("data", (chunk) => {
@@ -124,6 +125,70 @@ describe("WAKE_HINT_EVENTS and DebouncedPump", () => {
     expect(batches[3]).toEqual(["w1:p5"]);
 
     explicitPump.dispose();
+    pump.dispose();
+  });
+
+  test("DebouncedPump reschedules trailing wakeups when a flush rejects", async () => {
+    const batches: string[][] = [];
+    const errors: Error[] = [];
+    let releaseFirst: (() => void) | null = null;
+    const pump = new DebouncedPump(
+      async (keys) => {
+        batches.push(keys);
+        if (batches.length === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+          throw new Error("wake failed");
+        }
+      },
+      20,
+      (err) => errors.push(err),
+    );
+
+    pump.trigger("w1:p1");
+    await new Promise((r) => setTimeout(r, 35));
+    expect(batches).toHaveLength(1);
+
+    pump.trigger("w1:p2");
+    releaseFirst!();
+    await new Promise((r) => setTimeout(r, 80));
+
+    expect(errors.map((e) => e.message)).toEqual(["wake failed"]);
+    expect(batches).toHaveLength(2);
+    expect(batches[1]).toEqual(["w1:p2"]);
+
+    pump.dispose();
+  });
+
+  test("DebouncedPump reports both rejections when debounce is zero", async () => {
+    const errors: string[] = [];
+    let calls = 0;
+    let releaseFirst: (() => void) | null = null;
+    const pump = new DebouncedPump(
+      async () => {
+        calls += 1;
+        if (calls === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+          throw new Error("first");
+        }
+        throw new Error("second");
+      },
+      0,
+      (err) => errors.push(err.message),
+    );
+
+    pump.trigger("a");
+    await new Promise((r) => setTimeout(r, 10));
+    pump.trigger("b");
+    releaseFirst!();
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(calls).toBe(2);
+    expect(errors).toEqual(["first", "second"]);
+
     pump.dispose();
   });
 });
@@ -236,6 +301,283 @@ describe("HerdrWakeWatcher", () => {
     expect(res.reason).toBe("socket_unavailable");
     expect(errors).toHaveLength(1);
     watcher.stop();
+  });
+
+  test("keeps tracked panes when pane_not_found has no pane id and the fallback snapshot fails", async () => {
+    const subscribeRequests: Array<Array<Record<string, unknown>>> = [];
+    const errors: Error[] = [];
+    let streamSocket: Socket | null = null;
+
+    const socketPath = await startMockHerdrServer((req, sock) => {
+      if (req.method === "session.snapshot") {
+        sock.end(`${JSON.stringify({ id: req.id, error: { code: "rpc_error", message: "snapshot unavailable" } })}\n`);
+        return;
+      }
+      if (req.method === "events.subscribe") {
+        subscribeRequests.push(req.params.subscriptions as Array<Record<string, unknown>>);
+        streamSocket = sock;
+        sock.write(`${JSON.stringify({ id: req.id, result: { type: "subscription_started" } })}\n`);
+      }
+    });
+
+    const watcher = new HerdrWakeWatcher({
+      socketPath,
+      paneIds: ["w1:p1", "w1:p2"],
+      resyncOnStart: false,
+      debounceMs: 20,
+      reconnectDelayMs: 15,
+      onWake: () => {},
+      onError: (err) => errors.push(err),
+    });
+
+    const started = await watcher.start();
+    expect(started.started).toBe(true);
+
+    (streamSocket as Socket | null)?.write(
+      `${JSON.stringify({ error: { code: "pane_not_found", message: "no such pane" } })}\n`,
+    );
+
+    const deadline = Date.now() + 2000;
+    while (subscribeRequests.length < 2 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    try {
+      expect(subscribeRequests.length).toBeGreaterThanOrEqual(2);
+      expect(watcher.getTrackedPaneIds().sort()).toEqual(["w1:p1", "w1:p2"]);
+      expect(errors.length).toBeGreaterThan(0);
+      const latest = subscribeRequests[subscribeRequests.length - 1]!;
+      expect(latest).toContainEqual({ type: "pane.agent_status_changed", pane_id: "w1:p1" });
+      expect(latest).toContainEqual({ type: "pane.agent_status_changed", pane_id: "w1:p2" });
+    } finally {
+      watcher.stop();
+    }
+  });
+
+  test("starts and leaves no event stream open when the global-only ack outlasts the reconnect delay", async () => {
+    const subscribeRequests: Array<Array<Record<string, unknown>>> = [];
+    const liveStreamSockets = new Set<Socket>();
+    let snapshotCount = 0;
+
+    const socketPath = await startMockHerdrServer((req, sock) => {
+      if (req.method === "session.snapshot") {
+        snapshotCount += 1;
+        if (snapshotCount === 1) {
+          sock.end(`${JSON.stringify({ id: req.id, error: { code: "rpc_error", message: "snapshot unavailable" } })}\n`);
+        } else {
+          sock.end(`${JSON.stringify({ id: req.id, result: { snapshot: { panes: [{ pane_id: "w1:p1" }] } } })}\n`);
+        }
+        return;
+      }
+      if (req.method === "events.subscribe") {
+        const subs = req.params.subscriptions as Array<Record<string, unknown>>;
+        subscribeRequests.push(subs);
+        if (subs.some((s) => s.pane_id === "w1:gone")) {
+          sock.end(`${JSON.stringify({ id: req.id, error: { code: "pane_not_found", message: "no such pane" } })}\n`);
+          return;
+        }
+        liveStreamSockets.add(sock);
+        sock.on("close", () => liveStreamSockets.delete(sock));
+        if (!subs.some((s) => s.pane_id !== undefined)) {
+          setTimeout(() => {
+            if (!sock.destroyed) {
+              sock.write(`${JSON.stringify({ id: req.id, result: { type: "subscription_started" } })}\n`);
+            }
+          }, 200);
+          return;
+        }
+        sock.write(`${JSON.stringify({ id: req.id, result: { type: "subscription_started" } })}\n`);
+      }
+    });
+
+    const watcher = new HerdrWakeWatcher({
+      socketPath,
+      paneIds: ["w1:p1", "w1:gone"],
+      resyncOnStart: false,
+      debounceMs: 20,
+      reconnectDelayMs: 15,
+      onWake: () => {},
+    });
+
+    const started = await watcher.start();
+    watcher.stop();
+    const stopDeadline = Date.now() + 3000;
+    while (liveStreamSockets.size > 0 && Date.now() < stopDeadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const liveAfterStop = liveStreamSockets.size;
+    for (const sock of liveStreamSockets) sock.destroy();
+    expect(liveAfterStop).toBe(0);
+    expect(started.started).toBe(true);
+  });
+
+  test("keeps the global-only event stream open after start so wake events arrive before the reconnect delay", async () => {
+    const liveStreamSockets = new Set<Socket>();
+    const wakes: string[][] = [];
+
+    const socketPath = await startMockHerdrServer((req, sock) => {
+      if (req.method === "session.snapshot") {
+        sock.end(`${JSON.stringify({ id: req.id, error: { code: "rpc_error", message: "snapshot unavailable" } })}\n`);
+        return;
+      }
+      if (req.method === "events.subscribe") {
+        const subs = req.params.subscriptions as Array<Record<string, unknown>>;
+        if (subs.some((s) => s.pane_id === "w1:gone")) {
+          sock.end(`${JSON.stringify({ id: req.id, error: { code: "pane_not_found", message: "no such pane" } })}\n`);
+          return;
+        }
+        liveStreamSockets.add(sock);
+        sock.on("close", () => liveStreamSockets.delete(sock));
+        sock.write(`${JSON.stringify({ id: req.id, result: { type: "subscription_started" } })}\n`);
+      }
+    });
+
+    const watcher = new HerdrWakeWatcher({
+      socketPath,
+      paneIds: ["w1:p1", "w1:gone"],
+      resyncOnStart: false,
+      debounceMs: 20,
+      reconnectDelayMs: 2000,
+      onWake: (keys) => {
+        wakes.push(keys);
+      },
+    });
+
+    try {
+      const started = await watcher.start();
+      expect(started.started).toBe(true);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(liveStreamSockets.size).toBe(1);
+      for (const sock of liveStreamSockets) {
+        sock.write(`${JSON.stringify({ event: "pane.agent_status_changed", data: { pane_id: "w1:p1" } })}\n`);
+      }
+      const wakeDeadline = Date.now() + 500;
+      while (wakes.length === 0 && Date.now() < wakeDeadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(wakes).toEqual([["w1:p1"]]);
+    } finally {
+      watcher.stop();
+    }
+
+    const stopDeadline = Date.now() + 3000;
+    while (liveStreamSockets.size > 0 && Date.now() < stopDeadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(liveStreamSockets.size).toBe(0);
+  });
+
+  test("does not accumulate terminal failures across successful global-only subscriptions", async () => {
+    let globalAcks = 0;
+    let outages = 0;
+    let terminalStop: string | null = null;
+    let activeServer: Server | null = null;
+    let restarting = false;
+
+    const handleRequest = (req: { id: string; method: string; params: Record<string, any> }, sock: Socket) => {
+      if (req.method === "session.snapshot") {
+        sock.end(`${JSON.stringify({ id: req.id, error: { code: "rpc_error", message: "snapshot unavailable" } })}\n`);
+        return;
+      }
+      if (req.method === "events.subscribe") {
+        const subs = req.params.subscriptions as Array<Record<string, unknown>>;
+        if (subs.some((s) => s.pane_id !== undefined)) {
+          sock.end(`${JSON.stringify({ id: req.id, error: { code: "pane_not_found", message: "pane unavailable" } })}\n`);
+          return;
+        }
+        globalAcks += 1;
+        sock.write(`${JSON.stringify({ id: req.id, result: { type: "subscription_started" } })}\n`);
+        const server = activeServer;
+        activeServer = null;
+        server?.close();
+      }
+    };
+
+    const socketPath = await startMockHerdrServer(handleRequest);
+    activeServer = servers[servers.length - 1]!;
+
+    const watcher = new HerdrWakeWatcher({
+      socketPath,
+      paneIds: ["w1:p1", "w1:gone"],
+      resyncOnStart: false,
+      debounceMs: 5,
+      reconnectDelayMs: 50,
+      maxReconnectDelayMs: 50,
+      maxConsecutiveFailures: 3,
+      onWake: () => {},
+      onError: (err) => {
+        const code = (err as NodeJS.ErrnoException).code;
+        if ((code === "ENOENT" || code === "ECONNREFUSED") && !activeServer && !restarting) {
+          outages += 1;
+          restarting = true;
+          rmSync(socketPath, { force: true });
+          void startMockHerdrServer(handleRequest, socketPath)
+            .then(() => {
+              activeServer = servers[servers.length - 1]!;
+            })
+            .finally(() => {
+              restarting = false;
+            });
+        }
+      },
+      onTerminalStop: (reason) => {
+        terminalStop = reason;
+      },
+    });
+
+    try {
+      const started = await watcher.start();
+      expect(started.started).toBe(true);
+      const deadline = Date.now() + 3000;
+      while (terminalStop === null && globalAcks < 4 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(outages).toBeGreaterThanOrEqual(3);
+      expect(terminalStop).toBeNull();
+    } finally {
+      watcher.stop();
+    }
+  });
+
+  test("starts and keeps tracked panes when subscribe fails with an id-less pane_not_found and the snapshot fails", async () => {
+    const subscribeRequests: Array<Array<Record<string, unknown>>> = [];
+    const errors: Error[] = [];
+
+    const socketPath = await startMockHerdrServer((req, sock) => {
+      if (req.method === "session.snapshot") {
+        sock.end(`${JSON.stringify({ id: req.id, error: { code: "rpc_error", message: "snapshot unavailable" } })}\n`);
+        return;
+      }
+      if (req.method === "events.subscribe") {
+        const subs = req.params.subscriptions as Array<Record<string, unknown>>;
+        subscribeRequests.push(subs);
+        if (subs.some((s) => s.pane_id === "w1:gone")) {
+          sock.end(`${JSON.stringify({ id: req.id, error: { code: "pane_not_found", message: "no such pane" } })}\n`);
+          return;
+        }
+        sock.write(`${JSON.stringify({ id: req.id, result: { type: "subscription_started" } })}\n`);
+      }
+    });
+
+    const watcher = new HerdrWakeWatcher({
+      socketPath,
+      paneIds: ["w1:p1", "w1:gone"],
+      resyncOnStart: false,
+      debounceMs: 20,
+      reconnectDelayMs: 15,
+      onWake: () => {},
+      onError: (err) => errors.push(err),
+    });
+
+    try {
+      const started = await watcher.start();
+      expect(started.started).toBe(true);
+      expect(watcher.getTrackedPaneIds().sort()).toEqual(["w1:gone", "w1:p1"]);
+      expect(subscribeRequests.at(-1)!.some((s) => s.pane_id !== undefined)).toBe(false);
+      expect(errors.length).toBeGreaterThan(0);
+    } finally {
+      watcher.stop();
+    }
   });
 
   test("prunes delimited pane_not_found without mistaking w1:p1 for w1:p10, tracks pane.moved, and stops on terminal ENOENT", async () => {

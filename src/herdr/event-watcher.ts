@@ -78,12 +78,11 @@ export class DebouncedPump {
       }
     });
     this.inFlight = run;
-    await run;
-    if (!this.disposed && this.pendingKeys.size > 0 && !this.flushRequested) {
-      if (this.debounceMs > 0) {
+    try {
+      await run;
+    } finally {
+      if (!this.disposed && this.pendingKeys.size > 0 && !this.flushRequested) {
         this.scheduleTimer();
-      } else {
-        await this.runScheduledFlush();
       }
     }
   }
@@ -425,28 +424,43 @@ export class HerdrWakeWatcher {
   }
 
   private async openStreamWithPrune(): Promise<void> {
+    this.stream?.close();
+    this.stream = null;
     const maxAttempts = Math.max(2, this.trackedPaneIds.size + 2);
     let lastError: unknown = null;
+    let globalOnly = false;
+    let resyncAfterGlobal = false;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (this.stopped) return;
       const stream = new HerdrEventStream({ socketPath: this.socketPath, env: this.env });
       this.stream = stream;
-      const subs = buildWakeSubscriptions(this.trackedPaneIds);
+      const subs = buildWakeSubscriptions(globalOnly ? new Set() : this.trackedPaneIds);
       try {
         await stream.open(
           subs,
           (msg) => this.handleStreamMessage(msg),
           (err) => this.handleStreamError(err),
         );
-        this.consecutiveFailures = 0;
         this.consecutiveTerminalFailures = 0;
+        if (!globalOnly) {
+          this.consecutiveFailures = 0;
+        } else if (resyncAfterGlobal) {
+          resyncAfterGlobal = false;
+          this.stream = null;
+          this.scheduleReconnect(true);
+          this.stream = stream;
+        }
         return;
       } catch (err) {
         lastError = err;
-        this.stream = null;
-        if (err instanceof HerdrSocketError && err.code === "pane_not_found" && this.trackedPaneIds.size > 0) {
+        if (this.stream === stream) this.stream = null;
+        if (!globalOnly && err instanceof HerdrSocketError && err.code === "pane_not_found" && this.trackedPaneIds.size > 0) {
           const pruned = await this.pruneMissingPane(err);
           if (pruned) continue;
+          this.consecutiveFailures += 1;
+          globalOnly = true;
+          resyncAfterGlobal = true;
+          continue;
         }
         throw err;
       }
@@ -484,8 +498,13 @@ export class HerdrWakeWatcher {
         // Fallback below if snapshot probe fails.
       }
     }
-    this.trackedPaneIds.clear();
-    return true;
+    this.onError?.(
+      new HerdrSocketError("pane_not_found without a resolvable pane id; keeping tracked panes", {
+        code: "pane_not_found",
+        phase: "rpc",
+      }),
+    );
+    return false;
   }
 
   private handleStreamMessage(msg: Record<string, unknown>): void {
@@ -495,8 +514,8 @@ export class HerdrWakeWatcher {
     if (errObj?.code === "pane_not_found") {
       void this.pruneMissingPane(errObj)
         .then((pruned) => {
-          if (pruned && !this.stopped) {
-            this.scheduleReconnect(false);
+          if (!this.stopped) {
+            this.scheduleReconnect(!pruned);
           }
         })
         .catch((err) => {

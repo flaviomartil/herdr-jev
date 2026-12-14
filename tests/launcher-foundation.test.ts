@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { win32 } from "node:path";
 import { buildAgentsView } from "../src/herdr/agents.js";
 import type { HerdrClient, RunCommand } from "../src/herdr/client.js";
 import {
@@ -8,6 +9,7 @@ import {
   parseHerdrTerminalId,
   planGridSplit,
   readGridWorkerRecords,
+  resolveGitDir,
   writeGridWorkers,
 } from "../src/herdr/launcher.js";
 import { reportProgress } from "../src/herdr/progress.js";
@@ -41,6 +43,13 @@ afterEach(() => {
 });
 
 describe("Frente 1 launcher hardening", () => {
+  it("keeps an absolute Windows git common dir", () => {
+    expect(resolveGitDir("C:\\repo\\.git\r\n", win32.isAbsolute)).toBe("C:\\repo\\.git");
+    expect(resolveGitDir("C:/repo/.git", win32.isAbsolute)).toBe("C:/repo/.git");
+    expect(resolveGitDir("/repo/.git")).toBe("/repo/.git");
+    expect(resolveGitDir("relative/.git")).toBeUndefined();
+  });
+
   it("parses terminal_id from split and tab outputs", () => {
     expect(parseHerdrTerminalId(JSON.stringify({ result: { pane: { pane_id: "p1", terminal_id: "t1" } } }))).toBe("t1");
     expect(parseHerdrTerminalId(JSON.stringify({ result: { root_pane: { pane_id: "p2", terminal_id: "t2" } } }))).toBe("t2");

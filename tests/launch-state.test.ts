@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -280,6 +280,28 @@ describe("close and prune reconcile with the real pane state", () => {
     expect(settleCalls()).toHaveLength(1);
     expect(JSON.parse(settleCalls()[0]![settleCalls()[0]!.indexOf("--request-json") + 1]!)).toMatchObject({ id: runId, state: "closed" });
     expect(runState()).toBe("closed");
+  });
+
+  it("keeps a record another launch registered while a dead record settles", async () => {
+    install();
+    repoWithWorker("gone-1");
+    const script = join(harness!.bin, "ai-harness");
+    const real = join(harness!.bin, "ai-harness-real");
+    renameSync(script, real);
+    writeFileSync(script, `#!${process.execPath}
+import { spawnSync } from "node:child_process";
+import { updateGridWorkers } from ${JSON.stringify(resolve(import.meta.dir, "../src/herdr/launcher.ts"))};
+const argv = process.argv.slice(2);
+if (argv[0] === "external-run" && argv[2] === "worker-settle") {
+  updateGridWorkers("caller-1", (records) => [...records.filter((record) => record.paneId !== "gone-1"), { paneId: "gone-1", handle: "reused", runId: "22222222-2222-4222-8222-222222222222" }]);
+  process.exit(1);
+}
+const child = spawnSync(process.execPath, [${JSON.stringify(real)}, ...argv], { stdio: "inherit" });
+process.exit(child.status ?? 1);
+`, { mode: 0o755 });
+    const herdr = swarm({}, "caller-1");
+    expect((await launchStageInHerdr({ client: "claude", stage, handoffPrompt: "next task", herdr, agentName: "next-peer", sourcePaneId: "caller-1", cwd: sandbox })).ok).toBe(true);
+    expect(readGridWorkerRecords("caller-1").find((record) => record.paneId === "gone-1")).toMatchObject({ handle: "reused", runId: "22222222-2222-4222-8222-222222222222" });
   });
 
   it("settles the run of a record the swarm view prunes as dead", async () => {

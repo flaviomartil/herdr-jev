@@ -130,6 +130,8 @@ export function createProcessCommandAdapter(
       let stdoutBytes = 0;
       let stderrBytes = 0;
       let timedOut = false;
+      let stdoutTruncated = false;
+      let stderrTruncated = false;
       const nativeTimeout = Number(args[args.indexOf("--timeout") + 1]);
       const deadline = args.includes("--timeout") && Number.isSafeInteger(nativeTimeout) && nativeTimeout > 0
         ? Math.max(timeoutMs, nativeTimeout + 2000) : timeoutMs;
@@ -139,10 +141,14 @@ export function createProcessCommandAdapter(
       }, deadline);
 
       child.stdout?.on("data", (chunk: Buffer) => {
+        const before = stdoutBytes;
         stdoutBytes = appendCapped(stdoutChunks, stdoutBytes, chunk, maxOutputBytes);
+        if (stdoutBytes - before < chunk.length) stdoutTruncated = true;
       });
       child.stderr?.on("data", (chunk: Buffer) => {
+        const before = stderrBytes;
         stderrBytes = appendCapped(stderrChunks, stderrBytes, chunk, maxOutputBytes);
+        if (stderrBytes - before < chunk.length) stderrTruncated = true;
       });
       child.on("error", (error) => {
         clearTimeout(timer);
@@ -158,7 +164,8 @@ export function createProcessCommandAdapter(
         const exit = code ?? 1;
         const stdout = Buffer.concat(stdoutChunks, stdoutBytes).toString("utf8");
         const stderr = Buffer.concat(stderrChunks, stderrBytes).toString("utf8");
-        resolve({ ok: exit === 0 && !timedOut, code: exit, stdout, stderr: timedOut ? `${stderr}\ncommand timed out; acknowledgement unknown` : stderr });
+        const timedOutStderr = timedOut ? `${stderr}\ncommand timed out; acknowledgement unknown` : stderr;
+        resolve({ ok: exit === 0 && !timedOut && !stdoutTruncated, code: exit, stdout, stderr: stdoutTruncated || stderrTruncated ? `${timedOutStderr}\noutput_truncated` : timedOutStderr });
       });
     });
 }
@@ -221,7 +228,7 @@ export function readHerdrObservedState(result: HerdrCommandResult): HerdrObserve
   return null;
 }
 
-const LEGACY_UNKNOWN_FAILURE_PATTERN = /(?:transport|timeout|timed[ -]?out|econn|eof|socket|spawn|enoent|closed|agent_not_ready|agent_blocked|agent_prompt_stalled)/i;
+const LEGACY_UNKNOWN_FAILURE_PATTERN = /(?:transport|timeout|timed[ -]?out|econn|eof|socket|spawn|enoent|closed|agent_not_ready|agent_blocked|agent_prompt_stalled|output_truncated)/i;
 
 export function classifyHerdrCommandFailure(result: HerdrCommandResult): "rejected" | "unknown" {
   const classified = classifyHerdrError(result);
