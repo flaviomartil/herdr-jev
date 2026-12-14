@@ -4,6 +4,7 @@ import {
   progress, renderDoc, repoKey, shouldAsk, slugify, verifyEvidence, writerWarning,
 } from "../src/odd/index.js";
 import type { EvidencePorts } from "../src/odd/index.js";
+import { shouldAsk as shippedShouldAsk } from "../claude-plugin/hooks/odd-core.js";
 
 const ports = (over: Partial<EvidencePorts> = {}): EvidencePorts => ({
   commitOk: async () => false,
@@ -89,11 +90,19 @@ test("phase comes from tool calls only", () => {
 test("signals and writer admission", () => {
   expect(shouldAsk({ tasks: 3 })).toBe(false);
   expect(shouldAsk({ tasks: 4 })).toBe(true);
-  expect(shouldAsk({ judgeClass: "architectural" })).toBe(true);
+  expect(shouldAsk({ judgeClass: "architecture" })).toBe(true);
   expect(shouldAsk({ judgeClass: "routine" })).toBe(false);
   expect(writerWarning("implement", "do it")).toContain("Spec: T#");
   expect(writerWarning("implement", "Spec: T3\ndo it")).toBeNull();
   expect(writerWarning("Explore", "look")).toBeNull();
+});
+
+test("architecture judge class asks with zero tasks", () => {
+  expect(shouldAsk({ tasks: 0, judgeClass: "architecture" })).toBe(true);
+});
+
+test("shipped odd-core asks on the architecture judge class", () => {
+  expect(shippedShouldAsk({ tasks: 0, judgeClass: "architecture" })).toBe(true);
 });
 
 test("command parsing and paths", () => {

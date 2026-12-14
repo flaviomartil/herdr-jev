@@ -199,6 +199,7 @@ export interface RenderStatusLineOptions {
 }
 
 const MAX_STDIN_BYTES = 64 * 1024;
+const STDIN_TIMEOUT_MS = 2000;
 const NO_UNTIL_TTL_MS = 86_400_000;
 const CLAUDE_USAGE_FRESH_MS = 15 * 60_000;
 const SGR_ANSI_RE = /\x1b\[[0-9;:]*m/g;
@@ -2219,18 +2220,22 @@ export function loadStatusLineState(
 export async function readBoundedStdin(
   stdin: NodeJS.ReadableStream = process.stdin,
   maxBytes = MAX_STDIN_BYTES,
+  timeoutMs = STDIN_TIMEOUT_MS,
 ): Promise<string> {
   if ((stdin as NodeJS.ReadStream).isTTY) return "";
   return new Promise((resolvePromise) => {
     const chunks: Buffer[] = [];
     let total = 0;
     let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = () => {
       if (settled) return;
       settled = true;
+      if (timer) clearTimeout(timer);
       stdin.removeListener("data", onData);
       stdin.removeListener("end", finish);
       stdin.removeListener("error", finish);
+      if (typeof (stdin as any).pause === "function") (stdin as any).pause();
       resolvePromise(Buffer.concat(chunks).toString("utf8"));
     };
     const onData = (chunk: Buffer | string) => {
@@ -2243,6 +2248,7 @@ export async function readBoundedStdin(
       }
       if (total >= maxBytes) finish();
     };
+    timer = setTimeout(finish, timeoutMs);
     stdin.on("data", onData);
     stdin.once("end", finish);
     stdin.once("error", finish);

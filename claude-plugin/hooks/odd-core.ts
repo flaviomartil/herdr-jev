@@ -204,7 +204,7 @@ export function inferPhase(tool: string, command?: string): Phase | undefined {
 }
 
 export const shouldAsk = (signal: { tasks?: number; judgeClass?: string }): boolean =>
-  (signal.tasks ?? 0) >= TASK_THRESHOLD || signal.judgeClass === "architectural";
+  (signal.tasks ?? 0) >= TASK_THRESHOLD || signal.judgeClass === "architecture";
 
 export const isWriter = (subagentType: string | undefined): boolean => !READ_ONLY_AGENTS.has(subagentType ?? "") && !/review|explore|reader/i.test(subagentType ?? "");
 
