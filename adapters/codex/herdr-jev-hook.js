@@ -5,6 +5,7 @@ import {
   closeSync,
   existsSync,
   fstatSync,
+  futimesSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -103,8 +104,10 @@ export function acquireFileLock(lockPath, timeoutMs = LOCK_TIMEOUT_MS) {
           closeSync(fd);
         } catch {}
       };
-      release.owns = () => {
+      release.renew = () => {
         try {
+          const now = new Date();
+          futimesSync(fd, now, now);
           return statSync(lockPath).ino === ino && readFileSync(lockPath, "utf8").trim() === String(process.pid);
         } catch {
           return false;
@@ -607,7 +610,7 @@ export function appendNormalizedEvents(normalized, options = {}) {
     try {
       writeFileSync(tmpPath, existing + addition, { mode: 0o600 });
       chmodSync(tmpPath, 0o600);
-      if (!releaseLock.owns()) throw new Error("events lock was reclaimed");
+      if (!releaseLock.renew()) throw new Error("events lock was reclaimed");
       renameSync(tmpPath, filePath);
     } catch (err) {
       try {
