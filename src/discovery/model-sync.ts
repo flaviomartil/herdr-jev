@@ -878,8 +878,16 @@ export async function syncUserModels(
     ...(stalePins.length ? { stalePins } : {}),
   };
 
+  let repoSync: SyncReport | undefined;
+  if (options.updateRepo) {
+    repoSync = syncModels(
+      { apply: !options.dryRun, probeClaude: options.probeClaude, clients: options.clients },
+      deps,
+    );
+  }
+
   let applied = false;
-  if (!options.dryRun) {
+  if (!options.dryRun && !(repoSync?.validation && !repoSync.validation.ok)) {
     const serialized = `${JSON.stringify(catalog, null, 2)}\n`;
     if (deps.writeAtomic) {
       deps.writeAtomic(modelsLocalPath, serialized);
@@ -887,14 +895,6 @@ export async function syncUserModels(
       deps.write(modelsLocalPath, serialized);
     }
     applied = true;
-  }
-
-  let repoSync: SyncReport | undefined;
-  if (options.updateRepo) {
-    repoSync = syncModels(
-      { apply: !options.dryRun, probeClaude: options.probeClaude, clients: options.clients },
-      deps,
-    );
   }
 
   const allSucceeded = discoveries.every((d) => d.ok);

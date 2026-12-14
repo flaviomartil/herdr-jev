@@ -254,4 +254,55 @@ max_context = 128000
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("does not persist models.local.json when repo validation fails", async () => {
+    const root = mkdtempSync(join(tmpdir(), "jev-sync-repo-invalid-"));
+    try {
+      const home = join(root, "home");
+      const configDir = join(root, "config");
+      const harnessRoot = join(root, "harness");
+      const matrixPath = join(root, "models.json");
+      const localPath = join(configDir, "models.local.json");
+      mkdirSync(join(home, ".codex"), { recursive: true });
+      mkdirSync(harnessRoot, { recursive: true });
+      mkdirSync(configDir, { recursive: true });
+
+      const harnessYaml = "clients:\n  codex: { enabled: true }\nmodels:\n  codex:\n    models: []\n";
+      writeFileSync(join(harnessRoot, "harness.yml"), harnessYaml);
+      writeFileSync(matrixPath, JSON.stringify({ updatedAt: "2026-01-01T00:00:00Z", clients: {} }));
+      writeFileSync(
+        join(home, ".codex", "models_cache.json"),
+        JSON.stringify({ models: [{ slug: "gpt-6-luna", visibility: "list", supported_reasoning_levels: [{ effort: "xhigh" }] }] }),
+      );
+      const localBefore = `${JSON.stringify({ schemaVersion: 1, updatedAt: "2026-01-01T00:00:00Z", clients: {}, discovered: {}, classified: {} }, null, 2)}\n`;
+      writeFileSync(localPath, localBefore);
+
+      const deps: Partial<SyncDeps> = {
+        home,
+        harnessRoot,
+        matrixPath,
+        overridesPath: join(configDir, "herdr-jev-models.json"),
+        configDir,
+        modelsLocalPath: localPath,
+        read: (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined),
+        write: (path, text) => writeFileSync(path, text),
+        run: (cmd) =>
+          cmd === "ai-harness"
+            ? { ok: false, stdout: "", stderr: "invalid configuration" }
+            : { ok: false, stdout: "", stderr: "unused" },
+      };
+
+      const report = await syncUserModels(
+        { updateRepo: true, offline: true, clients: ["codex"], configDir, now: "2026-12-13T00:00:00.000Z" },
+        deps,
+      );
+
+      expect(report.status).toBe("validation_failed");
+      expect(readFileSync(localPath, "utf8")).toBe(localBefore);
+      expect(report.applied).toBe(false);
+      expect(readFileSync(join(harnessRoot, "harness.yml"), "utf8")).toBe(harnessYaml);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
