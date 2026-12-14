@@ -878,8 +878,16 @@ export async function syncUserModels(
     ...(stalePins.length ? { stalePins } : {}),
   };
 
+  let repoSync: SyncReport | undefined;
+  if (options.updateRepo) {
+    repoSync = syncModels(
+      { apply: !options.dryRun, probeClaude: options.probeClaude, clients: options.clients },
+      deps,
+    );
+  }
+
   let applied = false;
-  if (!options.dryRun) {
+  if (!options.dryRun && !(repoSync?.validation && !repoSync.validation.ok)) {
     const serialized = `${JSON.stringify(catalog, null, 2)}\n`;
     if (deps.writeAtomic) {
       deps.writeAtomic(modelsLocalPath, serialized);
@@ -887,14 +895,6 @@ export async function syncUserModels(
       deps.write(modelsLocalPath, serialized);
     }
     applied = true;
-  }
-
-  let repoSync: SyncReport | undefined;
-  if (options.updateRepo) {
-    repoSync = syncModels(
-      { apply: !options.dryRun, probeClaude: options.probeClaude, clients: options.clients },
-      deps,
-    );
   }
 
   const allSucceeded = discoveries.every((d) => d.ok);
@@ -961,7 +961,7 @@ export function formatUserSyncReport(report: UserSyncReport): string {
   for (const pin of report.stalePins) {
     lines.push(`warning: stale pin ${pin.key} -> ${pin.client}/${pin.model} (${pin.reason})`);
   }
-  lines.push(`models.local.json: ${report.applied ? "updated" : "dry run"} (${report.modelsLocalPath})`);
+  lines.push(`models.local.json: ${report.status === "validation_failed" ? "not updated (repo validation failed)" : report.applied ? "updated" : "dry run"} (${report.modelsLocalPath})`);
   if (report.repoSync) {
     lines.push("--- repo sync (--update-repo) ---");
     lines.push(formatSyncReport(report.repoSync));

@@ -98,7 +98,7 @@ export function resolveBaseClientKind(client: ClientKind | string): BaseClientKi
   if (lower.includes("cursor")) return "cursor";
   if (lower.includes("opencode")) return "opencode";
   if (lower.includes("kimi")) return "kimi";
-  if (lower === "kiro-cli") return "kiro";
+  if (lower.includes("kiro")) return "kiro";
 
   return "claude";
 }

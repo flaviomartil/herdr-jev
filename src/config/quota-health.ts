@@ -291,25 +291,23 @@ function modelHealthSignal(client: ClientKind, model: string, opts?: QuotaHealth
   }
 
   // 2. Manual quota circuit breakers (herdr-jev-quotas.json)
-  if (!opts?.configDir) {
-    try {
-      const quotas = loadQuotaRecords();
-      const matched = quotas.find(
-        (q) =>
-          (q.client.toLowerCase() === client.toLowerCase() || q.client.toLowerCase() === base) &&
-          (q.model === "*" || q.model.toLowerCase() === model.toLowerCase()),
-      );
-      if (matched) {
-        return {
-          status: "exhausted",
-          resetAt: Date.parse(matched.expiresAt) || undefined,
-          reason: `${client}/${model} quota circuit breaker`,
-          source: "herdr-jev-quotas.json",
-        };
-      }
-    } catch {
-      // ignore if config dir unavailable in test guard
+  try {
+    const quotas = loadQuotaRecords(opts?.configDir);
+    const matched = quotas.find(
+      (q) =>
+        (q.client.toLowerCase() === client.toLowerCase() || q.client.toLowerCase() === base) &&
+        (q.model === "*" || q.model.toLowerCase() === model.toLowerCase()),
+    );
+    if (matched) {
+      return {
+        status: "exhausted",
+        resetAt: Date.parse(matched.expiresAt) || undefined,
+        reason: `${client}/${model} quota circuit breaker`,
+        source: "herdr-jev-quotas.json",
+      };
     }
+  } catch {
+    // ignore if config dir unavailable in test guard
   }
 
   // 3. Runtime health.json lockouts & circuit breakers

@@ -13,7 +13,7 @@ import {
   type ReasoningEffort,
 } from "../types/index.js";
 import { resolveBaseClientKind } from "./aliases.js";
-import { getPinFor, loadModelsLocal, loadRoutingConfig, resolveModelAlias } from "./pins.js";
+import { assertNotSymlink, backupIfCorrupt, getPinFor, loadModelsLocal, loadRoutingConfig, readExistingJsonObject, resolveModelAlias, resolveModelsLocalPath } from "./pins.js";
 
 export interface ModelCatalogEntry {
   model: string;
@@ -142,8 +142,8 @@ export function saveUserOverride(clientRoleKey: string, newModel: string): void 
   writeAtomicJson(userConfigFile(), current);
 }
 
-export function loadQuotaRecords(): QuotaEntry[] {
-  const file = readableUserFile("herdr-jev-quotas.json");
+export function loadQuotaRecords(configDir?: string): QuotaEntry[] {
+  const file = configDir ? join(configDir, "herdr-jev-quotas.json") : readableUserFile("herdr-jev-quotas.json");
   if (existsSync(file)) {
     try {
       const records = JSON.parse(readFileSync(file, "utf-8")) as QuotaEntry[];
@@ -180,8 +180,8 @@ function isLockedInHealthStore(client: string, model: string): boolean {
   return false;
 }
 
-export function isModelExhausted(client: string, model: string): boolean {
-  const activeQuotas = loadQuotaRecords();
+export function isModelExhausted(client: string, model: string, configDir?: string): boolean {
+  const activeQuotas = loadQuotaRecords(configDir);
   const quotaHit = activeQuotas.some(
     (q) =>
       q.client.toLowerCase() === client.toLowerCase() &&
@@ -213,7 +213,7 @@ export function markModelExhausted(client: string, model: string, durationMinute
   const minutes = typeof durationMinutes === "number" && Number.isFinite(durationMinutes) && durationMinutes > 0 ? durationMinutes : 120;
   const expires = parseResetUntil(rawUntil) ?? new Date(now.getTime() + minutes * 60 * 1000);
   const current = loadQuotaRecords().filter(
-    (q) => !(q.client.toLowerCase() === client.toLowerCase() && (q.model === "*" || q.model.toLowerCase() === model.toLowerCase())),
+    (q) => !(q.client.toLowerCase() === client.toLowerCase() && q.model.toLowerCase() === model.toLowerCase()),
   );
   current.push({
     client,
@@ -327,7 +327,7 @@ export function resolveActiveModel(
 
   // Find first candidate in chain that has active quota / is not locked in health.json
   for (const candidate of candidateChain) {
-    if (!isModelExhausted(client, candidate) && !isModelExhausted(base, candidate)) {
+    if (!isModelExhausted(client, candidate, configDir) && !isModelExhausted(base, candidate, configDir)) {
       const isFallback = candidate !== primaryModel;
       return {
         model: candidate,
@@ -375,11 +375,33 @@ export function integrateDiscoveredModel(input: {
     (catalog.clients as Record<string, Record<RoleKind, ModelCatalogEntry>>)[input.client]?.[input.role] ??
     catalog.clients[base]?.[input.role] ??
     catalog.clients.claude[input.role];
+  const tier = normalizeRoleToTier(input.role);
+  const localCatalog = loadModelsLocal();
+  const localRoles = localCatalog?.clients?.[input.client] ?? localCatalog?.clients?.[base];
+  const localEntry =
+    localRoles?.[input.role] ??
+    localRoles?.[tier] ??
+    (tier === "bulk" ? localRoles?.reader : undefined);
+  const resolvedEntry: ModelCatalogEntry = localEntry
+    ? {
+        model: localEntry.model || currentEntry.model,
+        fallbackChain:
+          Array.isArray(localEntry.fallbackChain) && localEntry.fallbackChain.length > 0
+            ? localEntry.fallbackChain
+            : currentEntry.fallbackChain,
+        defaultEffort:
+          localEntry.defaultEffort && VALID_EFFORTS.includes(localEntry.defaultEffort)
+            ? localEntry.defaultEffort
+            : currentEntry.defaultEffort,
+        extraFlags: Array.isArray(localEntry.extraFlags) ? localEntry.extraFlags : currentEntry.extraFlags,
+        description: localEntry.description || currentEntry.description,
+      }
+    : currentEntry;
   const userOverrides = loadUserOverrides();
   const overrideKey = `${input.client}.${input.role}`;
 
-  let currentPrimary = userOverrides[overrideKey] ?? currentEntry.model;
-  let chain = currentEntry.fallbackChain ? [...currentEntry.fallbackChain] : [currentPrimary];
+  let currentPrimary = userOverrides[overrideKey] ?? resolvedEntry.model;
+  let chain = resolvedEntry.fallbackChain ? [...resolvedEntry.fallbackChain] : [currentPrimary];
 
   if (!chain.includes(currentPrimary)) {
     chain.unshift(currentPrimary);
@@ -395,6 +417,31 @@ export function integrateDiscoveredModel(input: {
     if (!chain.includes(input.modelName)) {
       chain.push(input.modelName);
     }
+    const persistedChain = resolvedEntry.fallbackChain ? [...resolvedEntry.fallbackChain] : [resolvedEntry.model];
+    if (!persistedChain.includes(input.modelName)) {
+      persistedChain.push(input.modelName);
+    }
+    const targetClients = { ...(localCatalog?.clients ?? {}) };
+    const targetClientRoles = { ...(targetClients[input.client] ?? targetClients[base] ?? {}) };
+    targetClientRoles[input.role] = {
+      model: resolvedEntry.model,
+      fallbackChain: persistedChain,
+      defaultEffort: resolvedEntry.defaultEffort,
+      extraFlags: resolvedEntry.extraFlags,
+      description: resolvedEntry.description,
+    };
+    targetClients[input.client] = targetClientRoles;
+    const target = resolveModelsLocalPath();
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    assertNotSymlink(target);
+    backupIfCorrupt(target);
+    const existing = readExistingJsonObject(target);
+    writeAtomicJson(target, {
+      ...(localCatalog ?? {}),
+      ...(existing ?? {}),
+      updatedAt: new Date().toISOString(),
+      clients: targetClients,
+    });
   }
 
   return {

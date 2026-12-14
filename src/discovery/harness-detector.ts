@@ -119,7 +119,7 @@ export async function detectInstalledHarnesses(): Promise<DetectedHarness[]> {
     const hasWildcardBreaker = clientExhausted.includes("*");
     const available = clientModels.filter((m) => !hasWildcardBreaker && !clientExhausted.includes(m));
 
-    let quotaStatus: "healthy" | "degraded" | "exhausted" | "unconfigured" = "healthy";
+    let quotaStatus: "healthy" | "degraded" | "exhausted" | "unconfigured" = "unconfigured";
     let healthy = false;
 
     const isCodex = client === "codex";
@@ -159,7 +159,7 @@ export async function detectInstalledHarnesses(): Promise<DetectedHarness[]> {
       version,
       quotaStatus,
       healthy,
-      availableModels: quotaStatus === "exhausted" ? [] : available,
+      availableModels: quotaStatus === "exhausted" || foundPath === null ? [] : available,
       exhaustedModels: clientExhausted,
     });
   }
@@ -263,7 +263,7 @@ export function writeAutoConfigEnv(targetPath: string, rec: AutoConfigRecommenda
   let newContent = content;
 
   for (const [key, val] of Object.entries(updates)) {
-    const regex = new RegExp(`^#?\\s*${key}=.*$`, "m");
+    const regex = new RegExp(`^[ \\t]*${key}=.*$`, "gm");
     if (regex.test(newContent)) {
       newContent = newContent.replace(regex, `${key}=${val}`);
     } else {

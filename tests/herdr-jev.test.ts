@@ -16,7 +16,7 @@ import {
 } from "../src/delegation/cross-harness.js";
 import { CLIENT_MODEL_MATRIX } from "../src/pipelines/matrix.js";
 import { checkHarnessStatus } from "../src/harness/bridge.js";
-import { resolveActiveModel, markModelExhausted, resetQuotas, isClientExhausted } from "../src/config/catalog.js";
+import { resolveActiveModel, markModelExhausted, resetQuotas, isClientExhausted, isModelExhausted, integrateDiscoveredModel } from "../src/config/catalog.js";
 import { processNewModel, getKnownModels } from "../src/discovery/model-detector.js";
 import type { TriageDecision } from "../src/types/index.js";
 import { resolveBaseClientKind, resolveClientExecutable, areAliasesEnabled } from "../src/config/aliases.js";
@@ -27,7 +27,7 @@ import {
   writeAutoConfigEnv,
   type DetectedHarness,
 } from "../src/discovery/harness-detector.js";
-import { existsSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -272,6 +272,13 @@ describe("Dynamic Model Matrix & Quota Cascade", () => {
     expect(active.model).toBe("gemini-pro-orchestrator");
     expect(active.usedFallback).toBe(false);
   });
+
+  it("keeps wildcard quota when marking a specific model of the same client", () => {
+    markModelExhausted("claude", "*", 60);
+    markModelExhausted("claude", "claude-sonnet-5-5", 60);
+    expect(isModelExhausted("claude", "claude-opus-5-5")).toBe(true);
+    expect(isModelExhausted("claude", "claude-sonnet-5-5")).toBe(true);
+  });
 });
 
 describe("Model Discovery & Auto-Classification", () => {
@@ -289,6 +296,96 @@ describe("Model Discovery & Auto-Classification", () => {
     expect(res.client).toBe("codex");
     expect(res.assignedRole).toBeDefined();
     expect(res.classification.tier).toBeDefined();
+  });
+
+  it("persists a discovered model added to the fallback chain", () => {
+    const result = integrateDiscoveredModel({
+      client: "claude",
+      modelName: "claude-sonnet-9-9-discovered",
+      role: "implementer",
+      effort: "xhigh",
+      replacePrimary: false,
+    });
+    expect(result.updated).toBe(true);
+    expect(result.chain).toContain("claude-sonnet-9-9-discovered");
+    const active = resolveActiveModel("claude", "implementer");
+    expect(active.model).toBe("claude-sonnet-5-5");
+    expect(active.entry.fallbackChain).toContain("claude-sonnet-9-9-discovered");
+  });
+
+  it("does not persist user override in fallbackChain when integrating a discovered model", () => {
+    const configDir = process.env.HERDR_JEV_CONFIG_DIR!;
+    writeFileSync(join(configDir, "herdr-jev-models.json"), JSON.stringify({ "claude.implementer": "ovr-model" }));
+    integrateDiscoveredModel({
+      client: "claude",
+      modelName: "claude-sonnet-9-9-discovered",
+      role: "implementer",
+      effort: "xhigh",
+      replacePrimary: false,
+    });
+    const local = JSON.parse(readFileSync(join(configDir, "models.local.json"), "utf-8"));
+    expect(local.clients.claude.implementer.fallbackChain).not.toContain("ovr-model");
+    expect(local.clients.claude.implementer.fallbackChain).toContain("claude-sonnet-9-9-discovered");
+  });
+
+  it("keeps base local entries for other roles when persisting an alias discovery", () => {
+    const configDir = process.env.HERDR_JEV_CONFIG_DIR!;
+    writeFileSync(
+      join(configDir, "models.local.json"),
+      JSON.stringify({
+        updatedAt: "2026-12-13T00:00:00.000Z",
+        clients: {
+          claude: {
+            reviewer: {
+              model: "claude-local-reviewer",
+              fallbackChain: ["claude-local-reviewer"],
+            },
+          },
+        },
+      }),
+    );
+    expect(resolveActiveModel("claude-work", "reviewer").model).toBe("claude-local-reviewer");
+    integrateDiscoveredModel({
+      client: "claude-work",
+      modelName: "claude-sonnet-9-9-discovered",
+      role: "implementer",
+      effort: "xhigh",
+      replacePrimary: false,
+    });
+    expect(resolveActiveModel("claude-work", "reviewer").model).toBe("claude-local-reviewer");
+  });
+
+  it("backs up a corrupt models.local.json before integrating a discovered model", () => {
+    const configDir = process.env.HERDR_JEV_CONFIG_DIR!;
+    writeFileSync(join(configDir, "models.local.json"), "{not json");
+    integrateDiscoveredModel({
+      client: "claude",
+      modelName: "claude-sonnet-9-9-discovered",
+      role: "implementer",
+      effort: "xhigh",
+      replacePrimary: false,
+    });
+    const backups = readdirSync(configDir).filter((name) => name.startsWith("models.local.json.corrupt-"));
+    expect(backups.length).toBe(1);
+    expect(readFileSync(join(configDir, backups[0]!), "utf-8")).toBe("{not json");
+  });
+
+  it("keeps other top-level keys when models.local.json has no clients", () => {
+    const configDir = process.env.HERDR_JEV_CONFIG_DIR!;
+    const classified = {
+      "claude-sonnet-9-9-discovered": { role: "implementer", effort: "xhigh" },
+    };
+    writeFileSync(join(configDir, "models.local.json"), JSON.stringify({ classified }));
+    integrateDiscoveredModel({
+      client: "claude",
+      modelName: "claude-sonnet-9-9-discovered",
+      role: "implementer",
+      effort: "xhigh",
+      replacePrimary: false,
+    });
+    const rewritten = JSON.parse(readFileSync(join(configDir, "models.local.json"), "utf-8"));
+    expect(rewritten.classified).toEqual(classified);
+    expect(rewritten.clients).toBeDefined();
   });
 });
 
@@ -631,6 +728,10 @@ describe("Client Aliases & Executable Resolution", () => {
     expect(resolveBaseClientKind("cursor-dev")).toBe("cursor");
   });
 
+  it("resolves kiro aliases containing kiro to the kiro base client", () => {
+    expect(resolveBaseClientKind("kiro-cli-wrapper")).toBe("kiro");
+  });
+
   it("defaults to safe base binary when aliases are not enabled via env", () => {
     delete process.env.HERDR_JEV_ALLOW_ALIASES;
     delete process.env.HERDR_JEV_ENABLE_ALIASES;
@@ -765,6 +866,22 @@ describe("Harness & Quota Detection & Auto-Config", () => {
     expect(kimiHarness?.availableModels).toContain("kimi-code/k3.1-pro");
   });
 
+  it("reports an absent client as unconfigured with no available models", async () => {
+    const originalWhich = Bun.which;
+    Bun.which = (() => null) as typeof Bun.which;
+    try {
+      const harnesses = await detectInstalledHarnesses();
+      const claudeHarness = harnesses.find((h) => h.client === "claude");
+      expect(claudeHarness?.installed).toBe(false);
+      expect({
+        quotaStatus: claudeHarness?.quotaStatus,
+        availableModels: claudeHarness?.availableModels,
+      }).toEqual({ quotaStatus: "unconfigured", availableModels: [] });
+    } finally {
+      Bun.which = originalWhich;
+    }
+  });
+
   it("recommends safe zero-config for single or zero healthy harness", () => {
     const single: DetectedHarness[] = [
       {
@@ -870,6 +987,40 @@ describe("Harness & Quota Detection & Auto-Config", () => {
     expect(content).toContain("HERDR_JEV_ALLOW_ALIASES=0");
 
     // Clean up
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("rewrites every active occurrence when updating .env", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "herdr-jev-autoconfig-"));
+    const envFile = join(tmp, ".env");
+    writeFileSync(
+      envFile,
+      "# HERDR_JEV_ALLOW_ALIASES=9\nHERDR_JEV_ALLOW_ALIASES=1\nHERDR_JEV_SPLIT_SUBAGENTS=1\n\nHERDR_JEV_ALLOW_ALIASES=2\n",
+    );
+
+    const rec = {
+      crossHarness: "",
+      splitSubagents: "0",
+      splitDirection: "auto",
+      allowAliases: "0",
+      summary: "Test recommendation",
+      healthyClients: [],
+    };
+
+    writeAutoConfigEnv(envFile, rec);
+
+    const content = readFileSync(envFile, "utf-8");
+    expect(content).toEqual(
+      "# HERDR_JEV_ALLOW_ALIASES=9\n" +
+        "HERDR_JEV_ALLOW_ALIASES=0\n" +
+        "HERDR_JEV_SPLIT_SUBAGENTS=0\n" +
+        "\n" +
+        "HERDR_JEV_ALLOW_ALIASES=0\n" +
+        "\n" +
+        "HERDR_JEV_CROSS_HARNESS=\n" +
+        "HERDR_JEV_SPLIT_DIRECTION=auto\n",
+    );
+
     rmSync(tmp, { recursive: true, force: true });
   });
 });
