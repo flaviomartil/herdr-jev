@@ -276,6 +276,34 @@ describe("unified quota-health & equivalent-tier cross-harness failover", () => 
     }
   });
 
+  it("falls back to the next model when the primary has a circuit breaker in the provided configDir", () => {
+    const envConfigDir = mkdtempSync(join(tmpdir(), "herdr-jev-qh-envcfg-"));
+    setEnv("HERDR_JEV_CONFIG_DIR", envConfigDir);
+    try {
+      writeFileSync(
+        join(configDir, "herdr-jev-quotas.json"),
+        JSON.stringify([
+          {
+            client: "claude",
+            model: "claude-sonnet-5-5",
+            exhaustedAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          },
+        ]),
+      );
+
+      const target = resolveTierTarget("claude", "implementer", {
+        configDir,
+        stateDir,
+        crossHarnessMode: "disabled",
+      });
+      expect(target.model).toBe("claude-haiku-5-5");
+      expect(target.fallbackReason).toContain("same_client_fallback");
+    } finally {
+      rmSync(envConfigDir, { recursive: true, force: true });
+    }
+  });
+
   it("supports kimi and opencode in failover parseChain and outcome classifiers", () => {
     const chain = parseChain("codex/gpt-6-luna,kimi/kimi-code/kimi-for-coding,opencode/opencode-go/gpt-6-luna");
     expect(chain).toEqual([

@@ -180,8 +180,8 @@ function isLockedInHealthStore(client: string, model: string): boolean {
   return false;
 }
 
-export function isModelExhausted(client: string, model: string): boolean {
-  const activeQuotas = loadQuotaRecords();
+export function isModelExhausted(client: string, model: string, configDir?: string): boolean {
+  const activeQuotas = loadQuotaRecords(configDir);
   const quotaHit = activeQuotas.some(
     (q) =>
       q.client.toLowerCase() === client.toLowerCase() &&
@@ -327,7 +327,7 @@ export function resolveActiveModel(
 
   // Find first candidate in chain that has active quota / is not locked in health.json
   for (const candidate of candidateChain) {
-    if (!isModelExhausted(client, candidate) && !isModelExhausted(base, candidate)) {
+    if (!isModelExhausted(client, candidate, configDir) && !isModelExhausted(base, candidate, configDir)) {
       const isFallback = candidate !== primaryModel;
       return {
         model: candidate,
