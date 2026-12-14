@@ -145,7 +145,9 @@ export async function runChain(chain: Target[], deps: ChainDeps): Promise<number
       report = await deps.runAttempt(target, attempts);
     } catch (error) {
       if (signal.aborted) return finish(130);
-      report = { code: 1, outcome: "failed", output: error instanceof Error ? error.message : String(error) };
+      const message = error instanceof Error ? error.message : String(error);
+      echo(`[failover] ${targetKey(target)} attempt threw: ${message}`);
+      report = { code: 1, outcome: "failed", output: message };
     }
     lastCode = report.code;
     if (report.outcome === "interrupted" || signal.aborted) return finish(130);

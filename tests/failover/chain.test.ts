@@ -190,4 +190,5 @@ test("an attempt that throws is recorded as a failure and the chain falls to the
   expect(await runChain([A, B], s.deps)).toBe(0);
   expect(s.ran).toEqual(["codex/m1", "agy/m2"]);
   expect(s.events.some((e) => e.type === "attempt" && e.target === "codex/m1" && e.outcome === "Failed")).toBe(true);
+  expect(s.lines.some((l) => l.includes("spawn ENOENT"))).toBe(true);
 });
