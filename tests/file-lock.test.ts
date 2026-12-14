@@ -96,6 +96,36 @@ describe("file-lock", () => {
     expect(JSON.parse(readFileSync(lockPath, "utf8")).nonce).toBe("competitor-nonce");
   });
 
+  it("a stale handle release never moves the current holder's lock", () => {
+    const lockPath = join(sandbox, "stale-handle.lock");
+    const holderA = claimFence(lockPath, { pid: 4200, hostname: "host-a", isPidAlive: () => "alive" });
+    const holderB = claimFence(lockPath, { pid: 4300, hostname: "host-a", isPidAlive: (pid) => (pid === 4200 ? "esrch" : "alive") });
+    expect(JSON.parse(readFileSync(lockPath, "utf8")).nonce).toBe(holderB.nonce);
+
+    const realReadFileSync = fs.readFileSync;
+    let third: ReturnType<typeof claimFence> | undefined;
+    let existedDuringSpy = false;
+    let injected = false;
+    const spy = spyOn(fs, "readFileSync").mockImplementation(((target: any, ...args: any[]) => {
+      if (!injected) {
+        injected = true;
+        existedDuringSpy = existsSync(lockPath);
+        try {
+          third = claimFence(lockPath, { pid: 4400, hostname: "host-a", isPidAlive: () => "alive" });
+        } catch {}
+      }
+      return (realReadFileSync as any)(target, ...args);
+    }) as any);
+    try {
+      expect(releaseFence(lockPath, holderA.nonce, holderA.ino)).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(third).toBeUndefined();
+    expect(existedDuringSpy || existsSync(lockPath)).toBe(true);
+    expect(JSON.parse(readFileSync(lockPath, "utf8")).nonce).toBe(holderB.nonce);
+  });
+
   it("reclaims stale lock ONLY on same hostname and ESRCH", async () => {
     const lockPath = join(sandbox, "esrch.lock");
     writeFileSync(

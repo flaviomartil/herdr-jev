@@ -212,6 +212,9 @@ function tryReclaimStaleLock(
 export function releaseFence(lockPath: string, nonce: string, expectedIno?: number): boolean {
   const gravePath = `${lockPath}.${process.pid}.${randomBytes(4).toString("hex")}.release`;
   try {
+    if (expectedIno !== undefined && statSync(lockPath).ino !== expectedIno) return false;
+    const current = parseLockPayload(readFileSync(lockPath, "utf8"));
+    if (!current || current.nonce !== nonce) return false;
     renameSync(lockPath, gravePath);
   } catch {
     return false;
