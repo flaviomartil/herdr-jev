@@ -16,7 +16,7 @@ import {
 } from "../src/delegation/cross-harness.js";
 import { CLIENT_MODEL_MATRIX } from "../src/pipelines/matrix.js";
 import { checkHarnessStatus } from "../src/harness/bridge.js";
-import { resolveActiveModel, markModelExhausted, resetQuotas, isClientExhausted } from "../src/config/catalog.js";
+import { resolveActiveModel, markModelExhausted, resetQuotas, isClientExhausted, isModelExhausted } from "../src/config/catalog.js";
 import { processNewModel, getKnownModels } from "../src/discovery/model-detector.js";
 import type { TriageDecision } from "../src/types/index.js";
 import { resolveBaseClientKind, resolveClientExecutable, areAliasesEnabled } from "../src/config/aliases.js";
@@ -271,6 +271,13 @@ describe("Dynamic Model Matrix & Quota Cascade", () => {
     const active = resolveActiveModel("antigravity", "advisor");
     expect(active.model).toBe("gemini-pro-orchestrator");
     expect(active.usedFallback).toBe(false);
+  });
+
+  it("keeps wildcard quota when marking a specific model of the same client", () => {
+    markModelExhausted("claude", "*", 60);
+    markModelExhausted("claude", "claude-sonnet-5-5", 60);
+    expect(isModelExhausted("claude", "claude-opus-5-5")).toBe(true);
+    expect(isModelExhausted("claude", "claude-sonnet-5-5")).toBe(true);
   });
 });
 

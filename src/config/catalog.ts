@@ -213,7 +213,7 @@ export function markModelExhausted(client: string, model: string, durationMinute
   const minutes = typeof durationMinutes === "number" && Number.isFinite(durationMinutes) && durationMinutes > 0 ? durationMinutes : 120;
   const expires = parseResetUntil(rawUntil) ?? new Date(now.getTime() + minutes * 60 * 1000);
   const current = loadQuotaRecords().filter(
-    (q) => !(q.client.toLowerCase() === client.toLowerCase() && (q.model === "*" || q.model.toLowerCase() === model.toLowerCase())),
+    (q) => !(q.client.toLowerCase() === client.toLowerCase() && q.model.toLowerCase() === model.toLowerCase()),
   );
   current.push({
     client,
