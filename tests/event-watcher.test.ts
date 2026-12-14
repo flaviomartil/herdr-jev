@@ -321,6 +321,47 @@ describe("HerdrWakeWatcher", () => {
     }
   });
 
+  test("starts and keeps tracked panes when subscribe fails with an id-less pane_not_found and the snapshot fails", async () => {
+    const subscribeRequests: Array<Array<Record<string, unknown>>> = [];
+    const errors: Error[] = [];
+
+    const socketPath = await startMockHerdrServer((req, sock) => {
+      if (req.method === "session.snapshot") {
+        sock.end(`${JSON.stringify({ id: req.id, error: { code: "rpc_error", message: "snapshot unavailable" } })}\n`);
+        return;
+      }
+      if (req.method === "events.subscribe") {
+        const subs = req.params.subscriptions as Array<Record<string, unknown>>;
+        subscribeRequests.push(subs);
+        if (subs.some((s) => s.pane_id === "w1:gone")) {
+          sock.end(`${JSON.stringify({ id: req.id, error: { code: "pane_not_found", message: "no such pane" } })}\n`);
+          return;
+        }
+        sock.write(`${JSON.stringify({ id: req.id, result: { type: "subscription_started" } })}\n`);
+      }
+    });
+
+    const watcher = new HerdrWakeWatcher({
+      socketPath,
+      paneIds: ["w1:p1", "w1:gone"],
+      resyncOnStart: false,
+      debounceMs: 20,
+      reconnectDelayMs: 15,
+      onWake: () => {},
+      onError: (err) => errors.push(err),
+    });
+
+    try {
+      const started = await watcher.start();
+      expect(started.started).toBe(true);
+      expect(watcher.getTrackedPaneIds().sort()).toEqual(["w1:gone", "w1:p1"]);
+      expect(subscribeRequests.at(-1)!.some((s) => s.pane_id !== undefined)).toBe(false);
+      expect(errors.length).toBeGreaterThan(0);
+    } finally {
+      watcher.stop();
+    }
+  });
+
   test("prunes delimited pane_not_found without mistaking w1:p1 for w1:p10, tracks pane.moved, and stops on terminal ENOENT", async () => {
     const subscribeRequests: Array<Array<Record<string, unknown>>> = [];
     const wakeBatches: Array<{ keys: string[]; types: string[] }> = [];
