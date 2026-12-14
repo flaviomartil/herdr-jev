@@ -126,6 +126,39 @@ describe("WAKE_HINT_EVENTS and DebouncedPump", () => {
     explicitPump.dispose();
     pump.dispose();
   });
+
+  test("DebouncedPump reschedules trailing wakeups when a flush rejects", async () => {
+    const batches: string[][] = [];
+    const errors: Error[] = [];
+    let releaseFirst: (() => void) | null = null;
+    const pump = new DebouncedPump(
+      async (keys) => {
+        batches.push(keys);
+        if (batches.length === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+          throw new Error("wake failed");
+        }
+      },
+      20,
+      (err) => errors.push(err),
+    );
+
+    pump.trigger("w1:p1");
+    await new Promise((r) => setTimeout(r, 35));
+    expect(batches).toHaveLength(1);
+
+    pump.trigger("w1:p2");
+    releaseFirst!();
+    await new Promise((r) => setTimeout(r, 80));
+
+    expect(errors.map((e) => e.message)).toEqual(["wake failed"]);
+    expect(batches).toHaveLength(2);
+    expect(batches[1]).toEqual(["w1:p2"]);
+
+    pump.dispose();
+  });
 });
 
 describe("HerdrWakeWatcher", () => {

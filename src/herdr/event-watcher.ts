@@ -78,12 +78,15 @@ export class DebouncedPump {
       }
     });
     this.inFlight = run;
-    await run;
-    if (!this.disposed && this.pendingKeys.size > 0 && !this.flushRequested) {
-      if (this.debounceMs > 0) {
-        this.scheduleTimer();
-      } else {
-        await this.runScheduledFlush();
+    try {
+      await run;
+    } finally {
+      if (!this.disposed && this.pendingKeys.size > 0 && !this.flushRequested) {
+        if (this.debounceMs > 0) {
+          this.scheduleTimer();
+        } else {
+          await this.runScheduledFlush();
+        }
       }
     }
   }
