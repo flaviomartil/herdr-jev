@@ -21,6 +21,7 @@ export interface SynthLimits {
 export interface SynthOptions {
   jev?: JevLike;
   apiKey?: string | null;
+  signal?: AbortSignal;
   threshold?: number;
   contradictionThreshold?: number;
   deadlineMs?: number;
