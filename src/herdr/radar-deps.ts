@@ -39,8 +39,9 @@ export function writeRadar(graph: RadarJob[], stateDir?: string): string {
 export function readRadar(stateDir?: string): RadarJob[] {
   try {
     return JSON.parse(readFileSync(radarPath(stateDir), "utf8")) as RadarJob[];
-  } catch {
-    return [];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
   }
 }
 
