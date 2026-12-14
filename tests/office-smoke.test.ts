@@ -3,6 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, unlinkSync, writeFileSync, chmodSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { Command } from "commander";
 
 test("office smoke runs once with demo data and exits cleanly", () => {
@@ -236,7 +237,7 @@ test.skipIf(process.platform === "win32")("F-08: stalled child in pollJevOvervie
   }
 });
 
-test.skipIf(process.platform === "win32")("F-10: a valid overview is kept when agents times out", async () => {
+test.skipIf(process.platform === "win32")("F-10: a valid overview is kept when agents times out", () => {
   const tempDir = mkdtempSync(join(tmpdir(), "herdr-jev-agents-timeout-"));
   const mockBin = join(tempDir, "mock-jev.mjs");
   writeFileSync(
@@ -245,26 +246,16 @@ test.skipIf(process.platform === "win32")("F-10: a valid overview is kept when a
   );
   chmodSync(mockBin, 0o755);
 
-  const savedBin = process.env.HERDR_JEV_BIN;
-  const savedTimeout = process.env.HERDR_JEV_TIMEOUT_MS;
-  const savedUnit = process.env.HERDR_OFFICE_TEST_UNIT;
-  process.env.HERDR_JEV_BIN = mockBin;
-  process.env.HERDR_JEV_TIMEOUT_MS = "300";
-  process.env.HERDR_OFFICE_TEST_UNIT = "1";
+  const probePath = join(tempDir, "probe.mjs");
+  writeFileSync(probePath, `const office = await import(process.env.OFFICE_URL);\nconst cache = await office._testHooks.pollJevOverview(true);\nprocess.stdout.write(JSON.stringify({ model: cache.get("w1:p1")?.model ?? null, polling: office._testHooks.jevPolling }));\nprocess.exit(0);\n`);
+  const officePath = resolve(import.meta.dir, "../herdr-plugin/office/office.mjs");
 
   try {
-    const office = await import("../herdr-plugin/office/office.mjs");
-    const hooks = office._testHooks;
-    const cache = await hooks.pollJevOverview(true);
-    expect(cache.get("w1:p1")?.model).toBe("claude");
-    expect(hooks.jevPolling).toBe(false);
+    const result = spawnSync("node", [probePath], { encoding: "utf8", timeout: 20000, env: { ...process.env, HERDR_JEV_BIN: mockBin, HERDR_JEV_TIMEOUT_MS: "300", HERDR_OFFICE_TEST_UNIT: "1", OFFICE_URL: pathToFileURL(officePath).href } });
+    const parsed = JSON.parse(result.stdout) as { model: string | null; polling: boolean };
+    expect(parsed.model, result.stderr).toBe("claude");
+    expect(parsed.polling, result.stderr).toBe(false);
   } finally {
-    if (savedBin === undefined) delete process.env.HERDR_JEV_BIN;
-    else process.env.HERDR_JEV_BIN = savedBin;
-    if (savedTimeout === undefined) delete process.env.HERDR_JEV_TIMEOUT_MS;
-    else process.env.HERDR_JEV_TIMEOUT_MS = savedTimeout;
-    if (savedUnit === undefined) delete process.env.HERDR_OFFICE_TEST_UNIT;
-    else process.env.HERDR_OFFICE_TEST_UNIT = savedUnit;
     rmSync(tempDir, { recursive: true, force: true });
   }
 });
