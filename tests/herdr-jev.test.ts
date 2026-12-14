@@ -775,6 +775,22 @@ describe("Harness & Quota Detection & Auto-Config", () => {
     expect(kimiHarness?.availableModels).toContain("kimi-code/k3.1-pro");
   });
 
+  it("reports an absent client as unconfigured with no available models", async () => {
+    const originalWhich = Bun.which;
+    Bun.which = (() => null) as typeof Bun.which;
+    try {
+      const harnesses = await detectInstalledHarnesses();
+      const claudeHarness = harnesses.find((h) => h.client === "claude");
+      expect(claudeHarness?.installed).toBe(false);
+      expect({
+        quotaStatus: claudeHarness?.quotaStatus,
+        availableModels: claudeHarness?.availableModels,
+      }).toEqual({ quotaStatus: "unconfigured", availableModels: [] });
+    } finally {
+      Bun.which = originalWhich;
+    }
+  });
+
   it("recommends safe zero-config for single or zero healthy harness", () => {
     const single: DetectedHarness[] = [
       {
