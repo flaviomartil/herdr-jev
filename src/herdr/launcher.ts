@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, type Stats, readFileSync, writeFileSync, readdirSync, rmSync, rmdirSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve as resolvePath } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import type { ClientKind, RoleKind, StageSpec, TriageDecision, ReasoningEffort } from "../types/index.js";
 import { classifyHerdrCommandFailure, classifyPaneBlock, createHerdrClient, isTestSafeBinary, looksLikeSelectionMenu, normalizePaneText, readHerdrObservedState, readHerdrStructuredState, type HerdrClient, type HerdrObservedState, type PaneBlockKind } from "./client.js";
 import { ANSI_PATTERN } from "./pane-text.js";
@@ -1265,6 +1265,11 @@ export function formatHerdrAgentName(
   return `${candidate.slice(0, 31 - token.length)}-${token}`;
 }
 
+export function resolveGitDir(stdout: string, absolute: (value: string) => boolean = isAbsolute): string | undefined {
+  const value = stdout.trim();
+  return value && absolute(value) ? value : undefined;
+}
+
 function resolveGitBranchAndForkSha(cwd: string): { branch?: string; forkSha?: string; gitDir?: string } {
   try {
     const rev = spawnSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8", timeout: GIT_TIMEOUT_MS });
@@ -1272,7 +1277,7 @@ function resolveGitBranchAndForkSha(cwd: string): { branch?: string; forkSha?: s
     const branchRes = spawnSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd, encoding: "utf8", timeout: GIT_TIMEOUT_MS });
     const branch = branchRes.status === 0 && branchRes.stdout ? branchRes.stdout.trim() : undefined;
     const common = spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, encoding: "utf8", timeout: GIT_TIMEOUT_MS });
-    const gitDir = common.status === 0 && common.stdout.trim().startsWith("/") ? common.stdout.trim() : undefined;
+    const gitDir = common.status === 0 ? resolveGitDir(common.stdout) : undefined;
     return {
       branch: branch || undefined,
       forkSha: forkSha || undefined,
