@@ -9,8 +9,10 @@ import {
   openSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -23,9 +25,29 @@ const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const KEEP_LOG_BYTES = 1024 * 1024;
 const LOCK_TIMEOUT_MS = 5000;
 const LOCK_RETRY_MS = 2;
+const LOCK_STALE_MS = 30000;
 
 function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function isStaleLock(lockPath) {
+  let pid = 0;
+  try {
+    pid = Number(readFileSync(lockPath, "utf8").trim());
+  } catch {}
+  if (Number.isInteger(pid) && pid > 0) {
+    try {
+      process.kill(pid, 0);
+    } catch (err) {
+      if (err && err.code === "ESRCH") return true;
+    }
+  }
+  try {
+    return Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS;
+  } catch {
+    return false;
+  }
 }
 
 function acquireFileLock(lockPath, timeoutMs = LOCK_TIMEOUT_MS) {
@@ -33,6 +55,17 @@ function acquireFileLock(lockPath, timeoutMs = LOCK_TIMEOUT_MS) {
   for (;;) {
     try {
       const fd = openSync(lockPath, "wx", 0o600);
+      try {
+        writeSync(fd, String(process.pid));
+      } catch (err) {
+        try {
+          closeSync(fd);
+        } catch {}
+        try {
+          unlinkSync(lockPath);
+        } catch {}
+        throw err;
+      }
       return () => {
         try {
           closeSync(fd);
@@ -43,6 +76,15 @@ function acquireFileLock(lockPath, timeoutMs = LOCK_TIMEOUT_MS) {
       };
     } catch (err) {
       if (!err || err.code !== "EEXIST") throw err;
+      if (isStaleLock(lockPath)) {
+        try {
+          unlinkSync(lockPath);
+        } catch (unlinkErr) {
+          if (unlinkErr && unlinkErr.code !== "ENOENT") throw unlinkErr;
+        }
+        if (Date.now() >= deadline) throw new Error(`timed out waiting for ${lockPath}`);
+        continue;
+      }
       if (Date.now() >= deadline) throw new Error(`timed out waiting for ${lockPath}`);
       sleepSync(LOCK_RETRY_MS);
     }

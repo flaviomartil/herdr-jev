@@ -195,6 +195,40 @@ describe("codex headless hook emitter", () => {
     }
   }, 20000);
 
+  test("reclaims an events lock left by a dead hook process", () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "codex-hook-stale-lock-"));
+    try {
+      const env = { ...process.env, HERDR_JEV_STATE_DIR: stateDir };
+      const sessionId = "stale-lock-session";
+      const runDir = join(stateDir, "runs", sanitizeRunId(sessionId));
+      mkdirSync(runDir, { recursive: true });
+      const eventsPath = join(runDir, "events.jsonl");
+      const lockPath = join(runDir, "events.lock");
+      const dead = spawnSync(process.execPath, ["-e", "0"]);
+      writeFileSync(lockPath, String(dead.pid));
+
+      const turnId = "turn-stale-lock";
+      const started = performance.now();
+      const res = runHook(
+        JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: sessionId, turn_id: turnId }),
+        env,
+      );
+      const elapsed = performance.now() - started;
+
+      expect(res.status).toBe(0);
+      expect(elapsed).toBeLessThan(3000);
+
+      const events = readFileSync(eventsPath, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(events.filter((ev) => ev.turnId === turnId)).toHaveLength(1);
+      expect(existsSync(lockPath)).toBe(false);
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  }, 20000);
+
   test("strips ANSI and redacts secrets including bounded URL userinfo without ReDoS", () => {
     const fakeSk = ["s", "k-codexsecret9876543210"].join("");
     const fakeGhp = ["g", "hp_abcdef1234567890"].join("");
