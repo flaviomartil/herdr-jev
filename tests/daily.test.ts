@@ -1125,18 +1125,10 @@ test("buildDailyReport counts each file in an untracked directory as uncommitted
 });
 
 test("buildDailyReport groups agents from different non-git directories under one project", async () => {
-  const fixedNow = new Date("2026-10-01T15:00:00Z").getTime();
-  const overview = [
-    makeOverviewRow({ project: "notes", pane: "pane-1", agent: "codex", model: "gpt-6.1-sol", state: "working", handle: "agent-1", cwd: "/x/notes" }),
-    makeOverviewRow({ project: "notes", pane: "pane-2", agent: "claude", model: "claude-sonnet-5", state: "working", handle: "agent-2", cwd: "/x/notes/sub" }),
-  ];
-
-  const fakeGit = makeFakeGit();
-
-  const report = await buildDailyReport(
-    { overview, git: fakeGit, runs: [], readPane: async () => "", paneList: [], now: fixedNow },
-    { now: fixedNow },
-  );
+  const report = await buildFixtureReport([
+    { project: "notes", pane: "pane-1", agent: "codex", model: "gpt-6.1-sol", state: "working", handle: "agent-1", cwd: "/x/notes" },
+    { project: "notes", pane: "pane-2", agent: "claude", model: "claude-sonnet-5", state: "working", handle: "agent-2", cwd: "/x/notes/sub" },
+  ]);
 
   expect(report.projects.length).toBe(1);
   expect(report.projects[0]?.project).toBe("notes");
