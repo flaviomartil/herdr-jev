@@ -261,7 +261,7 @@ test('activity: an end for a step evicted by the timeline cap leaves every open 
   const tl = snapshotActivity().evict?.timeline ?? []
   expect(tl).toHaveLength(TIMELINE_CAP)
   const last = tl.at(-1)
-  expect(last?.id).toBe('new-23')
+  expect(last?.id).toBe(`new-${TIMELINE_CAP - 1}`)
   expect(last?.endedAt).toBeUndefined()
   expect(last?.ok).toBeUndefined()
   expect(last?.detail).toBeUndefined()
