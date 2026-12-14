@@ -282,7 +282,7 @@ describe("herdr-jev review --council", () => {
     expect(fake.reviewCalls.every((call) => call.killed)).toBe(true);
   });
 
-  it("does not record a run cancelled during synthesis", async () => {
+  async function cancelDuringSynthesis() {
     let notifyStarted: () => void = () => {};
     const started = new Promise<void>((resolve) => { notifyStarted = resolve; });
     const slowJev: JevLike = {
@@ -298,10 +298,24 @@ describe("herdr-jev review --council", () => {
     const alongside = startCouncilAlongside({ wait: "300", timeout: "30000" }, { cwd: repo, client: "claude" }, { spawn: members().spawn, jev: slowJev, stateDir: state.stateDir, crossHarness: all() });
     await started;
     const council = await alongside.settle();
+    await alongside.promise;
+    return council;
+  }
+
+  it("does not record a run cancelled during synthesis", async () => {
+    const council = await cancelDuringSynthesis();
     expect(council.run.ran).toBe(false);
     expect(council.run.note).toBe(COUNCIL_CANCELLED_BY_REVIEW);
-    await alongside.promise;
     expect(readLastCouncilRun(state.stateDir, repo)).toBeUndefined();
+  });
+
+  it("keeps the earlier record when a run of the same diff is cancelled during synthesis", async () => {
+    const first = await startCouncilAlongside({}, { cwd: repo, client: "claude" }, { spawn: members().spawn, jev: fakeJev(), stateDir: state.stateDir, crossHarness: all() }).promise;
+    expect(first.run.ran).toBe(true);
+    const before = readLastCouncilRun(state.stateDir, repo);
+    expect(before).toBeDefined();
+    await cancelDuringSynthesis();
+    expect(readLastCouncilRun(state.stateDir, repo)).toEqual(before);
   });
 
   it("returns the finished council at once when it settles before the wait", async () => {

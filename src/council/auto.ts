@@ -56,15 +56,20 @@ export function readLastCouncilRun(stateDir: string, repoRoot: string): LastCoun
   return undefined;
 }
 
+function writeRecord(path: string, record: object): void {
+  const temporary = `${path}.${process.pid}.tmp`;
+  writeFileSync(temporary, JSON.stringify(record), { mode: 0o600 });
+  renameSync(temporary, path);
+}
+
 export function recordCouncilRun(stateDir: string, repoRoot: string, diffHash: string, at: number): void {
   try {
     const dir = join(stateDir, AUTO_DIR);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     chmodSync(dir, 0o700);
     const path = statePath(stateDir, repoRoot);
-    const temporary = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify({ diffHash, at }), { mode: 0o600 });
-    renameSync(temporary, path);
+    const previous = readLastCouncilRun(stateDir, repoRoot);
+    writeRecord(path, previous ? { diffHash, at, previous } : { diffHash, at });
   } catch {
   }
 }
@@ -73,7 +78,11 @@ export function forgetCouncilRun(stateDir: string, repoRoot: string, diffHash: s
   try {
     const path = statePath(stateDir, repoRoot);
     const parsed = JSON.parse(readFileSync(path, "utf8"));
-    if (parsed?.diffHash === diffHash) rmSync(path, { force: true });
+    if (parsed?.diffHash === diffHash) {
+      const previous = parsed.previous;
+      if (typeof previous?.diffHash === "string" && typeof previous?.at === "number" && Number.isFinite(previous.at)) writeRecord(path, { diffHash: previous.diffHash, at: previous.at });
+      else rmSync(path, { force: true });
+    }
   } catch {
   }
 }
