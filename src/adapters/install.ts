@@ -338,8 +338,8 @@ export function bundleOpencodePlugin(sourcePath: string, sourceContent: string):
   }
 
   const mergedImportLines: string[] = [];
-  for (const moduleName of [...nodeImports.keys()].sort()) {
-    const specs = [...(nodeImports.get(moduleName) ?? [])].sort();
+  for (const moduleName of [...nodeImports.keys()].sort((a, b) => a.localeCompare(b))) {
+    const specs = [...(nodeImports.get(moduleName) ?? [])].sort((a, b) => a.localeCompare(b));
     if (specs.length === 0) continue;
     mergedImportLines.push(`import { ${specs.join(", ")} } from "${moduleName}";`);
   }
