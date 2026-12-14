@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findExactMessage, formatSearchHits, type MessageScope } from "../src/orchestration/message-search.js";
+import { findExactMessage, formatSearchHits, searchHistory, type MessageScope } from "../src/orchestration/message-search.js";
 
 function writeMsgs(dir: string, lines: Record<string, unknown>[]): void {
   const target = join(dir, "messages", "turns.jsonl");
@@ -90,6 +90,24 @@ describe("exact-message search", () => {
     try {
       writeMsgs(dir, [{ id: "1", message: "hello" }]);
       expect(findExactMessage("", {}, dir)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("searchHistory returns an empty list when the index file does not exist", () => {
+    const dir = mkdtempSync(join(tmpdir(), "search-"));
+    try {
+      expect(searchHistory("hello", { path: join(dir, "index.db") })).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("searchHistory still throws for an invalid limit when the index file does not exist", () => {
+    const dir = mkdtempSync(join(tmpdir(), "search-"));
+    try {
+      expect(() => searchHistory("hello", { path: join(dir, "index.db"), limit: 0 })).toThrow("Limit must be 1–200");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

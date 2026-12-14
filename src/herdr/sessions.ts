@@ -19,9 +19,11 @@ export function sessionRow(session: any): string {
 
 export async function previewSession(key: string, query?: string) {
   if (query) {
-    const { searchHistory, formatSearchHits } = await import("../orchestration/message-search.js");
-    const matches = searchHistory(query, { session: key, limit: 6 });
-    if (matches.length) return formatSearchHits(matches);
+    try {
+      const { searchHistory, formatSearchHits } = await import("../orchestration/message-search.js");
+      const matches = searchHistory(query, { session: key, limit: 6 });
+      if (matches.length) return formatSearchHits(matches);
+    } catch {}
   }
   const { session, messages, annotations } = await historyCommand(["show", "--session", key, "--no-index", "--limit", "12", "--budget", "16384"]);
   const clean = (text: string) => text.replace(/[\p{Cc}\p{Cf}]/gu, ch => ch === "\n" || ch === "\t" ? ch : " ");

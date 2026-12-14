@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, type Dirent } from "node:fs";
+import { existsSync, readdirSync, readFileSync, type Dirent } from "node:fs";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { historyPath } from "../herdr/radar-activity.js";
@@ -112,6 +112,7 @@ export function searchHistory(query: string, options: { session?: string; projec
   const limit = options.limit ?? 20;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new Error("Limit must be 1–200");
   const path = options.path ?? historyPath();
+  if (!existsSync(path)) return [];
   const db = new Database(path, { readonly: true });
   try {
     const filters = ["m.kind IN ('message','text')"];
