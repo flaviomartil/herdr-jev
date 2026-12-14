@@ -7,7 +7,7 @@ import { filterTraceSpans } from "../../src/orchestration/trace";
 import { UnsafeBatchArgvError } from "../../src/herdr/win-argv";
 import { processCmd } from "../../src/panes/host";
 import { restart as restartRun } from "../../src/panes/manager";
-import { applyWorkerProfile, launchStageInHerdr } from "../../src/herdr/launcher";
+import { applyWorkerProfile, launchStageInHerdr, runAgentCaptured, runAgentInline } from "../../src/herdr/launcher";
 import type { StageSpec } from "../../src/types/index";
 import { createTestStateDir } from "../helpers";
 import { readEvents, runDir, summarize } from "../../src/panes/events";
@@ -31,6 +31,32 @@ test("slim rejects capability presets before launching", async () => {
   const result = await launchStageInHerdr({ client: "claude", stage, workerProfile: { profile: "slim" }, handoffPrompt: "test" });
   expect(result).toMatchObject({ ok: false, ackStatus: "rejected", paneCreated: false });
   expect(result.error).toContain("cannot be combined");
+});
+
+test("preset rejection cleans up a previously applied slim profile on every launch path", async () => {
+  const previous = process.env.HERDR_JEV_CAPABILITY_PRESET;
+  const account = mkTmp("preset-slim-account");
+  writeFileSync(join(account, "settings.json"), JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "true" }] }] } }));
+  const makeStage = () => applyWorkerProfile("claude", { role: "implementer", model: "sonnet", effort: "high", extraFlags: [], description: "test" }, { profile: "slim" }, { CLAUDE_CONFIG_DIR: account });
+  try {
+    process.env.HERDR_JEV_CAPABILITY_PRESET = "implementer";
+    for (const launch of [
+      async (stage: StageSpec) => launchStageInHerdr({ client: "claude", stage, handoffPrompt: "test" }),
+      async (stage: StageSpec) => runAgentInline({ client: "claude", stage, promptText: "test" }),
+      async (stage: StageSpec) => runAgentCaptured({ client: "claude", stage, promptText: "test" }),
+    ]) {
+      const stage = makeStage();
+      const cleanup = stage.capabilityLaunch!.slimCleanup!;
+      expect(existsSync(cleanup)).toBe(true);
+      const result = await launch(stage);
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain("cannot be combined");
+      expect(existsSync(cleanup)).toBe(false);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.HERDR_JEV_CAPABILITY_PRESET;
+    else process.env.HERDR_JEV_CAPABILITY_PRESET = previous;
+  }
 });
 
 afterAll(() => state.cleanup());
