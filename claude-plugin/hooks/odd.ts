@@ -170,11 +170,17 @@ async function mutate($: EngineInterface, w: Where, name: string, change: (doc: 
     const next = change(await readDoc($, path))
     if (typeof next === 'string') return next
     const tmp = `${path}.tmp-${token}`
-    await $.fs.write(tmp, renderDoc(next))
-    if (!(await owns())) return 'the feature document is locked by another writer, try again.'
-    const moved = await $.process.run(['mv', '-f', tmp, path], { timeoutMs: 3000 })
-    if (moved.exitCode !== 0) throw new Error('mv failed')
-    return next
+    let moved = false
+    try {
+      await $.fs.write(tmp, renderDoc(next))
+      if (!(await owns())) return 'the feature document is locked by another writer, try again.'
+      const result = await $.process.run(['mv', '-f', tmp, path], { timeoutMs: 3000 })
+      if (result.exitCode !== 0) throw new Error('mv failed')
+      moved = true
+      return next
+    } finally {
+      if (!moved) await attempt(() => $.fs.remove(tmp))
+    }
   })
   if (out === null) return 'the feature document is locked by another writer, try again.'
   if (typeof out !== 'string') await refresh($, w)

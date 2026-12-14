@@ -39,6 +39,10 @@ function world(on: On, files: Record<string, string> = {}): World {
     w.writes.push(e.path)
     return { value: undefined } as never
   })
+  on('fs.remove', (_$, e) => {
+    w.files.delete((e as unknown as { path: string }).path)
+    return { value: undefined } as never
+  })
   on('fs.list', (_$, e) => {
     const names = [...w.files.keys()].filter(p => p.startsWith(`${e.path}/`)).map(p => p.slice(e.path!.length + 1))
     if (names.length === 0) throw new Error('ENOENT')
@@ -128,7 +132,8 @@ test('odd: /harness feature writes the doc outside the repo in fixed order', ON,
   await cmd($, `feature login ${request}`)
   const path = `${DIR}/login.md`
   expect(w.writes).toHaveLength(2)
-  expect(w.writes[1]).toContain(`${path}.tmp-`)
+  expect(w.writes[0]).toBe(`${path}.lock/owner`)
+  expect(w.writes[1].startsWith(`${path}.tmp-`)).toBe(true)
   expect(path.startsWith(CWD)).toBe(false)
   const text = w.files.get(path) as string
   const at = ['# Feature: login', '## Specs', '## Tasks', '## Log'].map(h => text.indexOf(h))
@@ -232,6 +237,7 @@ test('odd: a stale lock thief keeps its update when the first writer resumes', O
   expect(text).toContain('beta')
   expect(text).not.toContain('alpha')
   expect(w.locks.size).toBe(0)
+  expect([...w.files.keys()].filter(k => k.startsWith(`${DIR}/login.md.tmp-`))).toEqual([])
 })
 
 test('odd: session start scans at most 50 feature files', ON, async ($, on) => {
