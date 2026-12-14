@@ -96,17 +96,19 @@ export function installAdapter(target: string, options: InstallAdapterOptions = 
       assertSafeTargetFile(backupPath, "backup");
     }
     mkdirSync(dirname(destPath), { recursive: true, mode: 0o700 });
-    if (shouldBackup) {
-      mkdirSync(dirname(backupPath), { recursive: true, mode: 0o700 });
-      copyFileSync(destPath, backupPath);
-      try {
-        chmodSync(backupPath, 0o600);
-      } catch {
-        void 0;
-      }
-    }
     const tmp = `${destPath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+    let backupTmp: string | null = null;
     try {
+      if (shouldBackup) {
+        mkdirSync(dirname(backupPath), { recursive: true, mode: 0o700 });
+        backupTmp = `${backupPath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+        copyFileSync(destPath, backupTmp);
+        try {
+          chmodSync(backupTmp, 0o600);
+        } catch {
+          void 0;
+        }
+      }
       writeFileSync(tmp, sourceContent, { mode: 0o600, flag: "wx" });
       try {
         chmodSync(tmp, 0o600);
@@ -114,11 +116,19 @@ export function installAdapter(target: string, options: InstallAdapterOptions = 
         void 0;
       }
       renameSync(tmp, destPath);
+      if (backupTmp) renameSync(backupTmp, backupPath);
     } catch (err) {
       try {
         unlinkSync(tmp);
       } catch {
         void 0;
+      }
+      if (backupTmp) {
+        try {
+          unlinkSync(backupTmp);
+        } catch {
+          void 0;
+        }
       }
       throw err;
     }

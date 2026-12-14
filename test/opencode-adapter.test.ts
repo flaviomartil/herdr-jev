@@ -345,6 +345,24 @@ describe("opencode adapter installer", () => {
     }
   });
 
+  test("preserves an existing backup when the new plugin write fails", () => {
+    const dir = mkdtempSync(join(tmpdir(), "adapter-install-fail-"));
+    try {
+      const destDir = join(dir, "plugins");
+      mkdirSync(destDir, { recursive: true });
+      const destPath = join(destDir, `${"a".repeat(250)}.js`);
+      const backupPath = join(dir, "herdr-jev.js.bak");
+      writeFileSync(destPath, "// old plugin\n");
+      writeFileSync(backupPath, "// previous backup\n");
+
+      expect(() => installAdapter("opencode", { destPath, backupPath })).toThrow();
+      expect(readFileSync(destPath, "utf8")).toBe("// old plugin\n");
+      expect(readFileSync(backupPath, "utf8")).toBe("// previous backup\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("CLI adapter install opencode --dry-run exits 0", () => {
     const tempHome = mkdtempSync(join(tmpdir(), "adapter-cli-home-"));
     try {
