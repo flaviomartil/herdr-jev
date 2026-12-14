@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from "
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { scrubbedEnv } from "../src/council/env.js";
 import { councilScope } from "../src/council/scope.js";
 import { defaultSpawn, findTimeoutCommand } from "../src/council/spawn.js";
@@ -193,7 +193,7 @@ describe("council default spawn", () => {
   });
 
   it("matches POSIX entries by string prefix without normalising '..'", () => {
-    const out = scrubbedEnv("/work", ["/zzrepo"], { HOME: "/home/nobody", A: "/zzrepo/../etc/x", B: "/zzother/../zzrepo/bin" });
+    const out = scrubbedEnv("/work", ["/zzrepo"], { HOME: "/home/nobody", A: "/zzrepo/../etc/x", B: "/zzother/../zzrepo/bin" }, posix);
     expect(out.env.A).toBeUndefined();
     expect(out.env.B).toBe("/zzother/../zzrepo/bin");
     expect(out.scrubbed).toEqual(["A"]);
