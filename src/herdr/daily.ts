@@ -234,7 +234,7 @@ export async function buildDailyReport(
         cwd,
         (async () => {
           let repoName = fallbackProject;
-          let repoKey = cwd;
+          let repoKey = fallbackProject;
           const commonDirRes = await execGit(
             git,
             ["rev-parse", "--path-format=absolute", "--git-common-dir"],
