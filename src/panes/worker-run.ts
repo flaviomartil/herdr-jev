@@ -493,6 +493,8 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
 
     const finish = (code: number | null, signal: string | null) => {
       if (finished) return;
+      stdoutSplitter.flush();
+      stderrSplitter.flush();
       finished = true;
       clearTimeout(absolute);
       clearTimeout(idle);
@@ -501,10 +503,8 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
       kill("SIGKILL");
       if (invocation.cleanup) rmSync(invocation.cleanup, { recursive: true, force: true });
       for (const [s, h] of handlers) process.off(s, h);
-      if (outcome === "failed" && code === 0) outcome = "done";
+      if (outcome === "failed" && code === 0 && !authKilled) outcome = "done";
       const exitCode = outcome === "timeout" ? 124 : outcome === "interrupted" ? 130 : authKilled ? 1 : code ?? 1;
-      stdoutSplitter.flush();
-      stderrSplitter.flush();
       const joined = redactSecrets(tail.join("\n"));
       const result = outcome === "done" ? boundResult(collectResult(resultFile, raw)) : "";
       if (opts.finalExit !== false) {

@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTestStateDir } from "../helpers";
-import { readEvents, summarize } from "../../src/panes/events";
+import { readEvents, runDir, summarize } from "../../src/panes/events";
 import { runWorkerFailover } from "../../src/failover/worker";
 import { Health } from "../../src/failover/health";
 import { makeFakes, mkTmp, waitFor } from "../panes/fakes";
@@ -85,6 +85,19 @@ test("an attempt that throws leaves the thrown message in the exit tail", async 
   const exit = readEvents("fo-throw", env).find((e) => e.type === "exit");
   expect(exit?.tail).toContain("no-such-prompt.txt");
 });
+
+test("an unterminated agy login prompt is not saved as a successful result", async () => {
+  const env = envFor();
+  script("agy", `printf 'Please sign in to continue'`);
+  const code = await runWorkerFailover({ runId: "fo-agy-auth-tail", cli: "agy", model: "flash", promptFile, cwd: work, env, graceMs: 200, echo: () => undefined, inactivityMs: 30_000 });
+  expect(code).toBe(1);
+  const events = readEvents("fo-agy-auth-tail", env);
+  const exit = events.find((e) => e.type === "exit");
+  expect(exit).toMatchObject({ code: 1, outcome: "failed" });
+  expect(exit?.result).toBeUndefined();
+  expect(summarize("fo-agy-auth-tail", events)).toMatchObject({ state: "failed", exitCode: 1, result: "" });
+  expect(readFileSync(join(runDir("fo-agy-auth-tail", env), "result.txt"), "utf8")).toBe("");
+}, 20_000);
 
 test("attempts-left caps worker-run across the whole chain", async () => {
   const env = envFor();
