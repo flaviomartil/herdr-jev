@@ -637,6 +637,10 @@ describe("Client Aliases & Executable Resolution", () => {
     expect(resolveBaseClientKind("cursor-dev")).toBe("cursor");
   });
 
+  it("resolves kiro aliases containing kiro to the kiro base client", () => {
+    expect(resolveBaseClientKind("kiro-cli-wrapper")).toBe("kiro");
+  });
+
   it("defaults to safe base binary when aliases are not enabled via env", () => {
     delete process.env.HERDR_JEV_ALLOW_ALIASES;
     delete process.env.HERDR_JEV_ENABLE_ALIASES;
