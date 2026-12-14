@@ -148,7 +148,6 @@ export function checkSessionBudget(
     return transition
   }
 
-  setSessionBudgetRung(sessionKey, transition.rung)
   const severity = severityForRung(transition.rung)
   const ttlMs = transition.rung >= 90 ? 12_000 : transition.rung >= 75 ? 9_000 : 7_000
   const payload: BudgetNotifyOpts = {
@@ -160,14 +159,21 @@ export function checkSessionBudget(
     ...(opts?.mode !== undefined ? { mode: opts.mode } : {}),
   }
 
+  const commit = (): void => setSessionBudgetRung(sessionKey, transition.rung)
+  const rollback = (): void => {
+    if (getSessionBudgetRung(sessionKey) === transition.rung) setSessionBudgetRung(sessionKey, prevRung)
+  }
+
   try {
     if (notifyFn !== undefined) {
       const res = notifyFn(payload)
+      if (res === false) return transition
+      commit()
       if (res !== null && typeof res === 'object' && 'then' in res && typeof (res as PromiseLike<unknown>).then === 'function') {
-        void Promise.resolve(res).catch(() => undefined)
+        void Promise.resolve(res).then(() => undefined, rollback)
       }
-    } else {
-      notifyToast($ as EngineInterface, payload)
+    } else if (notifyToast($ as EngineInterface, payload)) {
+      commit()
     }
   } catch {
     // Fail-open: budget alert notifications must never interrupt the session.
