@@ -357,4 +357,42 @@ describe("hud CLI", () => {
       rmSync(tempState, { recursive: true, force: true });
     }
   });
+  test("rejects an invalid --tab or --interval with one line on stderr", () => {
+    const tempHome = mkdtempSync(join(tmpdir(), "hud-cli-home-"));
+    const tempState = mkdtempSync(join(tmpdir(), "hud-cli-state-"));
+    try {
+      const env = {
+        ...process.env,
+        HOME: tempHome,
+        HERDR_JEV_STATE_DIR: tempState,
+        HERDR_JEV_TEST_GUARD: "1",
+      };
+      const cases: Array<[string[], string]> = [
+        [["--tab", "nope"], 'hud: Invalid HUD tab "nope". Expected agents, evidence, or health.'],
+        [["--interval", "abc", "--once"], 'hud: Invalid HUD interval "abc". Expected >= 100 ms.'],
+        [["--interval", "50", "--once"], 'hud: Invalid HUD interval "50". Expected >= 100 ms.'],
+      ];
+      for (const [args, message] of cases) {
+        const res = spawnSync("bun", ["run", "src/cli.ts", "hud", ...args], {
+          cwd: REPO_DIR,
+          env,
+          encoding: "utf8",
+        });
+        expect(res.status).toBe(1);
+        expect(res.stdout).toBe("");
+        expect(res.stderr).toBe(`${message}\n`);
+      }
+
+      const valid = spawnSync("bun", ["run", "src/cli.ts", "hud", "--once", "--tab", "evidence", "--interval", "500"], {
+        cwd: REPO_DIR,
+        env,
+        encoding: "utf8",
+      });
+      expect(valid.status).toBe(0);
+      expect(valid.stdout).toContain("Evidence");
+    } finally {
+      rmSync(tempHome, { recursive: true, force: true });
+      rmSync(tempState, { recursive: true, force: true });
+    }
+  });
 });
