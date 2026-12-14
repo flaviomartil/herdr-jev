@@ -127,7 +127,7 @@ process.exit(1);
   }
 });
 
-test("timeout escalates to SIGKILL when the classifier ignores SIGTERM", async () => {
+test.skipIf(process.platform === "win32")("timeout escalates to SIGKILL when the classifier ignores SIGTERM", async () => {
   const origBin = process.env.HERDR_JEV_BIN;
   const stamp = Date.now();
   const pidFile = resolve(tempDir, `term-ignoring-${stamp}.pid`);
