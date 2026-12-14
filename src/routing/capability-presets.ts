@@ -112,10 +112,10 @@ function validateCapabilityPreset(preset: CapabilityPreset): string[] {
   if (preset.flags !== undefined && (!Array.isArray(preset.flags) || preset.flags.length > 0)) throw new Error("Capability preset flags are unsupported");
   if (preset.env !== undefined) throw new Error("Capability preset env is unsupported");
   if (preset.mcps !== undefined || preset.skills !== undefined) throw new Error("Capability preset MCP and skill selection is unsupported");
-  if (preset.preflight !== undefined && (!Array.isArray(preset.preflight) || preset.preflight.some((rule) => !["git_root", "model_key", "executable", "present"].includes(rule)))) throw new Error("Invalid capability preset preflight");
+  if (preset.preflight !== undefined && (!Array.isArray(preset.preflight) || Array.from(preset.preflight).some((rule) => !["git_root", "model_key", "executable", "present"].includes(rule)))) throw new Error("Invalid capability preset preflight");
   const tools = preset.tools;
   const allowedTools = new Set(["Read", "Glob", "Grep", "Write", "Edit", "Bash"]);
-  if (!Array.isArray(tools) || tools.length === 0 || tools.some((tool) => typeof tool !== "string" || !allowedTools.has(tool))) throw new Error("Invalid or unsupported capability preset tools");
+  if (!Array.isArray(tools) || tools.length === 0 || Array.from(tools).some((tool) => typeof tool !== "string" || !allowedTools.has(tool))) throw new Error("Invalid or unsupported capability preset tools");
   if ((preset.role === "reviewer" || preset.role === "reader") && tools.some((tool) => !["Read", "Glob", "Grep"].includes(tool))) throw new Error("Read-only capability preset contains a write tool");
   return tools;
 }

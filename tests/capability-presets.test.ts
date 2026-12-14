@@ -44,7 +44,7 @@ describe("capability presets", () => {
   });
 
   test("write and read reject unsafe or unsupported stored presets", () => {
-    for (const change of [{ permission: "auto" }, { env: { PATH: dir } }, { flags: ["--yolo"] }, { mcps: ["server"] }, { tools: ["Bash(*)"] }]) {
+    for (const change of [{ permission: "auto" }, { env: { PATH: dir } }, { flags: ["--yolo"] }, { mcps: ["server"] }, { tools: ["Bash(*)"] }, { tools: new Array(2) }, { preflight: new Array(1) }]) {
       expect(() => writeCapabilityPreset({ ...preset, ...change } as CapabilityPreset, dir)).toThrow();
     }
     writeCapabilityPreset(preset, dir);
