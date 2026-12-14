@@ -72,7 +72,7 @@ export function topoSort(graph: RadarJob[]): string[] {
   const ready = [...indeg.entries()]
     .filter(([, v]) => v === 0)
     .map(([k]) => k)
-    .sort();
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const order: string[] = [];
   while (ready.length) {
     const id = ready.shift()!;
@@ -84,7 +84,7 @@ export function topoSort(graph: RadarJob[]): string[] {
     }
   }
   if (order.length !== graph.length) {
-    const remaining = graph.map((j) => j.id).filter((id) => !order.includes(id)).sort();
+    const remaining = graph.map((j) => j.id).filter((id) => !order.includes(id)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     throw new Error(`radar cycle: ${remaining.join(", ")}`);
   }
   return order;

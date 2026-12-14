@@ -172,7 +172,7 @@ export interface CapabilityPreflightOutcome {
 
 function hasGitRoot(cwd: string): boolean {
   try {
-    const result = spawnSync("git", ["rev-parse", "--show-toplevel"], {
+    const result = spawnSync(Bun.which("git", { PATH: process.env.PATH ?? "" }) ?? "git", ["rev-parse", "--show-toplevel"], {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],

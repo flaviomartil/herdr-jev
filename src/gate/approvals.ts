@@ -41,7 +41,7 @@ function canonicalPlan(plan: ApprovalPlan): string {
     || !validString(plan.tool) || !validString(plan.summary)
     || [plan.model, plan.cwd, plan.prompt].some((v) => v !== undefined && (typeof v !== "string" || v.length > 65536))
     || (plan.danger !== undefined && !["low", "medium", "high"].includes(plan.danger))) throw new ApprovalError("invalid");
-  const keys = Object.keys(plan).filter((key) => plan[key as keyof ApprovalPlan] !== undefined).sort();
+  const keys = Object.keys(plan).filter((key) => plan[key as keyof ApprovalPlan] !== undefined).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   if (keys.some((key) => !["id", "sessionId", "operationId", "tool", "model", "cwd", "prompt", "summary", "danger"].includes(key))) throw new ApprovalError("invalid");
   return JSON.stringify(keys.map((key) => [key, plan[key as keyof ApprovalPlan]]));
 }

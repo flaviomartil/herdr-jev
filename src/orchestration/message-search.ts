@@ -51,7 +51,7 @@ function collectJsonl(root: string): string[] {
     }
   };
   walk(root);
-  return out.sort();
+  return out.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 export function findExactMessage(query: string, opts: SearchOptions = {}, stateDir?: string): SearchHit[] {

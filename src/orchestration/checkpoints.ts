@@ -49,7 +49,7 @@ export function checkpointStatePath(stateDir?: string): string {
 }
 
 function runGitBytes(args: string[], cwd: string, opts: { env?: NodeJS.ProcessEnv; input?: string | Buffer } = {}): Buffer {
-  const result = spawnSync("git", args, { cwd, timeout: 60_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...opts.env }, input: opts.input });
+  const result = spawnSync(Bun.which("git", { PATH: opts.env?.PATH ?? process.env.PATH ?? "" }) ?? "git", args, { cwd, timeout: 60_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...opts.env }, input: opts.input });
   if (result.status !== 0) throw new Error(result.stderr?.toString("utf8").trim() || result.error?.message || `git ${args[0]} failed`);
   return result.stdout;
 }

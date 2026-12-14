@@ -322,7 +322,7 @@ export async function runWorkerDetailed(opts: WorkerOptions): Promise<WorkerRepo
   record();
   const env = opts.env ?? process.env;
   const capture = env.HERDR_JEV_TURN_DIFF === "1";
-  const git = (args: string[]) => spawnSync("git", args, {
+  const git = (args: string[]) => spawnSync(Bun.which("git", { PATH: env.PATH ?? "" }) ?? "git", args, {
     cwd: opts.cwd, env, encoding: "utf8", timeout: 10000, maxBuffer: 4 * 1024 * 1024,
   });
   const base = capture && git(["diff", "--quiet", "--no-ext-diff", "HEAD", "--"]).status === 0
@@ -340,8 +340,8 @@ export async function runWorkerDetailed(opts: WorkerOptions): Promise<WorkerRepo
     record();
     if (base && /^[a-f0-9]{40,64}$/.test(base)) {
       const diff = git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", base, "--"]);
-      try {
-        if (diff.status !== 0) throw new Error("diff failed");
+      if (diff.status !== 0) process.stderr.write("Turn diff unavailable: diff failed\n");
+      else try {
         const dir = runDir(opts.runId, env);
         mkdirSync(dir, { recursive: true, mode: 0o700 });
         writeFileSync(join(dir, span.id + ".diff"), redactDiff(diff.stdout), { mode: 0o600, flag: "wx" });
