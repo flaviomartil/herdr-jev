@@ -2,6 +2,8 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { resetDelegation } from '../hooks/delegation'
+import { approve, whereFor } from '../hooks/improve-core'
+import type { Ports } from '../hooks/improve-core'
 import { resetModPane } from '../hooks/mod-pane'
 import { resetOdd } from '../hooks/odd'
 import { CWD, PANE_PROPS, wire } from './support'
@@ -79,6 +81,74 @@ test('improve: one proposal, nothing applied until approve, then the file is wri
   expect(String(code?.props.source)).toContain('+++ ')
   await ui.press({ key: `ok-${id}` })
   expect([...w.fs.keys()].some(k => k.includes('/runbooks/recover-'))).toBe(true)
+})
+
+test('improve: approve finishes a proposal whose target was already written', { options: { improve: true } }, async ($, on) => {
+  reset()
+  const w = world(on, { [`${HOME}/.claude/failed-attempts.jsonl`]: FAILED })
+  await start($)
+  const [file] = pending(w.fs)
+  const id = file!.split('/').pop()!.slice(0, -5)
+  const proposal = JSON.parse(w.fs.get(file!)!) as { target: string; content: string }
+  w.fs.set(proposal.target, proposal.content)
+  const ui = await pane($)
+  await ui.press({ key: `ok-${id}` })
+  expect(JSON.parse(w.fs.get(file!)!).status).toBe('approved')
+  expect(w.fs.get(proposal.target)).toBe(proposal.content)
+})
+
+test('improve: approve can be retried after the status write fails', async () => {
+  const where = whereFor({}, HOME)
+  const id = 'p-0123abcd'
+  const file = `${where.state}/proposals/${id}.json`
+  const content = 'name: recover-demo\nsteps: []\n'
+  const files = new Map<string, string>([
+    [
+      file,
+      JSON.stringify({
+        id,
+        kind: 'runbook',
+        name: 'recover-demo',
+        project: 'acme',
+        pattern: 'p',
+        count: 3,
+        sessions: 2,
+        evidence: [],
+        target: '',
+        content,
+        diff: '',
+        status: 'pending',
+        createdAt: 1,
+      }),
+    ],
+  ])
+  let failStatus = true
+  const ports: Ports = {
+    read: async path => files.get(path),
+    write: async (path, text) => {
+      if (failStatus && path === file) {
+        failStatus = false
+        throw new Error('disk full')
+      }
+      files.set(path, text)
+    },
+    list: async () => [],
+    run: async () => ({ code: 0, out: '' }),
+  }
+  let threw = false
+  try {
+    await approve(ports, where, id)
+  } catch {
+    threw = true
+  }
+  const target = `${where.harnessRoot}/runbooks/recover-demo.yml`
+  expect(threw).toBe(true)
+  expect(files.get(target)).toBe(content)
+  expect(JSON.parse(files.get(file)!).status).toBe('pending')
+  const retry = await approve(ports, where, id)
+  expect(retry.ok).toBe(true)
+  expect(JSON.parse(files.get(file)!).status).toBe('approved')
+  expect(files.get(target)).toBe(content)
 })
 
 test('improve: reject quarantines', { options: { improve: true } }, async ($, on) => {

@@ -388,8 +388,9 @@ export async function approve(ports: Ports, w: Where, id: string): Promise<{ ok:
     const ran = await ports.run(["skillctl", "adopt", stage, "--name", name, "--scope", "global"]);
     if (ran.code !== 0) return { ok: false, message: `skillctl adopt failed: ${ran.out.slice(0, 200)}` };
   } else {
-    if ((await ports.read(target)) !== undefined) return { ok: false, message: `${target} already exists` };
-    await ports.write(target, p.content);
+    const existing = await ports.read(target);
+    if (existing !== undefined && existing !== p.content) return { ok: false, message: `${target} already exists` };
+    if (existing === undefined) await ports.write(target, p.content);
   }
   await ports.write(fileOf(w, id), `${JSON.stringify({ ...p, status: "approved" }, null, 2)}\n`);
   return { ok: true, message: `applied ${p.kind} ${name} -> ${target}` };
