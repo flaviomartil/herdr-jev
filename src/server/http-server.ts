@@ -92,7 +92,9 @@ function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const cleanup = () => {
+      if (timer !== undefined) clearTimeout(timer);
       req.off("data", onData);
       req.off("end", onEnd);
       req.off("error", onError);
@@ -105,6 +107,7 @@ function readBody(req: IncomingMessage): Promise<string> {
     };
     const onEnd = () => { cleanup(); resolve(Buffer.concat(chunks).toString("utf8")); };
     const onError = (error: Error) => { cleanup(); reject(error); };
+    timer = setTimeout(() => { cleanup(); reject(new Error("body_timeout")); }, 2000);
     req.on("data", onData);
     req.on("end", onEnd);
     req.on("error", onError);
@@ -132,10 +135,10 @@ export function startHttpServer(opts: HttpServerOptions = {}): Promise<StartedHt
       const result = await handleRequest({ method: req.method, path, query: url.search, body: payload, authorization: req.headers.authorization, origin: req.headers.origin, contentType: req.headers["content-type"] }, { token, stateDir: opts.stateDir });
       json(res, result.status, result.body);
     } catch (error) {
-      if (error instanceof Error && error.message === "body_too_large") {
+      if (error instanceof Error && (error.message === "body_too_large" || error.message === "body_timeout")) {
         res.once("finish", () => req.destroy());
         res.setHeader("connection", "close");
-        return json(res, 413, { error: "request failed" });
+        return json(res, error.message === "body_too_large" ? 413 : 408, { error: "request failed" });
       }
       json(res, 500, { error: "request failed" });
     }

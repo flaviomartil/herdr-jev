@@ -84,6 +84,29 @@ describe("HTTP server", () => {
       rmSync(stateDir, { recursive: true, force: true });
     }
   });
+  test("aborts chunked body kept open without end after read timeout", async () => {
+    const stateDir = dir();
+    const app = await startHttpServer({ enabled: true, token, stateDir });
+    const socket = connect(app.port, "127.0.0.1");
+    try {
+      const outcome = await new Promise<string>((resolve) => {
+        let data = "";
+        const timer = setTimeout(() => resolve("timeout"), 3000);
+        const done = (value: string) => { clearTimeout(timer); resolve(value); };
+        socket.on("data", (chunk) => { data += chunk.toString(); if (data.includes("408")) done(data); });
+        socket.on("error", () => done(data || "aborted"));
+        socket.on("close", () => done(data || "closed"));
+        socket.on("end", () => done(data || "closed"));
+        socket.write(`POST /approvals/approval-1/decide HTTP/1.1\r\nHost: 127.0.0.1:${app.port}\r\nAuthorization: ${authorization}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\nx\r\n`);
+      });
+      expect(outcome).not.toBe("timeout");
+      expect(outcome === "closed" || outcome === "aborted" || outcome.includes("408")).toBe(true);
+    } finally {
+      socket.destroy();
+      await app.close();
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
   test("replies 413 to a terminated chunked body over limit", async () => {
     const stateDir = dir();
     const app = await startHttpServer({ enabled: true, token, stateDir });
