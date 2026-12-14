@@ -67,9 +67,7 @@ test('branchFromList picks the deepest worktree when worktrees are nested', () =
     { path: '/repo/.worktrees/fix', branch: 'fix/thing' },
   ];
   expect(branchFromList(payload(trees), '/repo/.worktrees/fix/src').branch).toBe('fix/thing');
-  // Order in the payload must not matter.
   expect(branchFromList(payload([...trees].reverse()), '/repo/.worktrees/fix/src').branch).toBe('fix/thing');
-  // A directory beside the linked worktree still belongs to the main checkout.
   expect(branchFromList(payload(trees), '/repo/src').branch).toBe('main');
 });
 
