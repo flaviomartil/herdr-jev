@@ -130,19 +130,19 @@ export async function consultCouncil(options: ConsultOptions, deps: ConsultDeps 
     run = { members: [], diffHash: "", ran: false, note: `council failed: ${message(error)}`.slice(0, 400) };
   }
   run = sanitizeRun(run);
-  if (run.ran && run.diffHash) {
-    try {
-      recordCouncilRun(deps.stateDir ?? resolveStateDir(), await resolveRepoRoot(options.cwd), run.diffHash, (deps.now ?? Date.now)());
-    } catch {
-    }
-  }
   let summary: CouncilSummary;
   try {
     const findings = run.members.flatMap((member) => member.findings);
     const apiKey = findings.length > 0 && !deps.jev ? await (deps.resolveKey ?? resolveCouncilApiKey)() : undefined;
-    summary = await synthesize(findings, { jev: deps.jev, apiKey });
+    summary = await synthesize(findings, { jev: deps.jev, apiKey, signal: options.signal });
   } catch (error) {
     summary = { ...EMPTY_SUMMARY, messages: [`synthesis failed: ${message(error)}`.slice(0, 300)] };
+  }
+  if (run.ran && run.diffHash && !options.signal?.aborted) {
+    try {
+      recordCouncilRun(deps.stateDir ?? resolveStateDir(), await resolveRepoRoot(options.cwd), run.diffHash, (deps.now ?? Date.now)());
+    } catch {
+    }
   }
   let text = formatCouncilSummary(summary, run);
   if (notes.length > 0) text += `\n\nCouncil member selection\n${notes.map((note) => `- ${note}`).join("\n")}`;

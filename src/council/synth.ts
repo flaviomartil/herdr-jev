@@ -421,9 +421,15 @@ export async function synthesize(
   }
 
   const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (opts.signal) {
+    if (opts.signal.aborted) controller.abort();
+    else opts.signal.addEventListener("abort", onAbort, { once: true });
+  }
   try {
     return await run(findings, jev, controller.signal, limits, threshold, contradictionThreshold);
   } finally {
+    if (opts.signal) opts.signal.removeEventListener("abort", onAbort);
     controller.abort();
   }
 }

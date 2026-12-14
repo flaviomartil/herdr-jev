@@ -4,7 +4,9 @@ import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appendCouncilText, consultCouncil, COUNCIL_CANCELLED_BY_REVIEW, parseCouncilMembers, parseCouncilTimeout, parseCouncilWait, renderReview, REVIEW_COUNCIL_HEADING, runCouncilCommand, sanitizeRun, startCouncilAlongside } from "../src/council/command.js";
+import { readLastCouncilRun } from "../src/council/auto.js";
 import { resolveCouncilApiKey } from "../src/council/key.js";
+import type { JevLike } from "../src/council/synth-types.js";
 import { parseCrossHarnessConfig } from "../src/delegation/cross-harness.js";
 import { fakeSpawn, git, makeRepo, ok, privatePath, writeIn } from "./council-helpers.js";
 import { fakeJev } from "./council-synth-support.js";
@@ -278,6 +280,28 @@ describe("herdr-jev review --council", () => {
     expect(council.text).toContain("Council did not run: cancelled (review finished first)");
     await alongside.promise;
     expect(fake.reviewCalls.every((call) => call.killed)).toBe(true);
+  });
+
+  it("does not record a run cancelled during synthesis", async () => {
+    let notifyStarted: () => void = () => {};
+    const started = new Promise<void>((resolve) => { notifyStarted = resolve; });
+    const slowJev: JevLike = {
+      async ask(_state: unknown, _questions: Record<string, never>, signal?: AbortSignal) {
+        notifyStarted();
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, 1500);
+          signal?.addEventListener("abort", () => { clearTimeout(timer); reject(new Error("aborted")); }, { once: true });
+        });
+        return { answers: {} };
+      },
+    };
+    const alongside = startCouncilAlongside({ wait: "300", timeout: "30000" }, { cwd: repo, client: "claude" }, { spawn: members().spawn, jev: slowJev, stateDir: state.stateDir, crossHarness: all() });
+    await started;
+    const council = await alongside.settle();
+    expect(council.run.ran).toBe(false);
+    expect(council.run.note).toBe(COUNCIL_CANCELLED_BY_REVIEW);
+    await alongside.promise;
+    expect(readLastCouncilRun(state.stateDir, repo)).toBeUndefined();
   });
 
   it("returns the finished council at once when it settles before the wait", async () => {
