@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { PassThrough } from "node:stream";
 import {
   buildStatusLineCommand,
   defaultAgySettingsPath,
@@ -14,6 +15,7 @@ import {
   collapseHomePath,
   loadStatusLineState,
   parseStatusLineInput,
+  readBoundedStdin,
   readGitStatus,
   renderStatusLine,
   sanitizeStatusLineText,
@@ -789,6 +791,23 @@ describe("statusline CLI & performance", () => {
     } finally {
       rmSync(tempHome, { recursive: true, force: true });
       rmSync(tempState, { recursive: true, force: true });
+    }
+  });
+
+  test("readBoundedStdin resolves with partial input when stdin never ends", async () => {
+    const stdin = new PassThrough();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("readBoundedStdin hung when stdin never ended")), 2000);
+    });
+    try {
+      const pending = readBoundedStdin(stdin, 1024, 100);
+      stdin.write("partial");
+      const result = await Promise.race([pending, deadline]);
+      expect(result).toBe("partial");
+    } finally {
+      if (timer) clearTimeout(timer);
+      stdin.destroy();
     }
   });
 
