@@ -81,11 +81,14 @@ test('branchFromList does not treat /foo/bar-baz as inside /foo/bar', () => {
   expect(branchFromList(payload([{ path: '/foo/bar/', branch: 'main' }]), '/foo/bar/baz').branch).toBe('main');
 });
 
-test('branchFromList gives no branch but keeps the repo for a detached or bare worktree', () => {
+test('branchFromList gives no branch but keeps the repo for a detached worktree', () => {
   expect(branchFromList(payload([{ path: '/repo', branch: 'main', is_detached: true }]), '/repo')).toEqual({
     branch: null,
     repo: 'herdr-jev',
   });
+});
+
+test('branchFromList gives no branch but keeps the repo for a bare worktree', () => {
   expect(branchFromList(payload([{ path: '/repo', branch: 'main', is_bare: true }]), '/repo')).toEqual({
     branch: null,
     repo: 'herdr-jev',
