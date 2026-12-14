@@ -296,7 +296,7 @@ if (argv[0] === "external-run" && argv[2] === "worker-settle") {
   updateGridWorkers("caller-1", (records) => [...records.filter((record) => record.paneId !== "gone-1"), { paneId: "gone-1", handle: "reused", runId: "22222222-2222-4222-8222-222222222222" }]);
   process.exit(1);
 }
-const child = spawnSync(${JSON.stringify(real)}, argv, { stdio: "inherit" });
+const child = spawnSync(process.execPath, [${JSON.stringify(real)}, ...argv], { stdio: "inherit" });
 process.exit(child.status ?? 1);
 `, { mode: 0o755 });
     const herdr = swarm({}, "caller-1");
