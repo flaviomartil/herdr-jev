@@ -90,8 +90,16 @@ export function extractVerdict(text?: string): 'APPROVE' | 'CHANGES_REQUIRED' | 
   return found
 }
 
+const stripTrailingBracketTag = (text: string): string => {
+  if (!text.endsWith(']')) return text
+  const open = text.lastIndexOf('[')
+  if (open < 0 || open >= text.length - 2) return text
+  if (text.indexOf(']', open + 1) !== text.length - 1) return text
+  return text.slice(0, open)
+}
+
 export function sanitizeModel(raw: string): string {
-  const cleaned = raw.trim().replace(/\[[^\]]+\]$/g, '').replace(/[^A-Za-z0-9._:/-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 160)
+  const cleaned = stripTrailingBracketTag(raw.trim()).replace(/[^A-Za-z0-9._:/-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 160)
   return /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$/.test(cleaned) ? cleaned : 'unknown'
 }
 
@@ -164,6 +172,8 @@ export function resetDelegation(): void {
   discoveredIds.clear()
   discoveredFiles.clear()
   discoveredMeta.clear()
+  linkedChildRuns.clear()
+  discoverEpoch += 1
   lastDiscoverAt = Number.NEGATIVE_INFINITY
   discoverInflight = null
   tailOptions = undefined
@@ -191,9 +201,9 @@ function loadModels($: EngineInterface): Promise<Models> {
   modelsLoaded ??= (async () => {
     let merged = DEFAULT_MODELS
     try {
-      const home = await $.env.get('HOME')
+      const home = await resolveHomeDir($)
       if (home !== undefined) {
-        const legacy = await $.fs.read(`${home}/${MODELS_FILE}`).catch(() => '')
+        const legacy = await $.fs.read(joinPath(home, MODELS_FILE)).catch(() => '')
         if (typeof legacy === 'string' && legacy !== '') {
           merged = mergeModels(merged, parseModelOverrides(legacy))
         }
@@ -216,8 +226,8 @@ function loadModels($: EngineInterface): Promise<Models> {
 function loadChains($: EngineInterface): Promise<ChainOverrides> {
   chainsLoaded ??= (async () => {
     try {
-      const home = await $.env.get('HOME')
-      return home === undefined ? {} : parseChainOverrides(await $.fs.read(`${home}/${MODELS_FILE}`))
+      const home = await resolveHomeDir($)
+      return home === undefined ? {} : parseChainOverrides(await $.fs.read(joinPath(home, MODELS_FILE)))
     } catch {
       return {}
     }
@@ -274,9 +284,11 @@ async function advanceRun($: EngineInterface, run: Run, options: PluginOptions, 
 function loadAvailable($: EngineInterface): Promise<Partial<Record<Worker, boolean>>> {
   availableLoaded ??= (async () => {
     const found: Partial<Record<Worker, boolean>> = { 'claude-subagent': true }
+    const win = await isWindowsEnv($)
     for (const bin of ['codex', 'agy', 'kimi', 'opencode'] as const) {
       try {
-        const run = await $.process.run(['sh', '-c', 'command -v -- "$1"', 'sh', bin], { timeoutMs: 2000 })
+        const argv = win ? ['where', bin] : ['sh', '-c', 'command -v -- "$1"', 'sh', bin]
+        const run = await $.process.run(argv, { timeoutMs: 2000 })
         found[bin] = run.exitCode === 0
       } catch {
         found[bin] = false
@@ -448,7 +460,7 @@ async function startClaude($: EngineInterface, run: Run, options: PluginOptions)
 async function startExternal($: EngineInterface, run: Run, options: PluginOptions): Promise<void> {
   run.state = 'running'
   void publish($)
-  const id = `x${Date.now().toString(36)}-${run.id.replace(/\D/g, '')}`
+  const id = `x${Date.now().toString(36)}-${run.id.replace(/\D/g, '')}${run.used > 0 ? `a${run.used}` : ''}`
   const name = `${run.decision.class}-${run.id.replace(/\D/g, '')}`
   const cwd = run.cwd
   const lead = options.failover === true ? chainArg(run.rest) : []
@@ -652,34 +664,147 @@ const deadRunPids = new Set<string>()
 const discoveredIds = new Set<string>()
 const discoveredFiles = new Map<string, string>()
 const discoveredMeta = new Map<string, { refTs: number; ended: boolean; pidAlive?: boolean }>()
+const linkedChildRuns = new Map<string, { file: string; targetId: string; parentFile?: string | null }>()
+let discoverEpoch = 0
 let lastDiscoverAt = Number.NEGATIVE_INFINITY
 let discoverInflight: Promise<Record<string, RichActivity>> | null = null
 
 const TAIL_CAP = 262_144
 const HEAD_CAP = 8_192
+const MAX_PORTABLE_READ = 4 * 1024 * 1024
 const EXT_DISCOVER_THROTTLE_MS = 2000
 const EXT_ACTIVE_STALE_MS = 10 * 60_000
 const EXT_RECENT_DONE_MS = 30 * 60_000
 const EXT_MAX_SCAN_AGE_MS = 24 * 60 * 60_000
-const MAX_DISCOVERED_ACTIVE = 24
-const MAX_DISCOVERED_DONE = 12
+const MAX_DISCOVERED_ACTIVE = 12
+const MAX_DISCOVERED_DONE = 6
 const ENCODER = new TextEncoder()
 const DECODER = new TextDecoder()
 
-const trimSlash = (path: string): string => path.trim().replace(/\/+$/, '')
+const trimSlash = (path: string): string => {
+  const trimmed = path.trim()
+  let end = trimmed.length
+  while (end > 1 && (trimmed[end - 1] === '/' || trimmed[end - 1] === '\\')) {
+    if (end === 3 && trimmed[1] === ':' && /[A-Za-z]/.test(trimmed[0]!)) break
+    end -= 1
+  }
+  return end === trimmed.length ? trimmed : trimmed.slice(0, end)
+}
 
-const normalizeFilePath = (path: string): string => path.trim().replace(/\/+/g, '/').replace(/\/$/, '')
+const trimPathSegment = (seg: string): string => {
+  let start = 0
+  let end = seg.length
+  while (start < end && (seg[start] === '/' || seg[start] === '\\')) start += 1
+  while (end > start && (seg[end - 1] === '/' || seg[end - 1] === '\\')) end -= 1
+  return seg.slice(start, end)
+}
+
+const joinPath = (base: string, ...parts: string[]): string => {
+  const cleanBase = trimSlash(base)
+  const sep = cleanBase.includes('\\') && !cleanBase.includes('/') ? '\\' : '/'
+  const cleanParts = parts
+    .flatMap(part => part.split(/[/\\]/))
+    .map(trimPathSegment)
+    .filter(Boolean)
+  if (cleanParts.length === 0) return cleanBase
+  if (cleanBase === '/' || cleanBase === '\\') return `${cleanBase}${cleanParts.join(sep)}`
+  if (cleanBase.length === 3 && cleanBase[1] === ':' && (cleanBase[2] === '\\' || cleanBase[2] === '/')) {
+    return `${cleanBase}${cleanParts.join(sep)}`
+  }
+  return `${cleanBase}${sep}${cleanParts.join(sep)}`
+}
+
+const normalizeFilePath = (path: string): string =>
+  trimSlash(path.trim().replaceAll('\\', '/').replace(/\/+/g, '/'))
+
+const isRootPath = (norm: string): boolean =>
+  norm === '/' || (norm.length === 3 && norm[1] === ':' && norm[2] === '/') || (norm.length === 2 && norm[1] === ':')
+
+export function isWorkspaceRelatedCwd(runCwd: string | undefined, sessionCwd: string | undefined): boolean {
+  if (sessionCwd === undefined || sessionCwd.trim() === '') return true
+  if (runCwd === undefined || runCwd.trim() === '') return false
+  let a = normalizeFilePath(runCwd)
+  let b = normalizeFilePath(sessionCwd)
+  if (isRootPath(a) || isRootPath(b)) return a === b
+  if (/^[A-Za-z]:/.test(a) && /^[A-Za-z]:/.test(b)) {
+    a = a.toLowerCase()
+    b = b.toLowerCase()
+  }
+  if (a === b) return true
+  if (a.startsWith(`${b}/`)) return true
+  if (b.startsWith(`${a}/`)) return true
+  return false
+}
+
+async function resolveSessionCwd($: EngineInterface): Promise<string | undefined> {
+  try {
+    const fromRoot = await $.session.root()
+    if (typeof fromRoot === 'string' && fromRoot.trim() !== '') return fromRoot.trim()
+  } catch {
+    // Session root may be unavailable in standalone unit tests.
+  }
+  try {
+    const fromCwd = await $.session.cwd()
+    if (typeof fromCwd === 'string' && fromCwd.trim() !== '') return fromCwd.trim()
+  } catch {
+    // Session cwd may be unavailable in standalone unit tests.
+  }
+  const fromPwd = (await $.env.get('PWD').catch(() => undefined))?.trim()
+  if (fromPwd) return fromPwd
+  return undefined
+}
 
 const expandHomePath = (path: string, home: string | undefined): string => {
   const trimmed = path.trim()
-  if (home !== undefined && home !== '' && trimmed.startsWith('~/')) {
-    return `${trimSlash(home)}/${trimmed.slice(2)}`
+  if (home !== undefined && home !== '') {
+    if (trimmed === '~') return trimSlash(home)
+    if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+      return joinPath(home, trimmed.slice(2))
+    }
   }
   return trimmed
 }
 
+async function resolveHomeDir($: EngineInterface): Promise<string | undefined> {
+  const home = (await $.env.get('HOME').catch(() => undefined))?.trim()
+  if (home) return home
+  const profile = (await $.env.get('USERPROFILE').catch(() => undefined))?.trim()
+  return profile || undefined
+}
+
+async function isWindowsEnv($: EngineInterface): Promise<boolean> {
+  const os = (await $.env.get('OS').catch(() => undefined))?.trim().toLowerCase()
+  if (os !== undefined && os.includes('windows')) return true
+  const home = (await $.env.get('HOME').catch(() => undefined))?.trim()
+  const profile = (await $.env.get('USERPROFILE').catch(() => undefined))?.trim()
+  if (!home && profile && /^[A-Za-z]:\\/.test(profile)) return true
+  const proc = (globalThis as { process?: { platform?: string } }).process
+  return proc?.platform === 'win32'
+}
+
+async function readToolEnvStateDir(
+  $: EngineInterface,
+  filePath: string,
+  home: string | undefined,
+): Promise<string | null> {
+  try {
+    const raw = await $.fs.read(filePath)
+    if (typeof raw !== 'string' || raw.trim() === '') return null
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const direct = typeof parsed.HERDR_JEV_STATE_DIR === 'string' ? parsed.HERDR_JEV_STATE_DIR.trim() : ''
+    if (direct !== '') return trimSlash(expandHomePath(direct, home))
+    const tools = parsed.tools as Record<string, unknown> | undefined
+    const entry = tools?.['herdr-jev'] as Record<string, unknown> | undefined
+    const nested = typeof entry?.stateDir === 'string' ? entry.stateDir.trim() : ''
+    if (nested !== '') return trimSlash(expandHomePath(nested, home))
+    return null
+  } catch {
+    return null
+  }
+}
+
 export async function resolveHerdrStateDir($: EngineInterface): Promise<string | null> {
-  const home = (await $.env.get('HOME').catch(() => undefined))?.trim() || undefined
+  const home = await resolveHomeDir($)
   const explicit = (await $.env.get('HERDR_JEV_STATE_DIR').catch(() => undefined))?.trim()
   if (explicit) return trimSlash(expandHomePath(explicit, home))
 
@@ -690,27 +815,42 @@ export async function resolveHerdrStateDir($: EngineInterface): Promise<string |
   }
 
   const xdgConfig = (await $.env.get('XDG_CONFIG_HOME').catch(() => undefined))?.trim()
-  const configHome = xdgConfig ? trimSlash(expandHomePath(xdgConfig, home)) : home ? `${trimSlash(home)}/.config` : undefined
+  const configHome = xdgConfig
+    ? trimSlash(expandHomePath(xdgConfig, home))
+    : home
+      ? joinPath(home, '.config')
+      : undefined
   if (configHome) {
-    try {
-      const raw = await $.fs.read(`${configHome}/herdr-jev/tool-env.json`)
-      if (typeof raw === 'string' && raw.trim() !== '') {
-        const parsed = JSON.parse(raw) as Record<string, unknown>
-        const direct = typeof parsed.HERDR_JEV_STATE_DIR === 'string' ? parsed.HERDR_JEV_STATE_DIR.trim() : ''
-        if (direct !== '') return trimSlash(expandHomePath(direct, home))
-        const tools = parsed.tools as Record<string, unknown> | undefined
-        const entry = tools?.['herdr-jev'] as Record<string, unknown> | undefined
-        const nested = typeof entry?.stateDir === 'string' ? entry.stateDir.trim() : ''
-        if (nested !== '') return trimSlash(expandHomePath(nested, home))
-      }
-    } catch {
-      // Fall through to XDG_STATE_HOME / default.
-    }
+    const fromConfig = await readToolEnvStateDir($, joinPath(configHome, 'herdr-jev', 'tool-env.json'), home)
+    if (fromConfig !== null) return fromConfig
+  }
+
+  const explicitGenerated = (await $.env.get('AI_HARNESS_GENERATED_DIR').catch(() => undefined))?.trim()
+  if (explicitGenerated) {
+    const fromExplicitGen = await readToolEnvStateDir(
+      $,
+      joinPath(expandHomePath(explicitGenerated, home), 'tool-env.json'),
+      home,
+    )
+    if (fromExplicitGen !== null) return fromExplicitGen
   }
 
   const xdgState = (await $.env.get('XDG_STATE_HOME').catch(() => undefined))?.trim()
-  if (xdgState) return `${trimSlash(expandHomePath(xdgState, home))}/herdr-jev`
-  if (home) return `${trimSlash(home)}/.local/state/herdr-jev`
+  if (xdgState) return joinPath(expandHomePath(xdgState, home), 'herdr-jev')
+
+  const testGuard =
+    (await $.env.get('HERDR_JEV_TEST_GUARD').catch(() => undefined))?.trim() === '1' ||
+    (await $.env.get('AI_HARNESS_TEST_GUARD').catch(() => undefined))?.trim() === '1'
+  if (home && !testGuard) {
+    const fromDefaultGen = await readToolEnvStateDir(
+      $,
+      joinPath(home, '.local', 'share', 'ai-harness', 'generated', 'tool-env.json'),
+      home,
+    )
+    if (fromDefaultGen !== null) return fromDefaultGen
+  }
+
+  if (home) return joinPath(home, '.local', 'state', 'herdr-jev')
   return null
 }
 
@@ -723,30 +863,110 @@ function inferCliFromRunId(runId: string): string | undefined {
   return undefined
 }
 
-async function readHeadStartEvents($: EngineInterface, file: string): Promise<TailEvent[]> {
+function parseHeadStartChunk(headText: string): TailEvent[] {
+  if (headText === '') return []
+  const cut = headText.lastIndexOf('\n')
+  const chunk =
+    cut >= 0
+      ? headText.slice(0, cut + 1)
+      : headText.trim().startsWith('{') && headText.length < HEAD_CAP
+        ? headText
+        : ''
+  if (chunk === '') return []
+  return parseTail(chunk).filter(ev => ev.type === 'start')
+}
+
+function sliceBytesWindow(bytes: Uint8Array, at: number): { chunk: string; nextCursor: number } {
+  if (at >= bytes.length) return { chunk: '', nextCursor: bytes.length }
+  const end = Math.min(bytes.length, at + TAIL_CAP)
+  const window = bytes.subarray(at, end)
+  let lastNl = -1
+  for (let i = window.length - 1; i >= 0; i -= 1) {
+    if (window[i] === 0x0a) {
+      lastNl = i
+      break
+    }
+  }
+  if (lastNl < 0) {
+    return {
+      chunk: '',
+      nextCursor: window.length >= TAIL_CAP ? at + window.length : at,
+    }
+  }
+  const chunk = DECODER.decode(window.subarray(0, lastNl + 1))
+  return { chunk, nextCursor: at + lastNl + 1 }
+}
+
+async function readHeadStartEvents(
+  $: EngineInterface,
+  file: string,
+  size?: number,
+  win?: boolean,
+): Promise<TailEvent[]> {
+  const isWin = win ?? (await isWindowsEnv($))
+  if (!isWin) {
+    try {
+      const out = await $.process.run(['head', '-c', String(HEAD_CAP), file], { timeoutMs: 3000 })
+      if (out.exitCode === 0 && out.stdout !== '') {
+        return parseHeadStartChunk(out.stdout)
+      }
+    } catch {
+      // Fall through to portable $.fs.read below.
+    }
+  }
+  if (size === undefined || size <= MAX_PORTABLE_READ) {
+    try {
+      const raw = await $.fs.read(file)
+      if (typeof raw === 'string' && raw !== '') {
+        const bytes = ENCODER.encode(raw)
+        return parseHeadStartChunk(DECODER.decode(bytes.subarray(0, Math.min(bytes.length, HEAD_CAP))))
+      }
+    } catch {
+      return []
+    }
+  }
+  return []
+}
+
+function probePidSignal(pid: number): boolean {
   try {
-    const out = await $.process.run(['head', '-c', String(HEAD_CAP), file], { timeoutMs: 3000 })
-    if (out.exitCode !== 0 || out.stdout === '') return []
-    const cut = out.stdout.lastIndexOf('\n')
-    const chunk = cut >= 0 ? out.stdout.slice(0, cut + 1) : out.stdout.trim().startsWith('{') && out.stdout.length < HEAD_CAP ? out.stdout : ''
-    if (chunk === '') return []
-    return parseTail(chunk).filter(ev => ev.type === 'start')
-  } catch {
-    return []
+    const proc = (globalThis as { process?: { kill?: (p: number, sig: number) => boolean } }).process
+    if (typeof proc?.kill !== 'function') return false
+    proc.kill(pid, 0)
+    return true
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code
+    return code === 'EPERM'
   }
 }
 
 async function isPidAlive($: EngineInterface, pid: number): Promise<boolean> {
   if (!Number.isInteger(pid) || pid <= 0) return false
-  try {
-    const out = await $.process.run(
-      ['sh', '-c', 's=$(ps -o stat= -p "$1" 2>/dev/null | tr -d " "); case "$s" in ""|Z*) echo DEAD ;; *) echo ALIVE ;; esac', 'sh', String(pid)],
-      { timeoutMs: 2000 },
-    )
-    return out.exitCode === 0 && out.stdout.trim() === 'ALIVE'
-  } catch {
-    return false
+  const win = await isWindowsEnv($)
+  if (win) {
+    try {
+      const out = await $.process.run(['tasklist', '/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { timeoutMs: 2000 })
+      if (out.exitCode === 0) {
+        const needle = `,"${pid}",`
+        return out.stdout.split(/\r?\n/).some(line => line.includes(needle))
+      }
+      if (out.exitCode !== 127) return false
+    } catch {
+      // Fall through to signal probe below.
+    }
+    return probePidSignal(pid)
   }
+  try {
+    const out = await $.process.run(['ps', '-o', 'stat=', '-p', String(pid)], { timeoutMs: 2000 })
+    if (out.exitCode === 0) {
+      const stat = out.stdout.trim()
+      return stat !== '' && !stat.startsWith('Z') && !stat.startsWith('z') && !stat.startsWith('X') && !stat.startsWith('x')
+    }
+    if (out.exitCode !== 127) return false
+  } catch {
+    // Fall through to signal probe below.
+  }
+  return probePidSignal(pid)
 }
 
 function maxEventTimestamp(events: readonly TailEvent[]): number {
@@ -760,9 +980,11 @@ function maxEventTimestamp(events: readonly TailEvent[]): number {
 async function settleRunFromTail($: EngineInterface, run: Run, events: readonly TailEvent[], chunk: string, options?: PluginOptions): Promise<void> {
   if (finished(run) || run.ext === undefined) return
   if (!events.some(ev => ev.type === 'exit' || ev.type === 'interrupted')) return
+  const prevExt = run.ext
+  const prevUsed = run.used
   if (options?.failover === true) {
     await refreshExternal($, run, options)
-    if (finished(run)) return
+    if (finished(run) || run.ext !== prevExt || run.used !== prevUsed) return
   }
   const sum = summarizeEvents(chunk)
   if (sum.state === 'running') return
@@ -790,22 +1012,22 @@ async function tailExternal($: EngineInterface, run: Run, options?: PluginOption
       return
     }
     let at = cursorOf(id)
-    if (size <= at) return
-    let headEvents: TailEvent[] = []
-    if (at === 0 && size > TAIL_CAP && !headRead.has(id)) {
-      headRead.add(id)
-      headEvents = await readHeadStartEvents($, file)
+    if (size <= 0) {
+      if (at > 0) {
+        headRead.delete(id)
+        setCursor(id, 0)
+      }
+      return
     }
-    if (size - at > TAIL_CAP) {
-      at = size - TAIL_CAP
-      setCursor(id, at)
+    if (size === at) return
+    if (size < at) {
+      at = 0
+      headRead.delete(id)
+      setCursor(id, 0)
     }
-    const out = await $.process.run(['tail', '-c', `+${at + 1}`, file], { timeoutMs: 5000 })
-    if (out.exitCode !== 0) return
-    const text = out.stdout.slice(0, TAIL_CAP)
-    const cut = text.lastIndexOf('\n')
-    if (cut < 0) {
-      if (text.length >= TAIL_CAP) setCursor(id, at + ENCODER.encode(text).length)
+    const { headEvents, chunk, nextCursor } = await readEventSlice($, id, file, size, at)
+    setCursor(id, nextCursor)
+    if (chunk === '') {
       if (headEvents.length > 0) {
         const now = await $.clock.now().catch(() => Date.now())
         applyTail(id, now, headEvents)
@@ -819,8 +1041,6 @@ async function tailExternal($: EngineInterface, run: Run, options?: PluginOption
       }
       return
     }
-    const chunk = text.slice(0, cut + 1)
-    setCursor(id, at + ENCODER.encode(chunk).length)
     const now = await $.clock.now().catch(() => Date.now())
     const parsed = parseTail(chunk)
     const batch = headEvents.length > 0 ? [...headEvents, ...parsed] : parsed
@@ -845,47 +1065,153 @@ async function readEventSlice(
   size: number,
   fromByte: number,
 ): Promise<{ headEvents: TailEvent[]; chunk: string; nextCursor: number }> {
+  const win = await isWindowsEnv($)
+  const needsHead = fromByte === 0 && size > TAIL_CAP && !headRead.has(id)
   let headEvents: TailEvent[] = []
   let at = fromByte
-  if (at === 0 && size > TAIL_CAP && !headRead.has(id)) {
-    headRead.add(id)
-    headEvents = await readHeadStartEvents($, file)
-  }
   if (size - at > TAIL_CAP) at = size - TAIL_CAP
 
-  if (size <= TAIL_CAP) {
+  const tryPortableRead = async (): Promise<{ headEvents: TailEvent[]; chunk: string; nextCursor: number } | null> => {
+    if (size > MAX_PORTABLE_READ) return null
     try {
       const raw = await $.fs.read(file)
-      if (typeof raw === 'string' && raw !== '') {
-        const bytes = ENCODER.encode(raw)
-        if (at >= bytes.length) return { headEvents, chunk: '', nextCursor: bytes.length }
-        const slice = DECODER.decode(bytes.subarray(at))
-        const cut = slice.lastIndexOf('\n')
-        if (cut < 0) return { headEvents, chunk: '', nextCursor: at }
-        const chunk = slice.slice(0, cut + 1)
-        return { headEvents, chunk, nextCursor: at + ENCODER.encode(chunk).length }
+      if (typeof raw !== 'string' || raw === '') return null
+      const bytes = ENCODER.encode(raw)
+      let nextHead = headEvents
+      if (needsHead && nextHead.length === 0) {
+        headRead.add(id)
+        nextHead = parseHeadStartChunk(DECODER.decode(bytes.subarray(0, Math.min(bytes.length, HEAD_CAP))))
       }
+      const { chunk, nextCursor } = sliceBytesWindow(bytes, at)
+      return { headEvents: nextHead, chunk, nextCursor }
     } catch {
-      // Fall back to tail command below.
+      return null
     }
+  }
+
+  if (size <= TAIL_CAP || win) {
+    const direct = await tryPortableRead()
+    if (direct !== null) return direct
+    if (win) return { headEvents, chunk: '', nextCursor: at }
+  }
+
+  if (needsHead) {
+    headRead.add(id)
+    headEvents = await readHeadStartEvents($, file, size, win)
   }
 
   try {
     const out = await $.process.run(['tail', '-c', `+${at + 1}`, file], { timeoutMs: 5000 })
-    if (out.exitCode !== 0 || out.stdout === '') return { headEvents, chunk: '', nextCursor: at }
-    const text = out.stdout.slice(0, TAIL_CAP)
-    const cut = text.lastIndexOf('\n')
-    if (cut < 0) {
-      return {
-        headEvents,
-        chunk: '',
-        nextCursor: text.length >= TAIL_CAP ? at + ENCODER.encode(text).length : at,
+    if (out.exitCode === 0 && out.stdout !== '') {
+      const text = out.stdout.slice(0, TAIL_CAP)
+      const cut = text.lastIndexOf('\n')
+      if (cut < 0) {
+        return {
+          headEvents,
+          chunk: '',
+          nextCursor: text.length >= TAIL_CAP ? at + ENCODER.encode(text).length : at,
+        }
       }
+      const chunk = text.slice(0, cut + 1)
+      return { headEvents, chunk, nextCursor: at + ENCODER.encode(chunk).length }
     }
-    const chunk = text.slice(0, cut + 1)
-    return { headEvents, chunk, nextCursor: at + ENCODER.encode(chunk).length }
   } catch {
-    return { headEvents, chunk: '', nextCursor: at }
+    // Fall through to portable read fallback below.
+  }
+
+  const fallback = await tryPortableRead()
+  if (fallback !== null) return fallback
+  return { headEvents, chunk: '', nextCursor: at }
+}
+
+function applyChildEnrichment(
+  targetId: string,
+  now: number,
+  events: readonly TailEvent[],
+  parentFile?: string | null,
+): boolean {
+  if (events.length === 0) return false
+  const ended = isEnded(targetId)
+  let applied = false
+  const enrich: TailEvent[] = []
+  for (const ev of events) {
+    if (ev.type === 'start') {
+      const meta: Parameters<typeof noteActivityMeta>[2] = {
+        source: 'delegation',
+        ...(parentFile ? { eventsFile: parentFile } : {}),
+        ...(typeof ev.cli === 'string' ? { cli: ev.cli } : {}),
+        ...(typeof ev.model === 'string' ? { model: ev.model } : {}),
+        ...(typeof ev.effort === 'string' ? { effort: ev.effort } : {}),
+        ...(typeof ev.cwd === 'string' ? { cwd: ev.cwd } : {}),
+        ...(typeof ev.paneId === 'string' ? { paneId: ev.paneId } : {}),
+        ...(typeof ev.sessionId === 'string' ? { sessionId: ev.sessionId } : {}),
+        ...(typeof ev.pid === 'number' ? { pid: ev.pid } : {}),
+      }
+      noteActivityMeta(targetId, activityOf(targetId)?.updatedAt ?? now, meta, { fallbackOnly: true })
+      if (typeof ev.model === 'string' && ev.model.trim() !== '') {
+        noteActivityMeta(targetId, activityOf(targetId)?.updatedAt ?? now, { model: ev.model }, { fallbackOnly: false })
+      }
+      if (typeof ev.sessionId === 'string' && ev.sessionId.trim() !== '') {
+        noteActivityMeta(targetId, activityOf(targetId)?.updatedAt ?? now, { sessionId: ev.sessionId }, { fallbackOnly: false })
+      }
+      applied = true
+      continue
+    }
+    if (
+      ev.type === 'queued' ||
+      ev.type === 'exit' ||
+      ev.type === 'interrupted' ||
+      ev.type === 'detached' ||
+      ev.type === 'timeout'
+    ) {
+      continue
+    }
+    if (ended && (ev.type === 'status' || ev.type === 'tool' || ev.type === 'error' || ev.type === 'out')) {
+      continue
+    }
+    enrich.push(ev)
+  }
+  if (enrich.length > 0) {
+    applyTail(targetId, now, enrich)
+    applied = true
+  }
+  return applied
+}
+
+async function tailLinkedChildRun(
+  $: EngineInterface,
+  childId: string,
+  file: string,
+  targetId: string,
+  parentFile?: string | null,
+): Promise<boolean> {
+  if (tailing.has(childId)) return false
+  tailing.add(childId)
+  try {
+    const st = await $.fs.stat(file).catch(() => null)
+    if (st === null || st.size <= 0) {
+      if (st !== null && st.size === 0 && cursorOf(childId) > 0) {
+        headRead.delete(childId)
+        setCursor(childId, 0)
+      }
+      return false
+    }
+    let at = cursorOf(childId)
+    if (st.size === at) return false
+    if (st.size < at) {
+      at = 0
+      headRead.delete(childId)
+      setCursor(childId, 0)
+    }
+    const { headEvents, chunk, nextCursor } = await readEventSlice($, childId, file, st.size, at)
+    setCursor(childId, nextCursor)
+    const parsed = chunk === '' ? [] : parseTail(chunk)
+    const batch = headEvents.length > 0 ? [...headEvents, ...parsed] : parsed
+    if (batch.length === 0) return false
+    const now = await $.clock.now().catch(() => Date.now())
+    return applyChildEnrichment(targetId, now, batch, parentFile)
+  } finally {
+    tailing.delete(childId)
   }
 }
 
@@ -894,9 +1220,20 @@ async function tailDiscoveredRun($: EngineInterface, id: string, file: string): 
   tailing.add(id)
   try {
     const st = await $.fs.stat(file).catch(() => null)
-    if (st === null || st.size <= 0) return false
-    const at = cursorOf(id)
-    if (st.size <= at) return false
+    if (st === null || st.size <= 0) {
+      if (st !== null && st.size === 0 && cursorOf(id) > 0) {
+        headRead.delete(id)
+        setCursor(id, 0)
+      }
+      return false
+    }
+    let at = cursorOf(id)
+    if (st.size === at) return false
+    if (st.size < at) {
+      at = 0
+      headRead.delete(id)
+      setCursor(id, 0)
+    }
     const { headEvents, chunk, nextCursor } = await readEventSlice($, id, file, st.size, at)
     setCursor(id, nextCursor)
     const parsed = chunk === '' ? [] : parseTail(chunk)
@@ -912,8 +1249,15 @@ async function tailDiscoveredRun($: EngineInterface, id: string, file: string): 
     }, { fallbackOnly: true })
     const eventTs = maxEventTimestamp(batch)
     const refTs = eventTs > 0 ? Math.max(eventTs, st.mtimeMs > 0 ? st.mtimeMs : 0) : st.mtimeMs
-    const ended = activityOf(id)?.end !== null
-    discoveredMeta.set(id, { refTs, ended, pidAlive: discoveredMeta.get(id)?.pidAlive })
+    const curAct = activityOf(id)
+    const prevMeta = discoveredMeta.get(id)
+    const ended =
+      curAct?.end !== null ||
+      curAct?.status === 'idle' ||
+      curAct?.status === 'error' ||
+      curAct?.pidAlive === false ||
+      prevMeta?.pidAlive === false
+    discoveredMeta.set(id, { refTs, ended, pidAlive: curAct?.pidAlive ?? prevMeta?.pidAlive })
     return true
   } finally {
     tailing.delete(id)
@@ -931,43 +1275,124 @@ export function discoveredExternalActivities(): Record<string, RichActivity> {
   return out
 }
 
-export async function discoverExternalRuns(
-  $: EngineInterface,
-  opts: { force?: boolean; publish?: boolean; options?: PluginOptions } = {},
-): Promise<Record<string, RichActivity>> {
-  const now = await $.clock.now().catch(() => Date.now())
-  if (!opts.force && now - lastDiscoverAt < EXT_DISCOVER_THROTTLE_MS) {
-    return discoveredExternalActivities()
+export function liveObservedActivities(): Record<string, RichActivity> {
+  if (discoveredIds.size === 0 && linkedChildRuns.size === 0) return {}
+  const snap = snapshotActivity()
+  const out: Record<string, RichActivity> = {}
+  for (const id of discoveredIds) {
+    const act = snap[id]
+    if (act !== undefined) out[id] = act
   }
+  for (const info of linkedChildRuns.values()) {
+    const act = snap[info.targetId]
+    if (act !== undefined) out[info.targetId] = act
+  }
+  return out
+}
+
+export function scheduleExternalDiscovery($: EngineInterface, options?: PluginOptions): void {
+  if (discoverInflight !== null) return
+  void discoverExternalRuns($, { publish: true, options }).catch(() => undefined)
+}
+
+export function discoverExternalRuns(
+  $: EngineInterface,
+  opts: { force?: boolean; publish?: boolean; options?: PluginOptions; sessionCwd?: string | null } = {},
+): Promise<Record<string, RichActivity>> {
   if (discoverInflight !== null) return discoverInflight
+  const epoch = discoverEpoch
 
   const work = (async (): Promise<Record<string, RichActivity>> => {
+    const now = await $.clock.now().catch(() => Date.now())
+    if (epoch !== discoverEpoch) return {}
+    if (!opts.force && now - lastDiscoverAt < EXT_DISCOVER_THROTTLE_MS) {
+      return discoveredExternalActivities()
+    }
     lastDiscoverAt = now
     const stateDir = await resolveHerdrStateDir($)
+    if (epoch !== discoverEpoch) return {}
     if (stateDir === null) return discoveredExternalActivities()
-    const runsDir = `${stateDir}/runs`
+    const runsDir = joinPath(stateDir, 'runs')
     const entries = await $.fs.list(runsDir).catch(() => null)
+    if (epoch !== discoverEpoch) return {}
     if (!Array.isArray(entries)) return discoveredExternalActivities()
+
+    const sessionCwd =
+      opts.sessionCwd !== undefined ? (opts.sessionCwd ?? undefined) : await resolveSessionCwd($)
+    const sessionPaneId =
+      (await $.env.get('HERDR_PANE_ID').catch(() => undefined))?.trim() ||
+      (await $.env.get('TMUX_PANE').catch(() => undefined))?.trim() ||
+      undefined
+    let sessionId: string | undefined
+    try {
+      const sid = await $.session.id()
+      if (typeof sid === 'string' && sid.trim() !== '') sessionId = sid.trim()
+    } catch {
+      // Session id may be unavailable in standalone unit tests.
+    }
+    if (epoch !== discoverEpoch) return {}
 
     const knownRunIds = new Set<string>()
     const knownFiles = new Set<string>()
+    const parentRunTargets = new Map<string, string>()
+    const parentRunFiles = new Map<string, string | null>()
+    const activeParentTargets = new Set<string>()
+    const knownPaneIds = new Set<string>()
+    const knownParents = new Set<string>()
+    if (sessionPaneId !== undefined) {
+      knownPaneIds.add(sessionPaneId)
+      knownParents.add(sessionPaneId)
+    }
+    if (sessionId !== undefined) knownParents.add(sessionId)
     for (const run of runs.values()) {
+      const targetId = run.ext?.id ?? run.agentId ?? run.id
+      activeParentTargets.add(targetId)
+      if (run.ext?.file != null) parentRunFiles.set(targetId, run.ext.file)
       knownRunIds.add(run.id)
-      if (run.watch !== undefined) knownRunIds.add(run.watch)
-      if (run.ext?.id !== undefined) knownRunIds.add(run.ext.id)
+      knownParents.add(run.id)
+      parentRunTargets.set(run.id, targetId)
+      parentRunTargets.set(`${salt}-${run.id}`, targetId)
+      if (run.watch !== undefined) {
+        knownRunIds.add(run.watch)
+        parentRunTargets.set(run.watch, targetId)
+      }
+      if (run.ext?.id !== undefined) {
+        knownRunIds.add(run.ext.id)
+        knownParents.add(run.ext.id)
+        parentRunTargets.set(run.ext.id, targetId)
+      }
+      if (run.ext?.paneId != null && run.ext.paneId !== '') {
+        knownPaneIds.add(run.ext.paneId)
+      }
+      if (run.agentId !== undefined) {
+        knownRunIds.add(run.agentId)
+        knownParents.add(run.agentId)
+        parentRunTargets.set(run.agentId, targetId)
+      }
       if (run.ext?.file != null) knownFiles.add(normalizeFilePath(run.ext.file))
+    }
+
+    const isRunInScope = (meta: { cwd?: string; paneId?: string; parent?: string; parentRunId?: string }): boolean => {
+      if (sessionCwd === undefined) return true
+      if (meta.parentRunId !== undefined && parentRunTargets.has(meta.parentRunId)) return true
+      if (meta.paneId !== undefined && knownPaneIds.has(meta.paneId)) return true
+      if (meta.parent !== undefined && knownParents.has(meta.parent)) return true
+      return isWorkspaceRelatedCwd(meta.cwd, sessionCwd)
     }
 
     type Candidate = { id: string; file: string; refTs: number; ended: boolean; pidAlive?: boolean; changed: boolean }
     const candidates: Candidate[] = []
+    const seenEntryIds = new Set<string>()
     let changed = false
 
     for (const entry of entries) {
       const id = entry.name
-      if (typeof id !== 'string' || id === '' || id.startsWith('.') || id.includes('/') || id.includes('..')) continue
+      if (typeof id !== 'string' || id === '' || id.startsWith('.') || id.includes('/') || id.includes('\\') || id.includes('..')) continue
       if (entry.kind !== undefined && entry.kind !== 'dir' && entry.kind !== 'directory') continue
-      const file = `${runsDir}/${id}/events.jsonl`
+      seenEntryIds.add(id)
+      const file = joinPath(runsDir, id, 'events.jsonl')
       if (knownRunIds.has(id) || knownFiles.has(normalizeFilePath(file))) {
+        linkedChildRuns.delete(id)
         if (discoveredIds.delete(id)) {
           discoveredFiles.delete(id)
           discoveredMeta.delete(id)
@@ -976,43 +1401,83 @@ export async function discoverExternalRuns(
         continue
       }
       const st = await $.fs.stat(file).catch(() => null)
-      if (st === null || st.size <= 0) continue
+      if (epoch !== discoverEpoch) return {}
+      if (st === null || st.size <= 0) {
+        if (st !== null && st.size === 0 && cursorOf(id) > 0) {
+          headRead.delete(id)
+          setCursor(id, 0)
+        }
+        continue
+      }
       if (st.kind !== undefined && st.kind !== 'file') continue
-      if (st.mtimeMs > 0 && now - st.mtimeMs > EXT_MAX_SCAN_AGE_MS && !discoveredIds.has(id)) continue
+      if (st.mtimeMs > 0 && now - st.mtimeMs > EXT_MAX_SCAN_AGE_MS && !discoveredIds.has(id) && !linkedChildRuns.has(id)) continue
+
+      const linked = linkedChildRuns.get(id)
+      if (linked !== undefined) {
+        if (activeParentTargets.has(linked.targetId)) {
+          const updated = await tailLinkedChildRun($, id, file, linked.targetId, linked.parentFile)
+          if (updated) changed = true
+          continue
+        }
+        linkedChildRuns.delete(id)
+      }
 
       const existing = activityOf(id)
       const at = cursorOf(id)
       let rowChanged = false
       if (existing === undefined) {
         const { headEvents, chunk, nextCursor } = await readEventSlice($, id, file, st.size, 0)
+        if (epoch !== discoverEpoch) return {}
         const parsed = chunk === '' ? [] : parseTail(chunk)
         const batch = headEvents.length > 0 ? [...headEvents, ...parsed] : parsed
         if (batch.length === 0) continue
-        const summary = summarizeEvents([...headEvents, ...parsed].map(ev => JSON.stringify(ev)).join('\n'))
+        const summary = summarizeEvents(batch.map(ev => JSON.stringify(ev)).join('\n'))
+        const parentTargetId = summary.parentRunId !== undefined ? parentRunTargets.get(summary.parentRunId) : undefined
+        if (parentTargetId !== undefined) {
+          setCursor(id, nextCursor)
+          const parentFile = parentRunFiles.get(parentTargetId)
+          linkedChildRuns.set(id, { file, targetId: parentTargetId, parentFile })
+          if (discoveredIds.delete(id)) {
+            discoveredFiles.delete(id)
+            discoveredMeta.delete(id)
+            changed = true
+          }
+          if (applyChildEnrichment(parentTargetId, now, batch, parentFile)) changed = true
+          continue
+        }
+        if (!isRunInScope(summary)) {
+          setCursor(id, nextCursor)
+          continue
+        }
         const eventTs = summary.lastEventAt ?? maxEventTimestamp(batch)
         const refTs = eventTs > 0 ? Math.max(eventTs, st.mtimeMs > 0 ? st.mtimeMs : 0) : st.mtimeMs
-        const ended = summary.state !== 'running'
+        const rawEnded = summary.state !== 'running'
+        const isInactiveStatus = summary.status === 'idle' || summary.status === 'error'
         let pidAlive: boolean | undefined
-        if (ended) {
+        if (!rawEnded && typeof summary.pid === 'number' && summary.pid > 0) {
+          const pidKey = `${id}:${summary.pid}`
+          if (deadRunPids.has(pidKey)) {
+            pidAlive = false
+          } else {
+            pidAlive = await isPidAlive($, summary.pid)
+            if (!pidAlive) deadRunPids.add(pidKey)
+          }
+        }
+        if (!rawEnded && !isInactiveStatus && pidAlive === false) {
+          setCursor(id, nextCursor)
+          continue
+        }
+        const inactive = rawEnded || isInactiveStatus || pidAlive === false
+        if (inactive) {
           if (refTs <= 0 || now - refTs > EXT_RECENT_DONE_MS) {
             setCursor(id, nextCursor)
             continue
           }
-        } else if (refTs <= 0 || now - refTs > EXT_ACTIVE_STALE_MS) {
-          if (typeof summary.pid === 'number' && summary.pid > 0) {
-            const pidKey = `${id}:${summary.pid}`
-            if (deadRunPids.has(pidKey)) {
-              pidAlive = false
-            } else {
-              pidAlive = await isPidAlive($, summary.pid)
-              if (!pidAlive) deadRunPids.add(pidKey)
-            }
-          }
-          if (pidAlive !== true) {
-            setCursor(id, nextCursor)
-            continue
-          }
+        } else if (pidAlive !== true && (refTs <= 0 || now - refTs > EXT_ACTIVE_STALE_MS)) {
+          setCursor(id, nextCursor)
+          continue
         }
+        if (epoch !== discoverEpoch) return {}
         setCursor(id, nextCursor)
         applyTail(id, now, batch)
         noteActivityMeta(id, activityOf(id)?.updatedAt ?? now, {
@@ -1022,34 +1487,64 @@ export async function discoverExternalRuns(
           ...(pidAlive === undefined ? {} : { pidAlive }),
         }, { fallbackOnly: true })
         rowChanged = true
-        candidates.push({ id, file, refTs, ended, pidAlive, changed: rowChanged })
+        candidates.push({ id, file, refTs, ended: inactive, pidAlive, changed: rowChanged })
       } else {
-        if (st.size > at) {
+        if (st.size !== at) {
           rowChanged = await tailDiscoveredRun($, id, file)
+          if (epoch !== discoverEpoch) return {}
         }
         const cur = activityOf(id)
         if (cur === undefined) continue
-        const ended = cur.end !== null
+        const parentTargetId = cur.parentRunId !== undefined ? parentRunTargets.get(cur.parentRunId) : undefined
+        if (parentTargetId !== undefined) {
+          const savedCursor = cursorOf(id)
+          const parentFile = parentRunFiles.get(parentTargetId)
+          linkedChildRuns.set(id, { file, targetId: parentTargetId, parentFile })
+          if (discoveredIds.delete(id)) {
+            discoveredFiles.delete(id)
+            discoveredMeta.delete(id)
+          }
+          if (cur.source === 'external-run') {
+            dropActivity(id)
+            setCursor(id, savedCursor)
+          }
+          changed = true
+          continue
+        }
+        if (!isRunInScope(cur)) continue
+        const rawEnded = cur.end !== null
+        const isInactiveStatus = cur.status === 'idle' || cur.status === 'error'
         const refTs = Math.max(cur.endedAt ?? 0, cur.updatedAt ?? 0, st.mtimeMs > 0 ? st.mtimeMs : 0)
         let pidAlive = cur.pidAlive
-        if (ended) {
-          if (refTs <= 0 || now - refTs > EXT_RECENT_DONE_MS) continue
-        } else if (refTs <= 0 || now - refTs > EXT_ACTIVE_STALE_MS) {
-          if (typeof cur.pid === 'number' && cur.pid > 0) {
-            const pidKey = `${id}:${cur.pid}`
-            if (deadRunPids.has(pidKey)) {
-              pidAlive = false
-            } else {
-              pidAlive = await isPidAlive($, cur.pid)
-              if (!pidAlive) deadRunPids.add(pidKey)
-            }
-            if (cur.pidAlive !== pidAlive) {
-              noteActivityMeta(id, cur.updatedAt, { pidAlive }, { fallbackOnly: false })
-            }
+        if (!rawEnded && typeof cur.pid === 'number' && cur.pid > 0) {
+          const pidKey = `${id}:${cur.pid}`
+          if (deadRunPids.has(pidKey)) {
+            pidAlive = false
+          } else {
+            pidAlive = await isPidAlive($, cur.pid)
+            if (!pidAlive) deadRunPids.add(pidKey)
           }
-          if (pidAlive !== true) continue
+          if (cur.pidAlive !== pidAlive) {
+            noteActivityMeta(id, cur.updatedAt, { pidAlive }, { fallbackOnly: false })
+            rowChanged = true
+          }
         }
-        candidates.push({ id, file, refTs, ended, pidAlive, changed: rowChanged })
+        if (!rawEnded && !isInactiveStatus && pidAlive === false) continue
+        const inactive = rawEnded || isInactiveStatus || pidAlive === false
+        if (inactive) {
+          if (refTs <= 0 || now - refTs > EXT_RECENT_DONE_MS) continue
+        } else if (pidAlive !== true && (refTs <= 0 || now - refTs > EXT_ACTIVE_STALE_MS)) {
+          continue
+        }
+        candidates.push({ id, file, refTs, ended: inactive, pidAlive, changed: rowChanged })
+      }
+    }
+
+    if (epoch !== discoverEpoch) return {}
+
+    for (const [childId, info] of [...linkedChildRuns.entries()]) {
+      if (!seenEntryIds.has(childId) || !activeParentTargets.has(info.targetId)) {
+        linkedChildRuns.delete(childId)
       }
     }
 
@@ -1067,6 +1562,12 @@ export async function discoverExternalRuns(
         changed = true
       }
     }
+    for (const act of Object.values(snapshotActivity())) {
+      if (act.source === 'external-run' && !nextIds.has(act.id)) {
+        dropActivity(act.id)
+        changed = true
+      }
+    }
     for (const item of keep) {
       if (!discoveredIds.has(item.id) || item.changed) changed = true
       discoveredIds.add(item.id)
@@ -1074,28 +1575,48 @@ export async function discoverExternalRuns(
       discoveredMeta.set(item.id, { refTs: item.refTs, ended: item.ended, pidAlive: item.pidAlive })
     }
 
-    if (changed && opts.publish !== false) await publishActivity($)
-    if (active.length > 0) ensureTail($, opts.options)
+    if (changed && opts.publish !== false) {
+      await publishActivity($)
+      try {
+        $.ui.invalidate('ui.render')
+      } catch {
+        // Ignore if UI invalidation is unavailable outside render host.
+      }
+    }
+    const hasLiveLinked = [...linkedChildRuns.values()].some(info => !isEnded(info.targetId))
+    if (active.length > 0 || hasLiveLinked) ensureTail($, opts.options)
     return discoveredExternalActivities()
   })()
 
   discoverInflight = work
-  try {
-    return await work
-  } finally {
-    discoverInflight = null
-  }
+  return work.finally(() => {
+    if (discoverInflight === work) discoverInflight = null
+  })
+}
+
+function isDiscoveredActive(id: string): boolean {
+  if (!discoveredIds.has(id) || isEnded(id)) return false
+  if (discoveredMeta.get(id)?.ended === true) return false
+  const act = activityOf(id)
+  if (act !== undefined && (act.status === 'idle' || act.status === 'error' || act.pidAlive === false)) return false
+  return true
+}
+
+function collectLiveTailTargets() {
+  const liveRuns = [...runs.values()].filter(r => r.ext?.file != null && !isEnded(r.ext.id))
+  const liveDiscovered = [...discoveredFiles.entries()].filter(([id]) => isDiscoveredActive(id))
+  const liveLinked = [...linkedChildRuns.entries()].filter(([, info]) => !isEnded(info.targetId))
+  return { liveRuns, liveDiscovered, liveLinked }
 }
 
 function ensureTail($: EngineInterface, options?: PluginOptions): void {
   if (options !== undefined) tailOptions = options
   if (tailTimer !== null) return
-  tailTimer = $.clock.every(1000, () => {
-    const liveRuns = [...runs.values()].filter(r => r.ext?.file != null && !isEnded(r.ext.id))
-    const liveDiscovered = [...discoveredFiles.entries()].filter(([id]) => discoveredIds.has(id) && !isEnded(id))
-    if (liveRuns.length === 0 && liveDiscovered.length === 0) {
-      tailTimer?.cancel()
-      tailTimer = null
+  const timer = $.clock.every(1000, () => {
+    const { liveRuns, liveDiscovered, liveLinked } = collectLiveTailTargets()
+    if (liveRuns.length === 0 && liveDiscovered.length === 0 && liveLinked.length === 0) {
+      timer.cancel()
+      if (tailTimer === timer) tailTimer = null
       return
     }
     void Promise.all([
@@ -1104,8 +1625,24 @@ function ensureTail($: EngineInterface, options?: PluginOptions): void {
         const updated = await tailDiscoveredRun($, id, file).catch(() => false)
         if (updated) await publishActivity($)
       }),
-    ])
+      ...liveLinked.map(async ([id, info]) => {
+        const updated = await tailLinkedChildRun($, id, info.file, info.targetId, info.parentFile).catch(() => false)
+        if (updated) await publishActivity($)
+      }),
+    ]).finally(() => {
+      if (tailTimer !== timer) return
+      const remaining = collectLiveTailTargets()
+      if (
+        remaining.liveRuns.length === 0 &&
+        remaining.liveDiscovered.length === 0 &&
+        remaining.liveLinked.length === 0
+      ) {
+        timer.cancel()
+        tailTimer = null
+      }
+    })
   })
+  tailTimer = timer
 }
 
 function view(run: Run) {

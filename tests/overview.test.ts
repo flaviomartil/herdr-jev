@@ -2,7 +2,15 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { formatOverviewRun, matchRunForPane, readOverview, cleanModel } from "../src/herdr/overview.js";
+import {
+  formatOverviewRun,
+  isProcessAlive,
+  LIVE_RUN_STALE_TTL_MS,
+  listLiveEventRuns,
+  matchRunForPane,
+  readOverview,
+  cleanModel,
+} from "../src/herdr/overview.js";
 
 test("overview joins projects, deduplicates branch reads and excludes transcripts", async () => {
   const calls: readonly string[][] = [];
@@ -226,7 +234,7 @@ test("readOverview includes agy/antigravity nativeSession and enriches missing m
     ]);
     const bigDir = join(stateDir, "runs", "xm3-big");
     mkdirSync(bigDir, { recursive: true });
-    const startLine = JSON.stringify({ t: now - 20_000, type: "start", cli: "codex", pid: 4242, model: "gpt-6.1-sol", cwd: "/tmp/big" }) + "\n";
+    const startLine = JSON.stringify({ t: now - 20_000, type: "start", cli: "codex", pid: process.pid, model: "gpt-6.1-sol", cwd: "/tmp/big" }) + "\n";
     const pad = (JSON.stringify({ t: now - 10_000, type: "out", line: "x".repeat(500) }) + "\n").repeat(600);
     const tailLine = JSON.stringify({ t: now - 500, type: "tool", phase: "start", tool: "Edit", summary: "src/app.ts" }) + "\n";
     writeFileSync(join(bigDir, "events.jsonl"), startLine + pad + tailLine);
@@ -240,7 +248,7 @@ test("readOverview includes agy/antigravity nativeSession and enriches missing m
       agents: [
         { workspace_id: "w1", pane_id: "p-oc", cwd: "/tmp/oc", agent: "opencode", agent_status: "working", tokens: { jev_handle: "opencode" } },
         { workspace_id: "w1", pane_id: "p-agy", cwd: "/tmp/agy", agent: "agy", agent_status: "idle", agent_session: { kind: "id", value: "agy-sess-1" }, tokens: { jev_handle: "agy" } },
-        { workspace_id: "w1", pane_id: "p-big", cwd: "/tmp/big", agent: "codex", pid: 4242, agent_status: "working", tokens: {} },
+        { workspace_id: "w1", pane_id: "p-big", cwd: "/tmp/big", agent: "codex", pid: process.pid, agent_status: "working", tokens: {} },
         { workspace_id: "w1", pane_id: "p-solo", cwd: "/tmp/solo", agent: "codex", agent_status: "working", tokens: {} },
       ],
     };
@@ -266,6 +274,117 @@ test("readOverview includes agy/antigravity nativeSession and enriches missing m
     expect(byPane.get("p-solo")).toMatchObject({
       model: "gpt-6.1-terra",
       liveRun: { runId: "xm4-clicwd", status: "working", summary: "Running checks", active: true },
+    });
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("listLiveEventRuns and readOverview enforce PID liveness, staleness TTL, and pane client/session compatibility", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "overview-g8-"));
+  try {
+    const now = 5_000_000;
+    const mkRun = (id: string, lines: object[]) => {
+      const dir = join(stateDir, "runs", id);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "events.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    };
+
+    // Dead PID crashed without exit event -> inactive immediately, no phantom blocked attention.
+    mkRun("dead-pid", [
+      { t: now - 10_000, type: "start", cli: "codex", pid: 99991, paneId: "p-dead", model: "gpt-6.1-sol", cwd: "/tmp/dead" },
+      { t: now - 5_000, type: "status", status: "blocked", reason: "approval" },
+    ]);
+    // Live PID older than 15 min without fresh events -> stays active.
+    mkRun("live-pid-old", [
+      { t: now - LIVE_RUN_STALE_TTL_MS - 60_000, type: "start", cli: "codex", pid: 77777, paneId: "p-live-old", model: "gpt-6.1-sol", cwd: "/tmp/live-old" },
+    ]);
+    // Abandoned run without PID older than 15 min -> ages out as inactive.
+    mkRun("stale-nopid", [
+      { t: now - LIVE_RUN_STALE_TTL_MS - 1_000, type: "start", cli: "opencode", paneId: "p-stale", model: "stale-model", cwd: "/tmp/stale" },
+    ]);
+    // Reused pane: old codex run on p-reused, snapshot now runs claude on p-reused -> must NOT attach.
+    mkRun("reused-codex", [
+      { t: now - 5_000, type: "start", cli: "codex", paneId: "p-reused", model: "wrong-codex-model", cwd: "/tmp/reused" },
+    ]);
+    // Reused pane with mismatched sessionId: old session on p-sess vs new session in snapshot -> must NOT attach.
+    mkRun("reused-sess", [
+      { t: now - 5_000, type: "start", cli: "codex", paneId: "p-sess", sessionId: "sess-old", model: "old-sess-model", cwd: "/tmp/sess" },
+    ]);
+    // Alias match: antigravity run on p-agy-alias matches agy agent on same pane.
+    mkRun("alias-agy", [
+      { t: now - 5_000, type: "start", cli: "antigravity", paneId: "p-agy-alias", sessionId: "conv-1", model: "gemini-4-pro", cwd: "/tmp/agy-alias" },
+      { t: now - 2_000, type: "status", status: "blocked", reason: "question", sessionId: "conv-1" },
+      { t: now - 1_000, type: "status", status: "working", sessionId: "conv-1", subSessionId: "sub-1" },
+    ]);
+    // AgY Stop emits status: "idle" (or "error") with NO exit event while host pid stays alive -> must NOT be active.
+    mkRun("agy-stopped-idle", [
+      { t: now - 4_000, type: "start", cli: "agy", pid: 77777, paneId: "p-agy-idle", sessionId: "conv-idle", model: "gemini-4-pro", cwd: "/tmp/agy-idle" },
+      { t: now - 3_000, type: "status", status: "working", sessionId: "conv-idle" },
+      { t: now - 1_000, type: "status", status: "idle", reason: "done", sessionId: "conv-idle" },
+    ]);
+    mkRun("agy-stopped-error", [
+      { t: now - 4_000, type: "start", cli: "agy", pid: 77777, paneId: "p-agy-err", sessionId: "conv-err", model: "gemini-4-pro", cwd: "/tmp/agy-err" },
+      { t: now - 1_000, type: "status", status: "error", reason: "failed", sessionId: "conv-err" },
+    ]);
+
+    expect(isProcessAlive(process.pid)).toBe(true);
+    expect(isProcessAlive(-1)).toBe(false);
+
+    const isPidAlive = (pid: number) => pid === 77777;
+    const runs = listLiveEventRuns(stateDir, 100, now, isPidAlive);
+    const byId = new Map(runs.map((r) => [r.runId, r]));
+    expect(byId.get("dead-pid")?.active).toBe(false);
+    expect(byId.get("live-pid-old")?.active).toBe(true);
+    expect(byId.get("stale-nopid")?.active).toBe(false);
+    expect(byId.get("alias-agy")?.status).toBe("blocked");
+    expect(byId.get("agy-stopped-idle")).toMatchObject({ active: false, status: "idle" });
+    expect(byId.get("agy-stopped-error")).toMatchObject({ active: false, status: "error" });
+
+    const snapshot = {
+      workspaces: [{ workspace_id: "w1", label: "Demo", branch: "main" }],
+      agents: [
+        { workspace_id: "w1", pane_id: "p-dead", cwd: "/tmp/dead", agent: "codex", agent_status: "idle", tokens: {} },
+        { workspace_id: "w1", pane_id: "p-live-old", cwd: "/tmp/live-old", agent: "codex", agent_status: "working", tokens: {} },
+        { workspace_id: "w1", pane_id: "p-stale", cwd: "/tmp/stale", agent: "opencode", agent_status: "idle", tokens: {} },
+        { workspace_id: "w1", pane_id: "p-reused", cwd: "/tmp/reused", agent: "claude", agent_status: "working", tokens: {} },
+        { workspace_id: "w1", pane_id: "p-sess", cwd: "/tmp/sess", agent: "codex", agent_status: "working", agent_session: { kind: "id", value: "sess-new" }, tokens: {} },
+        { workspace_id: "w1", pane_id: "p-agy-alias", cwd: "/tmp/agy-alias", agent: "agy", agent_status: "idle", agent_session: { kind: "id", value: "conv-1" }, tokens: {} },
+        { workspace_id: "w1", pane_id: "p-agy-idle", cwd: "/tmp/agy-idle", agent: "agy", agent_status: "idle", agent_session: { kind: "id", value: "conv-idle" }, tokens: {} },
+        { workspace_id: "w1", pane_id: "p-agy-err", cwd: "/tmp/agy-err", agent: "agy", agent_status: "idle", agent_session: { kind: "id", value: "conv-err" }, tokens: {} },
+      ],
+    };
+    const runCommand = async () => ({ ok: true, code: 0, stderr: "", stdout: JSON.stringify({ result: { snapshot } }) });
+    const rows = await readOverview(runCommand, stateDir, now, { isPidAlive });
+    const byPane = new Map(rows.map((r) => [r.pane, r]));
+
+    // Dead PID within PROGRESS_TTL_MS still shows inactive liveRun, never raises blocked attention.
+    expect(byPane.get("p-dead")?.liveRun?.active).toBe(false);
+    expect(byPane.get("p-dead")?.attention).toBe("none");
+    // Dead PID ages out completely once past PROGRESS_TTL_MS.
+    const agedRows = await readOverview(runCommand, stateDir, now + 400_000, { isPidAlive });
+    expect(agedRows.find((r) => r.pane === "p-dead")?.liveRun).toBeNull();
+    // Idle/error agy Stop runs with live PID are inactive and age out past PROGRESS_TTL_MS.
+    expect(byPane.get("p-agy-idle")?.liveRun).toMatchObject({ runId: "agy-stopped-idle", status: "idle", active: false });
+    expect(byPane.get("p-agy-err")?.liveRun).toMatchObject({ runId: "agy-stopped-error", status: "error", active: false });
+    expect(agedRows.find((r) => r.pane === "p-agy-idle")?.liveRun).toBeNull();
+
+    // Live PID stays attached even past 15-min TTL.
+    expect(byPane.get("p-live-old")?.liveRun).toMatchObject({ runId: "live-pid-old", active: true });
+    // Abandoned no-PID run past 15-min TTL is not attached as liveRun.
+    expect(byPane.get("p-stale")?.liveRun).toBeNull();
+    // Reused pane with different harness does NOT inherit old run or model.
+    expect(byPane.get("p-reused")?.liveRun).toBeNull();
+    expect(byPane.get("p-reused")?.model).toBeNull();
+    // Reused pane with different sessionId does NOT inherit old run or model.
+    expect(byPane.get("p-sess")?.liveRun).toBeNull();
+    expect(byPane.get("p-sess")?.model).toBeNull();
+    // Alias match succeeds and root blocked status survives child subSessionId working event.
+    expect(byPane.get("p-agy-alias")).toMatchObject({
+      model: "gemini-4-pro",
+      attention: "now",
+      attentionReason: "question",
+      liveRun: { runId: "alias-agy", status: "blocked", active: true },
     });
   } finally {
     rmSync(stateDir, { recursive: true, force: true });

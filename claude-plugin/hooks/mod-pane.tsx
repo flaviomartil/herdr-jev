@@ -57,7 +57,7 @@ import {
 } from './pane-tabs'
 import type { TabBadges } from './pane-tabs'
 import { latestByKind, redactSecrets } from './receipts'
-import { discoverExternalRuns, discoveredExternalActivities, invalidateModelCache } from './delegation'
+import { invalidateModelCache, liveObservedActivities, scheduleExternalDiscovery } from './delegation'
 import {
   formatPinnedLine,
   formatPinsReport,
@@ -181,8 +181,29 @@ function meaningfulText(...candidates: (string | null | undefined)[]): string {
   return ''
 }
 
-const normalizeFileKey = (path: string | undefined): string | undefined =>
-  path === undefined || path.trim() === '' ? undefined : path.trim().replace(/\/+/g, '/').replace(/\/$/, '')
+const extractBareRunId = (id: string): string | undefined => {
+  const idx = id.lastIndexOf('run-')
+  if (idx < 0 || (idx > 0 && id[idx - 1] !== '-')) return undefined
+  const tail = id.slice(idx + 4)
+  if (tail.length === 0) return undefined
+  for (let i = 0; i < tail.length; i += 1) {
+    const ch = tail.charCodeAt(i)
+    if (ch < 48 || ch > 57) return undefined
+  }
+  return id.slice(idx)
+}
+
+const normalizeFileKey = (path: string | undefined): string | undefined => {
+  if (path === undefined) return undefined
+  const normalized = path.trim().replaceAll('\\', '/').replace(/\/+/g, '/')
+  if (normalized === '') return undefined
+  let end = normalized.length
+  while (end > 1 && normalized[end - 1] === '/') {
+    if (end === 3 && normalized[1] === ':' && /[A-Za-z]/.test(normalized[0]!)) break
+    end -= 1
+  }
+  return end === normalized.length ? normalized : normalized.slice(0, end)
+}
 
 function inferUnclaimedCli(act: RichActivity): string {
   const fromMeta = normalizeCliName(act.cli)
@@ -208,9 +229,45 @@ function formatToolsCount(act: RichActivity | null): string {
   return `${act.toolCount} ${act.toolCount === 1 ? 'tool' : 'tools'}`
 }
 
+export function formatExternalModelLabel(cli: string, rawModel: string | null | undefined, effort?: string | null): string {
+  const clean = cleanSnippet(rawModel ?? '')
+  if (clean === '' || clean === '?') return ''
+  const slash = clean.indexOf('/')
+  const shortModel =
+    slash > 0 && clean.slice(0, slash).toLowerCase().startsWith(cli.toLowerCase())
+      ? clean.slice(slash + 1)
+      : clean
+  if (effort && effort !== '' && !shortModel.toLowerCase().endsWith(`-${effort.toLowerCase()}`)) {
+    return `${shortModel}-${effort}`
+  }
+  return shortModel
+}
+
+function externalActionSummary(act: RichActivity | null | undefined, fallbackDetail?: string): string {
+  const toolPart =
+    act?.lastTool !== undefined && act.lastTool !== ''
+      ? act.lastToolSummary !== undefined && act.lastToolSummary !== ''
+        ? act.lastToolSummary.toLowerCase().startsWith(act.lastTool.toLowerCase())
+          ? act.lastToolSummary
+          : `${act.lastTool} ${act.lastToolSummary}`
+        : act.lastTool
+      : ''
+  return meaningfulText(
+    act?.status === 'blocked' ? (act.statusMessage || act.statusReason) : undefined,
+    toolPart,
+    act?.line,
+    fallbackDetail,
+    act?.snippet,
+  )
+}
+
+function isExternalRow(r: AgentRow): boolean {
+  return r.source === 'external-run' || r.cli !== 'claude' || r.eventsFile != null || r.act?.source === 'external-run' || r.act?.eventsFile !== undefined
+}
+
 function statusWordFor(row: AgentRow, viewWord: string): string {
   if (row.state === 'queued') return STATE_WORD.queued
-  if (row.state === 'done') return 'done'
+  if (row.state === 'done') return row.status === 'idle' ? 'idle' : 'done'
   if (row.state === 'failed') return row.status === 'error' ? 'error' : 'failed'
   if (row.status === 'blocked' || row.status === 'retry' || row.status === 'idle' || row.status === 'error') return row.status
   return viewWord
@@ -333,27 +390,74 @@ export function agentRows(data: ModData): AgentRow[] {
     })
   }
   const claimed = new Set<string>()
+  const claimedRows = new Map<string, AgentRow>()
   const claimedFiles = new Set<string>()
+  const registerClaim = (key: string | null | undefined, row: AgentRow): void => {
+    if (key == null || key === '') return
+    claimed.add(key)
+    claimedRows.set(key, row)
+  }
   for (const r of rows.values()) {
-    if (r.act?.id !== undefined) claimed.add(r.act.id)
-    if (r.actId != null && r.actId !== '') claimed.add(r.actId)
+    registerClaim(r.id, r)
+    const bareRun = extractBareRunId(r.id)
+    if (bareRun !== undefined) registerClaim(bareRun, r)
+    registerClaim(r.act?.id, r)
+    registerClaim(r.actId, r)
     const fileKey = normalizeFileKey(r.eventsFile ?? r.act?.eventsFile)
     if (fileKey !== undefined) claimedFiles.add(fileKey)
   }
   for (const act of Object.values(data.activity ?? {})) {
     const fileKey = normalizeFileKey(act.eventsFile)
     if (claimed.has(act.id) || (fileKey !== undefined && claimedFiles.has(fileKey))) continue
+    if (act.parentRunId !== undefined && claimed.has(act.parentRunId)) {
+      const parentRow = claimedRows.get(act.parentRunId)
+      if (parentRow !== undefined) {
+        const parentAct = parentRow.act
+        const mergedAct: RichActivity =
+          parentAct === null
+            ? { ...act, id: parentRow.actId ?? parentRow.id, source: parentRow.source ?? 'delegation' }
+            : {
+                ...parentAct,
+                model: parentAct.model && parentAct.model !== '?' ? parentAct.model : act.model,
+                status: parentAct.end === null ? (act.status ?? parentAct.status) : parentAct.status,
+                statusReason: parentAct.end === null ? (act.statusReason ?? parentAct.statusReason) : parentAct.statusReason,
+                statusMessage: parentAct.end === null ? (act.statusMessage ?? parentAct.statusMessage) : parentAct.statusMessage,
+                toolCount: Math.max(parentAct.toolCount, act.toolCount),
+                lastTool: act.lastTool ?? parentAct.lastTool,
+                lastToolSummary: act.lastToolSummary ?? parentAct.lastToolSummary,
+                lastReceipt: act.lastReceipt ?? parentAct.lastReceipt,
+                lastVerification: act.lastVerification ?? parentAct.lastVerification,
+                tokens: Math.max(parentAct.tokens, act.tokens),
+                inputTokens: parentAct.inputTokens ?? act.inputTokens,
+                outputTokens: parentAct.outputTokens ?? act.outputTokens,
+                cacheReadTokens: parentAct.cacheReadTokens ?? act.cacheReadTokens,
+                costUsd: parentAct.costUsd ?? act.costUsd,
+                timeline: (parentAct.timeline?.length ?? 0) >= (act.timeline?.length ?? 0) ? parentAct.timeline : act.timeline,
+              }
+        parentRow.act = mergedAct
+        if (parentRow.model === '?' && mergedAct.model) parentRow.model = mergedAct.model
+        if (parentRow.state === 'working' && mergedAct.status) {
+          parentRow.status = mergedAct.status
+          parentRow.phase = mergedAct.status
+        }
+        parentRow.toolCount = Math.max(parentRow.toolCount ?? 0, mergedAct.toolCount)
+        parentRow.lastTool = mergedAct.lastTool ?? parentRow.lastTool
+        parentRow.costUsd = mergedAct.costUsd ?? parentRow.costUsd
+      }
+      continue
+    }
     const cli = inferUnclaimedCli(act)
     const model = act.model && act.model !== '' ? act.model : '?'
     const status = act.status ?? null
     const state: AgentState =
       act.end === 'done'
         ? 'done'
-        : act.end === 'failed'
+        : act.end === 'failed' || status === 'error'
           ? 'failed'
-          : status === 'error'
-            ? 'failed'
+          : act.pidAlive === false || status === 'idle'
+            ? 'done'
             : 'working'
+    const extDetail = cli !== 'claude' ? externalActionSummary(act) : ''
     rows.set(`act-${act.id}`, {
       id: act.id,
       kind: cliKind(cli, model === '?' ? null : model),
@@ -365,7 +469,7 @@ export function agentRows(data: ModData): AgentRow[] {
       status,
       state,
       percent: percentOf(act),
-      detail: clip(act.lastToolSummary || act.line || act.snippet, 60),
+      detail: clip(extDetail !== '' ? extDetail : (act.lastToolSummary || act.line || act.snippet), 60),
       toolCount: act.toolCount,
       lastTool: act.lastTool ?? null,
       costUsd: act.costUsd ?? null,
@@ -390,7 +494,7 @@ export async function readModData($: EngineInterface): Promise<ModData> {
     read($, activityAtom),
     read($, costsAtom),
   ])
-  const liveExternal = discoveredExternalActivities()
+  const liveExternal = liveObservedActivities()
   return {
     delegations,
     roster,
@@ -447,9 +551,20 @@ export function needsRows(data: ModData, rows: AgentRow[]): string[] {
     if (task.state === 'needs_you') lines.push(`Needs you: ${clip(task.title, 70)}`)
     if (task.state === 'failed') lines.push(`Failed: ${clip(task.title, 70)}`)
   }
+  const delegatedIds = new Set(data.delegations.map(d => d.id))
   for (const row of rows) {
-    if (row.state === 'failed' && row.cli !== 'claude') lines.push(`Error: ${row.cli} ${clip(row.detail, 60)}`)
-    else if (row.status === 'blocked' && row.state === 'working') lines.push(`Blocked: ${row.cli} ${clip(row.detail || row.act?.statusReason || 'waiting approval', 60)}`)
+    if (row.status === 'blocked' && row.state === 'working') {
+      const modelLabel = formatExternalModelLabel(row.cli, row.model, row.effort)
+      const label = modelLabel !== '' && row.cli !== 'claude' ? `${row.cli} (${modelLabel})` : row.cli
+      const why = meaningfulText(row.act?.statusMessage, row.act?.statusReason, row.detail, 'waiting approval')
+      lines.push(`Blocked: ${label} ${clip(why, 60)}`)
+    } else if (row.state === 'failed' && row.cli !== 'claude' && delegatedIds.has(row.id)) {
+      const modelLabel = formatExternalModelLabel(row.cli, row.model, row.effort)
+      const label = modelLabel !== '' ? `${row.cli} (${modelLabel})` : row.cli
+      const why = meaningfulText(row.act?.statusMessage, row.act?.snippet, row.detail, row.title)
+      const detail = why !== '' && why.toLowerCase() !== 'failed' ? why : 'task failed'
+      lines.push(`Error: ${label} ${clip(detail, 60)}`)
+    }
   }
   return lines
 }
@@ -471,7 +586,10 @@ export function resetModPane(): void {
 export async function personalNames($: EngineInterface): Promise<string[]> {
   if (rosterNames !== null) return rosterNames
   try {
-    const home = await $.env.get('HOME')
+    const home =
+      (await $.env.get('HOME').catch(() => undefined))?.trim() ||
+      (await $.env.get('USERPROFILE').catch(() => undefined))?.trim() ||
+      undefined
     rosterNames = home === undefined ? [] : parseRosterFile(await $.fs.read(`${home}/${ROSTER_FILE}`))
   } catch {
     rosterNames = []
@@ -512,7 +630,12 @@ const doctorPorts = ($: EngineInterface, options: PluginOptions): DoctorPorts =>
       return undefined
     }
   },
-  env: async key => (key === 'HOME' ? $.env.get('HOME') : key === 'TMUX' ? $.env.get('TMUX') : undefined),
+  env: async key =>
+    key === 'HOME'
+      ? (await $.env.get('HOME').catch(() => undefined)) || (await $.env.get('USERPROFILE').catch(() => undefined))
+      : key === 'TMUX'
+        ? $.env.get('TMUX')
+        : undefined,
   options,
   cwd: () => $.session.root().catch(() => undefined),
 })
@@ -565,7 +688,7 @@ export async function readPaneHeaderData($: EngineInterface): Promise<{ badges: 
     read($, progressAtom),
   ])
   const rows = agentRows(data)
-  const isGoneRow = (r: AgentRow) => crew.gone[r.act?.id ?? r.actId ?? r.id] === true || crew.gone[r.id] === true
+  const isGoneRow = (r: AgentRow) => !isExternalRow(r) && (crew.gone[r.act?.id ?? r.actId ?? r.id] === true || crew.gone[r.id] === true)
   const activeCount = rows.filter(r => (r.state === 'working' || r.state === 'queued') && !isGoneRow(r)).length
   const share = featureShare(data.plan)
   const oddNow = odd.current === null ? undefined : odd.features.find(f => f.name === odd.current)
@@ -620,7 +743,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
       const { rows } = await crewModelNow($)
       const crew = await read($, crewAtom)
       const targets = rows.filter(
-        r => (r.state === 'working' || r.state === 'queued') && (crew.gone[r.act?.id ?? r.id] === true || crew.gone[r.id] === true),
+        r => !isExternalRow(r) && (r.state === 'working' || r.state === 'queued') && (crew.gone[r.act?.id ?? r.id] === true || crew.gone[r.id] === true),
       )
       for (const r of targets) await terminateRow($, options, r, 'stopped (clean)')
       return {
@@ -770,7 +893,6 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const innerW = Math.max(20, columns - 2)
     const barW = columns >= 52 ? 12 : columns >= 38 ? 10 : 8
     const activeTab = await read($, jevTabAtom)
-    if (activeTab === 'agents') await discoverExternalRuns($, { publish: false, options }).catch(() => undefined)
     const data = await readModData($)
     const odd = await read($, oddAtom)
     const flow = await read($, progressAtom)
@@ -785,7 +907,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
       }
     }
     const effectiveCrew = { ...crew, waiting: effectiveWaiting }
-    const isGoneRow = (r: AgentRow) => crew.gone[r.act?.id ?? r.actId ?? r.id] === true || crew.gone[r.id] === true
+    const isGoneRow = (r: AgentRow) => !isExternalRow(r) && (crew.gone[r.act?.id ?? r.actId ?? r.id] === true || crew.gone[r.id] === true)
     const isReapedRow = (r: AgentRow) => r.state === 'failed' && isReapedLine(r.act?.snippet || r.act?.line || r.detail)
     const goneRows = rows.filter(r => (r.state === 'working' || r.state === 'queued') && isGoneRow(r))
     const activeAndGoneRows = rows.filter(r => r.state === 'working' || r.state === 'queued')
@@ -801,11 +923,19 @@ export function registerModPane(on: On, options: PluginOptions): void {
     // Compact 2-3 line glance layout for Claude Desktop minimized widget
     if (e.props.placement === 'widget') {
       syncFrames($, options, MOD_PANE_ID, [])
+      if (activeTab === 'agents') scheduleExternalDiscovery($, options)
       const topActive = activeAndGoneRows.find(r => !isGoneRow(r))
-      const topName = topActive ? nameFor(data.roster, topActive.id, 0, names.length > 0 ? names : undefined) : null
+      const topModelLabel = topActive && topActive.cli !== 'claude' ? formatExternalModelLabel(topActive.cli, topActive.model, topActive.effort) : ''
+      const topName = topActive
+        ? topModelLabel !== ''
+          ? `${topActive.cli} · ${topModelLabel}`
+          : nameFor(data.roster, topActive.id, 0, names.length > 0 ? names : undefined)
+        : null
       const topElapsed = topActive?.act ? elapsedWord(now - topActive.act.startedAt) : ''
       const topLine = topActive
-        ? meaningfulText(topActive.act?.line, topActive.title, topActive.detail, 'working')
+        ? topActive.cli !== 'claude'
+          ? externalActionSummary(topActive.act, topActive.title ?? topActive.detail) || 'working'
+          : meaningfulText(topActive.act?.line, topActive.title, topActive.detail, 'working')
         : ''
       const evOk = evidenceHealth(evidence)
       return (
@@ -934,6 +1064,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const showAllSwarmDone = await read($, showAllSwarmDoneAtom)
     const showReaped = await read($, showReapedAtom)
     const viewMode = await read($, agentViewModeAtom)
+    scheduleExternalDiscovery($, options)
     const limits = data.usage?.limits ?? []
     const byRecent = (a: AgentRow, b: AgentRow) => (b.act?.endedAt ?? b.act?.updatedAt ?? 0) - (a.act?.endedAt ?? a.act?.updatedAt ?? 0)
     const realFinishedRows = rows.filter(r => r.state === 'done' || (r.state === 'failed' && !isReapedRow(r))).sort(byRecent)
@@ -1012,19 +1143,22 @@ export function registerModPane(on: On, options: PluginOptions): void {
       ? orderedSwarmRows.map(row => {
           const view = swarmViewById.get(row.id)
           const act = row.act
-          const name = view?.name ?? nameFor(data.roster, row.id, 0, names.length > 0 ? names : undefined)
+          const crewName = view?.name ?? nameFor(data.roster, row.id, 0, names.length > 0 ? names : undefined)
+          const extModel = row.cli !== 'claude' ? formatExternalModelLabel(row.cli, row.model, row.effort) : ''
+          const name = extModel !== '' ? extModel : crewName
           const signal = view?.signal ?? (row.state === 'done' ? 'done' : row.state === 'failed' ? 'failed' : 'running')
           const statusWord = statusWordFor(row, view?.word ?? STATE_WORD[row.state])
+          const extAction = row.cli !== 'claude' ? externalActionSummary(act, row.detail) : ''
           const rawSnippet =
             row.state === 'done'
-              ? meaningfulText(act?.snippet, row.title, act?.lastToolSummary, act?.line, row.detail)
+              ? meaningfulText(act?.snippet, row.title, extAction, act?.lastToolSummary, act?.line, row.detail)
               : row.state === 'failed'
-                ? meaningfulText(act?.snippet, act?.line, row.detail, row.title, 'failed')
+                ? meaningfulText(act?.snippet, act?.statusMessage, extAction, act?.line, row.detail, row.title, 'failed')
                 : row.state === 'queued'
                   ? meaningfulText(row.title, row.detail, 'queued')
                   : signal === 'waiting'
-                    ? meaningfulText(act?.statusReason, act?.line, 'waiting approval')
-                    : meaningfulText(act?.lastToolSummary, act?.line, row.title, row.detail)
+                    ? meaningfulText(act?.statusMessage, act?.statusReason, extAction, act?.line, 'waiting approval')
+                    : meaningfulText(extAction, act?.lastToolSummary, act?.line, row.title, row.detail)
           const elapsed = act === null ? '' : elapsedWord((act.endedAt ?? now) - act.startedAt)
           const tokens = act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''
           return {
@@ -1118,7 +1252,12 @@ export function registerModPane(on: On, options: PluginOptions): void {
 
       const drawerW = Math.max(20, innerW - 2)
       const cardInnerW = Math.max(16, drawerW - 4)
-      const titleText = row.title ? cleanSnippet(row.title) : (view?.name ?? row.id)
+      const extModelTitle = row.cli !== 'claude' ? formatExternalModelLabel(row.cli, row.model, row.effort) : ''
+      const titleText = row.title
+        ? cleanSnippet(row.title)
+        : extModelTitle !== ''
+          ? `${row.cli} · ${extModelTitle}`
+          : (view?.name ?? row.id)
       const chip = row.model !== '?' && row.model !== '' ? (row.effort ? `${row.model}·${row.effort}` : row.model) : ''
       const signal = view?.signal ?? (row.state === 'done' ? 'done' : row.state === 'failed' ? 'failed' : 'running')
       const elapsedMs = act === null ? 0 : Math.max(0, (act.endedAt ?? now) - act.startedAt)
@@ -1310,13 +1449,16 @@ export function registerModPane(on: On, options: PluginOptions): void {
       const btnInnerW = Math.max(15, cardContentW - 1)
       const color = CLI_THEME[row.kind]
       const cleanTitle = row.title ? cleanSnippet(row.title) : ''
-      const rawDetail = cleanSnippet(row.detail)
+      const rawDetail = row.cli !== 'claude' ? externalActionSummary(act, row.detail) : cleanSnippet(row.detail)
+      const extModelLabel = row.cli !== 'claude' ? formatExternalModelLabel(row.cli, row.model, row.effort) : ''
       const headline =
         cleanTitle !== ''
           ? cleanTitle
           : row.cli !== 'claude' && rawDetail !== '' && !isGenericHeartbeat(rawDetail)
             ? rawDetail
-            : view.name
+            : extModelLabel !== ''
+              ? extModelLabel
+              : view.name
       const statusWord = statusWordFor(row, view.word)
       const elapsedMs = act === null ? 0 : Math.max(0, (act.endedAt ?? now) - act.startedAt)
       const clockText = act === null ? '' : formatClockTimer(elapsedMs)
@@ -1683,9 +1825,13 @@ export function registerModPane(on: On, options: PluginOptions): void {
       const cardW = Math.max(18, innerW - effectiveIndent - 1)
       const compactRow = cardW < 58
       const cleanTitle = row.title ? cleanSnippet(row.title) : ''
-      const headline = cleanTitle !== '' ? cleanTitle : name
-      const rawDoing = cleanSnippet(act !== null && act.line !== '' ? act.line : row.detail)
-      const doing = isGenericHeartbeat(rawDoing) && cleanTitle !== '' ? '' : rawDoing
+      const extModelLabel = row.cli !== 'claude' ? formatExternalModelLabel(row.cli, row.model, row.effort) : ''
+      const headline = cleanTitle !== '' ? cleanTitle : extModelLabel !== '' ? extModelLabel : name
+      const rawDoing =
+        row.cli !== 'claude'
+          ? externalActionSummary(act, row.detail)
+          : cleanSnippet(act !== null && act.line !== '' ? act.line : row.detail)
+      const doing = isGenericHeartbeat(rawDoing) && (cleanTitle !== '' || extModelLabel !== '') ? '' : rawDoing
       const snippet = act !== null && act.snippet !== '' ? cleanSnippet(act.snippet) : ''
       const showDoing = doing !== '' && doing !== headline
       const statusWord = statusWordFor(row, view.word)
@@ -1768,7 +1914,8 @@ export function registerModPane(on: On, options: PluginOptions): void {
 
     const renderFinishedRow = (view: CrewRow) => {
       const row = byId.get(view.id) as AgentRow
-      const name = view.name
+      const extModelLabel = row.cli !== 'claude' ? formatExternalModelLabel(row.cli, row.model, row.effort) : ''
+      const name = extModelLabel !== '' ? extModelLabel : view.name
       const color = CLI_THEME[row.kind]
       const act = row.act
       const isOpen = expanded[row.id] === true
@@ -1776,15 +1923,23 @@ export function registerModPane(on: On, options: PluginOptions): void {
       const toolsStr = row.cli !== 'claude' ? formatToolsCount(act) : ''
       const rightMetric = [elapsed, toolsStr, act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''].filter(Boolean).join(' · ')
       const finishedW = Math.max(18, innerW - 1)
-      const mark = row.state === 'done' ? '✓' : '✗'
+      const mark = row.status === 'idle' ? '○' : row.state === 'done' ? '✓' : '✗'
       const chip = row.effort === null || row.effort === '' ? row.model : `${row.model}·${row.effort}`
       const title = row.title ? cleanSnippet(row.title) : ''
       const snippet = act?.snippet && act.snippet !== '' ? cleanSnippet(act.snippet) : ''
-      const rawSummary = snippet !== '' ? snippet : act?.line && act.line !== '' ? cleanSnippet(act.line) : cleanSnippet(row.detail)
+      const extAction = row.cli !== 'claude' ? externalActionSummary(act, row.detail) : ''
+      const rawSummary =
+        snippet !== '' && !isGenericHeartbeat(snippet)
+          ? snippet
+          : extAction !== '' && !isGenericHeartbeat(extAction)
+            ? extAction
+            : act?.line && act.line !== '' && !isGenericHeartbeat(act.line)
+              ? cleanSnippet(act.line)
+              : cleanSnippet(row.detail)
       const headerSummary = title !== '' ? title : rawSummary
       const result = clip(headerSummary, Math.max(10, finishedW - 26))
       const showSubSnippet = !isOpen && title !== '' && snippet !== '' && snippet !== title
-      const showFinishedChip = finishedW >= 58
+      const showFinishedChip = finishedW >= 58 && extModelLabel === ''
       const showFinishedName = title === '' || arcSkin.mode === 'off' || options.pixelCrew === true
       const toggle = () => update($, expandedAtom, cur => ({ ...cur, [row.id]: !cur[row.id] }))
       return (
@@ -2029,7 +2184,8 @@ export function registerModPane(on: On, options: PluginOptions): void {
                   ? activeModel.pageRows.map(renderCompactArcCard)
                   : activeModel.pageRows.map(view => {
                       const row = byId.get(view.id) as AgentRow
-                      const name = view.name
+                      const extModelLabel = row.cli !== 'claude' ? formatExternalModelLabel(row.cli, row.model, row.effort) : ''
+                      const name = extModelLabel !== '' ? extModelLabel : view.name
                       const color = CLI_THEME[row.kind]
                       const chip = row.effort === null || row.effort === '' ? row.model : `${row.model}·${row.effort}`
                       const act = row.act
@@ -2057,8 +2213,11 @@ export function registerModPane(on: On, options: PluginOptions): void {
                           </Box>
                         )
                       const title = row.title ? cleanSnippet(row.title) : ''
-                      const rawDoing = cleanSnippet(act !== null && act.line !== '' ? act.line : row.detail)
-                      const doing = isGenericHeartbeat(rawDoing) && title !== '' ? '' : rawDoing
+                      const rawDoing =
+                        row.cli !== 'claude'
+                          ? externalActionSummary(act, row.detail)
+                          : cleanSnippet(act !== null && act.line !== '' ? act.line : row.detail)
+                      const doing = isGenericHeartbeat(rawDoing) && (title !== '' || extModelLabel !== '') ? '' : rawDoing
                       const snippet = act !== null && act.snippet !== '' ? cleanSnippet(act.snippet) : ''
                       const showDoing = doing !== '' && doing !== title
                       const statusWord = statusWordFor(row, view.word)

@@ -1,6 +1,7 @@
 import { atom, update } from 'claude-code'
 import type { EngineInterface, PluginOptions, Timer } from 'claude-code'
 import { isExternalActivityActive, noteEnd, publishActivity, snapshotActivity } from './activity'
+import type { RichActivity } from './activity'
 import { cachedArt, frameFor } from './art-core'
 import type { ArtSpec } from './art-core'
 import { SIGNAL_VIEW } from './pane-signal'
@@ -134,7 +135,14 @@ export async function setWaiting($: EngineInterface, id: string, waiting: boolea
   if (waiting) $.ui.toast(SIGNAL_VIEW.waiting.toast?.(id) ?? '')
 }
 
-const trackedIds = (): string[] => Object.values(snapshotActivity()).filter(a => a.end === null).map(a => a.id)
+const isExternalAct = (a: RichActivity | undefined): boolean =>
+  a !== undefined &&
+  (a.source === 'external-run' || a.eventsFile !== undefined || (a.cli !== undefined && a.cli !== 'claude'))
+
+const trackedIds = (): string[] =>
+  Object.values(snapshotActivity())
+    .filter(a => a.end === null && !isExternalAct(a))
+    .map(a => a.id)
 
 export async function reconcileNow($: EngineInterface): Promise<void> {
   let raw: { id: string; parentId?: string; status?: string }[]

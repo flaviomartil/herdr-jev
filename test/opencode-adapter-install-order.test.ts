@@ -37,6 +37,8 @@ test("finalizes the backup before replacing the plugin", () => {
 
     installAdapter("opencode", { destPath, backupPath });
     const oldContent = readFileSync(destPath, "utf8");
+    expect(oldContent).not.toContain("../shared/events-runtime.js");
+    expect(oldContent).toContain("HerdrJevPlugin");
 
     const nextSource = join(dir, "next-plugin.js");
     writeFileSync(nextSource, "// next plugin\n");

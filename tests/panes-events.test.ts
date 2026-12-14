@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { normalizeLiveStatus, parseEvents, summarize, type RunEvent } from "../src/panes/events";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readBoundedEvents } from "../src/panes/event-reader";
+import { normalizeLiveStatus, parseEvents, resolveEffectiveStatusEvent, summarize, type RunEvent } from "../src/panes/events";
 
 describe("panes/events summarize", () => {
   test("reflects live status, tool activity, metadata, and aggregated usage while keeping state running", () => {
@@ -109,5 +113,109 @@ describe("panes/events summarize", () => {
     });
     expect(normalizeLiveStatus("retry")).toBe("retry");
     expect(normalizeLiveStatus("bogus")).toBeNull();
+  });
+
+  test("isolates child subSessionId status events from clearing active root blocked status while still aggregating tool/usage", () => {
+    const events: RunEvent[] = [
+      { t: 10, type: "start", cli: "opencode", sessionId: "ses_root" },
+      { t: 20, type: "status", status: "blocked", reason: "approval", message: "Approve root tool", sessionId: "ses_root" },
+      { t: 30, type: "tool", phase: "start", callId: "c-child", tool: "read", summary: "src/a.ts", sessionId: "ses_root", subSessionId: "ses_child" },
+      { t: 35, type: "tool", phase: "done", callId: "c-child", tool: "read", summary: "src/a.ts", sessionId: "ses_root", subSessionId: "ses_child" },
+      { t: 40, type: "usage", inputTokens: 150, outputTokens: 25, costUsd: 0.002, sessionId: "ses_root", subSessionId: "ses_child" },
+      { t: 50, type: "status", status: "working", sessionId: "ses_root", subSessionId: "ses_child" },
+      { t: 60, type: "status", status: "idle", sessionId: "ses_root", subSessionId: "ses_child" },
+    ];
+
+    const effective = resolveEffectiveStatusEvent(events);
+    expect(effective?.status).toBe("blocked");
+    expect(effective?.event.reason).toBe("approval");
+
+    const sum = summarize("opencode-root", events);
+    expect(sum.state).toBe("running");
+    expect(sum.status).toBe("blocked");
+    expect(sum.toolCount).toBe(1);
+    expect(sum.lastTool).toBe("read");
+    expect(sum.lastToolSummary).toBe("src/a.ts");
+    expect(sum.usage).toEqual({ inputTokens: 150, outputTokens: 25, cacheReadTokens: 0, costUsd: 0.002 });
+
+    // A root-level status event (no subSessionId) clears the active root blocked status.
+    const cleared = summarize("opencode-root", [
+      ...events,
+      { t: 70, type: "status", status: "working", sessionId: "ses_root" },
+    ]);
+    expect(cleared.status).toBe("working");
+
+    // Child idle does not clear root working status either.
+    const workingWithChildIdle = summarize("opencode-root", [
+      { t: 10, type: "start", cli: "opencode", sessionId: "ses_root" },
+      { t: 20, type: "status", status: "working", sessionId: "ses_root" },
+      { t: 30, type: "status", status: "idle", sessionId: "ses_root", subSessionId: "ses_child" },
+    ]);
+    expect(workingWithChildIdle.status).toBe("working");
+  });
+});
+
+describe("panes/event-reader readBoundedEvents", () => {
+  test("reads full small files with truncated=false and head+tail large files with truncated=true", () => {
+    const dir = mkdtempSync(join(tmpdir(), "event-reader-"));
+    try {
+      const smallPath = join(dir, "small.jsonl");
+      writeFileSync(
+        smallPath,
+        [
+          JSON.stringify({ t: 1, type: "start", cli: "codex", model: "gpt-6.1-sol" }),
+          JSON.stringify({ t: 2, type: "tool", phase: "done", tool: "Bash", summary: "bun test" }),
+        ].join("\n") + "\n",
+      );
+      const small = readBoundedEvents(smallPath);
+      expect(small).not.toBeNull();
+      expect(small!.truncated).toBe(false);
+      expect(small!.headEvents).toEqual([]);
+      expect(small!.events).toHaveLength(2);
+
+      const largePath = join(dir, "large.jsonl");
+      const startLine = JSON.stringify({ t: 10, type: "start", cli: "opencode", model: "opencode-go/muse-ember-1.1-free", cwd: "/tmp/proj" }) + "\n";
+      const padding = (JSON.stringify({ t: 20, type: "out", line: "x".repeat(500) }) + "\n").repeat(600);
+      const tailLine = JSON.stringify({ t: 30, type: "usage", inputTokens: 100, outputTokens: 20 }) + "\n";
+      writeFileSync(largePath, startLine + padding + tailLine);
+
+      const large = readBoundedEvents(largePath);
+      expect(large).not.toBeNull();
+      expect(large!.truncated).toBe(true);
+      expect(large!.headEvents[0]?.type).toBe("start");
+      expect(large!.events[0]).toMatchObject({ type: "start", cli: "opencode", cwd: "/tmp/proj" });
+      expect(large!.events.at(-1)).toMatchObject({ type: "usage", inputTokens: 100, outputTokens: 20 });
+
+      // Does not duplicate start when tail already contains start.
+      const tailStartPath = join(dir, "tail-start.jsonl");
+      writeFileSync(tailStartPath, startLine + padding + JSON.stringify({ t: 40, type: "start", cli: "opencode", model: "new-model" }) + "\n");
+      const tailStart = readBoundedEvents(tailStartPath);
+      expect(tailStart!.truncated).toBe(true);
+      expect(tailStart!.events.filter((e) => e.type === "start")).toHaveLength(1);
+      expect(tailStart!.events.find((e) => e.type === "start")?.model).toBe("new-model");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects symlinks, directories, empty files, and missing paths", () => {
+    const dir = mkdtempSync(join(tmpdir(), "event-reader-sec-"));
+    try {
+      const target = join(dir, "real.jsonl");
+      writeFileSync(target, JSON.stringify({ t: 1, type: "start", cli: "codex" }) + "\n");
+      const link = join(dir, "link.jsonl");
+      symlinkSync(target, link);
+      const empty = join(dir, "empty.jsonl");
+      writeFileSync(empty, "");
+      const subDir = join(dir, "subdir");
+      mkdirSync(subDir);
+
+      expect(readBoundedEvents(link)).toBeNull();
+      expect(readBoundedEvents(empty)).toBeNull();
+      expect(readBoundedEvents(subDir)).toBeNull();
+      expect(readBoundedEvents(join(dir, "missing.jsonl"))).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

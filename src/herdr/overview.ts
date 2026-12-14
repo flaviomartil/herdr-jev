@@ -1,18 +1,24 @@
-import { closeSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { createProcessCommandAdapter, type RunCommand } from "./client.js";
 import { listRunHistory, runStateSummary, formatRunAge, type RunHistoryEntry } from "../orchestration/run-history.js";
-import { parseEvents } from "../panes/events.js";
+import { readBoundedEvents } from "../panes/event-reader.js";
+import { resolveEffectiveStatusEvent } from "../panes/events.js";
 import { redactSecrets } from "./pane-text.js";
 import { progressForAgent, progressAttention, PROGRESS_TTL_MS } from "./progress.js";
 import { resolveAgentRepoMetadata } from "./sidebar-status.js";
 import { resolveStateDir } from "./state-dir.js";
 
-const EVENT_TAIL_BYTES = 256 * 1024;
-const EVENT_HEAD_BYTES = 8 * 1024;
+export const LIVE_RUN_STALE_TTL_MS = 15 * 60_000;
 const EVENT_MODEL_TTL_MS = 24 * 60 * 60_000;
 const RUN_DIR_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
 const KNOWN_CLIENTS = ["claude", "codex", "kimi", "opencode", "agy", "antigravity"] as const;
+
+interface OverviewSnapshotAgentLike {
+  agent?: unknown;
+  cwd?: unknown;
+  foreground_cwd?: unknown;
+}
 
 export interface LiveEventRunSummary {
   runId: string;
@@ -49,43 +55,23 @@ function cleanEventText(raw: unknown, maxLen = 120): string | null {
   return cleaned.length > 0 ? cleaned : null;
 }
 
-function readRangeUtf8(fd: number, start: number, length: number): string {
-  const buf = Buffer.allocUnsafe(length);
-  let offset = 0;
-  while (offset < length) {
-    const bytesRead = readSync(fd, buf, offset, length - offset, start + offset);
-    if (bytesRead <= 0) break;
-    offset += bytesRead;
-  }
-  return buf.subarray(0, offset).toString("utf8");
-}
-
-function readEventFileChunks(path: string): { head: string; tail: string; mtimeMs: number } | null {
+export function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
-    const stat = lstatSync(path);
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.size === 0) return null;
-    const fd = openSync(path, "r");
-    try {
-      if (stat.size <= EVENT_TAIL_BYTES) {
-        return { head: "", tail: readRangeUtf8(fd, 0, stat.size), mtimeMs: stat.mtimeMs };
-      }
-      const rawHead = readRangeUtf8(fd, 0, Math.min(stat.size, EVENT_HEAD_BYTES));
-      const lastNl = rawHead.lastIndexOf("\n");
-      const head = lastNl === -1 ? "" : rawHead.slice(0, lastNl);
-      const start = Math.max(0, stat.size - EVENT_TAIL_BYTES);
-      const rawTail = readRangeUtf8(fd, start, stat.size - start);
-      const firstNl = rawTail.indexOf("\n");
-      const tail = firstNl === -1 ? "" : rawTail.slice(firstNl + 1);
-      return { head, tail, mtimeMs: stat.mtimeMs };
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    return null;
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    return code === "EPERM";
   }
 }
 
-export function listLiveEventRuns(stateDir?: string, limit = 100): LiveEventRunRecord[] {
+export function listLiveEventRuns(
+  stateDir?: string,
+  limit = 100,
+  now = Date.now(),
+  checkPidAlive: (pid: number) => boolean = isProcessAlive,
+): LiveEventRunRecord[] {
   let root: string | null = stateDir ?? null;
   if (!root) {
     try {
@@ -117,16 +103,14 @@ export function listLiveEventRuns(stateDir?: string, limit = 100): LiveEventRunR
 
   const results: LiveEventRunRecord[] = [];
   for (const item of entries) {
-    const chunks = readEventFileChunks(item.evPath);
-    if (!chunks) continue;
-    const headEvents = chunks.head ? (parseEvents(chunks.head) as Array<{ t: number; type: string; [key: string]: unknown }>) : [];
-    const tailEvents = chunks.tail ? (parseEvents(chunks.tail) as Array<{ t: number; type: string; [key: string]: unknown }>) : [];
-    if (headEvents.length === 0 && tailEvents.length === 0) continue;
+    const read = readBoundedEvents(item.evPath);
+    if (!read || (read.events.length === 0 && read.headEvents.length === 0)) continue;
 
-    const allMeta = [...headEvents, ...tailEvents];
-    const startEv = [...tailEvents].reverse().find((e) => e.type === "start")
-      ?? [...headEvents].reverse().find((e) => e.type === "start");
-    const lastStatus = [...tailEvents].reverse().find((e) => e.type === "status");
+    const { headEvents, tailEvents } = read;
+    const allMeta = headEvents.length > 0 ? [...headEvents, ...tailEvents] : tailEvents;
+    const startEv = [...read.events].reverse().find((e) => e.type === "start");
+    const effectiveStatus = resolveEffectiveStatusEvent(read.events);
+    const lastStatus = effectiveStatus?.event;
     const lastTool = [...tailEvents].reverse().find((e) => e.type === "tool");
     const lastReceipt = [...tailEvents].reverse().find((e) => e.type === "receipt");
     const lastOut = [...tailEvents].reverse().find((e) => e.type === "out");
@@ -166,11 +150,7 @@ export function listLiveEventRuns(stateDir?: string, limit = 100): LiveEventRunR
     const sessionId = typeof sessionEv?.sessionId === "string" ? sessionEv.sessionId.trim() : null;
     const pid = typeof startEv?.pid === "number" && Number.isInteger(startEv.pid) && startEv.pid > 0 ? startEv.pid : null;
 
-    const statusRaw = typeof lastStatus?.status === "string"
-      ? lastStatus.status
-      : typeof lastStatus?.state === "string"
-        ? lastStatus.state
-        : null;
+    const statusRaw = effectiveStatus?.status ?? null;
     const tool = typeof lastTool?.tool === "string" ? cleanEventText(lastTool.tool, 48) : null;
     const toolPhase = typeof lastTool?.phase === "string"
       ? cleanEventText(lastTool.phase, 24)
@@ -179,7 +159,19 @@ export function listLiveEventRuns(stateDir?: string, limit = 100): LiveEventRunR
         : null;
     const reason = typeof lastStatus?.reason === "string" ? cleanEventText(lastStatus.reason, 48) : null;
 
-    const active = !exitEv && !interruptedEv && !timeoutEv;
+    const lastEv = tailEvents[tailEvents.length - 1] ?? headEvents[headEvents.length - 1];
+    const lastEventAt = typeof lastEv?.t === "number" && Number.isFinite(lastEv.t) && lastEv.t > 0
+      ? lastEv.t
+      : read.mtimeMs;
+
+    const hasTerminalEvent = Boolean(exitEv || interruptedEv || timeoutEv);
+    const isInactiveStatus = statusRaw === "idle" || statusRaw === "error";
+    const active = !hasTerminalEvent && !isInactiveStatus && (
+      pid !== null
+        ? checkPidAlive(pid)
+        : (now - lastEventAt) < LIVE_RUN_STALE_TTL_MS
+    );
+
     let status: string | null = null;
     if (exitEv) {
       status = typeof exitEv.outcome === "string" && exitEv.outcome.trim()
@@ -203,11 +195,6 @@ export function listLiveEventRuns(stateDir?: string, limit = 100): LiveEventRunR
       ?? cleanEventText(lastOut?.line)
       ?? null;
 
-    const lastEv = tailEvents[tailEvents.length - 1] ?? headEvents[headEvents.length - 1];
-    const lastEventAt = typeof lastEv?.t === "number" && Number.isFinite(lastEv.t) && lastEv.t > 0
-      ? lastEv.t
-      : chunks.mtimeMs;
-
     results.push({
       runId: item.runId,
       cli,
@@ -223,7 +210,7 @@ export function listLiveEventRuns(stateDir?: string, limit = 100): LiveEventRunR
       toolPhase,
       summary,
       lastEventAt,
-      mtimeMs: chunks.mtimeMs,
+      mtimeMs: read.mtimeMs,
     });
   }
   return results;
@@ -244,18 +231,29 @@ function matchEventRunForAgent(
     (b.active ? 1 : 0) - (a.active ? 1 : 0) || b.lastEventAt - a.lastEventAt || b.mtimeMs - a.mtimeMs;
 
   const targetCli = normalizeClientName(target.agent);
-  const byPane = eligible.filter((r) => r.paneId && r.paneId === target.pane).sort(byRecency);
+  const isClientCompatible = (run: LiveEventRunRecord): boolean => {
+    const runCli = normalizeClientName(run.cli);
+    return !runCli || !targetCli || runCli === targetCli;
+  };
+  const isSessionCompatible = (run: LiveEventRunRecord): boolean =>
+    !run.sessionId || !target.sessionId || run.sessionId === target.sessionId;
+
+  const byPane = eligible
+    .filter((r) => r.paneId && r.paneId === target.pane && isClientCompatible(r) && isSessionCompatible(r))
+    .sort(byRecency);
   if (byPane[0]) return byPane[0];
 
   if (target.sessionId) {
     const bySession = eligible.filter(
-      (r) => r.sessionId && r.sessionId === target.sessionId && (!r.cli || !targetCli || r.cli === targetCli),
+      (r) => r.sessionId && r.sessionId === target.sessionId && isClientCompatible(r),
     ).sort(byRecency);
     if (bySession[0]) return bySession[0];
   }
 
   if (typeof target.pid === "number" && Number.isInteger(target.pid) && target.pid > 0) {
-    const byPid = eligible.filter((r) => r.pid !== null && r.pid === target.pid).sort(byRecency);
+    const byPid = eligible
+      .filter((r) => r.pid !== null && r.pid === target.pid && isClientCompatible(r) && isSessionCompatible(r))
+      .sort(byRecency);
     if (byPid[0]) return byPid[0];
   }
 
@@ -266,7 +264,7 @@ function matchEventRunForAgent(
     ).length;
     if (matchingSiblings < 2) {
       const byCliCwd = eligible.filter(
-        (r) => !r.paneId && r.cli === targetCli && r.cwd && normalizeCwd(r.cwd) === normCwd,
+        (r) => !r.paneId && normalizeClientName(r.cli) === targetCli && isSessionCompatible(r) && r.cwd && normalizeCwd(r.cwd) === normCwd,
       ).sort(byRecency);
       if (byCliCwd[0]) return byCliCwd[0];
     }
@@ -373,7 +371,7 @@ export async function readOverview(
   run: RunCommand = createProcessCommandAdapter(),
   runsOrStateDir?: readonly RunHistoryEntry[] | string,
   now?: number,
-  options?: { radar?: boolean; worktreeRoots?: Map<string, Promise<string | null>> },
+  options?: { radar?: boolean; worktreeRoots?: Map<string, Promise<string | null>>; isPidAlive?: (pid: number) => boolean },
 ) {
   const result = await run([process.env.HERDR_BIN_PATH || "herdr", "api", "snapshot"]);
   if (!result.ok) throw new Error(result.stderr || "Herdr snapshot unavailable");
@@ -381,13 +379,18 @@ export async function readOverview(
   if (!Array.isArray(snapshot?.agents) || !Array.isArray(snapshot?.workspaces)) {
     throw new Error("Invalid Herdr snapshot");
   }
+  const effectiveNow = now ?? Date.now();
   const runs = Array.isArray(runsOrStateDir)
     ? runsOrStateDir
     : listRunHistory(typeof runsOrStateDir === "string" ? runsOrStateDir : undefined);
   const eventRuns = Array.isArray(runsOrStateDir)
     ? []
-    : listLiveEventRuns(typeof runsOrStateDir === "string" ? runsOrStateDir : undefined);
-  const effectiveNow = now ?? Date.now();
+    : listLiveEventRuns(
+        typeof runsOrStateDir === "string" ? runsOrStateDir : undefined,
+        100,
+        effectiveNow,
+        options?.isPidAlive,
+      );
   const branches = new Map<string, Promise<string | null>>();
   const radarRoots: Array<{ path: string; workspaceId: string }> = options?.radar ? snapshot.workspaces.flatMap((item: any) => {
     const path = item?.worktree?.checkout_path || item?.worktree?.path || item?.worktree?.repo_root || item?.cwd
@@ -395,14 +398,15 @@ export async function readOverview(
     return typeof path === "string" && typeof item?.workspace_id === "string" ? [{ path, workspaceId: item.workspace_id }] : [];
   }) : [];
   const projectRoots = [...radarRoots];
-  const siblingCwds: Array<string | null> = snapshot.agents.map((a: any) => {
-    const c = a.foreground_cwd || a.cwd;
-    return typeof c === "string" ? c : null;
+  const snapshotAgents = snapshot.agents as ReadonlyArray<OverviewSnapshotAgentLike>;
+  const siblingAgents: Array<{ agent: string | null; cwd: string | null }> = snapshotAgents.map((a) => {
+    const rawCwd = a.foreground_cwd || a.cwd;
+    return {
+      agent: typeof a.agent === "string" ? a.agent : null,
+      cwd: typeof rawCwd === "string" ? rawCwd : null,
+    };
   });
-  const siblingAgents = snapshot.agents.map((a: any) => ({
-    agent: typeof a.agent === "string" ? a.agent : null,
-    cwd: typeof (a.foreground_cwd || a.cwd) === "string" ? (a.foreground_cwd || a.cwd) : null,
-  }));
+  const siblingCwds: Array<string | null> = siblingAgents.map((a) => a.cwd);
   const agents = await Promise.all(snapshot.agents.map(async (agent: any) => {
     const cwd = agent.foreground_cwd || agent.cwd;
     const repoMeta = resolveAgentRepoMetadata(agent, snapshot);
@@ -466,7 +470,7 @@ export async function readOverview(
       active: matchedEventRun.active,
       lastEventAt: matchedEventRun.lastEventAt,
     } : null;
-    const attentionInfo = (!report && state !== "blocked" && liveRun?.status === "blocked")
+    const attentionInfo = (!report && state !== "blocked" && liveRun?.active && liveRun.status === "blocked")
       ? {
           attention: "now",
           attentionReason: liveRun.reason && ["question", "approval", "error"].includes(liveRun.reason) ? liveRun.reason : "blocked",

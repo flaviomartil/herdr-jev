@@ -99,6 +99,12 @@ const normalizeEventCli = (value: unknown): string | undefined => {
   return raw
 }
 
+const resolveCheckOk = (ev: Record<string, unknown>, exitCode: number | undefined): boolean => {
+  if (typeof ev.ok === 'boolean') return ev.ok
+  const statusStr = nonEmptyStr(ev.status)?.toLowerCase()
+  return statusStr === 'pass' || statusStr === 'ok' || exitCode === 0
+}
+
 export function summarizeEvents(text: string): ExtSummary {
   let exit: Record<string, unknown> | undefined
   let interrupted = false
@@ -114,6 +120,7 @@ export function summarizeEvents(text: string): ExtSummary {
   let status: ExtStatusValue | undefined
   let statusReason: string | undefined
   let statusMessage: string | undefined
+  let blockedOwner: string | null | undefined
   let toolCount = 0
   let lastTool: string | undefined
   let lastToolSummary: string | undefined
@@ -157,17 +164,28 @@ export function summarizeEvents(text: string): ExtSummary {
       if (status === undefined) status = 'working'
     } else if (ev.type === 'status') {
       const nextStatus = (nonEmptyStr(ev.status) ?? nonEmptyStr(ev.state))?.toLowerCase()
-      if (nextStatus !== undefined) status = nextStatus
-      statusReason = nonEmptyStr(ev.reason)
-      statusMessage = nonEmptyStr(ev.message)
+      const subSessionId = nonEmptyStr(ev.subSessionId)
       model = nonEmptyStr(ev.model) ?? model
       sessionId = nonEmptyStr(ev.sessionId) ?? sessionId
-      if (nextStatus === 'error' && statusMessage !== undefined) lastError = statusMessage
+      const blockedProtected =
+        subSessionId !== undefined &&
+        status === 'blocked' &&
+        (blockedOwner === undefined || blockedOwner === null || blockedOwner !== subSessionId)
+      if (!blockedProtected) {
+        if (nextStatus !== undefined) {
+          status = nextStatus
+          blockedOwner = nextStatus === 'blocked' ? (subSessionId ?? null) : undefined
+        }
+        statusReason = nonEmptyStr(ev.reason)
+        statusMessage = nonEmptyStr(ev.message)
+        if (nextStatus === 'error' && statusMessage !== undefined) lastError = statusMessage
+      }
     } else if (ev.type === 'tool') {
       const toolName = nonEmptyStr(ev.tool)
       const phase = (nonEmptyStr(ev.phase) ?? nonEmptyStr(ev.status))?.toLowerCase() ?? 'start'
       const summary = nonEmptyStr(ev.summary) ?? nonEmptyStr(ev.command)
       const callId = nonEmptyStr(ev.callId)
+      const subSessionId = nonEmptyStr(ev.subSessionId)
       model = nonEmptyStr(ev.model) ?? model
       sessionId = nonEmptyStr(ev.sessionId) ?? sessionId
       if (toolName !== undefined) lastTool = toolName
@@ -182,25 +200,32 @@ export function summarizeEvents(text: string): ExtSummary {
         else toolCount += 1
         if (phase === 'error' && summary !== undefined) lastError = summary
       }
-      status = 'working'
+      const blockedProtected =
+        subSessionId !== undefined &&
+        status === 'blocked' &&
+        (blockedOwner === undefined || blockedOwner === null || blockedOwner !== subSessionId)
+      if (!blockedProtected) {
+        status = 'working'
+        blockedOwner = undefined
+      }
     } else if (ev.type === 'receipt') {
       const kind = nonEmptyStr(ev.kind)?.toLowerCase() ?? 'check'
       const tool = nonEmptyStr(ev.tool) ?? kind
-      const summary = nonEmptyStr(ev.summary)
+      const summary = nonEmptyStr(ev.summary) ?? nonEmptyStr(ev.command)
       const exitCode = typeof ev.exitCode === 'number' && Number.isFinite(ev.exitCode) ? Math.round(ev.exitCode) : undefined
       lastReceipt = {
         kind,
-        ok: ev.ok === true,
+        ok: resolveCheckOk(ev, exitCode),
         tool,
         ...(summary === undefined ? {} : { summary }),
         ...(exitCode === undefined ? {} : { exitCode }),
       }
     } else if (ev.type === 'verification') {
       const kind = nonEmptyStr(ev.kind)
-      const summary = nonEmptyStr(ev.summary)
+      const summary = nonEmptyStr(ev.summary) ?? nonEmptyStr(ev.command)
       const exitCode = typeof ev.exitCode === 'number' && Number.isFinite(ev.exitCode) ? Math.round(ev.exitCode) : undefined
       lastVerification = {
-        ok: ev.ok === true,
+        ok: resolveCheckOk(ev, exitCode),
         ...(kind === undefined ? {} : { kind }),
         ...(summary === undefined ? {} : { summary }),
         ...(exitCode === undefined ? {} : { exitCode }),
@@ -229,13 +254,16 @@ export function summarizeEvents(text: string): ExtSummary {
       }
     } else if (ev.type === 'error') {
       status = 'error'
+      blockedOwner = undefined
       lastError = nonEmptyStr(ev.message) ?? nonEmptyStr(ev.reason) ?? lastError ?? 'error'
       statusMessage = lastError
     } else if (ev.type === 'exit') {
       exit = ev
+      blockedOwner = undefined
       if (t !== undefined) endedAt = t
     } else if (ev.type === 'interrupted') {
       interrupted = true
+      blockedOwner = undefined
       if (t !== undefined) endedAt = t
     } else if (ev.type === 'out' && typeof ev.line === 'string') {
       out.push(ev.line)

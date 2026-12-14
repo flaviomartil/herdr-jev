@@ -1,12 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { healthFile, type HealthData } from "../failover/health.js";
-import { readBoundedHead, readBoundedTail } from "../herdr/bounded-read.js";
+import { readBoundedHead } from "../herdr/bounded-read.js";
 import { ANSI_PATTERN, redactSecrets } from "../herdr/pane-text.js";
 import { isTestGuardActive, legacyStateDir, resolveStateDir } from "../herdr/state-dir.js";
-import { parseEvents, summarize } from "../panes/events.js";
+import { readBoundedEvents } from "../panes/event-reader.js";
+import { resolveEffectiveStatusEvent, summarize } from "../panes/events.js";
 
 export const STATUSLINE_STYLES = ["powerline", "arc", "minimal"] as const;
 export type StatusLineStyle = (typeof STATUSLINE_STYLES)[number];
@@ -2023,35 +2024,6 @@ function inferWorkerName(
   return sanitizeStatusLineText(runId, 20, { env }) || "worker";
 }
 
-const EVENTS_TAIL_BYTES = 256 * 1024;
-const EVENTS_HEAD_BYTES = 8 * 1024;
-
-function readHeadChunk(path: string, maxBytes: number): string {
-  try {
-    const stat = lstatSync(path);
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.size === 0) return "";
-    const length = Math.min(stat.size, maxBytes);
-    const fd = openSync(path, "r");
-    try {
-      const buf = Buffer.allocUnsafe(length);
-      let offset = 0;
-      while (offset < length) {
-        const bytesRead = readSync(fd, buf, offset, length - offset, offset);
-        if (bytesRead <= 0) break;
-        offset += bytesRead;
-      }
-      const text = buf.subarray(0, offset).toString("utf8");
-      if (length === stat.size) return text;
-      const lastNewline = text.lastIndexOf("\n");
-      return lastNewline === -1 ? "" : text.slice(0, lastNewline);
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    return "";
-  }
-}
-
 function readActiveRuns(
   stateDir: string | null,
   env: NodeJS.ProcessEnv,
@@ -2066,40 +2038,22 @@ function readActiveRuns(
     for (const entry of readdirSync(runsRoot, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       const evPath = join(runsRoot, entry.name, "events.jsonl");
-      let fileSize = 0;
+      const read = readBoundedEvents(evPath);
+      if (!read || (read.events.length === 0 && read.headEvents.length === 0)) continue;
       try {
-        const stat = lstatSync(evPath);
-        if (stat.isSymbolicLink() || !stat.isFile() || stat.size === 0) continue;
-        fileSize = stat.size;
-      } catch {
-        continue;
-      }
-      const raw = readBoundedTail(evPath, EVENTS_TAIL_BYTES);
-      if (!raw) continue;
-      try {
-        const headEvents = fileSize > EVENTS_TAIL_BYTES
-          ? (parseEvents(readHeadChunk(evPath, EVENTS_HEAD_BYTES)) as Array<{ t: number; type: string; [key: string]: unknown }>)
-          : [];
-        const events = parseEvents(raw) as Array<{ t: number; type: string; [key: string]: unknown }>;
-        const tailHasStart = events.some((e) => e.type === "start");
-        const headStart = !tailHasStart ? [...headEvents].reverse().find((e) => e.type === "start") : undefined;
-        const summaryEvents = headStart ? [headStart, ...events] : events;
-        const allMeta = headEvents.length > 0 ? [...headEvents, ...events] : events;
-        const summary = summarize(entry.name, summaryEvents as any);
+        const { events, headEvents, tailEvents } = read;
+        const summary = summarize(entry.name, events);
         if (summary.state !== "running") continue;
-        const lastStatus = [...events].reverse().find((e) => e.type === "status");
-        const lastStatusValue = typeof lastStatus?.status === "string"
-          ? lastStatus.status
-          : typeof lastStatus?.state === "string"
-            ? lastStatus.state
-            : null;
+        const effectiveStatus = resolveEffectiveStatusEvent(events);
+        const lastStatus = effectiveStatus?.event;
+        const lastStatusValue = effectiveStatus?.status ?? null;
         if (lastStatusValue === "idle" || lastStatusValue === "error") continue;
         count += 1;
 
-        const startEv = [...events].reverse().find((e) => e.type === "start") ?? headStart;
-        const lastTool = [...events].reverse().find((e) => e.type === "tool");
-        const lastOut = [...events].reverse().find((e) => e.type === "out");
-        const lastEv = events[events.length - 1] ?? headEvents[headEvents.length - 1];
+        const startEv = [...events].reverse().find((e) => e.type === "start");
+        const lastTool = [...tailEvents].reverse().find((e) => e.type === "tool");
+        const lastOut = [...tailEvents].reverse().find((e) => e.type === "out");
+        const lastEv = tailEvents[tailEvents.length - 1] ?? headEvents[headEvents.length - 1];
 
         let activity: string | null = null;
         if (lastStatusValue === "blocked") {
@@ -2119,14 +2073,10 @@ function readActiveRuns(
           activity = sanitizeStatusLineText(lastOut.line, 34, { env, strictSecrets: true }) || null;
         }
 
-        let rawModel: string | null = null;
-        for (let i = allMeta.length - 1; i >= 0; i--) {
-          const candidate = allMeta[i]?.model;
-          if (typeof candidate === "string" && candidate.trim()) {
-            rawModel = candidate;
-            break;
-          }
-        }
+        const headModelEv = !summary.model && headEvents.length > 0
+          ? [...headEvents].reverse().find((e) => typeof e.model === "string" && e.model.trim())
+          : undefined;
+        const rawModel = summary.model ?? (typeof headModelEv?.model === "string" ? headModelEv.model : null);
         const model = rawModel ? sanitizeStatusLineText(rawModel, 64, { env }) || null : null;
         const elapsedMs = summary.startedAt !== null ? Math.max(0, now - summary.startedAt) : null;
         workers.push({

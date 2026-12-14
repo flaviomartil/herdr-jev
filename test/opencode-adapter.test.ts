@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import pluginModule, { HerdrJevPlugin, acquireFileLock, classifyVerificationCommand, redactSecrets, resolveStateRoot, sanitizeRunId } from "../adapters/opencode/herdr-jev.js";
 import { spyOn } from "bun:test";
 import { defaultOpencodePluginDest, defaultOpencodePluginSource, installAdapter } from "../src/adapters/install.js";
@@ -491,10 +492,12 @@ describe("opencode v2 adapter plugin", () => {
       expect(usages[1]).toMatchObject({ inputTokens: 100, outputTokens: 20, cacheReadTokens: 10, costUsd: 0.0004, subSessionId: "ses_child" });
       expect(usages[2]).toMatchObject({ inputTokens: 1200, outputTokens: 300, cacheReadTokens: 500, costUsd: 0.0042, model: "opencode-go/muse-ember-1.1-free" });
 
-      // Bounded URL userinfo redaction must not span across a second '@' or backtrack.
+      // Bounded URL userinfo redaction must redact up to the LAST '@' in authority without backtracking.
       const fakeUrlInput = ["https://u", ":", "p@host.example/path email@domain.example"].join("");
       const fakeUrlRedacted = ["https://u", ":", "[REDACTED]@host.example/path email@domain.example"].join("");
       expect(redactSecrets(fakeUrlInput)).toBe(fakeUrlRedacted);
+      const fakeUrlAtPass = ["https://user", ":", "pa@ss@host.example/path email@domain.example"].join("");
+      expect(redactSecrets(fakeUrlAtPass)).toBe(["https://user", ":", "[REDACTED]@host.example/path email@domain.example"].join(""));
       expect(redactSecrets(`https://a:${":".repeat(3000)}end`).startsWith("https://a:")).toBe(true);
     } finally {
       for (const [k, v] of Object.entries(prevEnv)) {
@@ -505,7 +508,185 @@ describe("opencode v2 adapter plugin", () => {
     }
   });
 
-  test("resolves HERDR_PLUGIN_STATE_DIR/tool-env.json, rotates 2MB->1MB, and protects displaced lock holders", async () => {
+  test("eliminates multi-step usage double-counting between step-finish and cumulative message.updated (Q14) and reads HERDR_JEV_RUN_ID lineage (Q6)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "opencode-q14-q6-"));
+    const stateDir = join(dir, "state");
+    const prevEnv = {
+      HERDR_JEV_STATE_DIR: process.env.HERDR_JEV_STATE_DIR,
+      HERDR_JEV_PARENT_RUN_ID: process.env.HERDR_JEV_PARENT_RUN_ID,
+      HERDR_JEV_RUN_ID: process.env.HERDR_JEV_RUN_ID,
+    };
+    process.env.HERDR_JEV_STATE_DIR = stateDir;
+    delete process.env.HERDR_JEV_PARENT_RUN_ID;
+    process.env.HERDR_JEV_RUN_ID = "wrapper-oc-77";
+
+    try {
+      const hooks = await HerdrJevPlugin({ directory: "/tmp/demo-app///" });
+
+      // 2-step message: step-finish #1 -> message.updated (cum #1) -> step-finish #2 -> message.updated (cum #1+#2)
+      await hooks.event({
+        event: {
+          type: "message.part.updated",
+          properties: {
+            part: {
+              id: "part-sf-1",
+              messageID: "msg-2step",
+              sessionID: "ses_q14",
+              type: "step-finish",
+              tokens: { input: 100, output: 40, cache: { read: 20 } },
+              cost: 0.001,
+            },
+          },
+        },
+      });
+      await hooks.event({
+        event: {
+          type: "message.updated",
+          properties: {
+            info: {
+              id: "msg-2step",
+              sessionID: "ses_q14",
+              role: "assistant",
+              tokens: { input: 100, output: 40, cache: { read: 20 } },
+              cost: 0.001,
+            },
+          },
+        },
+      });
+      await hooks.event({
+        event: {
+          type: "message.part.updated",
+          properties: {
+            part: {
+              id: "part-sf-2",
+              messageID: "msg-2step",
+              sessionID: "ses_q14",
+              type: "step-finish",
+              tokens: { input: 150, output: 60, cache: { read: 30 } },
+              cost: 0.0015,
+            },
+          },
+        },
+      });
+      // Duplicate redelivery of step-finish #2 must be ignored.
+      await hooks.event({
+        event: {
+          type: "message.part.updated",
+          properties: {
+            part: {
+              id: "part-sf-2",
+              messageID: "msg-2step",
+              sessionID: "ses_q14",
+              type: "step-finish",
+              tokens: { input: 150, output: 60, cache: { read: 30 } },
+              cost: 0.0015,
+            },
+          },
+        },
+      });
+      await hooks.event({
+        event: {
+          type: "message.updated",
+          properties: {
+            info: {
+              id: "msg-2step",
+              sessionID: "ses_q14",
+              role: "assistant",
+              tokens: { input: 250, output: 100, cache: { read: 50 } },
+              cost: 0.0025,
+            },
+          },
+        },
+      });
+
+      // Reverse order on a second message: message.updated arrives before step-finish.
+      await hooks.event({
+        event: {
+          type: "message.updated",
+          properties: {
+            info: {
+              id: "msg-rev",
+              sessionID: "ses_q14",
+              role: "assistant",
+              tokens: { input: 50, output: 10, cache: { read: 5 } },
+              cost: 0.0005,
+            },
+          },
+        },
+      });
+      await hooks.event({
+        event: {
+          type: "message.part.updated",
+          properties: {
+            part: {
+              id: "part-rev-1",
+              messageID: "msg-rev",
+              sessionID: "ses_q14",
+              type: "step-finish",
+              tokens: { input: 50, output: 10, cache: { read: 5 } },
+              cost: 0.0005,
+            },
+          },
+        },
+      });
+      await hooks.event({
+        event: {
+          type: "message.updated",
+          properties: {
+            info: {
+              id: "msg-rev",
+              sessionID: "ses_q14",
+              role: "assistant",
+              tokens: { input: 120, output: 30, cache: { read: 15 } },
+              cost: 0.0012,
+            },
+          },
+        },
+      });
+      await hooks.event({
+        event: {
+          type: "message.part.updated",
+          properties: {
+            part: {
+              id: "part-rev-2",
+              messageID: "msg-rev",
+              sessionID: "ses_q14",
+              type: "step-finish",
+              tokens: { input: 70, output: 20, cache: { read: 10 } },
+              cost: 0.0007,
+            },
+          },
+        },
+      });
+
+      const eventsPath = join(stateDir, "runs", sanitizeRunId("ses_q14"), "events.jsonl");
+      expect(existsSync(eventsPath)).toBe(true);
+      const events = readFileSync(eventsPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+
+      expect(events[0]).toMatchObject({
+        type: "start",
+        cli: "opencode",
+        sessionId: "ses_q14",
+        parentRunId: "wrapper-oc-77",
+      });
+
+      const usages = events.filter((e) => e.type === "usage");
+      const sum = (field: string) => usages.reduce((acc, ev) => acc + (ev[field] ?? 0), 0);
+      // msg-2step (250/100/50/0.0025) + msg-rev (120/30/15/0.0012) = 370/130/65/0.0037 (NOT 2x!).
+      expect(sum("inputTokens")).toBe(370);
+      expect(sum("outputTokens")).toBe(130);
+      expect(sum("cacheReadTokens")).toBe(65);
+      expect(sum("costUsd")).toBeCloseTo(0.0037, 8);
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("resolves HERDR_PLUGIN_STATE_DIR/tool-env.json, rotates 2MB->1MB preserving head start, uses fast append-only path, and protects displaced lock holders", async () => {
     const dir = mkdtempSync(join(tmpdir(), "opencode-lock-rotate-"));
     const prevStateDir = process.env.HERDR_JEV_STATE_DIR;
     try {
@@ -524,25 +705,75 @@ describe("opencode v2 adapter plugin", () => {
       mkdirSync(runDir, { recursive: true });
       const eventsPath = join(runDir, "events.jsonl");
       const lockPath = join(runDir, "events.lock");
-      const pad = Array.from({ length: 18000 }, (_, i) => JSON.stringify({ t: 1, type: "status", pad: `${i}-${"x".repeat(96)}` }));
-      writeFileSync(eventsPath, `${pad.join("\n")}\n`);
+      const headStart = {
+        t: 1,
+        type: "start",
+        cli: "opencode",
+        sessionId: "ses_rot",
+        model: "opencode-go/beam-free",
+        cwd: dir,
+        paneId: "w4:p2",
+        parentRunId: "parent-rot-1",
+        pid: process.pid,
+      };
+      const pad = Array.from({ length: 18000 }, (_, i) => JSON.stringify({ t: 2 + i, type: "status", pad: `${i}-${"x".repeat(96)}` }));
+      writeFileSync(eventsPath, `${JSON.stringify(headStart)}\n${pad.join("\n")}\n`);
       expect(statSync(eventsPath).size).toBeGreaterThan(2 * 1024 * 1024);
 
       const hooks = await HerdrJevPlugin({ directory: dir });
       await hooks["chat.message"]({ sessionID: "ses_rot" });
       const afterSize = statSync(eventsPath).size;
       expect(afterSize).toBeLessThan(1.5 * 1024 * 1024);
+      const afterEvents = readFileSync(eventsPath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+      expect(afterEvents[0]).toEqual(headStart);
 
-      // Displaced lock holder must not overwrite newer events.
-      const realWrite = fs.writeFileSync;
-      let displaced = false;
-      const spy = spyOn(fs, "writeFileSync").mockImplementation(((path: unknown, data: unknown, options?: unknown) => {
-        if (!displaced && String(path).endsWith(".tmp")) {
-          displaced = true;
+      // Fast append-only path on <2MB file must append without .tmp rewrite.
+      const appendSpy = spyOn(fs, "appendFileSync");
+      const writeSpy = spyOn(fs, "writeFileSync");
+      try {
+        await hooks["chat.message"]({ sessionID: "ses_rot" });
+      } finally {
+        expect(appendSpy).toHaveBeenCalled();
+        expect(writeSpy).not.toHaveBeenCalled();
+        appendSpy.mockRestore();
+        writeSpy.mockRestore();
+      }
+
+      // Displaced lock holder on fast append path (<2MB) must not overwrite newer events.
+      const realReadSync = fs.readSync;
+      let displacedFast = false;
+      const fastSpy = spyOn(fs, "readSync").mockImplementation(((fd: number, buffer: NodeJS.ArrayBufferView, offset: number, length: number, position: number | null) => {
+        const res = realReadSync(fd, buffer, offset, length, position);
+        if (!displacedFast) {
+          displacedFast = true;
           const old = (Date.now() - 31_000) / 1000;
           utimesSync(lockPath, old, old);
           const lock = acquireFileLock(lockPath);
-          realWrite(eventsPath, `${JSON.stringify({ t: 99, type: "status", marker: "winner" })}\n`, { mode: 0o600 });
+          fs.writeFileSync(eventsPath, `${JSON.stringify({ t: 99, type: "status", marker: "winner-fast" })}\n`, { mode: 0o600 });
+          lock();
+        }
+        return res;
+      }) as typeof fs.readSync);
+      try {
+        await hooks["chat.message"]({ sessionID: "ses_rot" });
+      } finally {
+        fastSpy.mockRestore();
+      }
+      expect(displacedFast).toBe(true);
+      expect(readFileSync(eventsPath, "utf8").trim()).toBe(JSON.stringify({ t: 99, type: "status", marker: "winner-fast" }));
+      expect(readdirSync(runDir).filter((name) => name.endsWith(".tmp") || name.startsWith("events.lock"))).toEqual([]);
+
+      // Displaced lock holder on rotation path (>2MB) must not overwrite newer events.
+      writeFileSync(eventsPath, `${JSON.stringify(headStart)}\n${pad.join("\n")}\n`);
+      const realWrite = fs.writeFileSync;
+      let displacedRot = false;
+      const rotSpy = spyOn(fs, "writeFileSync").mockImplementation(((path: unknown, data: unknown, options?: unknown) => {
+        if (!displacedRot && String(path).endsWith(".tmp")) {
+          displacedRot = true;
+          const old = (Date.now() - 31_000) / 1000;
+          utimesSync(lockPath, old, old);
+          const lock = acquireFileLock(lockPath);
+          realWrite(eventsPath, `${JSON.stringify({ t: 100, type: "status", marker: "winner-rot" })}\n`, { mode: 0o600 });
           lock();
         }
         return realWrite(path as never, data as never, options as never);
@@ -550,10 +781,10 @@ describe("opencode v2 adapter plugin", () => {
       try {
         await hooks["chat.message"]({ sessionID: "ses_rot" });
       } finally {
-        spy.mockRestore();
+        rotSpy.mockRestore();
       }
-      expect(displaced).toBe(true);
-      expect(readFileSync(eventsPath, "utf8")).toContain('"marker":"winner"');
+      expect(displacedRot).toBe(true);
+      expect(readFileSync(eventsPath, "utf8")).toContain('"marker":"winner-rot"');
       expect(readdirSync(runDir).filter((name) => name.endsWith(".tmp") || name.startsWith("events.lock"))).toEqual([]);
     } finally {
       if (prevStateDir === undefined) delete process.env.HERDR_JEV_STATE_DIR;
@@ -587,7 +818,53 @@ describe("opencode adapter installer", () => {
       writeFileSync(realFile, "// real\n");
       symlinkSync(realFile, symFile);
       expect(() => installAdapter("opencode", { destPath: symFile })).toThrow("symlink");
+
+      const outsideDir = join(dir, "outside-plugins");
+      const symDir = join(dir, "sym-plugins");
+      mkdirSync(outsideDir);
+      symlinkSync(outsideDir, symDir);
+      expect(() => installAdapter("opencode", { destPath: join(symDir, "herdr-jev.js") })).toThrow("symlinked directory");
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("bundles standalone opencode plugin that passes node --check and dynamic import() outside the repo", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "adapter-standalone-"));
+    const stateDir = join(dir, "state");
+    const prevStateDir = process.env.HERDR_JEV_STATE_DIR;
+    process.env.HERDR_JEV_STATE_DIR = stateDir;
+    try {
+      const destPath = join(dir, "plugins", "herdr-jev.js");
+      const backupPath = `${destPath}.bak`;
+
+      const first = installAdapter("opencode", { destPath, backupPath });
+      expect(first.applied).toBe(true);
+      expect(first.changed).toBe(true);
+
+      const second = installAdapter("opencode", { destPath, backupPath });
+      expect(second.applied).toBe(false);
+      expect(second.changed).toBe(false);
+
+      const installedSource = readFileSync(destPath, "utf8");
+      expect(installedSource).not.toContain("../shared/events-runtime.js");
+      expect(installedSource).toContain("HerdrJevPlugin");
+
+      const check = spawnSync("node", ["--check", destPath], { encoding: "utf8" });
+      expect(check.status).toBe(0);
+
+      const loaded = await import(pathToFileURL(destPath).href);
+      expect(loaded.default.id).toBe("herdr-jev");
+      expect(typeof loaded.HerdrJevPlugin).toBe("function");
+      const urlAt = ["https://user", ":", "pa@ss@host.example/x email@domain.example"].join("");
+      expect(loaded.redactSecrets(urlAt)).toBe(["https://user", ":", "[REDACTED]@host.example/x email@domain.example"].join(""));
+
+      const hooks = await loaded.HerdrJevPlugin({ directory: dir });
+      await hooks.event({ event: { type: "session.created", properties: { info: { id: "ses_standalone" } } } });
+      expect(existsSync(join(stateDir, "runs", "opencode-ses_standalone", "events.jsonl"))).toBe(true);
+    } finally {
+      if (prevStateDir === undefined) delete process.env.HERDR_JEV_STATE_DIR;
+      else process.env.HERDR_JEV_STATE_DIR = prevStateDir;
       rmSync(dir, { recursive: true, force: true });
     }
   });

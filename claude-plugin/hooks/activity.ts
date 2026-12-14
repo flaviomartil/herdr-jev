@@ -66,6 +66,7 @@ export const expandedAtom = atom({ plugin: 'herdr-jev', key: 'expandedAgents' } 
 
 const acts = new Map<string, RichActivity>()
 const cursors = new Map<string, number>()
+const blockedOwner = new Map<string, string | null>()
 let lastFlush = Number.NEGATIVE_INFINITY
 let lastFlushedJson = ''
 let pending: Timer | null = null
@@ -92,11 +93,12 @@ const clipMultiline = (text: string, max: number): string => {
 }
 
 export const isGenericHeartbeat = (text: string | null | undefined): boolean =>
-  /^(?:thinking[….]*|working[….]*|starting[….]*|running[….]*)$/i.test((text ?? '').trim())
+  /^(?:thinking[….]*|working[….]*|starting[….]*|running[….]*|idle[….]*)$/i.test((text ?? '').trim())
 
 export function resetActivity(): void {
   acts.clear()
   cursors.clear()
+  blockedOwner.clear()
   toasted.clear()
   stepSeq = 0
   lastFlush = Number.NEGATIVE_INFINITY
@@ -120,6 +122,7 @@ function touch(id: string, now: number): RichActivity {
       if (victim !== undefined && victim.id !== id) {
         acts.delete(victim.id)
         cursors.delete(victim.id)
+        blockedOwner.delete(victim.id)
       }
     }
   }
@@ -127,11 +130,32 @@ function touch(id: string, now: number): RichActivity {
   return act
 }
 
+const stripTrailingBracketTag = (text: string): string => {
+  if (!text.endsWith(']')) return text
+  const open = text.lastIndexOf('[')
+  if (open < 0 || open >= text.length - 2) return text
+  if (text.indexOf(']', open + 1) !== text.length - 1) return text
+  return text.slice(0, open)
+}
+
 const cleanModel = (raw: unknown): string | undefined => {
   if (typeof raw !== 'string') return undefined
-  const cleaned = sanitizeRaw(raw).replace(/\s+/g, ' ').trim().replace(/\[[^\]]+\]$/, '').slice(0, 160)
+  const collapsed = sanitizeRaw(raw).replace(/\s+/g, ' ').trim()
+  const cleaned = stripTrailingBracketTag(collapsed).trim().slice(0, 160)
   if (cleaned === '' || cleaned === '?') return undefined
   return cleaned
+}
+
+const resolveCheckOk = (ev: TailEvent, exitCode: number | undefined): boolean => {
+  if (typeof ev.ok === 'boolean') return ev.ok
+  const status = typeof ev.status === 'string' ? ev.status.trim().toLowerCase() : ''
+  return status === 'pass' || status === 'ok' || exitCode === 0
+}
+
+const isBlockedProtected = (id: string, act: RichActivity, subSessionId: string | undefined): boolean => {
+  if (subSessionId === undefined || act.end !== null || act.status !== 'blocked') return false
+  const owner = blockedOwner.get(id)
+  return owner === undefined || owner === null || owner !== subSessionId
 }
 
 const eventTimeOf = (ev: TailEvent, fallback: number): number =>
@@ -196,6 +220,7 @@ export function noteActivityMeta(
 export function dropActivity(id: string): void {
   acts.delete(id)
   cursors.delete(id)
+  blockedOwner.delete(id)
 }
 
 export function activityOf(id: string): RichActivity | undefined {
@@ -208,8 +233,9 @@ export function isExternalActivityActive(act: RichActivity | undefined, now: num
   if (act === undefined || act.end !== null) return false
   const isExternal = act.source === 'external-run' || act.eventsFile !== undefined || (act.cli !== undefined && act.cli !== 'claude')
   if (!isExternal) return false
+  if (act.pidAlive === false) return false
+  if (act.status === 'idle' || act.status === 'error') return false
   if (act.pidAlive === true) return true
-  if (act.pidAlive === false && now - act.updatedAt > freshMs) return false
   return now - act.updatedAt <= freshMs
 }
 
@@ -238,7 +264,7 @@ function closeOpenSteps(act: Activity, now: number, ok: boolean): void {
 
 export function compactModelName(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') return null
-  const trimmed = raw.trim().replace(/\[[^\]]+\]$/, '')
+  const trimmed = stripTrailingBracketTag(raw.trim()).trim()
   if (trimmed === '' || trimmed === '?') return null
   const noPrefix = trimmed.replace(/^claude-/i, '').replace(/-\d{8}$/, '')
   return noPrefix.replace(/-(\d+)-(\d+)$/, '-$1.$2')
@@ -405,6 +431,7 @@ export function noteEnd(id: string, now: number, ok: boolean, text: string): voi
   act.endedAt = now
   if (snippet !== '') act.snippet = snippet
   act.line = line
+  blockedOwner.delete(id)
   closeOpenSteps(act, now, ok)
 }
 
@@ -452,6 +479,7 @@ export function applyTail(id: string, now: number, events: TailEvent[]): void {
       if (act.end === null) {
         act.phase = 'running'
         act.status = 'working'
+        blockedOwner.delete(id)
       }
       act.attempt = typeof ev.attempt === 'number' ? ev.attempt : (act.attempt ?? 0) + 1
       const cli = normalizeCliName(typeof ev.cli === 'string' ? ev.cli : undefined)
@@ -478,31 +506,36 @@ export function applyTail(id: string, now: number, events: TailEvent[]): void {
       const model = cleanModel(ev.model)
       if (model !== undefined) act.model = model
       if (typeof ev.sessionId === 'string' && ev.sessionId.trim() !== '') act.sessionId = clip(ev.sessionId, 120)
-      if (typeof ev.subSessionId === 'string' && ev.subSessionId.trim() !== '') act.subSessionId = clip(ev.subSessionId, 120)
-      if (nextStatus !== '') {
-        act.status = nextStatus
-        if (act.end === null) act.phase = nextStatus
-      }
-      if (reason !== undefined) act.statusReason = reason
-      else if (nextStatus === 'working' || nextStatus === 'idle') delete act.statusReason
-      if (message !== undefined) act.statusMessage = message
-      else if (nextStatus === 'working' || nextStatus === 'idle') delete act.statusMessage
-      if (nextStatus === 'blocked') {
-        const text = message ?? (reason !== undefined ? `blocked: ${reason}` : 'blocked')
-        push(act, text)
-      } else if (nextStatus === 'retry') {
-        const text = message ?? (reason !== undefined ? `retrying: ${reason}` : 'retrying…')
-        push(act, text)
-      } else if (nextStatus === 'error') {
-        const text = message ?? reason ?? 'error'
-        push(act, text)
-        act.snippet = clip(text, SNIPPET)
-      } else if (nextStatus === 'idle') {
-        if (message !== undefined) push(act, message)
-        else if (act.line === '') act.line = 'idle'
-      } else if (nextStatus === 'working') {
-        if (message !== undefined && !isGenericHeartbeat(message)) push(act, message)
-        else if (act.line === '') act.line = 'working…'
+      const subSessionId = typeof ev.subSessionId === 'string' && ev.subSessionId.trim() !== '' ? clip(ev.subSessionId, 120) : undefined
+      if (subSessionId !== undefined) act.subSessionId = subSessionId
+      if (!isBlockedProtected(id, act, subSessionId)) {
+        if (nextStatus !== '') {
+          act.status = nextStatus
+          if (act.end === null) act.phase = nextStatus
+          if (nextStatus === 'blocked') blockedOwner.set(id, subSessionId ?? null)
+          else blockedOwner.delete(id)
+        }
+        if (reason !== undefined) act.statusReason = reason
+        else if (nextStatus === 'working' || nextStatus === 'idle') delete act.statusReason
+        if (message !== undefined) act.statusMessage = message
+        else if (nextStatus === 'working' || nextStatus === 'idle') delete act.statusMessage
+        if (nextStatus === 'blocked') {
+          const text = message ?? (reason !== undefined ? `blocked: ${reason}` : 'blocked')
+          push(act, text)
+        } else if (nextStatus === 'retry') {
+          const text = message ?? (reason !== undefined ? `retrying: ${reason}` : 'retrying…')
+          push(act, text)
+        } else if (nextStatus === 'error') {
+          const text = message ?? reason ?? 'error'
+          push(act, text)
+          act.snippet = clip(text, SNIPPET)
+        } else if (nextStatus === 'idle') {
+          if (message !== undefined) push(act, message)
+          else if (act.line === '') act.line = 'idle'
+        } else if (nextStatus === 'working') {
+          if (message !== undefined && !isGenericHeartbeat(message)) push(act, message)
+          else if (act.line === '') act.line = 'working…'
+        }
       }
     } else if (ev.type === 'tool') {
       const toolName =
@@ -530,12 +563,14 @@ export function applyTail(id: string, now: number, events: TailEvent[]): void {
       const model = cleanModel(ev.model)
       if (model !== undefined) act.model = model
       if (typeof ev.sessionId === 'string' && ev.sessionId.trim() !== '') act.sessionId = clip(ev.sessionId, 120)
-      if (typeof ev.subSessionId === 'string' && ev.subSessionId.trim() !== '') act.subSessionId = clip(ev.subSessionId, 120)
+      const toolSubSessionId = typeof ev.subSessionId === 'string' && ev.subSessionId.trim() !== '' ? clip(ev.subSessionId, 120) : undefined
+      if (toolSubSessionId !== undefined) act.subSessionId = toolSubSessionId
       act.lastTool = toolName
       if (summary !== '') act.lastToolSummary = summary
-      if (act.end === null) {
+      if (act.end === null && !isBlockedProtected(id, act, toolSubSessionId)) {
         act.phase = 'working'
         act.status = 'working'
+        blockedOwner.delete(id)
       }
       if (phase === 'start') {
         act.toolCount += 1
@@ -563,7 +598,7 @@ export function applyTail(id: string, now: number, events: TailEvent[]): void {
           if (phase === 'error' || !ok) {
             push(act, label)
             act.snippet = clip(exitCode !== undefined ? `${label} (exit ${exitCode})` : label, SNIPPET)
-          } else if (summary !== '' && (act.line === '' || isGenericHeartbeat(act.line))) {
+          } else if (summary !== '' && (act.line === '' || isGenericHeartbeat(act.line) || act.line === toolName)) {
             push(act, label)
           }
         } else {
@@ -589,14 +624,14 @@ export function applyTail(id: string, now: number, events: TailEvent[]): void {
       }
     } else if (ev.type === 'receipt') {
       const kind = typeof ev.kind === 'string' && ev.kind.trim() !== '' ? clip(ev.kind.trim().toLowerCase(), 24) : 'check'
-      const ok = ev.ok === true
+      const exitCode = typeof ev.exitCode === 'number' && Number.isFinite(ev.exitCode) ? Math.round(ev.exitCode) : undefined
+      const ok = resolveCheckOk(ev, exitCode)
       const tool = typeof ev.tool === 'string' && ev.tool.trim() !== '' ? clip(ev.tool.trim(), 40) : kind
       const summary = typeof ev.summary === 'string' && ev.summary.trim() !== ''
       ? clip(ev.summary, LINE)
       : typeof ev.command === 'string' && ev.command.trim() !== ''
         ? clip(ev.command, LINE)
         : undefined
-      const exitCode = typeof ev.exitCode === 'number' && Number.isFinite(ev.exitCode) ? Math.round(ev.exitCode) : undefined
       act.lastReceipt = {
         kind,
         ok,
@@ -619,14 +654,14 @@ export function applyTail(id: string, now: number, events: TailEvent[]): void {
           : {}),
       })
     } else if (ev.type === 'verification') {
-      const ok = ev.ok === true
+      const exitCode = typeof ev.exitCode === 'number' && Number.isFinite(ev.exitCode) ? Math.round(ev.exitCode) : undefined
+      const ok = resolveCheckOk(ev, exitCode)
       const kind = typeof ev.kind === 'string' && ev.kind.trim() !== '' ? clip(ev.kind.trim().toLowerCase(), 24) : undefined
       const summary = typeof ev.summary === 'string' && ev.summary.trim() !== ''
       ? clip(ev.summary, LINE)
       : typeof ev.command === 'string' && ev.command.trim() !== ''
         ? clip(ev.command, LINE)
         : undefined
-      const exitCode = typeof ev.exitCode === 'number' && Number.isFinite(ev.exitCode) ? Math.round(ev.exitCode) : undefined
       act.lastVerification = {
         ok,
         ...(kind !== undefined ? { kind } : {}),
@@ -679,6 +714,7 @@ export function applyTail(id: string, now: number, events: TailEvent[]): void {
       )
       act.status = 'error'
       if (act.end === null) act.phase = 'error'
+      blockedOwner.delete(id)
       act.statusMessage = msg
       push(act, msg)
       act.snippet = clip(msg, SNIPPET)
@@ -692,14 +728,18 @@ export function applyTail(id: string, now: number, events: TailEvent[]): void {
       })
     } else if (ev.type === 'out' && typeof ev.line === 'string') {
       closeOpenSteps(act, evTime, true)
-      push(act, ev.line)
+      if (!isGenericHeartbeat(ev.line) || act.line === '') {
+        push(act, ev.line)
+      }
       pushTimeline(act, {
         id: `${id}-t-${++stepSeq}`,
         label: clip(ev.line, LINE),
         kind: 'Bash',
         startedAt: evTime,
       })
-      act.snippet = clip(ev.line, SNIPPET)
+      if (!isGenericHeartbeat(ev.line) || act.snippet === '') {
+        act.snippet = clip(ev.line, SNIPPET)
+      }
       act.phase = 'running'
       if (act.end === null) act.status = 'working'
     } else if (ev.type === 'progress') {
@@ -720,6 +760,7 @@ export function applyTail(id: string, now: number, events: TailEvent[]): void {
       act.status = 'interrupted'
       act.end = 'failed'
       act.endedAt = evTime
+      blockedOwner.delete(id)
       closeOpenSteps(act, evTime, false)
     } else if (ev.type === 'exit') {
       const ok = ev.outcome === 'done' || (ev.outcome === undefined && ev.code === 0)
@@ -728,6 +769,7 @@ export function applyTail(id: string, now: number, events: TailEvent[]): void {
       const outcome = ok ? 'done' : typeof ev.outcome === 'string' && ev.outcome.trim() !== '' ? ev.outcome.trim() : 'failed'
       act.phase = outcome
       act.status = outcome
+      blockedOwner.delete(id)
       if (typeof ev.tail === 'string' && ev.tail.trim() !== '') {
         act.snippet = clip(ev.tail.split('\n').filter(l => l.trim() !== '').slice(-1)[0] ?? '', SNIPPET)
       } else if (typeof ev.result === 'string' && ev.result.trim() !== '') {
@@ -750,7 +792,10 @@ export const dropCursor = (id: string): void => {
   cursors.delete(id)
 }
 
-export const hasRunning = (): boolean => [...acts.values()].some(a => a.end === null)
+export const hasRunning = (): boolean =>
+  [...acts.values()].some(
+    a => a.end === null && a.pidAlive !== false && a.status !== 'idle' && a.status !== 'error',
+  )
 export const snapshotActivity = (): Record<string, RichActivity> =>
   Object.fromEntries(
     [...acts.entries()].map(([id, a]) => [
@@ -775,6 +820,10 @@ async function flush($: EngineInterface, now: number): Promise<void> {
     if (published) lastFlushedJson = json
   }
   if (hasRunning()) ensureTicker($)
+  else if (ticker !== null) {
+    ticker.cancel()
+    ticker = null
+  }
 }
 
 export async function publishActivity($: EngineInterface): Promise<void> {

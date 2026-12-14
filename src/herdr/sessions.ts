@@ -33,13 +33,20 @@ export async function previewSession(key: string, query?: string) {
     ...annotations.slice(-4).map((note: any) => `${note.kind}: ${note.text.slice(0,1000)}`)].join("\n\n"));
 }
 
+function normalizeSessionClient(client: unknown): string {
+  if (typeof client !== "string") return "";
+  const lower = client.trim().toLowerCase();
+  return lower === "agy" ? "antigravity" : lower;
+}
+
 export async function openSession(session: any, run: RunCommand = createProcessCommandAdapter(), options: { workspaceId?: string | null; verifyIdentity?: boolean; pane?: { pane: string; terminalId?: string | null; workspaceId?: string | null } } = {}) {
   sessionRow(session);
   if (!["claude", "codex", "kimi", "opencode", "agy", "antigravity"].includes(session.client) || !isAbsolute(session.cwd)) throw new Error("Unsupported session destination");
+  const canonicalClient = normalizeSessionClient(session.client);
   if (options.verifyIdentity) {
-    const data = await historyCommand(["list", "--no-index", "--client", session.client, "--search", session.native_id, "--limit", "10000"], run);
+    const data = await historyCommand(["list", "--no-index", "--client", canonicalClient, "--search", session.native_id, "--limit", "10000"], run);
     if (!Array.isArray(data.sessions) || data.sessions.length >= 10000) throw new Error("Session alias unresolved");
-    const aliases = data.sessions.filter((entry: any) => entry.client === session.client && entry.native_id === session.native_id);
+    const aliases = data.sessions.filter((entry: any) => normalizeSessionClient(entry.client) === canonicalClient && entry.native_id === session.native_id);
     const exact = aliases.filter((entry: any) => entry.key === session.key && entry.cwd === session.cwd
       && (session.origin_account === undefined || entry.origin_account === session.origin_account));
     if (exact.length !== 1) throw new Error("Canonical session identity unresolved");
@@ -47,7 +54,7 @@ export async function openSession(session: any, run: RunCommand = createProcessC
     if (!snapshot.ok) throw new Error("Live sessions unavailable; resume was not dispatched");
     const agents = JSON.parse(snapshot.stdout).result?.snapshot?.agents;
     if (!Array.isArray(agents)) throw new Error("Invalid live sessions snapshot");
-    const live = agents.filter((agent: any) => agent.agent === session.client && agent.agent_session?.kind === "id" && agent.agent_session.value === session.native_id);
+    const live = agents.filter((agent: any) => normalizeSessionClient(agent.agent) === canonicalClient && agent.agent_session?.kind === "id" && agent.agent_session.value === session.native_id);
     if (live.length) {
       if (live.length !== 1) throw new Error("Session is live in multiple panes; select it explicitly");
       if (aliases.length !== 1) throw new Error("Session identity ambiguous");
@@ -61,11 +68,11 @@ export async function openSession(session: any, run: RunCommand = createProcessC
     }
     if (options.pane) throw new Error("Live pane identity changed");
     if (!options.workspaceId) throw new Error("Workspace unavailable; resume was not dispatched");
-    if (agents.some((agent: any) => agent.agent === session.client && (agent.foreground_cwd || agent.cwd) === session.cwd && agent.agent_session?.kind !== "id")) {
+    if (agents.some((agent: any) => normalizeSessionClient(agent.agent) === canonicalClient && (agent.foreground_cwd || agent.cwd) === session.cwd && agent.agent_session?.kind !== "id")) {
       throw new Error("A live pane in this repository has no native session identity; select it explicitly before resuming");
     }
     const opened = await run([process.env.HERDR_BIN_PATH || "herdr", "plugin", "pane", "open", "--plugin", "herdr-jev", "--entrypoint", "session-resume",
-      "--placement", "tab", "--workspace", options.workspaceId, "--cwd", session.cwd, "--env", `HERDR_JEV_RESUME_CLIENT=${session.client}`,
+      "--placement", "tab", "--workspace", options.workspaceId, "--cwd", session.cwd, "--env", `HERDR_JEV_RESUME_CLIENT=${canonicalClient}`,
       "--env", `HERDR_JEV_RESUME_SESSION=${session.key}`, "--focus"]);
     if (!opened.ok) throw new Error(opened.stderr || "Session dispatch unresolved; inspect panes before retrying");
     return { status: "dispatched", session: session.key };
@@ -76,17 +83,17 @@ export async function openSession(session: any, run: RunCommand = createProcessC
   if (!snapshot.ok) throw new Error("Live sessions unavailable; resume was not dispatched");
   const agents = JSON.parse(snapshot.stdout).result?.snapshot?.agents;
   if (!Array.isArray(agents)) throw new Error("Invalid live sessions snapshot");
-  const matches = agents.filter((agent: any) => agent.agent === session.client && agent.agent_session?.kind === "id"
+  const matches = agents.filter((agent: any) => normalizeSessionClient(agent.agent) === canonicalClient && agent.agent_session?.kind === "id"
     && agent.agent_session.value === session.native_id);
   if (matches.length > 1) throw new Error("Session is live in multiple panes; select it explicitly");
-  if (!matches.length && agents.some((agent: any) => agent.agent === session.client
+  if (!matches.length && agents.some((agent: any) => normalizeSessionClient(agent.agent) === canonicalClient
     && (agent.foreground_cwd || agent.cwd) === session.cwd && agent.agent_session?.kind !== "id")) {
     throw new Error("A live pane in this repository has no native session identity; select it explicitly before resuming");
   }
   const result = matches.length
     ? await run([herdr, "agent", "focus", matches[0].pane_id])
     : await run([herdr, "plugin", "pane", "open", "--plugin", "herdr-jev", "--entrypoint", "session-resume",
-      "--placement", "tab", ...(options.workspaceId ? ["--workspace", options.workspaceId] : []), "--cwd", session.cwd, "--env", `HERDR_JEV_RESUME_CLIENT=${session.client}`,
+      "--placement", "tab", ...(options.workspaceId ? ["--workspace", options.workspaceId] : []), "--cwd", session.cwd, "--env", `HERDR_JEV_RESUME_CLIENT=${canonicalClient}`,
       "--env", `HERDR_JEV_RESUME_SESSION=${session.key}`, "--focus"]);
   if (!result.ok) throw new Error(result.stderr || "Session dispatch unresolved; inspect panes before retrying");
   return { status: matches.length ? "focused" : "dispatched", session: session.key };

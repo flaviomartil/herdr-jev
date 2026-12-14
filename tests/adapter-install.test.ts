@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -8,8 +8,10 @@ import {
   defaultAgyHooksPath,
   defaultCodexHookSource,
   defaultCodexHooksPath,
+  formatNodeCommand,
   installAdapter,
 } from "../src/adapters/install.js";
+import { claimFence } from "../src/herdr/file-lock.js";
 
 const REPO_DIR = resolve(import.meta.dir, "..");
 
@@ -126,6 +128,159 @@ describe("cross-harness adapter installer", () => {
       writeFileSync(real, "{}\n");
       symlinkSync(real, sym);
       expect(() => installAdapter("agy", { destPath: sym })).toThrow("symlink");
+
+      // Q8: reject symlinked ancestor directories for hooks.json and .bak targets.
+      const outsideDir = join(dir, "outside");
+      mkdirSync(outsideDir);
+      const symDir = join(dir, "sym-dir");
+      symlinkSync(outsideDir, symDir);
+      expect(() => installAdapter("codex", { destPath: join(symDir, "hooks.json") })).toThrow("symlinked directory");
+      expect(() => installAdapter("agy", { destPath: join(symDir, "nested", "hooks.json") })).toThrow("symlinked directory");
+      expect(existsSync(join(outsideDir, "hooks.json"))).toBe(false);
+
+      const safeDest = join(dir, "safe", "hooks.json");
+      mkdirSync(join(dir, "safe"));
+      writeFileSync(safeDest, "{}\n");
+      expect(() =>
+        installAdapter("codex", { destPath: safeDest, backupPath: join(symDir, "hooks.json.bak") }),
+      ).toThrow("symlinked directory");
+      expect(readFileSync(safeDest, "utf8")).toBe("{}\n");
+      expect(existsSync(join(outsideDir, "hooks.json.bak"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("formats node hook commands portably for POSIX and win32 (G9)", () => {
+    // POSIX
+    expect(formatNodeCommand("/opt/herdr-jev/adapters/codex/herdr-jev-hook.js", "linux")).toBe(
+      "node /opt/herdr-jev/adapters/codex/herdr-jev-hook.js",
+    );
+    expect(formatNodeCommand("/opt/my repo/o'brien/herdr-jev-hook.js", "darwin")).toBe(
+      "node '/opt/my repo/o'\\''brien/herdr-jev-hook.js'",
+    );
+
+    // Windows (win32) — double quotes for backslash paths and spaces, never POSIX single quotes.
+    expect(formatNodeCommand("C:\\Dev\\herdr-jev\\adapters\\codex\\herdr-jev-hook.js", "win32")).toBe(
+      'node "C:\\Dev\\herdr-jev\\adapters\\codex\\herdr-jev-hook.js"',
+    );
+    expect(formatNodeCommand("C:\\Program Files\\herdr-jev\\adapters\\agy\\herdr-jev-hook.js", "win32")).toBe(
+      'node "C:\\Program Files\\herdr-jev\\adapters\\agy\\herdr-jev-hook.js"',
+    );
+    expect(formatNodeCommand('C:\\weird "dir"\\hook.js', "win32")).toBe(
+      'node "C:\\weird \\"dir\\"\\hook.js"',
+    );
+
+    const dir = mkdtempSync(join(tmpdir(), "install-win-quote-"));
+    try {
+      const spacedDir = join(dir, "my repo");
+      mkdirSync(spacedDir, { recursive: true });
+      const fakeSource = join(spacedDir, "herdr-jev-hook.js");
+      writeFileSync(fakeSource, "// hook\n");
+      const destPath = join(dir, "hooks.json");
+
+      installAdapter("agy", { destPath, sourcePath: fakeSource, platform: "win32" });
+      const merged = JSON.parse(readFileSync(destPath, "utf8"));
+      expect(merged["herdr-jev"].SessionStart[0].command).toBe(`node "${fakeSource}"`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("adds Codex catch-all hook when existing herdr-jev entry is buried inside a narrow matcher (Q7)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "install-codex-q7-"));
+    try {
+      const destPath = join(dir, "hooks.json");
+      const initial = {
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: "Bash",
+              hooks: [
+                { type: "command", command: "echo sibling-bash" },
+                { type: "command", command: "node /old/adapters/codex/herdr-jev-hook.js", timeout: 15 },
+              ],
+            },
+          ],
+          PostToolUse: [
+            {
+              matcher: "*",
+              hooks: [
+                { type: "command", command: "echo sibling-catchall" },
+                { type: "command", command: "node /old/adapters/codex/herdr-jev-hook.js" },
+              ],
+            },
+          ],
+        },
+      };
+      writeFileSync(destPath, `${JSON.stringify(initial, null, 2)}\n`);
+
+      const first = installAdapter("codex", { destPath });
+      expect(first.applied).toBe(true);
+
+      const merged = JSON.parse(readFileSync(destPath, "utf8"));
+      const expectedCmd = formatNodeCommand(defaultCodexHookSource());
+
+      // PreToolUse: Bash sibling kept without our narrow hook, and catch-all ".*" group added!
+      const preGroups = merged.hooks.PreToolUse as Array<{ matcher?: string; hooks: Array<{ command: string; timeout?: number }> }>;
+      const bashGroup = preGroups.find((g) => g.matcher === "Bash");
+      expect(bashGroup).toBeDefined();
+      expect(bashGroup!.hooks).toEqual([{ type: "command", command: "echo sibling-bash" }]);
+      const catchAllGroup = preGroups.find((g) => g.matcher === ".*");
+      expect(catchAllGroup).toBeDefined();
+      expect(catchAllGroup!.hooks).toEqual([{ type: "command", command: expectedCmd, timeout: 15 }]);
+
+      // PostToolUse: existing "*" catch-all group already satisfied catch-all (no duplicate group added).
+      const postGroups = merged.hooks.PostToolUse as Array<{ matcher?: string; hooks: Array<{ command: string }> }>;
+      expect(postGroups).toHaveLength(1);
+      expect(postGroups[0]!.hooks.filter((h) => h.command === expectedCmd)).toHaveLength(1);
+
+      // Idempotent on re-run.
+      const second = installAdapter("codex", { destPath });
+      expect(second.applied).toBe(false);
+      expect(second.changed).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("serializes hooks.json updates behind a cross-process file lock (G12)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "install-lock-g12-"));
+    try {
+      const destPath = join(dir, "hooks.json");
+      const lockPath = join(dir, ".hooks.json.herdr-jev.lock");
+
+      // Held lock blocks concurrent installer until timeout.
+      const held = claimFence(lockPath);
+      try {
+        expect(() => installAdapter("codex", { destPath, lockTimeoutMs: 60 })).toThrow(/Timed out waiting for installer lock/);
+      } finally {
+        held.release();
+      }
+
+      // After release, installer succeeds and leaves no lock files behind.
+      const res = installAdapter("codex", { destPath });
+      expect(res.applied).toBe(true);
+      expect(readdirSync(dir).filter((f) => f.endsWith(".lock") || f.endsWith(".tmp"))).toEqual([]);
+
+      // Concurrent child processes installing into the same hooks.json succeed cleanly.
+      const children = Array.from({ length: 6 }, () =>
+        spawn(
+          "bun",
+          [
+            "-e",
+            `import { installAdapter } from ${JSON.stringify(join(REPO_DIR, "src", "adapters", "install.ts"))}; installAdapter("codex", { destPath: ${JSON.stringify(destPath)} });`,
+          ],
+          { cwd: REPO_DIR, stdio: "ignore" },
+        ),
+      );
+      const codes = await Promise.all(
+        children.map((child) => new Promise<number | null>((resolveExit) => child.on("exit", resolveExit))),
+      );
+      expect(codes).toEqual(Array(6).fill(0));
+      const parsed = JSON.parse(readFileSync(destPath, "utf8"));
+      expect(Array.isArray(parsed.hooks.PreToolUse)).toBe(true);
+      expect(readdirSync(dir).filter((f) => f.endsWith(".lock") || f.endsWith(".tmp"))).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

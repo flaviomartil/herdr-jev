@@ -1,12 +1,13 @@
 import { Database } from "bun:sqlite";
-import { closeSync, existsSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { healthFile, type HealthData } from "../failover/health.js";
-import { readBoundedHead, readBoundedTail } from "../herdr/bounded-read.js";
+import { readBoundedHead } from "../herdr/bounded-read.js";
 import { redactSecrets } from "../herdr/pane-text.js";
 import { isTestGuardActive, legacyStateDir, resolveStateDir } from "../herdr/state-dir.js";
-import { parseEvents, summarize, type RunEvent } from "../panes/events.js";
+import { readBoundedEvents } from "../panes/event-reader.js";
+import { resolveEffectiveStatusEvent, summarize } from "../panes/events.js";
 
 export const PRIMARY_HARNESSES = ["claude", "codex", "agy", "opencode", "pi"] as const;
 
@@ -41,6 +42,7 @@ export interface HudRunEntry {
   lastActivity: string | null;
   toolCount: number;
   usage?: HudRunUsage;
+  usagePartial?: boolean;
 }
 
 export interface HudSessionEntry {
@@ -154,49 +156,6 @@ function inferHarnessFromRunId(runId: string, events: Array<{ type: string; [key
   return "unknown";
 }
 
-const EVENTS_TAIL_BYTES = 256 * 1024;
-const EVENTS_HEAD_BYTES = 8 * 1024;
-
-function readHeadChunk(path: string, maxBytes: number): string {
-  try {
-    const stat = lstatSync(path);
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.size === 0) return "";
-    const length = Math.min(stat.size, maxBytes);
-    const fd = openSync(path, "r");
-    try {
-      const buf = Buffer.allocUnsafe(length);
-      let offset = 0;
-      while (offset < length) {
-        const bytesRead = readSync(fd, buf, offset, length - offset, offset);
-        if (bytesRead <= 0) break;
-        offset += bytesRead;
-      }
-      const text = buf.subarray(0, offset).toString("utf8");
-      if (length === stat.size) return text;
-      const lastNewline = text.lastIndexOf("\n");
-      return lastNewline === -1 ? "" : text.slice(0, lastNewline);
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    return "";
-  }
-}
-
-function readEventFileHeadAndTail(path: string): { headRaw: string; tailRaw: string } | null {
-  try {
-    const stat = lstatSync(path);
-    if (stat.isSymbolicLink() || !stat.isFile()) return null;
-    if (stat.size === 0) return null;
-    const tailRaw = readBoundedTail(path, EVENTS_TAIL_BYTES);
-    if (!tailRaw) return null;
-    const headRaw = stat.size > EVENTS_TAIL_BYTES ? readHeadChunk(path, EVENTS_HEAD_BYTES) : "";
-    return { headRaw, tailRaw };
-  } catch {
-    return null;
-  }
-}
-
 function readRunsAndEvidence(stateDir: string | null): {
   runs: HudRunEntry[];
   evidence: HudEvidenceEntry[];
@@ -219,33 +178,19 @@ function readRunsAndEvidence(stateDir: string | null): {
 
   for (const runId of entries) {
     const evPath = join(runsRoot, runId, "events.jsonl");
-    const chunks = readEventFileHeadAndTail(evPath);
-    if (!chunks) continue;
-    let headEvents: Array<{ t: number; type: string; [key: string]: unknown }> = [];
-    let events: Array<{ t: number; type: string; [key: string]: unknown }>;
-    try {
-      if (chunks.headRaw) headEvents = parseEvents(chunks.headRaw);
-      events = parseEvents(chunks.tailRaw);
-    } catch {
-      continue;
-    }
-    if (events.length === 0 && headEvents.length === 0) continue;
+    const read = readBoundedEvents(evPath);
+    if (!read || (read.events.length === 0 && read.headEvents.length === 0)) continue;
 
-    const tailHasStart = events.some((e) => e.type === "start");
-    const headStart = !tailHasStart ? [...headEvents].reverse().find((e) => e.type === "start") : undefined;
-    const summaryEvents = headStart ? [headStart, ...events] : events;
-    const allMeta = headEvents.length > 0 ? [...headEvents, ...events] : events;
+    const { events, headEvents, tailEvents } = read;
+    const allMeta = headEvents.length > 0 ? [...headEvents, ...tailEvents] : tailEvents;
 
-    const sum = summarize(runId, summaryEvents as RunEvent[]);
-    const startEv = [...events].reverse().find((e) => e.type === "start") ?? headStart;
+    const sum = summarize(runId, events);
+    const startEv = [...events].reverse().find((e) => e.type === "start");
     const harness = inferHarnessFromRunId(runId, startEv ? [startEv, ...allMeta] : allMeta);
-    const lastEv = events[events.length - 1] ?? headEvents[headEvents.length - 1];
-    const lastStatus = [...events].reverse().find((e) => e.type === "status");
-    const statusValue = typeof lastStatus?.status === "string"
-      ? lastStatus.status
-      : typeof lastStatus?.state === "string"
-        ? lastStatus.state
-        : null;
+    const lastEv = tailEvents[tailEvents.length - 1] ?? headEvents[headEvents.length - 1];
+    const effectiveStatus = resolveEffectiveStatusEvent(events);
+    const lastStatus = effectiveStatus?.event;
+    const statusValue = effectiveStatus?.status ?? null;
     let effectiveState: string = sum.state;
     if (effectiveState === "running" && statusValue) {
       if (statusValue === "idle") effectiveState = "idle";
@@ -254,9 +199,9 @@ function readRunsAndEvidence(stateDir: string | null): {
       else if (statusValue === "retry") effectiveState = "retry";
     }
 
-    const toolEvents = events.filter((e) => e.type === "tool");
+    const toolEvents = tailEvents.filter((e) => e.type === "tool");
     const lastTool = toolEvents[toolEvents.length - 1];
-    const lastOut = [...events].reverse().find((e) => e.type === "out");
+    const lastOut = [...tailEvents].reverse().find((e) => e.type === "out");
     let lastActivity: string | null = null;
     if ((effectiveState === "blocked" || effectiveState === "retry") && lastStatus) {
       const detail = typeof lastStatus.reason === "string" && lastStatus.reason.trim()
@@ -276,40 +221,20 @@ function readRunsAndEvidence(stateDir: string | null): {
       lastActivity = redactSecrets(lastOut.line).slice(0, 100);
     }
 
-    let model: string | null = null;
-    for (let i = allMeta.length - 1; i >= 0; i--) {
-      const candidate = allMeta[i]?.model;
-      if (typeof candidate === "string" && candidate.trim()) {
-        model = candidate.trim();
-        break;
-      }
-    }
+    const headModelEv = !sum.model && headEvents.length > 0
+      ? [...headEvents].reverse().find((e) => typeof e.model === "string" && e.model.trim())
+      : undefined;
+    const model = sum.model ?? (typeof headModelEv?.model === "string" ? headModelEv.model.trim() : null);
     const cwd = typeof startEv?.cwd === "string" && startEv.cwd.trim() ? startEv.cwd.trim() : null;
 
-    let inputTokens = 0;
-    let outputTokens = 0;
-    let cacheReadTokens = 0;
-    let costUsd = 0;
-    let hasUsage = false;
-    for (const ev of events) {
-      if (ev.type !== "usage") continue;
-      if (typeof ev.inputTokens === "number" && Number.isFinite(ev.inputTokens) && ev.inputTokens >= 0) {
-        inputTokens += ev.inputTokens;
-        hasUsage = true;
-      }
-      if (typeof ev.outputTokens === "number" && Number.isFinite(ev.outputTokens) && ev.outputTokens >= 0) {
-        outputTokens += ev.outputTokens;
-        hasUsage = true;
-      }
-      if (typeof ev.cacheReadTokens === "number" && Number.isFinite(ev.cacheReadTokens) && ev.cacheReadTokens >= 0) {
-        cacheReadTokens += ev.cacheReadTokens;
-        hasUsage = true;
-      }
-      if (typeof ev.costUsd === "number" && Number.isFinite(ev.costUsd) && ev.costUsd >= 0) {
-        costUsd += ev.costUsd;
-        hasUsage = true;
-      }
-    }
+    const usage: HudRunUsage | undefined = sum.usage
+      ? {
+          inputTokens: sum.usage.inputTokens,
+          outputTokens: sum.usage.outputTokens,
+          cacheReadTokens: sum.usage.cacheReadTokens,
+          costUsd: sum.usage.costUsd ?? 0,
+        }
+      : undefined;
 
     runs.push({
       runId,
@@ -322,10 +247,10 @@ function readRunsAndEvidence(stateDir: string | null): {
       lastEventAt: typeof lastEv?.t === "number" ? lastEv.t : null,
       lastActivity,
       toolCount: sum.toolCount,
-      ...(hasUsage ? { usage: { inputTokens, outputTokens, cacheReadTokens, costUsd } } : {}),
+      ...(usage ? { usage, ...(read.truncated ? { usagePartial: true } : {}) } : {}),
     });
 
-    for (const ev of events) {
+    for (const ev of tailEvents) {
       if (ev.type === "receipt" || ev.type === "verification") {
         const rawKind = typeof ev.kind === "string" ? ev.kind.toLowerCase() : "test";
         const kind = rawKind === "lint" || rawKind === "build" || rawKind === "test" ? rawKind : "test";

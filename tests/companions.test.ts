@@ -1,4 +1,8 @@
 import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { studio, studioEventPane } from "../src/herdr/studio.js";
 import { codexEffortScreen, changeEffort } from "../src/herdr/effort.js";
 import { openSession, sessionRow } from "../src/herdr/sessions.js";
@@ -96,4 +100,96 @@ test("session selection uses exact native identity and refuses duplicate live se
   agents = [];expect(await openSession(session,run)).toMatchObject({ status: "dispatched" });
   expect(calls.at(-1)).toContain("session-resume");
   expect(calls.at(-1)).toContain("HERDR_JEV_RESUME_SESSION=codex:abcdef");
+});
+
+test("openSession normalizes agy and antigravity client aliases across live focus, conflict checks, and resume dispatch", async () => {
+  const antigravitySession = {
+    key: "antigravity:conv-1",
+    native_id: "conv-1",
+    client: "antigravity",
+    cwd: "/tmp/repo",
+    title: "Agy session",
+  };
+  let agents: any[] = [{
+    pane_id: "w1:p-agy",
+    terminal_id: "term-agy",
+    workspace_id: "w1",
+    cwd: "/tmp/repo",
+    agent: "agy",
+    agent_session: { kind: "id", value: "conv-1" },
+  }];
+  const calls: string[][] = [];
+  const run: RunCommand = async (argv) => {
+    calls.push([...argv]);
+    if (argv.includes("list")) {
+      return { ok: true, code: 0, stderr: "", stdout: JSON.stringify({ sessions: [antigravitySession] }) };
+    }
+    if (argv.includes("snapshot")) return success({ snapshot: { agents } });
+    return success({});
+  };
+
+  // Default path: antigravity session focuses live agy pane.
+  expect(await openSession(antigravitySession, run)).toMatchObject({ status: "focused", session: "antigravity:conv-1" });
+  expect(calls.at(-1)).toContain("focus");
+
+  // verifyIdentity path: agy session matches indexed antigravity entry and live agy pane.
+  expect(
+    await openSession(
+      { ...antigravitySession, client: "agy" },
+      run,
+      { verifyIdentity: true, workspaceId: "w1", pane: { pane: "w1:p-agy", terminalId: "term-agy", workspaceId: "w1" } },
+    ),
+  ).toMatchObject({ status: "focused", session: "antigravity:conv-1" });
+  const listCall = calls.find((c) => c.includes("list"))!;
+  expect(listCall[listCall.indexOf("--client") + 1]).toBe("antigravity");
+
+  // Unidentified live agy pane in the same repo blocks blind resume for an antigravity session.
+  agents = [{ pane_id: "w1:p-agy", cwd: "/tmp/repo", agent: "agy" }];
+  await expect(openSession(antigravitySession, run)).rejects.toThrow("no native session identity");
+  await expect(openSession(antigravitySession, run, { verifyIdentity: true, workspaceId: "w1" })).rejects.toThrow("no native session identity");
+
+  // Dispatching an agy session normalizes HERDR_JEV_RESUME_CLIENT to antigravity.
+  agents = [];
+  expect(await openSession({ ...antigravitySession, client: "agy" }, run, { workspaceId: "w1" })).toMatchObject({ status: "dispatched" });
+  expect(calls.at(-1)).toContain("HERDR_JEV_RESUME_CLIENT=antigravity");
+});
+
+test("companions.sh resume accepts agy and antigravity and normalizes agy to antigravity", () => {
+  const dir = mkdtempSync(join(tmpdir(), "companions-resume-"));
+  try {
+    const binDir = join(dir, "bin");
+    const logPath = join(dir, "args.log");
+    const fakeHarness = join(binDir, "ai-harness");
+    const scriptPath = resolve(import.meta.dir, "../herdr-plugin/companions.sh");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(fakeHarness, `#!/usr/bin/env bash\nprintf '%s\\n' "$*" > "${logPath}"\n`);
+    chmodSync(fakeHarness, 0o755);
+
+    const envBase = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` };
+
+    const agyRes = spawnSync("bash", [scriptPath, "resume"], {
+      cwd: dir,
+      env: { ...envBase, HERDR_JEV_RESUME_CLIENT: "agy", HERDR_JEV_RESUME_SESSION: "antigravity:conv-1" },
+      encoding: "utf8",
+    });
+    expect(agyRes.status).toBe(0);
+    expect(readFileSync(logPath, "utf8").trim()).toBe(`resume --to antigravity --session antigravity:conv-1 --cwd ${dir} --no-index`);
+
+    const antigravRes = spawnSync("bash", [scriptPath, "resume"], {
+      cwd: dir,
+      env: { ...envBase, HERDR_JEV_RESUME_CLIENT: "antigravity", HERDR_JEV_RESUME_SESSION: "antigravity:conv-2" },
+      encoding: "utf8",
+    });
+    expect(antigravRes.status).toBe(0);
+    expect(readFileSync(logPath, "utf8").trim()).toBe(`resume --to antigravity --session antigravity:conv-2 --cwd ${dir} --no-index`);
+
+    const badRes = spawnSync("bash", [scriptPath, "resume"], {
+      cwd: dir,
+      env: { ...envBase, HERDR_JEV_RESUME_CLIENT: "unknown-client", HERDR_JEV_RESUME_SESSION: "antigravity:conv-3" },
+      encoding: "utf8",
+    });
+    expect(badRes.status).toBe(2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

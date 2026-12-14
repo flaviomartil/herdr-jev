@@ -241,6 +241,56 @@ function aggregateUsage(events: RunEvent[]): RunUsage | null {
   return hasUsage ? { inputTokens, outputTokens, cacheReadTokens, costUsd: hasCost ? costUsd : null } : null;
 }
 
+export function resolveEffectiveStatusEvent(
+  events: readonly RunEvent[],
+): { event: RunStatusEvent; status: RunLiveStatus } | null {
+  let rootStatus: { event: RunStatusEvent; status: RunLiveStatus; index: number } | null = null;
+  const childStatuses = new Map<string, { event: RunStatusEvent; status: RunLiveStatus; index: number }>();
+  let lastChild: { event: RunStatusEvent; status: RunLiveStatus; index: number } | null = null;
+
+  for (let i = 0; i < events.length; i += 1) {
+    const ev = events[i]!;
+    if (ev.type !== "status") continue;
+    const status = normalizeLiveStatus(ev.status) ?? normalizeLiveStatus(ev.state);
+    if (!status) continue;
+    const subId = nonEmptyString(ev.subSessionId);
+    const isChild = Boolean(subId && subId !== nonEmptyString(ev.sessionId));
+    if (isChild && subId) {
+      const rec = { event: ev, status, index: i };
+      childStatuses.set(subId, rec);
+      lastChild = rec;
+    } else {
+      rootStatus = { event: ev, status, index: i };
+    }
+  }
+
+  // Child sub-session status events must never clear or overwrite an active root blocked status.
+  if (rootStatus?.status === "blocked") {
+    return { event: rootStatus.event, status: rootStatus.status };
+  }
+
+  // Surface an active child blocked status if root has not subsequently gone idle.
+  let latestBlockedChild: { event: RunStatusEvent; status: RunLiveStatus; index: number } | null = null;
+  for (const rec of childStatuses.values()) {
+    if (rec.status === "blocked" && (!latestBlockedChild || rec.index > latestBlockedChild.index)) {
+      latestBlockedChild = rec;
+    }
+  }
+  if (latestBlockedChild && (!rootStatus || rootStatus.status !== "idle" || latestBlockedChild.index > rootStatus.index)) {
+    return { event: latestBlockedChild.event, status: latestBlockedChild.status };
+  }
+
+  if (rootStatus) {
+    return { event: rootStatus.event, status: rootStatus.status };
+  }
+
+  // Without root status events, ignore child idle so a finished sub-session doesn't mark a live root idle.
+  if (lastChild && lastChild.status !== "idle") {
+    return { event: lastChild.event, status: lastChild.status };
+  }
+  return null;
+}
+
 export function summarize(runId: string, events: RunEvent[]): RunSummary {
   const start = [...events].reverse().find((e) => e.type === "start");
   const exit = [...events].reverse().find((e) => e.type === "exit");
@@ -252,16 +302,7 @@ export function summarize(runId: string, events: RunEvent[]): RunSummary {
   if (interrupted) state = "interrupted";
   else if (timedOut && state === "failed") state = "timeout";
 
-  let lastLiveStatus: RunLiveStatus | null = null;
-  for (let i = events.length - 1; i >= 0; i -= 1) {
-    const e = events[i]!;
-    if (e.type !== "status") continue;
-    const candidate = normalizeLiveStatus(e.status) ?? normalizeLiveStatus(e.state);
-    if (candidate) {
-      lastLiveStatus = candidate;
-      break;
-    }
-  }
+  const lastLiveStatus = resolveEffectiveStatusEvent(events)?.status ?? null;
   let status: RunLiveStatus | null;
   if (state === "done") status = "idle";
   else if (state === "failed" || state === "timeout") status = "error";
