@@ -2078,6 +2078,8 @@ program.command("classify-pane", { hidden: true })
     }
     if (options.json) {
       console.log(JSON.stringify(result));
+    } else {
+      console.log(`state=${result.state} attention=${result.attention} blockedReason=${result.blockedReason} activity=${result.activity}`);
     }
   });
 

@@ -28,6 +28,27 @@ test("classify-pane reports missing_key without leaking a stack trace", () => {
   }
 });
 
+test("classify-pane prints a readable classification without --json", () => {
+  const home = mkdtempSync(join(tmpdir(), "herdr-jev-classify-human-"));
+  try {
+    const cli = join(import.meta.dir, "../src/cli.ts");
+    const preload = join(import.meta.dir, "classify-fetch-preload.ts");
+    const env = { ...process.env, HOME: home, TYPESAFE_API_KEY: "test-key", TYPESAFE_VAULT_ENTRY: "", HERDR_JEV_TEST_GUARD: "1" };
+    const result = spawnSync(process.execPath, ["--preload", preload, cli, "classify-pane"], {
+      cwd: join(import.meta.dir, ".."), env, input: JSON.stringify({ paneText: "pane", agent: "codex", status: "working" }),
+      encoding: "utf8", timeout: 30000,
+    });
+    expect(result.status).toBe(0);
+    const output = result.stdout.toLowerCase();
+    expect(output).not.toBe("");
+    for (const expected of ["state", "attention", "blocked", "approval"]) {
+      expect(output).toContain(expected);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("normalizePaneClassification correctly flattens Jev raw answers", () => {
   const blocked = normalizePaneClassification(blockedRaw);
   expect(blocked.state).toBe("blocked");
