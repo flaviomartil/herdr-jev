@@ -239,10 +239,10 @@ test.skipIf(process.platform === "win32")("F-08: stalled child in pollJevOvervie
 
 test.skipIf(process.platform === "win32")("F-10: a valid overview is kept when agents times out", () => {
   const tempDir = mkdtempSync(join(tmpdir(), "herdr-jev-agents-timeout-"));
-  const mockBin = join(tempDir, "mock-jev.mjs");
+  const mockBin = join(tempDir, "mock-jev.sh");
   writeFileSync(
     mockBin,
-    `#!/usr/bin/env node\nif (process.argv[2] === "overview") {\n  process.stdout.write(JSON.stringify([{ pane: "w1:p1", model: "claude", state: "working" }]));\n  process.exit(0);\n}\nsetInterval(() => {}, 1000);\n`,
+    `#!/bin/sh\nif [ "$1" = "overview" ]; then\n  printf '%s' '[{"pane":"w1:p1","model":"claude","state":"working"}]'\n  exit 0\nfi\nexec sleep 60\n`,
   );
   chmodSync(mockBin, 0o755);
 
@@ -251,7 +251,9 @@ test.skipIf(process.platform === "win32")("F-10: a valid overview is kept when a
   const officePath = resolve(import.meta.dir, "../herdr-plugin/office/office.mjs");
 
   try {
-    const result = spawnSync("node", [probePath], { encoding: "utf8", timeout: 20000, env: { ...process.env, HERDR_JEV_BIN: mockBin, HERDR_JEV_TIMEOUT_MS: "300", HERDR_OFFICE_TEST_UNIT: "1", OFFICE_URL: pathToFileURL(officePath).href } });
+    const result = spawnSync("node", [probePath], { encoding: "utf8", timeout: 20000, env: { ...process.env, HERDR_JEV_BIN: mockBin, HERDR_JEV_TIMEOUT_MS: "2000", HERDR_OFFICE_TEST_UNIT: "1", OFFICE_URL: pathToFileURL(officePath).href } });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().startsWith("{"), result.stderr).toBe(true);
     const parsed = JSON.parse(result.stdout) as { model: string | null; polling: boolean };
     expect(parsed.model, result.stderr).toBe("claude");
     expect(parsed.polling, result.stderr).toBe(false);
