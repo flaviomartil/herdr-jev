@@ -42,7 +42,7 @@ test("finalizes the backup before replacing the plugin", () => {
     writeFileSync(nextSource, "// next plugin\n");
 
     blockedRenameTarget = backupPath;
-    expect(() => installAdapter("opencode", { destPath, backupPath, sourcePath: nextSource })).toThrow();
+    expect(() => installAdapter("opencode", { destPath, backupPath, sourcePath: nextSource })).toThrow(/EXDEV/);
     expect(readFileSync(destPath, "utf8")).toBe(oldContent);
 
     const tmpFiles = (target: string) => readdirSync(dirname(target)).filter((entry) => entry.endsWith(".tmp"));
