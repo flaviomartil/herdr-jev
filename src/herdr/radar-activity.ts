@@ -46,7 +46,7 @@ function stateDir(): string {
   return readToolEnv().stateDir || legacyStateDir();
 }
 
-function historyPath(): string {
+export function historyPath(): string {
   const home = process.env.HOME || homedir();
   const state = process.env.AI_HARNESS_STATE_HOME || join(process.env.XDG_STATE_HOME || join(home, ".local/state"), "ai-harness");
   return join(process.env.AI_HARNESS_HISTORY_HOME || join(state, "history"), "index.sqlite3");

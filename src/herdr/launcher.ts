@@ -13,6 +13,7 @@ import { reserveHerdrHandle, claimHerdrSpawn, releaseHerdrSpawn } from "./reserv
 import { takeOverStale } from "./notify.js";
 import { autoTrustEnabled, confirmWorkspaceTrust, type TrustOutcome } from "./trust.js";
 import { createWorkerRun, harnessModelResolve, settleWorkerRun } from "../harness/bridge.js";
+import { prepareCapabilityPresetLaunch } from "../routing/capability-presets.js";
 import { redactCommand, resolveWorkerProfile, SLIM_TMP_PREFIX, slimClaudeFlags } from "../panes/slim-prompt.js";
 
 export interface LaunchResult {
@@ -1078,7 +1079,7 @@ function stageFlags(client: ClientKind, stage: StageSpec, profile: LaunchProfile
 
 function bypassFlags(client: ClientKind, stage: StageSpec, profile: LaunchProfile, present: readonly string[]): string[] {
   const base = resolveBaseClientKind(client);
-  if (isReadOnlyRole(stage.role) || !bypassEnabled() || !(base in FALLBACK_BYPASS_ARGS)) return [];
+  if (stage.capabilityLaunch?.presetPermission === "ask" || isReadOnlyRole(stage.role) || !bypassEnabled() || !(base in FALLBACK_BYPASS_ARGS)) return [];
   return profile.bypassArgs.filter((arg) => !present.includes(arg));
 }
 
@@ -1096,7 +1097,7 @@ function prepareLaunch(client: ClientKind, stage: StageSpec, structural: readonl
     model: profile.model,
     flags,
     bypass: bypassFlags(client, stage, profile, [...structural, ...flags]),
-    readonly: isReadOnlyRole(stage.role) ? profile.readonlyArgs : [],
+    readonly: isReadOnlyRole(stage.role) && !stage.capabilityLaunch?.presetPermission ? profile.readonlyArgs : [],
   };
 }
 
@@ -1166,6 +1167,7 @@ export function applyWorkerProfile(client: ClientKind, stage: StageSpec, input: 
     if (input.briefFile) process.stderr.write("herdr-jev: --brief-file ignored, the slim worker profile is not active\n");
     return stage;
   }
+  if (stage.capabilityLaunch?.presetPermission) throw new Error("Slim worker profile cannot be combined with a capability preset");
   sweepStaleSlimDirs();
   const readOnly = isReadOnlyRole(stage.role);
   const extra = stripFlags(stage.extraFlags, SLIM_FORBIDDEN_VALUED, SLIM_FORBIDDEN_BARE);
@@ -1832,6 +1834,15 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
 }
 
 export async function launchStageInHerdr(input: Parameters<typeof launchStageInHerdrAttempt>[0]): Promise<LaunchResult> {
+  try {
+    input = { ...input, stage: prepareCapabilityPresetLaunch(input.client, input.stage, input.cwd) };
+    if (input.stage.capabilityLaunch?.presetPermission && input.workerProfile && resolveWorkerProfile(input.workerProfile.profile) === "slim") {
+      throw new Error("Slim worker profile cannot be combined with a capability preset");
+    }
+  } catch (error) {
+    removeSlimCleanup(input.stage);
+    return { ok: false, ackStatus: "rejected", paneCreated: false, error: error instanceof Error ? error.message : String(error) };
+  }
   const run: LaunchInput = { ...input };
   let result: LaunchResult;
   try {
@@ -1947,6 +1958,12 @@ export function runAgentInline(input: {
   promptText: string;
   nonInteractive?: boolean;
 }): InlineRunResult {
+  try {
+    input = { ...input, stage: prepareCapabilityPresetLaunch(input.client, input.stage) };
+  } catch (error) {
+    removeSlimCleanup(input.stage);
+    return { ok: false, commandText: "", error: error instanceof Error ? error.message : String(error) };
+  }
   const effectiveClient = input.stage.client ?? input.client;
   const args = buildInlineCommand(effectiveClient, input.stage, input.promptText, input.nonInteractive);
   const commandText = redactPrompt(args, input.promptText);
@@ -1999,6 +2016,12 @@ export function runAgentCaptured(input: {
   cwd?: string;
   timeoutMs?: number;
 }): CapturedRunResult {
+  try {
+    input = { ...input, stage: prepareCapabilityPresetLaunch(input.client, input.stage, input.cwd) };
+  } catch (error) {
+    removeSlimCleanup(input.stage);
+    return { ok: false, output: "", exitCode: null, commandText: "", error: error instanceof Error ? error.message : String(error) };
+  }
   const effectiveClient = input.stage.client ?? input.client;
   const args = buildInlineCommand(effectiveClient, input.stage, input.promptText, true);
   const commandText = redactPrompt(args, input.promptText);

@@ -1,9 +1,14 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
+import { filterTraceSpans } from "../../src/orchestration/trace";
 import { UnsafeBatchArgvError } from "../../src/herdr/win-argv";
 import { processCmd } from "../../src/panes/host";
 import { restart as restartRun } from "../../src/panes/manager";
+import { applyWorkerProfile, launchStageInHerdr, runAgentCaptured, runAgentInline } from "../../src/herdr/launcher";
+import type { StageSpec } from "../../src/types/index";
 import { createTestStateDir } from "../helpers";
 import { readEvents, runDir, summarize } from "../../src/panes/events";
 import { boundResult, buildInvocation, cleanAnswer, HARD_DEADLINE_MARGIN_MS, runWorker, runWorkerDetailed } from "../../src/panes/worker-run";
@@ -18,6 +23,41 @@ const state = createTestStateDir();
 const work = mkTmp("work");
 const promptFile = join(work, "prompt.txt");
 writeFileSync(promptFile, "do the thing");
+
+test("slim rejects capability presets before launching", async () => {
+  const stage: StageSpec = { role: "implementer", model: "sonnet", effort: "high", extraFlags: [], description: "test", capabilityLaunch: { flags: ["--tools", "Read"], presetPermission: "ask" } };
+  expect(() => applyWorkerProfile("claude", stage, { profile: "slim" }, {})).toThrow("cannot be combined");
+  expect(applyWorkerProfile("claude", stage, { profile: "default" }, {})).toBe(stage);
+  const result = await launchStageInHerdr({ client: "claude", stage, workerProfile: { profile: "slim" }, handoffPrompt: "test" });
+  expect(result).toMatchObject({ ok: false, ackStatus: "rejected", paneCreated: false });
+  expect(result.error).toContain("cannot be combined");
+});
+
+test("preset rejection cleans up a previously applied slim profile on every launch path", async () => {
+  const previous = process.env.HERDR_JEV_CAPABILITY_PRESET;
+  const account = mkTmp("preset-slim-account");
+  writeFileSync(join(account, "settings.json"), JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "true" }] }] } }));
+  const makeStage = () => applyWorkerProfile("claude", { role: "implementer", model: "sonnet", effort: "high", extraFlags: [], description: "test" }, { profile: "slim" }, { CLAUDE_CONFIG_DIR: account });
+  try {
+    process.env.HERDR_JEV_CAPABILITY_PRESET = "implementer";
+    for (const launch of [
+      async (stage: StageSpec) => launchStageInHerdr({ client: "claude", stage, handoffPrompt: "test" }),
+      async (stage: StageSpec) => runAgentInline({ client: "claude", stage, promptText: "test" }),
+      async (stage: StageSpec) => runAgentCaptured({ client: "claude", stage, promptText: "test" }),
+    ]) {
+      const stage = makeStage();
+      const cleanup = stage.capabilityLaunch!.slimCleanup!;
+      expect(existsSync(cleanup)).toBe(true);
+      const result = await launch(stage);
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain("cannot be combined");
+      expect(existsSync(cleanup)).toBe(false);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.HERDR_JEV_CAPABILITY_PRESET;
+    else process.env.HERDR_JEV_CAPABILITY_PRESET = previous;
+  }
+});
 
 afterAll(() => state.cleanup());
 
@@ -171,10 +211,49 @@ test("cleanAnswer drops hook lines and the token footer", () => {
 test("a successful worker carries its answer in the exit event and result.txt", async () => {
   const env = fakes.env({ HERDR_JEV_STATE_DIR: state.stateDir });
   const report = await runWorkerDetailed({ runId: "r-result", cli: "claude", model: "claude-haiku-5-5", promptFile, cwd: work, env, echo: () => undefined });
+  const spans = filterTraceSpans({ subagent: "r-result" }, state.stateDir);
+  expect(spans).toHaveLength(1);
+  expect(spans[0].status).toBe("ok");
+  expect(JSON.stringify(spans)).not.toContain("do the thing");
   expect(report.result).toBe("out from claude");
   const sum = summarize("r-result", readEvents("r-result", env));
   expect(sum.result).toBe("out from claude");
   expect(readFileSync(join(runDir("r-result", env), "result.txt"), "utf8").trim()).toBe("out from claude");
+});
+
+test("opt-in turn diff captures the full redacted worker changes under its span", async () => {
+  const repo = mkTmp("diff-repo");
+  const worker = makeFakes();
+  const payload = join(worker.dir, "content.txt");
+  const home = mkTmp("diff-home");
+  const git = (...args: string[]) => {
+    const result = spawnSync("git", args, { cwd: repo, encoding: "utf8", env: { ...process.env, HOME: home } });
+    if (result.status !== 0) throw new Error(result.stderr);
+  };
+  git("init", "-q");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  writeFileSync(join(repo, "tracked.txt"), "before\n");
+  git("add", "tracked.txt");
+  git("commit", "-qm", "initial");
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const keyBody = pem.trim().split("\n").slice(1, -1);
+  writeFileSync(payload, `${"ordinary content for a long diff\n".repeat(500)}password=secret-value-123\n${pem}end-marker\n`);
+  writeFileSync(join(worker.dir, "agy"), '#!/bin/sh\ncp "$DIFF_CONTENT" tracked.txt\necho done\n');
+  chmodSync(join(worker.dir, "agy"), 0o755);
+  const env = worker.env({ HOME: home, HERDR_JEV_STATE_DIR: state.stateDir, HERDR_JEV_TURN_DIFF: "1", DIFF_CONTENT: payload });
+  const report = await runWorkerDetailed({ runId: "r-diff", cli: "agy", model: "gemini-flash", promptFile, cwd: repo, env, echo: () => undefined });
+  expect(report.outcome).toBe("done");
+  const spans = filterTraceSpans({ subagent: "r-diff" }, state.stateDir);
+  expect(spans).toHaveLength(1);
+  const diff = readFileSync(join(runDir("r-diff", env), `${spans[0]!.id}.diff`), "utf8");
+  expect(diff).toContain("+end-marker");
+  expect(diff).toContain("[REDACTED]");
+  expect(diff).not.toContain("secret-value-123");
+  expect(keyBody.length).toBeGreaterThan(0);
+  for (const line of keyBody) expect(diff).not.toContain(line);
+  expect(diff).not.toContain("[TRUNCATED]");
 });
 
 test("telemetryOwned suppresses worker-run telemetry emission and --telemetry-owned parses without swallowing adjacent flags", async () => {

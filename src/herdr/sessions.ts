@@ -17,7 +17,14 @@ export function sessionRow(session: any): string {
   return [session.key, session.client, session.title, session.cwd].map(clean).join("\t");
 }
 
-export async function previewSession(key: string) {
+export async function previewSession(key: string, query?: string) {
+  if (query) {
+    try {
+      const { searchHistory, formatSearchHits } = await import("../orchestration/message-search.js");
+      const matches = searchHistory(query, { session: key, limit: 6 });
+      if (matches.length) return formatSearchHits(matches);
+    } catch {}
+  }
   const { session, messages, annotations } = await historyCommand(["show", "--session", key, "--no-index", "--limit", "12", "--budget", "16384"]);
   const clean = (text: string) => text.replace(/[\p{Cc}\p{Cf}]/gu, ch => ch === "\n" || ch === "\t" ? ch : " ");
   return clean([`${session.client} · ${session.title}`, session.cwd,
@@ -105,7 +112,7 @@ export async function sessionPicker(options: { project?: string; search?: string
   const picked = spawnSync("fzf", ["--delimiter", "\t", "--with-nth", "2..", "--no-multi",
     "--header", options.pending ? "Enter: source session · Ctrl-D: mark pending item done" : "Enter: focus or resume session",
     ...(options.pending ? ["--expect", "ctrl-d"] : []),
-    "--preview", `${quote(process.execPath)} ${quote(cli)} sessions preview ${options.pending ? "{5}" : "{1}"}`],
+    "--preview", `${quote(process.execPath)} ${quote(cli)} sessions preview ${options.pending ? "{5}" : "{1}"}${options.search ? " --query-base64 " + Buffer.from(options.search).toString("base64") : ""}`],
     { input: rows.join("\n"), encoding: "utf8", stdio: ["pipe", "pipe", "inherit"] });
   if ([1,130].includes(picked.status ?? -1)) return { status: "cancelled" };
   if (picked.error || picked.status !== 0) throw new Error("Session picker unavailable; install fzf or use --json");

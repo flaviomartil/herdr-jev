@@ -174,7 +174,10 @@ import { homedir } from "node:os";
 loadEnvFile(join(homedir(), ".config/herdr/.env"));
 if (!isTestGuardActive()) loadEnvFile(join(import.meta.dir, "../.env"));
 
+import { registerReviewCommands } from "./orchestration/review-commands.js";
+
 const program = new Command();
+registerReviewCommands(program);
 const packageVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
 program
@@ -349,7 +352,17 @@ sessions.command("pick")
     console.log(JSON.stringify(options.json ? await historyCommand(["list", "--no-index",
       ...(options.all ? [] : ["--project", options.project || process.cwd()]), ...(options.search ? ["--search", options.search] : [])]) : await sessionPicker(options)));
   });
-sessions.command("preview <key>").action(async (key: string) => { console.log(await previewSession(key)); });
+sessions.command("preview <key>").option("--query-base64 <text>").action(async (key: string, opts) => {
+  console.log(await previewSession(key, opts.queryBase64 ? Buffer.from(opts.queryBase64, "base64").toString() : undefined));
+});
+
+sessions.command("search <query>").option("--project <path>").option("--all").option("--json").option("--limit <count>", "1–200", "20")
+  .action(async (query: string, opts) => {
+    const { searchHistory, formatSearchHits } = await import("./orchestration/message-search.js");
+    if (!/^[1-9][0-9]{0,2}$/.test(opts.limit)) throw new Error("Limit must be 1–200");
+    const hits = searchHistory(query, { project: opts.all ? undefined : opts.project || process.cwd(), limit: Number(opts.limit) });
+    console.log(opts.json ? JSON.stringify(hits) : formatSearchHits(hits));
+  });
 
 const pending = program.command("pending", { hidden: true }).description("Shared pending work with native source sessions in the Harness store");
 pending.command("add <text>").requiredOption("--session <id>", "Verified origin session")

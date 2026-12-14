@@ -277,7 +277,7 @@ describe("simplified human CLI surface and herdr-plugin.toml", () => {
     const root = mkdtempSync(join(tmpdir(), "jev-statusline-fast-"));
     try {
       const env = makeIsolatedEnv(root);
-      const colorEnv: NodeJS.ProcessEnv = { ...env };
+      const colorEnv: NodeJS.ProcessEnv = { ...env, FORCE_COLOR: "1" };
       delete colorEnv.NO_COLOR;
 
       const sampleStdin = JSON.stringify({

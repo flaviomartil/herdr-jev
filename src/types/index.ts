@@ -49,6 +49,7 @@ export interface StageSpec {
     flags: string[];
     env?: Record<string, string>;
     notes?: string[];
+    presetPermission?: "ask";
     slimCleanup?: string;
   };
 }
