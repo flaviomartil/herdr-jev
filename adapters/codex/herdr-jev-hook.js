@@ -95,7 +95,7 @@ export function acquireFileLock(lockPath, timeoutMs = LOCK_TIMEOUT_MS) {
         } catch {}
         throw err;
       }
-      return () => {
+      const release = () => {
         try {
           if (statSync(lockPath).ino === ino) unlinkSync(lockPath);
         } catch {}
@@ -103,6 +103,14 @@ export function acquireFileLock(lockPath, timeoutMs = LOCK_TIMEOUT_MS) {
           closeSync(fd);
         } catch {}
       };
+      release.owns = () => {
+        try {
+          return statSync(lockPath).ino === ino && readFileSync(lockPath, "utf8").trim() === String(process.pid);
+        } catch {
+          return false;
+        }
+      };
+      return release;
     } catch (err) {
       if (!err || err.code !== "EEXIST") throw err;
       if (isStaleLock(lockPath)) reclaimStaleLock(lockPath);
@@ -599,6 +607,7 @@ export function appendNormalizedEvents(normalized, options = {}) {
     try {
       writeFileSync(tmpPath, existing + addition, { mode: 0o600 });
       chmodSync(tmpPath, 0o600);
+      if (!releaseLock.owns()) throw new Error("events lock was reclaimed");
       renameSync(tmpPath, filePath);
     } catch (err) {
       try {

@@ -1,20 +1,24 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { POSIX_MODES } from "./helpers.js";
+import * as fs from "node:fs";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   acquireFileLock,
+  appendNormalizedEvents,
   classifyVerificationCommand,
   processCodexHookInput,
   redactSecrets,
@@ -256,6 +260,49 @@ describe("codex headless hook emitter", () => {
       expect(readFileSync(lockPath, "utf8")).toBe("4242");
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a holder whose events lock was reclaimed does not overwrite the newer log", () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "herdr-jev-codex-owns-"));
+    const env = { HERDR_JEV_STATE_DIR: stateDir };
+    const batch = (tag: string) => ({
+      runId: "run-owns",
+      sessionId: "session-owns",
+      events: [
+        { t: 1, type: "start", cli: "codex", sessionId: "session-owns" },
+        { t: 2, type: "status", tag },
+      ],
+    });
+    const runDir = join(stateDir, "runs", "run-owns");
+    try {
+      appendNormalizedEvents(batch("seed"), { env });
+      const realWrite = fs.writeFileSync;
+      let reclaimed = false;
+      const spy = spyOn(fs, "writeFileSync").mockImplementation(((path: unknown, data: unknown, options?: unknown) => {
+        if (!reclaimed && String(path).endsWith(".tmp")) {
+          reclaimed = true;
+          const old = (Date.now() - 31_000) / 1000;
+          utimesSync(join(runDir, "events.lock"), old, old);
+          appendNormalizedEvents(batch("B"), { env });
+        }
+        return realWrite(path as never, data as never, options as never);
+      }) as typeof fs.writeFileSync);
+      try {
+        expect(() => appendNormalizedEvents(batch("A"), { env })).toThrow("events lock was reclaimed");
+      } finally {
+        spy.mockRestore();
+      }
+      expect(reclaimed).toBe(true);
+      const tags = readFileSync(join(runDir, "events.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line).tag)
+        .filter(Boolean);
+      expect(tags).toEqual(["seed", "B"]);
+      expect(readdirSync(runDir).filter((name) => name.endsWith(".tmp") || name.startsWith("events.lock"))).toEqual([]);
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
     }
   });
 
