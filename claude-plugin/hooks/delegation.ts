@@ -511,10 +511,10 @@ async function refreshExternal($: EngineInterface, run: Run, options: PluginOpti
   void publish($)
 }
 
-async function pumpPanes($: EngineInterface, options: PluginOptions): Promise<void> {
+async function pumpPanes($: EngineInterface, options: PluginOptions, timeoutMs = 20_000): Promise<void> {
   try {
     const extLimit = panesEnabled(options) ? maxWorkers(options) : swarmConcurrency(options, activeBatchLimit)
-    await $.process.run([herdrJevBin(options), 'panes', 'pump', '--max', String(extLimit)], { timeoutMs: 20_000 })
+    await $.process.run([herdrJevBin(options), 'panes', 'pump', '--max', String(extLimit)], { timeoutMs })
   } catch {
     return
   }
@@ -891,11 +891,20 @@ async function waitRuns($: EngineInterface, input: Record<string, unknown>, opti
   const joined = input.mode === 'first' ? Promise.race(pending) : Promise.all(pending).then(() => undefined)
   if (picked.some(r => r.ext !== undefined && !finished(r))) {
     const settled = () => (input.mode === 'first' ? picked.some(finished) : picked.every(finished))
-    for (let waited = 0; waited < asked; waited += EXT_POLL_MS) {
+    const windowMs = waitWindowMs(asked, budgetMs)
+    const startedAt = await $.clock.now()
+    const remainingMs = async () => windowMs - ((await $.clock.now()) - startedAt)
+    for (let waited = 0; ; waited += EXT_POLL_MS) {
       await Promise.all(picked.map(r => refreshExternal($, r, options)))
       if (settled()) break
-      if (waited % (EXT_POLL_MS * 5) === 0) await pumpPanes($, options)
-      await pause($, EXT_POLL_MS)
+      let left = await remainingMs()
+      if (left <= 0 || waited >= windowMs) break
+      if (waited % (EXT_POLL_MS * 5) === 0) {
+        await pumpPanes($, options, left)
+        left = await remainingMs()
+        if (left <= 0) break
+      }
+      await pause($, Math.min(EXT_POLL_MS, left))
     }
   } else if (pending.length > 0) await Promise.race([joined, $.clock.sleep(waitWindowMs(asked, budgetMs))])
   return JSON.stringify({
