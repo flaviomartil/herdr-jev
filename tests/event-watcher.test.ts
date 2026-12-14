@@ -35,8 +35,9 @@ afterEach(async () => {
 
 async function startMockHerdrServer(
   onRequest: (req: { id: string; method: string; params: Record<string, any> }, socket: Socket) => void | Promise<void>,
+  existingSocketPath?: string,
 ): Promise<string> {
-  const socketPath = join(sockDir, `herdr-${servers.length + 1}.sock`);
+  const socketPath = existingSocketPath ?? join(sockDir, `herdr-${servers.length + 1}.sock`);
   const server = createServer((socket) => {
     let buf = "";
     socket.on("data", (chunk) => {
@@ -464,6 +465,78 @@ describe("HerdrWakeWatcher", () => {
       await new Promise((r) => setTimeout(r, 10));
     }
     expect(liveStreamSockets.size).toBe(0);
+  });
+
+  test("does not accumulate terminal failures across successful global-only subscriptions", async () => {
+    let globalAcks = 0;
+    let outages = 0;
+    let terminalStop: string | null = null;
+    let activeServer: Server | null = null;
+    let restarting = false;
+
+    const handleRequest = (req: { id: string; method: string; params: Record<string, any> }, sock: Socket) => {
+      if (req.method === "session.snapshot") {
+        sock.end(`${JSON.stringify({ id: req.id, error: { code: "rpc_error", message: "snapshot unavailable" } })}\n`);
+        return;
+      }
+      if (req.method === "events.subscribe") {
+        const subs = req.params.subscriptions as Array<Record<string, unknown>>;
+        if (subs.some((s) => s.pane_id !== undefined)) {
+          sock.end(`${JSON.stringify({ id: req.id, error: { code: "pane_not_found", message: "pane unavailable" } })}\n`);
+          return;
+        }
+        globalAcks += 1;
+        sock.write(`${JSON.stringify({ id: req.id, result: { type: "subscription_started" } })}\n`);
+        const server = activeServer;
+        activeServer = null;
+        server?.close();
+      }
+    };
+
+    const socketPath = await startMockHerdrServer(handleRequest);
+    activeServer = servers[servers.length - 1]!;
+
+    const watcher = new HerdrWakeWatcher({
+      socketPath,
+      paneIds: ["w1:p1", "w1:gone"],
+      resyncOnStart: false,
+      debounceMs: 5,
+      reconnectDelayMs: 50,
+      maxReconnectDelayMs: 50,
+      maxConsecutiveFailures: 3,
+      onWake: () => {},
+      onError: (err) => {
+        const code = (err as NodeJS.ErrnoException).code;
+        if ((code === "ENOENT" || code === "ECONNREFUSED") && !activeServer && !restarting) {
+          outages += 1;
+          restarting = true;
+          rmSync(socketPath, { force: true });
+          void startMockHerdrServer(handleRequest, socketPath)
+            .then(() => {
+              activeServer = servers[servers.length - 1]!;
+            })
+            .finally(() => {
+              restarting = false;
+            });
+        }
+      },
+      onTerminalStop: (reason) => {
+        terminalStop = reason;
+      },
+    });
+
+    try {
+      const started = await watcher.start();
+      expect(started.started).toBe(true);
+      const deadline = Date.now() + 3000;
+      while (terminalStop === null && globalAcks < 4 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(outages).toBeGreaterThanOrEqual(3);
+      expect(terminalStop).toBeNull();
+    } finally {
+      watcher.stop();
+    }
   });
 
   test("starts and keeps tracked panes when subscribe fails with an id-less pane_not_found and the snapshot fails", async () => {
