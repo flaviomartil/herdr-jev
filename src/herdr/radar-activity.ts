@@ -18,7 +18,7 @@ type Deps = { stateDir?: string; historyPath?: string; harnessStateDir?: string;
 
 const identity = /^[a-zA-Z0-9][a-zA-Z0-9:_-]{0,239}$/;
 const hash = /^[a-f0-9]{40,64}$/i;
-const clients = new Set(["claude", "codex", "kimi", "opencode", "antigravity", "kiro", "pi"]);
+const clients = new Set(["claude", "codex", "kimi", "opencode", "agy", "antigravity", "kiro", "pi"]);
 
 function gitSnapshot(cwd: string): string | undefined {
   const deadline = Date.now() + 4000;
@@ -76,7 +76,11 @@ function readHistory(ref: string, path: string): History {
       const i = ref.indexOf(":");
       const client = i > 0 && clients.has(ref.slice(0, i)) ? ref.slice(0, i) : null;
       const native = client ? ref.slice(i + 1) : ref;
-      const found = (client ? db.query("SELECT key, client, native_id FROM sessions WHERE native_id=? AND client=? LIMIT 2").all(native, client) : db.query("SELECT key, client, native_id FROM sessions WHERE native_id=? LIMIT 2").all(native)) as NonNullable<History["session"]>[];
+      const found = (client
+        ? (client === "agy" || client === "antigravity"
+            ? db.query("SELECT key, client, native_id FROM sessions WHERE native_id=? AND client IN ('agy', 'antigravity') LIMIT 2").all(native)
+            : db.query("SELECT key, client, native_id FROM sessions WHERE native_id=? AND client=? LIMIT 2").all(native, client))
+        : db.query("SELECT key, client, native_id FROM sessions WHERE native_id=? LIMIT 2").all(native)) as NonNullable<History["session"]>[];
       if (found.length > 1) throw new Error("history_ambiguous");
       if (!found.length) throw new Error("history_unavailable");
       session = found[0];

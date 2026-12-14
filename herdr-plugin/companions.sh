@@ -10,9 +10,13 @@ case "${1:-}" in
   sessions) jev_cli sessions pick ;;
   pending) jev_cli pending list ;;
   resume)
-    case "${HERDR_JEV_RESUME_CLIENT:-}" in claude|codex|kimi|opencode) ;; *) exit 2 ;; esac
+    case "${HERDR_JEV_RESUME_CLIENT:-}" in
+      claude|codex|kimi|opencode|antigravity) target_client="$HERDR_JEV_RESUME_CLIENT" ;;
+      agy) target_client="antigravity" ;;
+      *) exit 2 ;;
+    esac
     [[ "${HERDR_JEV_RESUME_SESSION:-}" =~ ^[a-zA-Z0-9:_-]+$ ]] || exit 2
-    exec ai-harness resume --to "$HERDR_JEV_RESUME_CLIENT" --session "$HERDR_JEV_RESUME_SESSION" --cwd "$PWD" --no-index
+    exec ai-harness resume --to "$target_client" --session "$HERDR_JEV_RESUME_SESSION" --cwd "$PWD" --no-index
     ;;
   *) exit 2 ;;
 esac

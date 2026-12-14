@@ -26,6 +26,7 @@ const KINDS = {
   claude: '#d97757',
   codex: '#4c6ef5',
   agy: '#15aabf',
+  opencode: '#9775fa',
   kiro: '#40c057',
   other: '#868e96',
 };

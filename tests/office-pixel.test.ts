@@ -88,9 +88,12 @@ test("identity stability", () => {
 });
 
 test("kind band colors", () => {
-  const kinds = ["claude", "codex", "agy", "kiro", "other"];
+  const kinds = ["claude", "codex", "agy", "opencode", "kiro", "other"];
   const unique = new Set(kinds.map(k => JSON.stringify(personSprite({ state: "working", frame: 0, id: "1", kind: k }))));
   expect(unique.size).toBeGreaterThanOrEqual(2);
+  const opencode = JSON.stringify(personSprite({ state: "working", frame: 0, id: "1", kind: "opencode" }));
+  const other = JSON.stringify(personSprite({ state: "working", frame: 0, id: "1", kind: "other" }));
+  expect(opencode).not.toBe(other);
 });
 
 test("reducedMotion", () => {

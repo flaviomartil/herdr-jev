@@ -242,3 +242,30 @@ test("worktree presence reports colliding files only for peers in the same workt
   expect(screenDisjoint).toContain("PRESENÇA · mesma worktree: p2");
   expect(screenDisjoint).not.toContain("mesmo arquivo");
 });
+
+test("radarAttention matches agy panes with antigravity inbox items", () => {
+  const agyAgents = [
+    {
+      pane: "p-agy",
+      agent: "agy",
+      nativeSession: "agy:conv-1",
+      worktreePath: "/repo/one",
+      workspaceId: "w1",
+      cwd: "/repo/one",
+      state: "idle",
+      attention: "none",
+      attentionReason: null,
+      report: null,
+    },
+  ];
+  const agyItem = {
+    id: "agy-event-1",
+    title: "Confirm action",
+    created_at: new Date(now - 60_000).toISOString(),
+    event: { kind: "approval" },
+    sessions: [{ key: "antigravity:conv-1", client: "antigravity", native_id: "conv-1", cwd: "/repo/one", title: "" }],
+  };
+  const pending = radarAttention(agyAgents, [agyItem], [{ path: "/repo/one", workspaceId: "w1" }]);
+  expect(pending).toHaveLength(1);
+  expect(pending[0]).toMatchObject({ id: "work:agy-event-1", pane: "p-agy", workspaceId: "w1", kind: "approval" });
+});

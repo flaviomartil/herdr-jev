@@ -1,6 +1,7 @@
 import { atom, update } from 'claude-code'
 import type { EngineInterface, PluginOptions, Timer } from 'claude-code'
-import { noteEnd, publishActivity, snapshotActivity } from './activity'
+import { isExternalActivityActive, noteEnd, publishActivity, snapshotActivity } from './activity'
+import type { RichActivity } from './activity'
 import { cachedArt, frameFor } from './art-core'
 import type { ArtSpec } from './art-core'
 import { SIGNAL_VIEW } from './pane-signal'
@@ -134,7 +135,14 @@ export async function setWaiting($: EngineInterface, id: string, waiting: boolea
   if (waiting) $.ui.toast(SIGNAL_VIEW.waiting.toast?.(id) ?? '')
 }
 
-const trackedIds = (): string[] => Object.values(snapshotActivity()).filter(a => a.end === null).map(a => a.id)
+const isExternalAct = (a: RichActivity | undefined): boolean =>
+  a !== undefined &&
+  (a.source === 'external-run' || a.eventsFile !== undefined || (a.cli !== undefined && a.cli !== 'claude'))
+
+const trackedIds = (): string[] =>
+  Object.values(snapshotActivity())
+    .filter(a => a.end === null && !isExternalAct(a))
+    .map(a => a.id)
 
 export async function reconcileNow($: EngineInterface): Promise<void> {
   let raw: { id: string; parentId?: string; status?: string }[]
@@ -174,10 +182,19 @@ export async function reconcileNow($: EngineInterface): Promise<void> {
   if (crewPatched) crew = { ...crew, waiting: nextWaiting, gone: nextGone }
   if (endedAny) await publishActivity($)
 
+  const snap = snapshotActivity()
   const listed: Listed[] = raw
     .filter(a => a.status === undefined || ACTIVE_AGENT_STATUS.has(a.status))
     .map(a => ({ id: a.id, status: a.status, ...(a.parentId === undefined ? {} : { parentId: a.parentId }) }))
+  const listedIds = new Set(listed.map(l => l.id))
   const tracked = trackedIds()
+  // Protect active external runs (live PID or fresh events) from missing-agent reaping.
+  for (const id of tracked) {
+    if (!listedIds.has(id) && isExternalActivityActive(snap[id], now)) {
+      listed.push({ id, status: 'running' })
+      listedIds.add(id)
+    }
+  }
   const result = reconcileCrew(crew, misses, listed, tracked, known)
   misses = result.misses
   known = result.known

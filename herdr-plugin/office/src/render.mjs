@@ -434,6 +434,18 @@ function resolveRunBadge(person, frame) {
 }
 
 
+function shortModelLabel(raw, max) {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  if (width(text) <= max) return text;
+  const slash = text.lastIndexOf('/');
+  if (slash > 0 && slash < text.length - 1) {
+    const leaf = text.slice(slash + 1);
+    return width(leaf) <= max ? leaf : truncate(leaf, max);
+  }
+  return truncate(text, max);
+}
+
 export function formatCommand(cmd, kind) {
   if (!cmd) return null;
   let parsed = cmd;
@@ -441,6 +453,7 @@ export function formatCommand(cmd, kind) {
   if (cmd.includes('codex.js') || cmd.includes('/codex')) parsed = 'codex';
   else if (cmd.includes('claude') || cmd.includes('claude.js')) parsed = 'claude';
   else if (cmd.includes('opencode') || cmd.includes('opencode.js')) parsed = 'opencode';
+  else if (cmd.includes('antigravity') || cmd.includes('agy.js') || /(?:^|[\s/])agy(?:[\s.]|$)/.test(cmd)) parsed = 'agy';
   else if (cmd.includes('kiro') || cmd.includes('kiro.js')) parsed = 'kiro';
   else if (cmd.includes('gemini') || cmd.includes('gemini.js')) parsed = 'gemini';
   
@@ -1188,6 +1201,7 @@ function compactFloor(view, floorRows, hitboxes, startRow) {
   const longest = Math.max(0, ...view.people.slice(0, floorRows).map((p) => width(p.tabName || '')));
   const tabW = Math.min(longest, 18, Math.max(0, cols - 1 - FIXED - 16 - 2));
   const tabCol = tabW < 10 ? 0 : tabW;
+  const desiredKindW = Math.min(20, Math.max(9, ...view.people.slice(0, floorRows).map((p) => width(shortModelLabel(p.jevModel || p.kind, 20)))));
   for (let i = 0; i < floorRows; i += 1) {
     const person = view.people[i];
     if (!person) {
@@ -1236,7 +1250,9 @@ function compactFloor(view, floorRows, hitboxes, startRow) {
     // fixed 16 cells for the tail rather than measuring this row's, so every row
     // makes the same choice and the columns stay square.
     let showTab = tabCol > 0 && room(tabCol + 2 + 16 + answerRoom);
-    let showKind = room(10 + 16 + answerRoom + (showTab ? tabCol + 2 : 0));
+    const fitsWideKind = room(desiredKindW + 1 + 16 + answerRoom + (showTab ? tabCol + 2 : 0));
+    const kindW = fitsWideKind ? desiredKindW : 9;
+    let showKind = fitsWideKind || room(10 + 16 + answerRoom + (showTab ? tabCol + 2 : 0));
     // On a row carrying buttons those two middle columns go together. Keeping the tab
     // while the agent name is squeezed out leaves the tab sitting in the agent's
     // column, which reads as a misprint rather than as a narrow pane, so the row is
@@ -1246,7 +1262,7 @@ function compactFloor(view, floorRows, hitboxes, startRow) {
       showKind = false;
       showTab = false;
     }
-    if (showKind) b.add(padEnd(truncate(person.jevModel || person.kind, 9), 10), { fg: P.dim });
+    if (showKind) b.add(padEnd(shortModelLabel(person.jevModel || person.kind, kindW), kindW + 1), { fg: P.dim });
     if (showTab) {
       b.add(padEnd(truncate(person.tabName, tabCol), tabCol), { fg: P.ink });
       b.add('  ');
@@ -1831,6 +1847,14 @@ function swarmPanel(view, floorRows, hitboxes, startRow) {
     body.push(row('  no subagents for this agent', [{ from: 0, to: Infinity, fg: P.dim }]));
   } else {
     const sorted = [...swarm.subagents].sort((a, b) => a.slot - b.slot);
+    const maxCmW = TEXT >= 100 ? 28 : TEXT >= 80 ? 22 : 16;
+    const formatSwarmModel = (sub) => {
+      const rawModel = sub.model || '-';
+      const leaf = rawModel.includes('/') ? rawModel.slice(rawModel.lastIndexOf('/') + 1) : rawModel;
+      const full = `${sub.client || '-'}/${leaf}`;
+      return width(full) <= maxCmW ? full : shortModelLabel(leaf, maxCmW);
+    };
+    const cmW = Math.min(maxCmW, Math.max(16, ...sorted.map((sub) => width(formatSwarmModel(sub)))));
     for (let index = 0; index < sorted.length; index++) {
       const sub = sorted[index];
       const rBg = index % 2 === 1 ? P.cubicleAlt : P.cubicle;
@@ -1850,7 +1874,7 @@ function swarmPanel(view, floorRows, hitboxes, startRow) {
       line.add(' ');
       const handle = truncate(sub.handle || '-', 14).padEnd(15);
       line.add(handle, { fg: P.ink });
-      const cm = truncate(`${sub.client || '-'}/${sub.model || '-'}`, 16).padEnd(17);
+      const cm = truncate(formatSwarmModel(sub), cmW).padEnd(cmW + 1);
       line.add(cm, { fg: P.soft });
       const branch = truncate(sub.branch || '-', 16).padEnd(17);
       line.add(branch, { fg: P.dim });

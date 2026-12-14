@@ -293,48 +293,123 @@ describe("codex headless hook emitter", () => {
     }
   });
 
-  test("a holder whose events lock was reclaimed does not overwrite the newer log", () => {
-    const { stateDir, runDir, env, batch, ageLock, tags } = eventsLockFixture("herdr-jev-codex-owns-");
+  test("a holder whose events lock was reclaimed does not overwrite the newer log (append and rotate paths)", () => {
+    // 1. Fast append-only path (<2MB): displaced during context read before renew + appendFileSync.
+    const fast = eventsLockFixture("herdr-jev-codex-owns-fast-");
     try {
-      appendNormalizedEvents(batch("seed"), { env });
+      appendNormalizedEvents(fast.batch("seed"), { env: fast.env });
+      const realReadSync = fs.readSync;
+      let reclaimed = false;
+      const spy = spyOn(fs, "readSync").mockImplementation(((fd: number, buffer: NodeJS.ArrayBufferView, offset: number, length: number, position: number | null) => {
+        const res = realReadSync(fd, buffer, offset, length, position);
+        if (!reclaimed) {
+          reclaimed = true;
+          fast.ageLock();
+          appendNormalizedEvents(fast.batch("B"), { env: fast.env });
+        }
+        return res;
+      }) as typeof fs.readSync);
+      try {
+        expect(() => appendNormalizedEvents(fast.batch("A"), { env: fast.env })).toThrow("events lock was reclaimed");
+      } finally {
+        spy.mockRestore();
+      }
+      expect(reclaimed).toBe(true);
+      expect(fast.tags()).toEqual(["seed", "B"]);
+      expect(readdirSync(fast.runDir).filter((name) => name.endsWith(".tmp") || name.startsWith("events.lock"))).toEqual([]);
+    } finally {
+      rmSync(fast.stateDir, { recursive: true, force: true });
+    }
+
+    // 2. Rotation path (>2MB): displaced during tmp write before renew + renameSync.
+    const rot = eventsLockFixture("herdr-jev-codex-owns-rot-");
+    try {
+      mkdirSync(rot.runDir, { recursive: true });
+      const eventsPath = join(rot.runDir, "events.jsonl");
+      const pad = Array.from({ length: 18000 }, (_, i) => JSON.stringify({ t: 1, type: "status", pad: `${i}-${"x".repeat(96)}` }));
+      writeFileSync(eventsPath, `${JSON.stringify({ t: 1, type: "start", cli: "codex", sessionId: "session-owns" })}\n${pad.join("\n")}\n`);
       const realWrite = fs.writeFileSync;
       let reclaimed = false;
       const spy = spyOn(fs, "writeFileSync").mockImplementation(((path: unknown, data: unknown, options?: unknown) => {
         if (!reclaimed && String(path).endsWith(".tmp")) {
           reclaimed = true;
-          ageLock();
-          appendNormalizedEvents(batch("B"), { env });
+          rot.ageLock();
+          const lock = acquireFileLock(rot.lockPath);
+          realWrite(eventsPath, `${JSON.stringify({ t: 1, type: "start", cli: "codex" })}\n${JSON.stringify({ t: 2, type: "status", tag: "B" })}\n`, { mode: 0o600 });
+          lock();
         }
         return realWrite(path as never, data as never, options as never);
       }) as typeof fs.writeFileSync);
       try {
-        expect(() => appendNormalizedEvents(batch("A"), { env })).toThrow("events lock was reclaimed");
+        expect(() => appendNormalizedEvents(rot.batch("A"), { env: rot.env })).toThrow("events lock was reclaimed");
       } finally {
         spy.mockRestore();
       }
       expect(reclaimed).toBe(true);
-      expect(tags()).toEqual(["seed", "B"]);
-      expect(readdirSync(runDir).filter((name) => name.endsWith(".tmp") || name.startsWith("events.lock"))).toEqual([]);
+      expect(rot.tags()).toEqual(["B"]);
+      expect(readdirSync(rot.runDir).filter((name) => name.endsWith(".tmp") || name.startsWith("events.lock"))).toEqual([]);
     } finally {
-      rmSync(stateDir, { recursive: true, force: true });
+      rmSync(rot.stateDir, { recursive: true, force: true });
     }
   });
 
-  test("a holder renews its events lock before the final ownership check", () => {
-    const { stateDir, lockPath, env, batch, ageLock, tags } = eventsLockFixture("herdr-jev-codex-renew-");
+  test("a holder renews its events lock before the final ownership check (append and rotate paths)", () => {
+    // 1. Fast append-only path (<2MB)
+    const fast = eventsLockFixture("herdr-jev-codex-renew-fast-");
     try {
-      appendNormalizedEvents(batch("seed"), { env });
+      appendNormalizedEvents(fast.batch("seed"), { env: fast.env });
+      const realReadSync = fs.readSync;
+      const realAppend = fs.appendFileSync;
+      let aged = false;
+      let reclaimable: boolean | undefined;
+      const readSpy = spyOn(fs, "readSync").mockImplementation(((fd: number, buffer: NodeJS.ArrayBufferView, offset: number, length: number, position: number | null) => {
+        if (!aged) {
+          aged = true;
+          fast.ageLock();
+        }
+        return realReadSync(fd, buffer, offset, length, position);
+      }) as typeof fs.readSync);
+      const appendSpy = spyOn(fs, "appendFileSync").mockImplementation(((path: unknown, data: unknown, options?: unknown) => {
+        if (reclaimable === undefined && String(path).endsWith("events.jsonl")) {
+          try {
+            acquireFileLock(fast.lockPath, 50)();
+            reclaimable = true;
+          } catch {
+            reclaimable = false;
+          }
+        }
+        return realAppend(path as never, data as never, options as never);
+      }) as typeof fs.appendFileSync);
+      try {
+        appendNormalizedEvents(fast.batch("A"), { env: fast.env });
+      } finally {
+        readSpy.mockRestore();
+        appendSpy.mockRestore();
+      }
+      expect(reclaimable).toBe(false);
+      expect(fast.tags()).toEqual(["seed", "A"]);
+    } finally {
+      rmSync(fast.stateDir, { recursive: true, force: true });
+    }
+
+    // 2. Rotation path (>2MB)
+    const rot = eventsLockFixture("herdr-jev-codex-renew-rot-");
+    try {
+      mkdirSync(rot.runDir, { recursive: true });
+      const eventsPath = join(rot.runDir, "events.jsonl");
+      const pad = Array.from({ length: 18000 }, (_, i) => JSON.stringify({ t: 1, type: "status", pad: `${i}-${"x".repeat(96)}` }));
+      writeFileSync(eventsPath, `${JSON.stringify({ t: 1, type: "start", cli: "codex", sessionId: "session-owns" })}\n${pad.join("\n")}\n`);
       const realWrite = fs.writeFileSync;
       const realRename = fs.renameSync;
       let reclaimable: boolean | undefined;
       const writeSpy = spyOn(fs, "writeFileSync").mockImplementation(((path: unknown, data: unknown, options?: unknown) => {
-        if (String(path).endsWith(".tmp")) ageLock();
+        if (String(path).endsWith(".tmp")) rot.ageLock();
         return realWrite(path as never, data as never, options as never);
       }) as typeof fs.writeFileSync);
       const renameSpy = spyOn(fs, "renameSync").mockImplementation(((from: unknown, to: unknown) => {
         if (reclaimable === undefined && String(to).endsWith("events.jsonl")) {
           try {
-            acquireFileLock(lockPath, 50)();
+            acquireFileLock(rot.lockPath, 50)();
             reclaimable = true;
           } catch {
             reclaimable = false;
@@ -343,15 +418,15 @@ describe("codex headless hook emitter", () => {
         return realRename(from as never, to as never);
       }) as typeof fs.renameSync);
       try {
-        appendNormalizedEvents(batch("A"), { env });
+        appendNormalizedEvents(rot.batch("A"), { env: rot.env });
       } finally {
         writeSpy.mockRestore();
         renameSpy.mockRestore();
       }
       expect(reclaimable).toBe(false);
-      expect(tags()).toEqual(["seed", "A"]);
+      expect(rot.tags()).toEqual(["A"]);
     } finally {
-      rmSync(stateDir, { recursive: true, force: true });
+      rmSync(rot.stateDir, { recursive: true, force: true });
     }
   });
 
@@ -423,6 +498,18 @@ describe("codex headless hook emitter", () => {
 
     // Host:port URLs must not be mangled.
     expect(redactSecrets("http://localhost:8080/health")).toBe("http://localhost:8080/health");
+    expect(redactSecrets("http://localhost:8080/users/me@example.com")).toBe("http://localhost:8080/users/me@example.com");
+    expect(redactSecrets("ssh://git@github.com:22/org/repo")).toBe("ssh://git@github.com:22/org/repo");
+
+    // G1: URLs with '@' inside password redact up to the LAST '@' in authority without spanning past space.
+    const urlAtPass = ["https://user", ":", "pa@ss@host.example/path email@domain.example"].join("");
+    expect(redactSecrets(urlAtPass)).toBe(["https://user", ":", "[REDACTED]@host.example/path email@domain.example"].join(""));
+    const urlNormal = ["https://u", ":", "p@host.example/path email@domain.example"].join("");
+    expect(redactSecrets(urlNormal)).toBe(["https://u", ":", "[REDACTED]@host.example/path email@domain.example"].join(""));
+    const urlMultiAt = ["https://user", ":", "p@1@2@host.example:8443/x?a=1#frag"].join("");
+    expect(redactSecrets(urlMultiAt)).toBe(["https://user", ":", "[REDACTED]@host.example:8443/x?a=1#frag"].join(""));
+    const urlEmptyUserAt = ["redis://", ":", "p@ss@db.local:6379"].join("");
+    expect(redactSecrets(urlEmptyUserAt)).toBe(["redis://", ":", "[REDACTED]@db.local:6379"].join(""));
 
     // End-to-end redaction through hook storage.
     const stateDir = mkdtempSync(join(tmpdir(), "codex-hook-redact-"));
@@ -492,6 +579,225 @@ describe("codex headless hook emitter", () => {
       expect(classifyVerificationCommand("tsc --noEmit")).toBe("lint");
       expect(classifyVerificationCommand("cargo build")).toBe("build");
       expect(classifyVerificationCommand("git status")).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("resolves HERDR_PLUGIN_STATE_DIR and tool-env.json, emits env metadata, model updates, non-shell summaries, durationMs, and usage", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-hook-contract-"));
+    try {
+      const pluginState = join(dir, "plugin-state");
+      expect(resolveStateRoot({ HERDR_PLUGIN_STATE_DIR: pluginState })).toBe(pluginState);
+      expect(
+        resolveStateRoot({
+          HERDR_PLUGIN_ID: "other-plugin",
+          HERDR_PLUGIN_STATE_DIR: pluginState,
+          XDG_STATE_HOME: join(dir, "xdg"),
+        }),
+      ).toBe(join(dir, "xdg", "herdr-jev"));
+
+      const cfgHome = join(dir, "cfg");
+      const toolState = join(dir, "tool-state");
+      mkdirSync(join(cfgHome, "herdr-jev"), { recursive: true });
+      writeFileSync(
+        join(cfgHome, "herdr-jev", "tool-env.json"),
+        JSON.stringify({ HERDR_JEV_STATE_DIR: toolState }),
+      );
+      expect(resolveStateRoot({ XDG_CONFIG_HOME: cfgHome })).toBe(toolState);
+
+      const stateDir = join(dir, "state");
+      const env = {
+        ...process.env,
+        HERDR_JEV_STATE_DIR: stateDir,
+        HERDR_PANE_ID: "w1:p2",
+        HERDR_JEV_PARENT: "w1:p1",
+        HERDR_JEV_PARENT_RUN_ID: "parent-run-9",
+      };
+      const base = { session_id: "sess-contract", cwd: "/tmp/project" };
+
+      processCodexHookInput(
+        JSON.stringify({ ...base, hook_event_name: "SessionStart", model: "gpt-5.6-luna" }),
+        { env, now: 1000 },
+      );
+      processCodexHookInput(
+        JSON.stringify({
+          ...base,
+          hook_event_name: "PreToolUse",
+          model: "gpt-5.6-luna",
+          call_id: "c-edit",
+          tool_name: "Edit",
+          tool_input: {
+            file_path: "/tmp/project/src/auth.ts",
+            new_string: "SECRET_BODY_DO_NOT_LOG",
+          },
+        }),
+        { env, now: 1100 },
+      );
+      processCodexHookInput(
+        JSON.stringify({
+          ...base,
+          hook_event_name: "PostToolUse",
+          model: "gpt-6.1-terra",
+          call_id: "c-edit",
+          tool_name: "apply_patch",
+          tool_input: {
+            patch: "*** Begin Patch\n*** Update File: /tmp/project/src/app.ts\n+SECRET_PATCH_LINE\n*** End Patch",
+          },
+          duration_ms: 42,
+          usage: { input_tokens: 120, output_tokens: 30, cache_read_tokens: 50, cost_usd: 0.002 },
+        }),
+        { env, now: 1142 },
+      );
+      processCodexHookInput(
+        JSON.stringify({
+          ...base,
+          hook_event_name: "PostToolUse",
+          model: "gpt-6.1-terra",
+          tool_name: "Bash",
+          tool_input: { command: "bun test" },
+          tool_response: { stdout: "2 pass", exit_code: 0 },
+        }),
+        { env, now: 1300 },
+      );
+
+      const eventsPath = join(stateDir, "runs", sanitizeRunId(base.session_id), "events.jsonl");
+      const raw = readFileSync(eventsPath, "utf8");
+      expect(raw).not.toContain("SECRET_BODY_DO_NOT_LOG");
+      expect(raw).not.toContain("SECRET_PATCH_LINE");
+
+      const events = readEvents(eventsPath);
+      const start = events.find((e) => e.type === "start");
+      expect(start).toMatchObject({
+        cli: "codex",
+        sessionId: "sess-contract",
+        model: "gpt-5.6-luna",
+        paneId: "w1:p2",
+        parent: "w1:p1",
+        parentRunId: "parent-run-9",
+      });
+      expect(typeof start.pid).toBe("number");
+
+      const editStart = events.find((e) => e.type === "tool" && e.phase === "start");
+      expect(editStart).toMatchObject({
+        callId: "c-edit",
+        tool: "Edit",
+        status: "start",
+        summary: "src/auth.ts",
+      });
+      expect(editStart.model).toBeUndefined();
+
+      const patchDone = events.find((e) => e.type === "tool" && e.tool === "apply_patch");
+      expect(patchDone).toMatchObject({
+        phase: "done",
+        status: "done",
+        durationMs: 42,
+        summary: "src/app.ts",
+      });
+
+      const usage = events.find((e) => e.type === "usage");
+      expect(usage).toMatchObject({
+        inputTokens: 120,
+        outputTokens: 30,
+        cacheReadTokens: 50,
+        costUsd: 0.002,
+        model: "gpt-6.1-terra",
+      });
+
+      const receipt = events.find((e) => e.type === "receipt");
+      expect(receipt).toMatchObject({
+        kind: "test",
+        ok: true,
+        status: "pass",
+        tool: "Bash",
+        exitCode: 0,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("falls back parentRunId to HERDR_JEV_RUN_ID without changing log path, uses append-only fast path, and preserves head start on rotation", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-hook-q6-rot-"));
+    try {
+      const stateDir = join(dir, "state");
+      const env = {
+        HERDR_JEV_STATE_DIR: stateDir,
+        HERDR_PANE_ID: "w9:p1",
+        HERDR_JEV_RUN_ID: "wrapper-run-42",
+      };
+
+      const filePath = processCodexHookInput(
+        JSON.stringify({
+          hook_event_name: "SessionStart",
+          session_id: "sess-q6",
+          cwd: "/tmp/project///",
+          model: "gpt-5.6-luna",
+        }),
+        { env, now: 1000 },
+      );
+      expect(filePath).toBe(join(stateDir, "runs", "codex-sess-q6", "events.jsonl"));
+
+      // Fast append-only path on <2MB file must use appendFileSync and NOT write a .tmp file.
+      const appendSpy = spyOn(fs, "appendFileSync");
+      const writeSpy = spyOn(fs, "writeFileSync");
+      try {
+        processCodexHookInput(
+          JSON.stringify({
+            hook_event_name: "PreToolUse",
+            session_id: "sess-q6",
+            cwd: "/tmp/project///",
+            tool_name: "apply_patch",
+            tool_input: {
+              patch: "*** Begin Patch\n*** Add File: /tmp/project/src/new.ts\n*** Delete File: /tmp/project/src/old.ts\n*** End Patch",
+            },
+          }),
+          { env, now: 1100 },
+        );
+      } finally {
+        expect(appendSpy).toHaveBeenCalled();
+        expect(writeSpy).not.toHaveBeenCalled();
+        appendSpy.mockRestore();
+        writeSpy.mockRestore();
+      }
+
+      const initialEvents = readEvents(filePath!);
+      expect(initialEvents[0]).toMatchObject({
+        type: "start",
+        cli: "codex",
+        sessionId: "sess-q6",
+        model: "gpt-5.6-luna",
+        paneId: "w9:p1",
+        parentRunId: "wrapper-run-42",
+      });
+      expect(initialEvents[1]).toMatchObject({
+        type: "tool",
+        tool: "apply_patch",
+        summary: "src/new.ts, src/old.ts",
+      });
+
+      // Pad file past 2MB while keeping original start on line 1, then trigger rotation.
+      const pad = Array.from({ length: 18000 }, (_, i) => JSON.stringify({ t: 2000 + i, type: "status", pad: `${i}-${"z".repeat(96)}` }));
+      fs.appendFileSync(filePath!, `${pad.join("\n")}\n`);
+      expect(statSync(filePath!).size).toBeGreaterThan(2 * 1024 * 1024);
+
+      processCodexHookInput(
+        JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "sess-q6", turn_id: "post-rot" }),
+        { env, now: 99999 },
+      );
+
+      expect(statSync(filePath!).size).toBeLessThan(1.2 * 1024 * 1024);
+      const afterEvents = readEvents(filePath!);
+      expect(afterEvents[0]).toMatchObject({
+        type: "start",
+        cli: "codex",
+        sessionId: "sess-q6",
+        model: "gpt-5.6-luna",
+        paneId: "w9:p1",
+        parentRunId: "wrapper-run-42",
+      });
+      expect(afterEvents.filter((e) => e.type === "start")).toHaveLength(1);
+      expect(afterEvents.at(-1)).toMatchObject({ type: "status", turnId: "post-rot" });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

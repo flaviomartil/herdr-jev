@@ -205,8 +205,8 @@ export function sanitizeDisplayAgentLabel(label: string): string {
 }
 
 /**
- * Emit `["--display-agent", label]` ONLY when `displayAgentFlag` is enabled and
- * the sanitized label fits strictly within 20 characters.
+ * Emit `["--display-agent", label]` when `displayAgentFlag` is enabled and
+ * the sanitized label is non-empty, truncating cleanly to 20 characters.
  */
 export function buildDisplayAgentArgs(
   label: string,
@@ -215,8 +215,8 @@ export function buildDisplayAgentArgs(
   const isEnabled = typeof enabled === "boolean" ? enabled : Boolean(enabled?.displayAgentFlag);
   if (!isEnabled) return [];
   const sanitized = sanitizeDisplayAgentLabel(label);
-  if (!sanitized || sanitized.length > MAX_SIDEBAR_BADGE_CHARS) return [];
-  return ["--display-agent", sanitized];
+  if (!sanitized) return [];
+  return ["--display-agent", capBadge(sanitized)];
 }
 
 function capBadge(token: string, maxChars = MAX_SIDEBAR_BADGE_CHARS): string {

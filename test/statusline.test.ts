@@ -589,6 +589,96 @@ describe("statusline state loading & git parsing", () => {
     }
   });
 
+  test("preserves start metadata from head chunk on >256KB x<base36>-<n> logs and renders leaf model for slash-prefixed IDs", () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "statusline-headtail-"));
+    try {
+      const now = 1_700_000_000_000;
+      const runDir = join(stateDir, "runs", "xabc999-1");
+      mkdirSync(runDir, { recursive: true });
+      const startLine = JSON.stringify({ t: now - 15_000, type: "start", cli: "opencode", model: "opencode-go/muse-ember-1.1-free" }) + "\n";
+      const padding = (JSON.stringify({ t: now - 8_000, type: "out", line: "z".repeat(500) }) + "\n").repeat(600);
+      const tailLine = JSON.stringify({ t: now - 1_000, type: "tool", phase: "start", tool: "Bash", summary: "bun test" }) + "\n";
+      writeFileSync(join(runDir, "events.jsonl"), startLine + padding + tailLine);
+
+      const state = loadStatusLineState(undefined, { HERDR_JEV_STATE_DIR: stateDir }, now);
+      expect(state.activeRuns).toBe(1);
+      expect(state.activeWorkers).toHaveLength(1);
+      expect(state.activeWorkers![0]).toMatchObject({
+        name: "opencode",
+        model: "opencode-go/muse-ember-1.1-free",
+        activity: "Bash: bun test",
+        elapsedMs: 15_000,
+        status: "running",
+      });
+
+      const rendered = renderStatusLine(
+        { model: { display_name: "Opus" }, context_window: { used_percentage: 10 } },
+        { ...state, noColor: true, hud: "auto" },
+        160,
+        { env: CLEAN_ENV },
+      );
+      expect(rendered).toContain("opencode [muse-ember-1.1-free]");
+      expect(rendered).not.toContain("[opencode-go/muse]");
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test("preserves root blocked status against child subSessionId status events while keeping child tool activity and skipping symlinked logs", () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "statusline-subsession-"));
+    try {
+      const now = 1_700_000_000_000;
+      const blockedDir = join(stateDir, "runs", "opencode-blocked");
+      mkdirSync(blockedDir, { recursive: true });
+      writeFileSync(
+        join(blockedDir, "events.jsonl"),
+        [
+          JSON.stringify({ t: now - 10_000, type: "start", cli: "opencode", model: "opencode-go/beam-free", sessionId: "ses_r1" }),
+          JSON.stringify({ t: now - 4_000, type: "status", status: "blocked", reason: "approval", sessionId: "ses_r1" }),
+          JSON.stringify({ t: now - 2_000, type: "status", status: "working", sessionId: "ses_r1", subSessionId: "ses_c1" }),
+          JSON.stringify({ t: now - 1_000, type: "status", status: "idle", sessionId: "ses_r1", subSessionId: "ses_c1" }),
+        ].join("\n") + "\n",
+      );
+
+      const workingDir = join(stateDir, "runs", "opencode-working");
+      mkdirSync(workingDir, { recursive: true });
+      writeFileSync(
+        join(workingDir, "events.jsonl"),
+        [
+          JSON.stringify({ t: now - 8_000, type: "start", cli: "opencode", sessionId: "ses_r2" }),
+          JSON.stringify({ t: now - 5_000, type: "status", status: "working", sessionId: "ses_r2" }),
+          JSON.stringify({ t: now - 3_000, type: "tool", phase: "start", tool: "Bash", summary: "bun test", sessionId: "ses_r2", subSessionId: "ses_c2" }),
+          JSON.stringify({ t: now - 1_500, type: "status", status: "idle", sessionId: "ses_r2", subSessionId: "ses_c2" }),
+        ].join("\n") + "\n",
+      );
+
+      const agyIdleDir = join(stateDir, "runs", "agy-stopped-idle");
+      mkdirSync(agyIdleDir, { recursive: true });
+      writeFileSync(
+        join(agyIdleDir, "events.jsonl"),
+        [
+          JSON.stringify({ t: now - 6_000, type: "start", cli: "agy", pid: process.pid, model: "gemini-4-pro" }),
+          JSON.stringify({ t: now - 3_000, type: "status", status: "working" }),
+          JSON.stringify({ t: now - 500, type: "status", status: "idle", reason: "done" }),
+        ].join("\n") + "\n",
+      );
+
+      const symDir = join(stateDir, "runs", "opencode-sym");
+      mkdirSync(symDir, { recursive: true });
+      symlinkSync(join(blockedDir, "events.jsonl"), join(symDir, "events.jsonl"));
+
+      const state = loadStatusLineState(undefined, { HERDR_JEV_STATE_DIR: stateDir }, now);
+      expect(state.activeRuns).toBe(2);
+      expect(state.activeWorkers!.some((w) => w.name === "agy")).toBe(false);
+      const blockedWorker = state.activeWorkers!.find((w) => w.status === "blocked");
+      expect(blockedWorker).toMatchObject({ name: "opencode", status: "blocked", activity: "blocked: approval" });
+      const runningWorker = state.activeWorkers!.find((w) => w.status === "running");
+      expect(runningWorker).toMatchObject({ name: "opencode", status: "running", activity: "Bash: bun test" });
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
   test("readGitStatus reports branch, dirty counts, and ahead count on a real temp git repo", () => {
     const root = mkdtempSync(join(tmpdir(), "statusline-git-"));
     try {

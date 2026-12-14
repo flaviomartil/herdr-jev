@@ -162,6 +162,15 @@ export function reportFacts(trusted: string, report: string): ReportFacts {
   }
 }
 
+function normalizeExternalClient(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const cleaned = cleanLine(raw).toLowerCase()
+  if (cleaned === '') return undefined
+  if (cleaned === 'antigravity') return 'agy'
+  if (cleaned === 'claude-subagent') return 'claude'
+  return cleaned
+}
+
 export function deriveExternal(
   prev: HarnessExternalRow | undefined,
   agentId: string,
@@ -169,10 +178,21 @@ export function deriveExternal(
   startedAt: number,
   now: number,
   line: string,
+  client?: string,
 ): HarnessExternalRow | null {
   if (prev !== undefined && prev.status !== 'running') return null
   if (state === null) return null
-  const base: HarnessExternalRow = prev ?? { agentId, client: 'codex', model: null, status: 'running', startedAt, lastLine: '' }
+  const runRec = recordOf(state.run)
+  const stateRec = recordOf(state)
+  const derivedClient =
+    normalizeExternalClient(client) ??
+    normalizeExternalClient(runRec?.cli) ??
+    normalizeExternalClient(runRec?.client) ??
+    normalizeExternalClient(stateRec?.cli) ??
+    normalizeExternalClient(stateRec?.client)
+  const base: HarnessExternalRow = prev
+    ? (derivedClient !== undefined && prev.client !== derivedClient ? { ...prev, client: derivedClient } : prev)
+    : { agentId, client: derivedClient ?? 'codex', model: null, status: 'running', startedAt, lastLine: '' }
   const lastLine = line === '' ? base.lastLine : line
   if (state.run !== null) {
     const model = state.run.model === '' ? base.model : cleanLine(state.run.model)

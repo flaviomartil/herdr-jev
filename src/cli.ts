@@ -2305,7 +2305,7 @@ const adapterCommand = program
 
 adapterCommand
   .command("install <target>")
-  .description("Install a native harness adapter (e.g. opencode)")
+  .description("Install a native harness adapter (opencode, codex, agy)")
   .option("--dry-run", "Preview target paths without writing files")
   .action(async (target: string, options: { dryRun?: boolean }) => {
     const { installAdapter } = await import("./adapters/install.js");

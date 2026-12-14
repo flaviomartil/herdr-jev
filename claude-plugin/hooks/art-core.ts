@@ -1,4 +1,4 @@
-export type ArtKind = "claude" | "codex" | "agy" | "haiku" | "other";
+export type ArtKind = "claude" | "codex" | "agy" | "opencode" | "haiku" | "other";
 export type RoleMark = "explore" | "implement" | "review" | "mechanical";
 export type ArtState = "running" | "waiting" | "failed" | "done" | "idle" | "gone";
 export type Pixel = number | null;
@@ -47,6 +47,18 @@ const SHAPES: Record<ArtKind, readonly string[]> = {
     ".b.bb.bb.b",
     "..........",
   ],
+  opencode: [
+    ".h.bbbb.h.",
+    ".bbbbbbbb.",
+    "b.bbbbbb.b",
+    "b.bebbeb.b",
+    ".bbbbbbbb.",
+    ".bbddddbb.",
+    "..bbbbbb..",
+    "..b.bb.b..",
+    ".dd....dd.",
+    "..........",
+  ],
   haiku: [
     "..........",
     "....bb....",
@@ -79,6 +91,7 @@ const HUES: Record<ArtKind, { b: number; d: number; h: number }> = {
   claude: { b: 0x8f6bff, d: 0x5a3fc0, h: 0xc3adff },
   codex: { b: 0xf0b429, d: 0xa87310, h: 0xffe08a },
   agy: { b: 0x1fbfa4, d: 0x0f7f6c, h: 0x8ff0dc },
+  opencode: { b: 0xff7a45, d: 0xb8431b, h: 0xffc09f },
   haiku: { b: 0xf06292, d: 0xa83560, h: 0xffb3cf },
   other: { b: 0x9aa0a6, d: 0x5f6368, h: 0xdadce0 },
 };

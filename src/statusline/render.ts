@@ -3,10 +3,11 @@ import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { healthFile, type HealthData } from "../failover/health.js";
-import { readBoundedHead, readBoundedTail } from "../herdr/bounded-read.js";
+import { readBoundedHead } from "../herdr/bounded-read.js";
 import { ANSI_PATTERN, redactSecrets } from "../herdr/pane-text.js";
 import { isTestGuardActive, legacyStateDir, resolveStateDir } from "../herdr/state-dir.js";
-import { parseEvents, summarize } from "../panes/events.js";
+import { readBoundedEvents } from "../panes/event-reader.js";
+import { resolveEffectiveStatusEvent, summarize } from "../panes/events.js";
 
 export const STATUSLINE_STYLES = ["powerline", "arc", "minimal"] as const;
 export type StatusLineStyle = (typeof STATUSLINE_STYLES)[number];
@@ -591,7 +592,7 @@ function modelLabel(input: StatusLineInput, env?: NodeJS.ProcessEnv): string {
 }
 
 function shortModelForHud(raw: string | null | undefined, env?: NodeJS.ProcessEnv): string | null {
-  const clean = sanitizeStatusLineText(raw, 36, { env });
+  const clean = sanitizeStatusLineText(raw, 64, { env });
   if (!clean) return null;
   const lower = clean.toLowerCase();
   if (lower.includes("opus")) return "opus";
@@ -602,7 +603,9 @@ function shortModelForHud(raw: string | null | undefined, env?: NodeJS.ProcessEn
   if (gptMatch) return gptMatch[0];
   const geminiMatch = lower.match(/gemini-\d+(?:[.-]\d+)?/);
   if (geminiMatch) return geminiMatch[0].replace(/-(\d+)$/, ".$1");
-  return clean.length > 16 ? clean.slice(0, 16) : clean;
+  const slashIdx = clean.lastIndexOf("/");
+  const leaf = slashIdx > 0 && slashIdx < clean.length - 1 ? clean.slice(slashIdx + 1) : clean;
+  return leaf.length > 24 ? `${leaf.slice(0, 23)}…` : leaf;
 }
 
 function effortLabel(input: StatusLineInput, env?: NodeJS.ProcessEnv): string | null {
@@ -2035,40 +2038,53 @@ function readActiveRuns(
     for (const entry of readdirSync(runsRoot, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       const evPath = join(runsRoot, entry.name, "events.jsonl");
-      const raw = readBoundedTail(evPath, 256 * 1024);
-      if (!raw) continue;
+      const read = readBoundedEvents(evPath);
+      if (!read || (read.events.length === 0 && read.headEvents.length === 0)) continue;
       try {
-        const events = parseEvents(raw) as Array<{ t: number; type: string; [key: string]: unknown }>;
-        const summary = summarize(entry.name, events as any);
+        const { events, headEvents, tailEvents } = read;
+        const summary = summarize(entry.name, events);
         if (summary.state !== "running") continue;
-        const lastStatus = [...events].reverse().find((e) => e.type === "status");
-        if (lastStatus && (lastStatus.state === "idle" || lastStatus.state === "error")) continue;
+        const effectiveStatus = resolveEffectiveStatusEvent(events);
+        const lastStatus = effectiveStatus?.event;
+        const lastStatusValue = effectiveStatus?.status ?? null;
+        if (lastStatusValue === "idle" || lastStatusValue === "error") continue;
         count += 1;
 
         const startEv = [...events].reverse().find((e) => e.type === "start");
-        const lastTool = [...events].reverse().find((e) => e.type === "tool");
-        const lastOut = [...events].reverse().find((e) => e.type === "out");
-        const lastEv = events[events.length - 1];
+        const lastTool = [...tailEvents].reverse().find((e) => e.type === "tool");
+        const lastOut = [...tailEvents].reverse().find((e) => e.type === "out");
+        const lastEv = tailEvents[tailEvents.length - 1] ?? headEvents[headEvents.length - 1];
 
         let activity: string | null = null;
-        if (lastStatus?.state === "blocked") {
-          const reason = typeof lastStatus.reason === "string" ? sanitizeStatusLineText(lastStatus.reason, 24, { env, strictSecrets: true }) : "";
+        if (lastStatusValue === "blocked") {
+          const reason = typeof lastStatus?.reason === "string" ? sanitizeStatusLineText(lastStatus.reason, 24, { env, strictSecrets: true }) : "";
           activity = reason ? `blocked: ${reason}` : "blocked";
+        } else if (lastStatusValue === "retry") {
+          const reason = typeof lastStatus?.reason === "string" ? sanitizeStatusLineText(lastStatus.reason, 24, { env, strictSecrets: true }) : "";
+          activity = reason ? `retry: ${reason}` : "retry";
         } else if (lastTool && typeof lastTool.tool === "string") {
-          const cmd = typeof lastTool.command === "string" ? `: ${lastTool.command}` : "";
-          activity = sanitizeStatusLineText(`${lastTool.tool}${cmd}`, 34, { env, strictSecrets: true }) || null;
+          const detail = typeof lastTool.summary === "string" && lastTool.summary.trim()
+            ? `: ${lastTool.summary}`
+            : typeof lastTool.command === "string" && lastTool.command.trim()
+              ? `: ${lastTool.command}`
+              : "";
+          activity = sanitizeStatusLineText(`${lastTool.tool}${detail}`, 34, { env, strictSecrets: true }) || null;
         } else if (lastOut && typeof lastOut.line === "string") {
           activity = sanitizeStatusLineText(lastOut.line, 34, { env, strictSecrets: true }) || null;
         }
 
-        const model = typeof startEv?.model === "string" ? sanitizeStatusLineText(startEv.model, 32, { env }) || null : null;
+        const headModelEv = !summary.model && headEvents.length > 0
+          ? [...headEvents].reverse().find((e) => typeof e.model === "string" && e.model.trim())
+          : undefined;
+        const rawModel = summary.model ?? (typeof headModelEv?.model === "string" ? headModelEv.model : null);
+        const model = rawModel ? sanitizeStatusLineText(rawModel, 64, { env }) || null : null;
         const elapsedMs = summary.startedAt !== null ? Math.max(0, now - summary.startedAt) : null;
         workers.push({
           name: inferWorkerName(entry.name, startEv, env),
           model,
           activity,
           elapsedMs,
-          status: lastStatus?.state === "blocked" ? "blocked" : "running",
+          status: lastStatusValue === "blocked" ? "blocked" : lastStatusValue === "retry" ? "retry" : "running",
           lastAt: typeof lastEv?.t === "number" ? lastEv.t : summary.startedAt ?? 0,
         });
       } catch {

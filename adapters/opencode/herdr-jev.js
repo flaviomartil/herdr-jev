@@ -1,152 +1,146 @@
-import { appendFile, lstat, mkdir } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import {
+  acquireFileLock,
+  ANSI_PATTERN,
+  appendLockedEvent,
+  buildReceiptEvent,
+  classifyVerificationCommand,
+  extractEnvContext,
+  extractShellCommand,
+  extractToolSummary,
+  finiteNonNegative,
+  nonEmptyString,
+  redactSecrets,
+  redactTailWindow,
+  resolveStateRoot,
+  safeRunId,
+} from "../shared/events-runtime.js";
 
-const MAX_REDACT_CHARS = 4096;
+export {
+  acquireFileLock,
+  classifyVerificationCommand,
+  redactSecrets,
+  resolveStateRoot,
+};
+
 const MAX_TRACKED_KEYS = 2000;
 const DEFAULT_TOAST_DEBOUNCE_MS = 4000;
 const TOAST_DEDUPE_WINDOW_MS = 60_000;
 const TOAST_RATE_WINDOW_MS = 60_000;
 const TOAST_RATE_CAP = 4;
 const MAX_TOAST_CHARS = 140;
-
-function resolveStateRoot() {
-  const explicit = process.env.HERDR_JEV_STATE_DIR?.trim();
-  if (explicit) return explicit;
-  const xdg = process.env.XDG_STATE_HOME?.trim();
-  if (xdg) return join(xdg, "herdr-jev");
-  const home = process.env.HOME?.trim() || homedir();
-  return join(home, ".local", "state", "herdr-jev");
-}
+const COST_EPSILON = 1e-12;
+const OPENCODE_SHELL_TOOLS = ["bash", "shell", "exec", "terminal", "run_command"];
 
 export function sanitizeRunId(sessionId) {
-  const clean = String(sessionId || "session").replace(/[^A-Za-z0-9_.-]+/g, "_");
-  return `opencode-${clean}`.slice(0, 64);
+  return safeRunId("opencode", sessionId, { stripLeadingPunct: false });
 }
 
-const KEY_CHAR = "[a-zA-Z0-9_.-]";
-const SECRET_WORD = "(?:pass(?:word|wd|wrd|phrase)|secret|token|api[_-]?key|bearer|credential)";
-const SEPARATOR = "(?:===|==(?!=)|=>|:=|!==|!=(?!=)|=(?![=>])|:(?!=))";
-const KEY_PART = `(?:(?=${KEY_CHAR}*?${SECRET_WORD})${KEY_CHAR}+|${KEY_CHAR}*?api[ ]key)`;
-const KEY_PREFIX = `(?<!${KEY_CHAR})${KEY_PART}["']?\\]?\\s*${SEPARATOR}`;
-const QUOTED_OR_OPEN = "(?<q>[\"'])(?:(?:\\\\.|(?!\\k<q>)[^\\\\])*(?<c>\\k<q>)|[^\\r\\n]*)";
-const VALUE_CHAR = `[^\\s"';&,}]`;
-const PLAIN_VALUE = `(?:(?:bearer|basic)\\s+)?${VALUE_CHAR}(?:${VALUE_CHAR}|[}"']+(?=${VALUE_CHAR}))*(?:[;&,](?=(?<seg>[^\\s"';&,}=:]+))\\k<seg>(?![=:]))*`;
-
-const QUOTED_KEY_VALUE = new RegExp(`(?<p>${KEY_PREFIX}\\s*)${QUOTED_OR_OPEN}`, "gi");
-const SPACED_KEY_VALUE = new RegExp(`(?<p>${KEY_PREFIX}[ \\t]+)(?=[^\\s"'])[^\\r\\n]+`, "gi");
-const PLAIN_KEY_VALUE = new RegExp(`(?<p>${KEY_PREFIX}\\s*)${PLAIN_VALUE}`, "gi");
-const QUOTED_FLAG_VALUE = new RegExp(
-  `(?<![a-z0-9_-])(?<p>--[a-z0-9_-]*${SECRET_WORD}\\b["']?\\s+)${QUOTED_OR_OPEN}`,
-  "gi",
-);
-const PLAIN_FLAG_VALUE = new RegExp(
-  `(?<![a-z0-9_-])(?<p>--[a-z0-9_-]*${SECRET_WORD}\\b["']?\\s+)${PLAIN_VALUE}`,
-  "gi",
-);
-
-function looksLikeBasicCredential(token) {
-  return /[0-9+=]/.test(token) || /[A-Z]/.test(token.slice(1));
+function roundUsd(value) {
+  return Math.round(value * 1e10) / 1e10;
 }
 
-function looksLikeHostAndPort(user, rest) {
-  return /^\d{1,5}\//.test(rest) && (user === "localhost" || user.includes("."));
+function formatModelObj(obj) {
+  if (!obj || typeof obj !== "object") return null;
+  const provider = nonEmptyString(obj.providerID) ?? nonEmptyString(obj.providerId) ?? nonEmptyString(obj.provider);
+  const modelId = nonEmptyString(obj.modelID) ?? nonEmptyString(obj.modelId) ?? nonEmptyString(obj.id);
+  if (provider && modelId) {
+    return modelId.startsWith(`${provider}/`) ? modelId : `${provider}/${modelId}`;
+  }
+  if (modelId) return modelId;
+  return null;
 }
 
-const ANSI_PATTERN = new RegExp(
-  [
-    "\\x1b\\][^\\x07\\x1b\\n]*(?:\\x07|\\x1b\\\\)?",
-    "\\x1b[PX^_][^\\x1b\\n]*(?:\\x1b\\\\)?",
-    "\\x1b\\[[0-?]*[ -/]*[@-~]",
-    "\\x1b[ -/]*[0-~]",
-    "\\x1b",
-    "[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f]",
-  ].join("|"),
-  "g",
-);
-const PEM_PRIVATE_KEY =
-  /-----BEGIN\s+(?:[A-Z0-9-]+\s+)*PRIVATE KEY(?:\s+BLOCK)?-----(?:[\s\S]*?-----END\s+(?:[A-Z0-9-]+\s+)*PRIVATE KEY(?:\s+BLOCK)?-----|(?:[\r\n \t]+[A-Za-z0-9+/=]{8,})+)?/g;
-const ORPHAN_PEM_TAIL =
-  /(?:^|[\r\n])(?:[A-Za-z0-9+/=]{16,}[\r\n \t]+)*-----END\s+(?:[A-Z0-9-]+\s+)*PRIVATE KEY(?:\s+BLOCK)?-----/g;
+function extractModelString(...sources) {
+  for (const src of sources) {
+    if (!src) continue;
+    if (typeof src === "string") {
+      const clean = nonEmptyString(src);
+      if (clean) return redactSecrets(clean).slice(0, 160);
+      continue;
+    }
+    if (typeof src !== "object") continue;
 
-export function redactSecrets(input) {
-  if (!input) return "";
-  let text = String(input).replace(ANSI_PATTERN, "");
-  if (text.length > MAX_REDACT_CHARS) {
-    text = text.slice(0, MAX_REDACT_CHARS - 12) + " [TRUNCATED]";
+    for (const key of ["to", "nextModel", "newModel", "targetModel", "selectedModel", "model"]) {
+      const val = src[key];
+      if (typeof val === "string") {
+        const clean = nonEmptyString(val);
+        if (clean) return redactSecrets(clean).slice(0, 160);
+      } else if (val && typeof val === "object") {
+        const formatted = formatModelObj(val);
+        if (formatted) return redactSecrets(formatted).slice(0, 160);
+      }
+    }
+
+    const direct = formatModelObj({
+      providerID: src.providerID ?? src.providerId ?? src.provider,
+      modelID: src.modelID ?? src.modelId,
+    });
+    if (direct) return redactSecrets(direct).slice(0, 160);
   }
-  text = text.replace(QUOTED_KEY_VALUE, "$<p>$<q>[REDACTED]$<c>");
-  text = text.replace(SPACED_KEY_VALUE, "$<p>[REDACTED]");
-  text = text.replace(PLAIN_KEY_VALUE, "$<p>[REDACTED]");
-  text = text.replace(QUOTED_FLAG_VALUE, "$<p>$<q>[REDACTED]$<c>");
-  text = text.replace(PLAIN_FLAG_VALUE, "$<p>[REDACTED]");
-  if (text.includes("-----BEGIN")) {
-    text = text.replace(PEM_PRIVATE_KEY, "[REDACTED]");
-  }
-  if (text.includes("-----END")) {
-    text = text.replace(ORPHAN_PEM_TAIL, "\n[REDACTED]");
-  }
-  text = text.replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/g, "Bearer [REDACTED]");
-  text = text.replace(/\b(bearer)\s+[A-Za-z0-9._~+/-]{8,}=*/gi, "$1 [REDACTED]");
-  text = text.replace(/(\bAuthorization["']?\s*[:=]\s*["']?Basic\s+)[A-Za-z0-9+/_-]+={0,2}/gi, "$1[REDACTED]");
-  text = text.replace(/\bBasic\s+([A-Za-z0-9+/]{8,}={0,2})(?![A-Za-z0-9+/=])/g, (match, token) =>
-    looksLikeBasicCredential(token) ? "Basic [REDACTED]" : match,
-  );
-  text = text.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{6,})?\b/g, "[REDACTED]");
-  text = text.replace(
-    /\b(?:sk-[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9_-]+|glpat-[A-Za-z0-9_-]+|AIza[0-9A-Za-z_-]{20,}|hf_[A-Za-z0-9]{16,}|npm_[A-Za-z0-9]{16,}|pypi-[A-Za-z0-9_-]{16,})\b/g,
-    "[REDACTED]",
-  );
-  text = text.replace(/\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g, "[REDACTED]");
-  if (text.includes("://")) {
-    text = text.replace(
-      /(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]{1,20}:\/\/)([^\s:@/]*):([^\s]{1,2048})@/g,
-      (match, scheme, user, rest) => (looksLikeHostAndPort(user, rest) ? match : `${scheme}${user}:[REDACTED]@`),
-    );
-  }
-  if (text.includes("@")) {
-    text = text.replace(/(?<![a-zA-Z0-9_.~%-])([a-zA-Z0-9_.~%-]+):([^\s/]{1,512})@/g, "$1:[REDACTED]@");
-  }
-  text = text.replace(/\b(?=[0-9a-fA-F]{0,128}[0-9])[0-9a-fA-F]{32,}\b/g, "[REDACTED]");
-  text = text.replace(
-    /\b(?=[A-Za-z0-9_+=~-]{0,128}[0-9])(?=[A-Za-z0-9_+=~-]{0,128}[a-zA-Z])[A-Za-z0-9_+=~-]{32,}={0,2}(?![A-Za-z0-9_+=~-])/g,
-    "[REDACTED]",
-  );
-  text = text.replace(
-    /(?<![/A-Za-z0-9_.+-])(?=[A-Za-z0-9+/]{0,128}[0-9])(?=[A-Za-z0-9+/]{0,128}[a-zA-Z])[A-Za-z0-9+/]{32,}={0,2}(?![/A-Za-z0-9_.=-])/g,
-    "[REDACTED]",
-  );
-  return text;
+  return null;
 }
 
-export function classifyVerificationCommand(command) {
-  if (!command || typeof command !== "string") return null;
-  const normalized = command.trim();
-  if (!normalized) return null;
+function extractUsageFields(source) {
+  if (!source || typeof source !== "object") return null;
+  const tokens = source.tokens && typeof source.tokens === "object" ? source.tokens : source;
+  const inputTokens = finiteNonNegative(tokens?.input ?? tokens?.inputTokens ?? tokens?.input_tokens);
+  const outputTokens = finiteNonNegative(tokens?.output ?? tokens?.outputTokens ?? tokens?.output_tokens);
+  const cacheReadTokens = finiteNonNegative(
+    tokens?.cache?.read ?? tokens?.cacheRead ?? tokens?.cacheReadTokens ?? tokens?.cache_read_tokens,
+  );
+  const costUsd = finiteNonNegative(source.cost ?? source.costUsd ?? source.cost_usd);
+  const hasPositive = (inputTokens ?? 0) > 0
+    || (outputTokens ?? 0) > 0
+    || (cacheReadTokens ?? 0) > 0
+    || (costUsd ?? 0) > 0;
+  if (!hasPositive) return null;
+  return {
+    ...(inputTokens !== null ? { inputTokens } : {}),
+    ...(outputTokens !== null ? { outputTokens } : {}),
+    ...(cacheReadTokens !== null ? { cacheReadTokens } : {}),
+    ...(costUsd !== null ? { costUsd } : {}),
+  };
+}
 
-  if (
-    /\b(?:bun|npm|pnpm|yarn|deno|cargo|go|mix|dotnet|gradle|mvn)\s+(?:run\s+)?test\b/i.test(normalized)
-    || /\b(?:vitest|jest|pytest|playwright|mocha|rspec|phpunit|ctest|ava|tap)\b/i.test(normalized)
-    || /\bnode\s+--test\b/i.test(normalized)
-  ) {
-    return "test";
+function extractDurationMs(output, startedAt, currentMs) {
+  if (output && typeof output === "object") {
+    const meta = output.metadata;
+    for (const candidate of [
+      meta?.durationMs,
+      meta?.duration_ms,
+      meta?.duration,
+      output.durationMs,
+      output.duration_ms,
+    ]) {
+      const n = finiteNonNegative(candidate);
+      if (n !== null) return Math.round(n);
+    }
+    const start = finiteNonNegative(output.time?.start ?? meta?.time?.start);
+    const end = finiteNonNegative(output.time?.end ?? meta?.time?.end);
+    if (start !== null && end !== null && end >= start) return Math.round(end - start);
   }
-
-  if (
-    /\b(?:bun|npm|pnpm|yarn)\s+(?:run\s+)?(?:lint|typecheck|check|format:check)\b/i.test(normalized)
-    || /\b(?:eslint|biome|oxlint|ruff|flake8|pylint|clippy|stylelint|prettier|mypy|pyright|golangci-lint)\b/i.test(normalized)
-    || /\btsc\b[^\n]*--noEmit\b/i.test(normalized)
-  ) {
-    return "lint";
+  if (typeof startedAt === "number" && Number.isFinite(startedAt) && currentMs >= startedAt) {
+    return Math.round(currentMs - startedAt);
   }
+  return null;
+}
 
-  if (
-    /\b(?:bun|npm|pnpm|yarn|cargo|go|docker|gradle|mvn|dotnet)\s+(?:run\s+)?build\b/i.test(normalized)
-    || /\b(?:tsc|webpack|vite\s+build|next\s+build|esbuild|rollup|tsup|cmake|make)\b/i.test(normalized)
-  ) {
-    return "build";
+function extractInteractionMessage(props, fallbackKey) {
+  const candidates = [
+    props?.permission,
+    props?.title,
+    props?.message,
+    props?.reply,
+    props?.decision,
+    Array.isArray(props?.questions) ? props.questions[0]?.header ?? props.questions[0]?.question : null,
+    props?.[fallbackKey],
+  ];
+  for (const val of candidates) {
+    if (typeof val === "string") {
+      const clean = redactSecrets(val.replace(ANSI_PATTERN, "")).replace(/\s+/g, " ").trim();
+      if (clean) return clean.slice(0, 160);
+    }
   }
-
   return null;
 }
 
@@ -158,13 +152,6 @@ function sessionIdFromEvent(event) {
     ?? props.part?.sessionID
     ?? props.info?.id
     ?? null;
-}
-
-function extractCommand(toolName, args) {
-  const lower = String(toolName || "").toLowerCase();
-  if (!["bash", "shell", "exec", "terminal", "run_command"].includes(lower)) return null;
-  const cmd = args?.command ?? args?.cmd ?? args?.CommandLine;
-  return typeof cmd === "string" && cmd.trim() ? cmd.trim() : null;
 }
 
 function extractExitCode(output) {
@@ -183,23 +170,7 @@ function extractRawOutput(output) {
 }
 
 function redactOutputTail(output, tailChars = 500) {
-  const clean = extractRawOutput(output).replace(ANSI_PATTERN, "");
-  if (!clean) return "";
-  let window = clean;
-  if (window.length > MAX_REDACT_CHARS) {
-    window = window.slice(-MAX_REDACT_CHARS);
-    const nl = window.indexOf("\n");
-    if (nl !== -1 && nl < window.length - tailChars) {
-      window = window.slice(nl + 1);
-    } else {
-      const ws = window.search(/\s/);
-      if (ws !== -1 && ws < window.length - tailChars) {
-        window = window.slice(ws + 1);
-      }
-    }
-  }
-  const redacted = redactSecrets(window);
-  return redacted.length > tailChars ? redacted.slice(-tailChars) : redacted;
+  return redactTailWindow(extractRawOutput(output), tailChars, true);
 }
 
 function trimSet(set) {
@@ -261,6 +232,9 @@ export const HerdrJevPlugin = async ({
   const cwd = directory || process.cwd();
   const startedSessions = new Set();
   const childToParent = new Map();
+  const sessionModels = new Map();
+  const seenUsageKeys = new Set();
+  const messageUsageState = new Map();
   const pendingCalls = new Map();
   const completedCalls = new Set();
   const writeChains = new Map();
@@ -269,6 +243,22 @@ export const HerdrJevPlugin = async ({
   const toastRateBuckets = new Map();
   const sessionStats = new Map();
   let lastMonoTs = Number.NEGATIVE_INFINITY;
+
+  function updateSessionModel(rootId, ...sources) {
+    const model = extractModelString(...sources);
+    if (!model) {
+      return { model: sessionModels.get(rootId) ?? null, changed: false };
+    }
+    const prev = sessionModels.get(rootId) ?? null;
+    const changed = prev !== model;
+    sessionModels.set(rootId, model);
+    trimMap(sessionModels);
+    return { model, changed };
+  }
+
+  function childSubSessionId(sessionId, rootId) {
+    return sessionId && sessionId !== rootId ? sessionId : undefined;
+  }
 
   function readNow() {
     const raw = typeof now === "function" ? now() : Date.now();
@@ -375,49 +365,25 @@ export const HerdrJevPlugin = async ({
     return current;
   }
 
-  async function isSafeDirOrMissing(target) {
-    try {
-      const st = await lstat(target);
-      return !st.isSymbolicLink() && st.isDirectory();
-    } catch (err) {
-      return Boolean(err && err.code === "ENOENT");
-    }
-  }
-
-  async function isSafeFileOrMissing(target) {
-    try {
-      const st = await lstat(target);
-      return !st.isSymbolicLink() && st.isFile();
-    } catch (err) {
-      return Boolean(err && err.code === "ENOENT");
-    }
-  }
-
   function enqueueWrite(sessionId, payload) {
     if (!sessionId) return Promise.resolve();
     const rootId = rootSessionId(sessionId);
     const runId = sanitizeRunId(rootId);
-    const stateRoot = resolveStateRoot();
-    const runsRoot = join(stateRoot, "runs");
-    const dir = join(runsRoot, runId);
-    const file = join(dir, "events.jsonl");
-    const line = `${JSON.stringify({ t: Date.now(), ...payload })}\n`;
+    const eventRecord = { t: Date.now(), ...payload };
 
     const prev = writeChains.get(runId) ?? Promise.resolve();
-    const next = prev.then(async () => {
-      if (!(await isSafeDirOrMissing(runsRoot)) || !(await isSafeDirOrMissing(dir))) return;
-      if (!(await isSafeFileOrMissing(file))) return;
-      await mkdir(dir, { recursive: true, mode: 0o700 });
-      await appendFile(file, line, { mode: 0o600 });
+    const next = prev.then(() => {
+      appendLockedEvent(runId, eventRecord, { env: process.env, needContext: false });
     }).catch(() => {});
     writeChains.set(runId, next);
     trimMap(writeChains);
     return next;
   }
 
-  async function ensureStarted(sessionId) {
+  async function ensureStarted(sessionId, modelOverride = null) {
     if (!sessionId) return;
     const rootId = rootSessionId(sessionId);
+    const model = modelOverride ?? sessionModels.get(rootId) ?? null;
     if (startedSessions.has(rootId)) return;
     startedSessions.add(rootId);
     trimSet(startedSessions);
@@ -425,13 +391,101 @@ export const HerdrJevPlugin = async ({
       type: "start",
       cli: "opencode",
       sessionId: rootId,
+      ...(model ? { model } : {}),
       cwd,
+      ...extractEnvContext(process.env, { useSelfPid: true }),
     });
+  }
+
+  function computeUsageDelta(rootId, sessionId, usage, { kind, messageId, stepId, fallbackTag }) {
+    if (!messageId) {
+      const key = `${rootId}:${fallbackTag}:${usage.inputTokens ?? ""}:${usage.outputTokens ?? ""}:${usage.cacheReadTokens ?? ""}:${usage.costUsd ?? ""}`;
+      if (seenUsageKeys.has(key)) return null;
+      seenUsageKeys.add(key);
+      trimSet(seenUsageKeys);
+      return usage;
+    }
+
+    const stateKey = `${rootId}\0${sessionId}\0${messageId}`;
+    let state = messageUsageState.get(stateKey);
+    if (!state) {
+      state = {
+        seenStepIds: new Set(),
+        stepTotals: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0 },
+        emittedTotals: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0 },
+      };
+      messageUsageState.set(stateKey, state);
+      trimMap(messageUsageState);
+    }
+
+    let target;
+    if (kind === "step-finish") {
+      if (stepId) {
+        if (state.seenStepIds.has(stepId)) return null;
+        state.seenStepIds.add(stepId);
+      }
+      state.stepTotals.inputTokens += usage.inputTokens ?? 0;
+      state.stepTotals.outputTokens += usage.outputTokens ?? 0;
+      state.stepTotals.cacheReadTokens += usage.cacheReadTokens ?? 0;
+      state.stepTotals.costUsd = roundUsd(state.stepTotals.costUsd + (usage.costUsd ?? 0));
+      target = state.stepTotals;
+    } else {
+      target = {
+        inputTokens: usage.inputTokens ?? 0,
+        outputTokens: usage.outputTokens ?? 0,
+        cacheReadTokens: usage.cacheReadTokens ?? 0,
+        costUsd: usage.costUsd ?? 0,
+      };
+    }
+
+    const dIn = Math.max(0, target.inputTokens - state.emittedTotals.inputTokens);
+    const dOut = Math.max(0, target.outputTokens - state.emittedTotals.outputTokens);
+    const dCache = Math.max(0, target.cacheReadTokens - state.emittedTotals.cacheReadTokens);
+    const rawCostDelta = target.costUsd - state.emittedTotals.costUsd;
+    const dCost = rawCostDelta > COST_EPSILON ? roundUsd(rawCostDelta) : 0;
+
+    if (dIn === 0 && dOut === 0 && dCache === 0 && dCost === 0) {
+      return null;
+    }
+
+    state.emittedTotals.inputTokens += dIn;
+    state.emittedTotals.outputTokens += dOut;
+    state.emittedTotals.cacheReadTokens += dCache;
+    state.emittedTotals.costUsd = roundUsd(state.emittedTotals.costUsd + dCost);
+
+    return {
+      ...(usage.inputTokens !== undefined || dIn > 0 ? { inputTokens: dIn } : {}),
+      ...(usage.outputTokens !== undefined || dOut > 0 ? { outputTokens: dOut } : {}),
+      ...(usage.cacheReadTokens !== undefined || dCache > 0 ? { cacheReadTokens: dCache } : {}),
+      ...(usage.costUsd !== undefined || dCost > 0 ? { costUsd: dCost } : {}),
+    };
+  }
+
+  async function recordUsage(sessionId, source, meta, modelOverride = null) {
+    if (!sessionId) return false;
+    const usage = extractUsageFields(source);
+    if (!usage) return false;
+    const rootId = rootSessionId(sessionId);
+    const subSessionId = childSubSessionId(sessionId, rootId);
+    const model = modelOverride ?? sessionModels.get(rootId) ?? null;
+    const delta = computeUsageDelta(rootId, sessionId, usage, meta);
+    if (!delta) return false;
+    await ensureStarted(rootId, model);
+    await enqueueWrite(rootId, {
+      type: "usage",
+      cli: "opencode",
+      sessionId: rootId,
+      ...(subSessionId ? { subSessionId } : {}),
+      ...(model ? { model } : {}),
+      ...delta,
+    });
+    return true;
   }
 
   async function recordToolCompletion(sessionId, callId, toolName, args, output, isError) {
     if (!sessionId) return;
     const rootId = rootSessionId(sessionId);
+    const subSessionId = childSubSessionId(sessionId, rootId);
     const key = callId ? `${rootId}:${callId}` : null;
     if (key && completedCalls.has(key)) return;
     if (key) {
@@ -441,14 +495,17 @@ export const HerdrJevPlugin = async ({
     const prior = key ? pendingCalls.get(key) : null;
     if (key) pendingCalls.delete(key);
 
-    await ensureStarted(rootId);
+    const model = sessionModels.get(rootId) ?? null;
+    await ensureStarted(rootId, model);
     const stats = getSessionStats(rootId);
     stats.hadWork = true;
     stats.completionToasted = false;
     const resolvedTool = toolName || prior?.tool || "unknown";
     const resolvedArgs = args ?? prior?.args;
-    const command = extractCommand(resolvedTool, resolvedArgs);
+    const command = extractShellCommand(resolvedTool, resolvedArgs, OPENCODE_SHELL_TOOLS);
     const redactedCommand = command ? redactSecrets(command).slice(0, 300) : undefined;
+    const toolSummary = extractToolSummary(resolvedTool, resolvedArgs, command, cwd, { fromEnd: false });
+    const durationMs = extractDurationMs(output, prior?.startedAt, readNow());
     const exitCode = extractExitCode(output);
     const failed = Boolean(
       isError
@@ -456,32 +513,43 @@ export const HerdrJevPlugin = async ({
       || output?.error
       || (typeof exitCode === "number" && exitCode !== 0),
     );
+    const phase = failed ? "error" : "done";
 
     await enqueueWrite(rootId, {
       type: "tool",
       cli: "opencode",
       sessionId: rootId,
+      ...(subSessionId ? { subSessionId } : {}),
       callId: callId ?? null,
       tool: resolvedTool,
-      status: failed ? "error" : "done",
+      phase,
+      status: phase,
       exitCode,
+      ...(durationMs !== null ? { durationMs } : {}),
+      ...(toolSummary ? { summary: toolSummary } : {}),
       ...(redactedCommand ? { command: redactedCommand } : {}),
+      ...(model ? { model } : {}),
     });
 
     const receiptKind = command ? classifyVerificationCommand(command) : null;
     if (receiptKind) {
       const summary = redactOutputTail(output, 500).trim().slice(0, 240);
-      await enqueueWrite(rootId, {
-        type: "receipt",
-        cli: "opencode",
-        sessionId: rootId,
-        kind: receiptKind,
-        status: failed ? "fail" : "pass",
-        exitCode: exitCode ?? (failed ? 1 : 0),
-        command: redactedCommand,
-        summary: summary || `${receiptKind} ${failed ? "failed" : "passed"}`,
-        cwd,
-      });
+      await enqueueWrite(
+        rootId,
+        buildReceiptEvent({
+          t: Date.now(),
+          cli: "opencode",
+          sessionId: rootId,
+          subSessionId,
+          kind: receiptKind,
+          failed,
+          tool: resolvedTool,
+          exitCode,
+          command: redactedCommand,
+          summary,
+          cwd,
+        }),
+      );
       if (failed) {
         stats.failCount += 1;
         const detail = summary && summary.toLowerCase() !== `${receiptKind} failed` ? `: ${summary}` : "";
@@ -497,22 +565,29 @@ export const HerdrJevPlugin = async ({
   }
 
   return {
-    "chat.message": async (input) => {
+    "chat.message": async (input, output) => {
       try {
         const sid = input?.sessionID ?? input?.session_id;
         if (!sid) return;
         const rootId = rootSessionId(sid);
-        await ensureStarted(rootId);
-        const stats = getSessionStats(rootId);
-        stats.hadWork = false;
-        stats.passCount = 0;
-        stats.failCount = 0;
-        stats.completionToasted = false;
+        const subSessionId = childSubSessionId(sid, rootId);
+        const { model } = updateSessionModel(rootId, input, output?.message, output);
+        await ensureStarted(rootId, model);
+        if (!subSessionId) {
+          const stats = getSessionStats(rootId);
+          stats.hadWork = false;
+          stats.passCount = 0;
+          stats.failCount = 0;
+          stats.completionToasted = false;
+        }
         await enqueueWrite(rootId, {
           type: "status",
           cli: "opencode",
           sessionId: rootId,
+          ...(subSessionId ? { subSessionId } : {}),
           state: "working",
+          status: "working",
+          ...(model ? { model } : {}),
         });
       } catch {}
     },
@@ -522,24 +597,31 @@ export const HerdrJevPlugin = async ({
         const sid = input?.sessionID ?? input?.session_id;
         if (!sid) return;
         const rootId = rootSessionId(sid);
-        await ensureStarted(rootId);
+        const subSessionId = childSubSessionId(sid, rootId);
+        const model = sessionModels.get(rootId) ?? null;
+        await ensureStarted(rootId, model);
         const stats = getSessionStats(rootId);
         stats.hadWork = true;
         stats.completionToasted = false;
         const args = output?.args ?? input?.args;
         if (input?.callID) {
-          pendingCalls.set(`${rootId}:${input.callID}`, { tool: input.tool, args });
+          pendingCalls.set(`${rootId}:${input.callID}`, { tool: input.tool, args, startedAt: readNow() });
           trimMap(pendingCalls);
         }
-        const command = extractCommand(input?.tool, args);
+        const command = extractShellCommand(input?.tool, args, OPENCODE_SHELL_TOOLS);
+        const toolSummary = extractToolSummary(input?.tool, args, command, cwd, { fromEnd: false });
         await enqueueWrite(rootId, {
           type: "tool",
           cli: "opencode",
           sessionId: rootId,
+          ...(subSessionId ? { subSessionId } : {}),
           callId: input?.callID ?? null,
           tool: input?.tool ?? "unknown",
+          phase: "start",
           status: "start",
+          ...(toolSummary ? { summary: toolSummary } : {}),
           ...(command ? { command: redactSecrets(command).slice(0, 300) } : {}),
+          ...(model ? { model } : {}),
         });
       } catch {}
     },
@@ -563,17 +645,98 @@ export const HerdrJevPlugin = async ({
       try {
         if (!event || typeof event !== "object") return;
         const props = event.properties ?? {};
-        if (props.info?.id && props.info?.parentID) {
-          childToParent.set(props.info.id, props.info.parentID);
+        const parentId = props.info?.parentID ?? props.info?.parentId ?? props.parentID;
+        if (props.info?.id && parentId) {
+          childToParent.set(props.info.id, parentId);
           trimMap(childToParent);
         }
 
         const sid = sessionIdFromEvent(event);
         if (!sid) return;
         const rootId = rootSessionId(sid);
+        const subSessionId = childSubSessionId(sid, rootId);
 
         if (event.type === "session.created") {
-          await ensureStarted(rootId);
+          const { model } = updateSessionModel(rootId, props.info, props);
+          await ensureStarted(rootId, model);
+          return;
+        }
+
+        if (event.type === "session.updated") {
+          const { model, changed } = updateSessionModel(rootId, props.info, props);
+          await ensureStarted(rootId, model);
+          if (changed && model) {
+            await enqueueWrite(rootId, {
+              type: "status",
+              cli: "opencode",
+              sessionId: rootId,
+              ...(subSessionId ? { subSessionId } : {}),
+              state: "working",
+              status: "working",
+              reason: "model",
+              model,
+            });
+          }
+          return;
+        }
+
+        if (event.type === "message.updated") {
+          const info = props.info ?? {};
+          const { model, changed } = updateSessionModel(rootId, info, props);
+          const emittedUsage = await recordUsage(
+            sid,
+            info,
+            {
+              kind: "message.updated",
+              messageId: nonEmptyString(info.id),
+              stepId: null,
+              fallbackTag: `u:${info.id ?? ""}`,
+            },
+            model,
+          );
+          if (changed && model && !emittedUsage) {
+            await ensureStarted(rootId, model);
+            await enqueueWrite(rootId, {
+              type: "status",
+              cli: "opencode",
+              sessionId: rootId,
+              ...(subSessionId ? { subSessionId } : {}),
+              state: "working",
+              status: "working",
+              reason: "model",
+              model,
+            });
+          }
+          return;
+        }
+
+        if (
+          event.type === "permission.asked"
+          || event.type === "permission.replied"
+          || event.type === "question.asked"
+          || event.type === "question.replied"
+          || event.type === "question.rejected"
+        ) {
+          const model = sessionModels.get(rootId) ?? null;
+          await ensureStarted(rootId, model);
+          const isAsked = event.type.endsWith(".asked");
+          const isPermission = event.type.startsWith("permission.");
+          const status = isAsked ? "blocked" : "working";
+          const reason = isPermission
+            ? (isAsked ? "approval" : "approval_replied")
+            : (isAsked ? "question" : (event.type === "question.rejected" ? "question_rejected" : "question_replied"));
+          const message = extractInteractionMessage(props, isPermission ? "permission" : "question");
+          await enqueueWrite(rootId, {
+            type: "status",
+            cli: "opencode",
+            sessionId: rootId,
+            ...(subSessionId ? { subSessionId } : {}),
+            state: status,
+            status,
+            reason,
+            ...(message ? { message, tail: message } : {}),
+            ...(model ? { model } : {}),
+          });
           return;
         }
 
@@ -581,18 +744,27 @@ export const HerdrJevPlugin = async ({
           const kind = typeof props.status === "string" ? props.status : props.status?.type;
           if (typeof kind === "string" && kind.trim()) {
             const lowerKind = kind.trim().toLowerCase();
-            const normalized = lowerKind === "idle" ? "idle" : "working";
             const isRetryOrFailover = lowerKind === "retry" || lowerKind === "retrying" || lowerKind === "failover";
+            const isBlocked = lowerKind === "blocked" || lowerKind === "waiting" || lowerKind === "approval" || lowerKind === "permission";
+            const isError = lowerKind === "error" || lowerKind === "failed";
+            const normalizedState = lowerKind === "idle"
+              ? "idle"
+              : (isBlocked ? "blocked" : (isError ? "error" : "working"));
+            const normalizedStatus = isRetryOrFailover ? "retry" : normalizedState;
+            const { model } = updateSessionModel(rootId, props.status, props);
             const reasonRaw = props.status?.message ?? props.message ?? props.reason ?? "";
             const reason = reasonRaw ? redactSecrets(reasonRaw).slice(0, 300) : "";
-            await ensureStarted(rootId);
+            await ensureStarted(rootId, model);
             await enqueueWrite(rootId, {
               type: "status",
               cli: "opencode",
               sessionId: rootId,
-              state: normalized,
-              ...(isRetryOrFailover ? { retry: true } : {}),
-              ...(reason ? { tail: reason } : {}),
+              ...(subSessionId ? { subSessionId } : {}),
+              state: normalizedState,
+              status: normalizedStatus,
+              ...(isRetryOrFailover ? { retry: true, reason: lowerKind === "failover" ? "failover" : "retry" } : {}),
+              ...(reason ? { message: reason.slice(0, 160), tail: reason } : {}),
+              ...(model ? { model } : {}),
             });
             if (isRetryOrFailover) {
               const attemptNum = typeof props.status?.attempt === "number"
@@ -607,7 +779,7 @@ export const HerdrJevPlugin = async ({
                 message: reason ? `Jev: ${label}${attempt}: ${reason}` : `Jev: ${label}${attempt}`,
                 duration: 4000,
               });
-            } else if (normalized === "idle") {
+            } else if (normalizedState === "idle" && !subSessionId) {
               const stats = getSessionStats(rootId);
               if (stats.hadWork && !stats.completionToasted && stats.failCount === 0) {
                 stats.completionToasted = true;
@@ -619,7 +791,16 @@ export const HerdrJevPlugin = async ({
         }
 
         if (event.type === "session.retry" || event.type === "session.failover" || event.type === "model.failover") {
-          await ensureStarted(rootId);
+          const { model } = updateSessionModel(
+            rootId,
+            props.to,
+            props.nextModel,
+            props.newModel,
+            props.targetModel,
+            props.model,
+            props,
+          );
+          await ensureStarted(rootId, model);
           const reasonRaw = props.message ?? props.reason ?? props.error?.message ?? "";
           const reason = reasonRaw ? redactSecrets(reasonRaw).slice(0, 300) : "";
           const label = event.type.includes("failover") ? "failover" : "retry";
@@ -629,9 +810,13 @@ export const HerdrJevPlugin = async ({
             type: "status",
             cli: "opencode",
             sessionId: rootId,
+            ...(subSessionId ? { subSessionId } : {}),
             state: "working",
+            status: "retry",
+            reason: label,
             retry: true,
-            ...(reason ? { tail: reason } : {}),
+            ...(reason ? { message: reason.slice(0, 160), tail: reason } : {}),
+            ...(model ? { model } : {}),
           });
           await emitToast(rootId, {
             variant: "warning",
@@ -643,9 +828,24 @@ export const HerdrJevPlugin = async ({
 
         if (event.type === "message.part.updated") {
           const part = props.part;
+          const { model } = updateSessionModel(rootId, part, props.info, props);
+          if (part?.type === "step-finish") {
+            await recordUsage(
+              sid,
+              part,
+              {
+                kind: "step-finish",
+                messageId: nonEmptyString(part.messageID),
+                stepId: nonEmptyString(part.id),
+                fallbackTag: `u:${part.messageID ?? part.id ?? ""}`,
+              },
+              model,
+            );
+            return;
+          }
           if (part?.type === "tool" && ["completed", "error"].includes(part.state?.status)) {
             await recordToolCompletion(
-              rootId,
+              sid,
               part.callID,
               part.tool,
               part.state?.input,
@@ -653,6 +853,7 @@ export const HerdrJevPlugin = async ({
                 output: part.state?.output,
                 error: part.state?.error,
                 metadata: part.state?.metadata,
+                time: part.state?.time,
                 isError: part.state?.status === "error" || part.state?.isError === true,
               },
               part.state?.status === "error" || part.state?.isError === true,
@@ -662,23 +863,30 @@ export const HerdrJevPlugin = async ({
         }
 
         if (event.type === "session.idle") {
-          await ensureStarted(rootId);
+          const model = sessionModels.get(rootId) ?? null;
+          await ensureStarted(rootId, model);
           await enqueueWrite(rootId, {
             type: "status",
             cli: "opencode",
             sessionId: rootId,
+            ...(subSessionId ? { subSessionId } : {}),
             state: "idle",
+            status: "idle",
+            ...(model ? { model } : {}),
           });
-          const stats = getSessionStats(rootId);
-          if (stats.hadWork && !stats.completionToasted && stats.failCount === 0) {
-            stats.completionToasted = true;
-            await emitCompletionToast(rootId, stats);
+          if (!subSessionId) {
+            const stats = getSessionStats(rootId);
+            if (stats.hadWork && !stats.completionToasted && stats.failCount === 0) {
+              stats.completionToasted = true;
+              await emitCompletionToast(rootId, stats);
+            }
           }
           return;
         }
 
         if (event.type === "session.error") {
-          await ensureStarted(rootId);
+          const model = sessionModels.get(rootId) ?? null;
+          await ensureStarted(rootId, model);
           const stats = getSessionStats(rootId);
           stats.failCount += 1;
           const message = redactSecrets(props.error?.message ?? props.message ?? "session error").slice(0, 300);
@@ -686,8 +894,12 @@ export const HerdrJevPlugin = async ({
             type: "status",
             cli: "opencode",
             sessionId: rootId,
+            ...(subSessionId ? { subSessionId } : {}),
             state: "error",
+            status: "error",
+            message: message.slice(0, 160),
             tail: message,
+            ...(model ? { model } : {}),
           });
           await emitToast(rootId, {
             variant: "error",
@@ -698,15 +910,18 @@ export const HerdrJevPlugin = async ({
         }
 
         if (event.type === "session.deleted") {
+          if (subSessionId) return;
           const runId = sanitizeRunId(rootId);
           const hadStarted = startedSessions.has(rootId);
           const stats = sessionStats.get(rootId);
+          const model = sessionModels.get(rootId) ?? null;
           const flush = enqueueWrite(rootId, {
             type: "exit",
             cli: "opencode",
             sessionId: rootId,
             outcome: "done",
             code: 0,
+            ...(model ? { model } : {}),
           });
           await flush;
           if ((hadStarted || stats?.hadWork) && !stats?.completionToasted && (stats?.failCount ?? 0) === 0) {
@@ -714,6 +929,7 @@ export const HerdrJevPlugin = async ({
           }
           if (writeChains.get(runId) === flush) writeChains.delete(runId);
           startedSessions.delete(rootId);
+          sessionModels.delete(rootId);
           sessionStats.delete(rootId);
           lastToastAt.delete(rootId);
           toastRateBuckets.delete(rootId);
@@ -725,6 +941,15 @@ export const HerdrJevPlugin = async ({
           }
           for (const key of completedCalls) {
             if (key.startsWith(`${rootId}:`)) completedCalls.delete(key);
+          }
+          for (const key of seenUsageKeys) {
+            if (key.startsWith(`${rootId}:`)) seenUsageKeys.delete(key);
+          }
+          for (const key of messageUsageState.keys()) {
+            if (key.startsWith(`${rootId}\0`)) messageUsageState.delete(key);
+          }
+          for (const [child, parent] of childToParent) {
+            if (parent === rootId) childToParent.delete(child);
           }
         }
       } catch {}

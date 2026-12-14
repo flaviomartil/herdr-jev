@@ -17,7 +17,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { spawn } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { ApiClient, EventStream, resolveSocketPath } from './src/socket.mjs';
 import { Roster, cleanModel } from './src/roster.mjs';
 import { renderFrame, nextZoom, ZOOMS, HIRE_ID } from './src/render.mjs';
@@ -110,7 +110,34 @@ const HEAD = !argv.has('--no-context');
 const FOLLOW = argv.has('--follow');
 let REDUCED_MOTION = argv.has('--reduced-motion') || process.env.HERDR_JEV_REDUCED_MOTION === '1';
 
-const JEV_STATE_DIR = process.env.HERDR_JEV_STATE_DIR || join(homedir(), '.local', 'state', 'herdr-jev');
+function expandHome(value) {
+  if (value === '~') return homedir();
+  return value.startsWith('~/') ? join(homedir(), value.slice(2)) : value;
+}
+
+function resolveOfficeStateDir(env = process.env) {
+  const explicit = env.HERDR_JEV_STATE_DIR?.trim();
+  if (explicit) return resolve(expandHome(explicit));
+  const isForeignPlugin = Boolean(env.HERDR_PLUGIN_ID && env.HERDR_PLUGIN_ID !== 'herdr-jev');
+  const pluginDir = isForeignPlugin ? '' : env.HERDR_PLUGIN_STATE_DIR?.trim();
+  if (pluginDir) return resolve(expandHome(pluginDir));
+  if (env.HERDR_JEV_TEST_GUARD !== '1' && env.AI_HARNESS_TEST_GUARD !== '1') {
+    try {
+      const genDir = env.AI_HARNESS_GENERATED_DIR?.trim() || join(homedir(), '.local', 'share', 'ai-harness', 'generated');
+      const parsed = JSON.parse(readFileSync(join(genDir, 'tool-env.json'), 'utf8'));
+      const configured = parsed?.tools?.['herdr-jev']?.stateDir;
+      if (typeof configured === 'string' && configured.trim()) {
+        const expanded = expandHome(configured.trim());
+        if (isAbsolute(expanded)) return expanded;
+      }
+    } catch {}
+  }
+  const xdgState = env.XDG_STATE_HOME?.trim();
+  if (xdgState) return join(resolve(expandHome(xdgState)), 'herdr-jev');
+  return join(homedir(), '.local', 'state', 'herdr-jev');
+}
+
+const JEV_STATE_DIR = resolveOfficeStateDir();
 let endedLog = [];
 
 function loadEndedLog() {

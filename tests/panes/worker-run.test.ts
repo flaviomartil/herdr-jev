@@ -540,3 +540,85 @@ test("buildInvocation warns when the slim profile or brief is ignored", () => {
   expect(writes.filter((w) => w.includes("only applies to Claude workers"))).toHaveLength(2);
   expect(writes.filter((w) => w.includes("slim worker profile is not active"))).toHaveLength(1);
 });
+
+test("worker-run records paneId/parent/parentRunId on start and isolates child env from HERDR_JEV_RUN_ID", async () => {
+  const dir = mkTmp("worker-env");
+  const bin = join(dir, "opencode");
+  const captured = join(dir, "env.json");
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env bash\nprintf '{"stateDir":"%s","parent":"%s","parentRunId":"%s","runId":"%s"}\\n' "$HERDR_JEV_STATE_DIR" "$HERDR_JEV_PARENT" "$HERDR_JEV_PARENT_RUN_ID" "\${HERDR_JEV_RUN_ID-UNSET}" > ${JSON.stringify(captured)}\necho done\n`,
+    { mode: 0o755 },
+  );
+  const env = fakes.env({
+    HERDR_JEV_STATE_DIR: state.stateDir,
+    HERDR_JEV_NO_TELEMETRY: "1",
+    HERDR_PANE_ID: "pane-worker-1",
+    HERDR_JEV_PARENT: "pane-caller-0",
+    HERDR_JEV_PARENT_RUN_ID: "outer-run-0",
+    HERDR_JEV_RUN_ID: "should-be-stripped",
+    PATH: `${dir}:${process.env.PATH}`,
+  });
+  const code = await runWorker({
+    runId: "r-env-prop",
+    cli: "opencode",
+    model: "opencode-go/muse-ember-1.1-free",
+    promptFile,
+    cwd: work,
+    env,
+    echo: () => undefined,
+  });
+  expect(code).toBe(0);
+  const start = readEvents("r-env-prop", env).find((e) => e.type === "start");
+  expect(start).toMatchObject({
+    cli: "opencode",
+    model: "opencode-go/muse-ember-1.1-free",
+    paneId: "pane-worker-1",
+    parent: "pane-caller-0",
+    parentRunId: "outer-run-0",
+  });
+  const childEnv = JSON.parse(readFileSync(captured, "utf8"));
+  expect(childEnv).toEqual({
+    stateDir: state.stateDir,
+    parent: "pane-caller-0",
+    parentRunId: "r-env-prop",
+    runId: "UNSET",
+  });
+});
+
+test("worker-run falls back to HERDR_PANE_ID as child HERDR_JEV_PARENT when HERDR_JEV_PARENT is unset", async () => {
+  const dir = mkTmp("worker-env-pane");
+  const bin = join(dir, "codex");
+  const captured = join(dir, "env.json");
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env bash\nprintf '{"parent":"%s","parentRunId":"%s","runId":"%s"}\\n' "$HERDR_JEV_PARENT" "$HERDR_JEV_PARENT_RUN_ID" "\${HERDR_JEV_RUN_ID-UNSET}" > ${JSON.stringify(captured)}\necho done\n`,
+    { mode: 0o755 },
+  );
+  const env = fakes.env({
+    HERDR_JEV_STATE_DIR: state.stateDir,
+    HERDR_JEV_NO_TELEMETRY: "1",
+    HERDR_PANE_ID: "pane-only-1",
+    PATH: `${dir}:${process.env.PATH}`,
+  });
+  delete env.HERDR_JEV_PARENT;
+  delete env.HERDR_JEV_RUN_ID;
+  const code = await runWorker({
+    runId: "r-env-pane-only",
+    cli: "codex",
+    model: "gpt-5-5",
+    promptFile,
+    cwd: work,
+    env,
+    echo: () => undefined,
+  });
+  expect(code).toBe(0);
+  const start = readEvents("r-env-pane-only", env).find((e) => e.type === "start");
+  expect(start?.paneId).toBe("pane-only-1");
+  expect(start?.parent).toBeUndefined();
+  expect(JSON.parse(readFileSync(captured, "utf8"))).toEqual({
+    parent: "pane-only-1",
+    parentRunId: "r-env-pane-only",
+    runId: "UNSET",
+  });
+});
