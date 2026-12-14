@@ -1129,6 +1129,10 @@ test("buildDailyReport counts each file in an untracked directory as uncommitted
         readPane: async () => "",
         paneList: [],
         now: fixedNow,
+        git: async (args, cwd) => {
+          const p = spawnSync("git", args, { cwd, encoding: "utf8", env: gitEnv });
+          return { ok: p.status === 0, stdout: p.stdout ?? "", stderr: p.stderr ?? "" };
+        },
       },
       { now: fixedNow },
     );
