@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -81,9 +81,13 @@ describe("radar dependencies", () => {
 
   test("readRadar throws on corrupt graph but returns empty when missing", () => {
     const dir = mkdtempSync(join(tmpdir(), "herdr-jev-test-radar-corrupt-"));
-    expect(readRadar(dir)).toEqual([]);
-    writeFileSync(radarPath(dir), "{ not valid json", "utf8");
-    expect(() => readRadar(dir)).toThrow();
+    try {
+      expect(readRadar(dir)).toEqual([]);
+      writeFileSync(radarPath(dir), "{ not valid json", "utf8");
+      expect(() => readRadar(dir)).toThrow(SyntaxError);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("formatRadar renders a summary and rows", () => {

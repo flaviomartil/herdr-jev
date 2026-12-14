@@ -1108,13 +1108,14 @@ process.exit(0);
 
 test("buildDailyReport counts each file in an untracked directory as uncommitted", async () => {
   const tempDir = mkdtempSync(join(tmpdir(), "herdr-jev-daily-untracked-"));
+  const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
   try {
-    const gitInit = spawnSync("git", ["init"], { cwd: tempDir, encoding: "utf8" });
+    const gitInit = spawnSync("git", ["init"], { cwd: tempDir, encoding: "utf8", env: gitEnv });
     expect(gitInit.status, gitInit.stderr).toBe(0);
     writeFileSync(join(tempDir, "README.md"), "hi\n");
-    const gitAdd = spawnSync("git", ["add", "README.md"], { cwd: tempDir, encoding: "utf8" });
+    const gitAdd = spawnSync("git", ["add", "README.md"], { cwd: tempDir, encoding: "utf8", env: gitEnv });
     expect(gitAdd.status, gitAdd.stderr).toBe(0);
-    const gitCommit = spawnSync("git", ["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", "init"], { cwd: tempDir, encoding: "utf8" });
+    const gitCommit = spawnSync("git", ["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", "init"], { cwd: tempDir, encoding: "utf8", env: gitEnv });
     expect(gitCommit.status, gitCommit.stderr).toBe(0);
     mkdirSync(join(tempDir, "newdir"));
     writeFileSync(join(tempDir, "newdir", "a.txt"), "a\n");
