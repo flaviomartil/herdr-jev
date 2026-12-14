@@ -374,6 +374,34 @@ test("model trimming removes leading zero-width spaces and whitespace in roster"
   expect(roster.head("p1")?.model).toBe("gpt-6.1-sol");
 });
 
+test("a reused pane id starts without the closed pane's ask, command or event", async () => {
+  const { EVENT_MS, Roster } = await import("../herdr-plugin/office/src/roster.mjs");
+  let now = 1000;
+  const roster = new Roster(() => now);
+  roster.update([
+    { pane_id: "w1:p1", agent_status: "blocked" },
+    { pane_id: "w1:p2", agent_status: "working" },
+  ]);
+  roster.setAsk("w1:p1", "delete the branch?", ["y", "n"]);
+  roster.setCommand("w1:p1", "npm test");
+  roster.setEvent("w1:p1", "tests passed", "good");
+  roster.setCommand("w1:p2", "npm test");
+  roster.setEvent("w1:p2", "tests passed", "good");
+  roster.update([]);
+  now += EVENT_MS - 1;
+  roster.update([
+    { pane_id: "w1:p1", agent_status: "blocked" },
+    { pane_id: "w1:p2", agent_status: "working" },
+  ]);
+  const p1 = roster.find("w1:p1");
+  const p2 = roster.find("w1:p2");
+  expect(p1.ask).toBe("");
+  expect(p1.choice).toBeNull();
+  expect(p1.event).toBeNull();
+  expect(p2.command).toBeNull();
+  expect(p2.event).toBeNull();
+});
+
 test("no sparkle on initial roster at launch", () => {
   const officeScript = resolve(import.meta.dir, "../herdr-plugin/office/office.mjs");
   const result = spawnSync("node", [officeScript, "--once", "--demo"], {
