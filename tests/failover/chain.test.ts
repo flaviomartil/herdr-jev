@@ -174,6 +174,14 @@ test("maxAttempts passed by the caller caps the chain", async () => {
   expect(s.ran.length).toBe(2);
 });
 
+test("attempt ceiling is checked before waiting on the only locked target", async () => {
+  const s = setup(() => bad("You've hit your usage limit. try again in 10 minutes"));
+  (s.deps as { maxAttempts?: number }).maxAttempts = 1;
+  expect(await runChain([A], s.deps)).toBe(1);
+  expect(s.ran.length).toBe(1);
+  expect(s.sleeps).toEqual([]);
+});
+
 test("an attempt that throws is recorded as a failure and the chain falls to the next target", async () => {
   const s = setup((t) => {
     if (t.cli === "codex") throw new Error("spawn ENOENT");

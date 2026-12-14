@@ -107,6 +107,10 @@ export async function runChain(chain: Target[], deps: ChainDeps): Promise<number
 
   for (;;) {
     if (signal.aborted) return finish(130);
+    if (attempts >= maxAttempts) {
+      echo(`[failover] attempt ceiling ${maxAttempts} reached`);
+      return finish(lastCode);
+    }
     if (current === null) {
       const t0 = now();
       const open = chain.filter((t) => !tried.has(targetKey(t)));
@@ -132,10 +136,6 @@ export async function runChain(chain: Target[], deps: ChainDeps): Promise<number
         for (const w of waiting) tried.delete(targetKey(w.t));
         continue;
       }
-    }
-    if (attempts >= maxAttempts) {
-      echo(`[failover] attempt ceiling ${maxAttempts} reached`);
-      return finish(lastCode);
     }
     attempts += 1;
     const target = current;
