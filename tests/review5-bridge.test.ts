@@ -31,6 +31,7 @@ if (process.env.FAKE5_HANG && process.env.FAKE5_HANG === command) {
   child.unref();
   const group = (signal) => { try { process.kill(-child.pid, signal); } catch {} };
   if (mode === "stubborn") process.on("SIGTERM", () => {});
+  else if (mode === "graceful") process.on("SIGTERM", () => { group("SIGKILL"); process.stdout.write(JSON.stringify({ status: "approved" })); process.exit(0); });
   else process.on("SIGTERM", async () => {
     group("SIGTERM");
     const end = Date.now() + 2000;
@@ -211,6 +212,33 @@ describe("an interrupted review stops the harness process groups", () => {
     const before = calls().length;
     expect(await harnessProbeAsync(["review-judge"], { scope })).toMatchObject({ ok: false, error: "harness_interrupted" });
     expect(calls()).toHaveLength(before);
+  }, 60_000);
+
+  it("interrupting the default scope settles the pending probe as interrupted and refuses the next probe", async () => {
+    install("graceful", "review-judge");
+    const script = `import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { harnessProbeAsync, interruptHarnessProcesses } from ${JSON.stringify(resolve(import.meta.dir, "../src/harness/bridge.ts"))};
+const pendingProbe = harnessProbeAsync(["review-judge"], { timeout: 30000 });
+const ready = join(process.env.FAKE5_DIR, "tree.pids");
+for (let index = 0; index < 1000 && !existsSync(ready); index++) await new Promise((done) => setTimeout(done, 10));
+interruptHarnessProcesses();
+const pending = await pendingProbe;
+const next = await harnessProbeAsync(["review-judge"], { timeout: 2000 });
+console.log(JSON.stringify({ pending, next }));`;
+    const child = spawn(process.execPath, ["-e", script], { env: { ...process.env, HERDR_ENV: "0", TYPESAFE_API_KEY: "" }, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString(); });
+    const closed = new Promise<number | null>((done) => child.on("close", (code) => done(code)));
+    try {
+      expect(await closed).toBe(0);
+      const result = JSON.parse(stdout.trim().split(/\r?\n/).at(-1)!) as { pending: unknown; next: unknown };
+      expect(result.pending).toMatchObject({ ok: false, error: "harness_interrupted" });
+      expect(result.next).toMatchObject({ ok: false, error: "harness_interrupted" });
+      expect(calls()).toHaveLength(1);
+    } finally {
+      child.kill("SIGKILL");
+    }
   }, 60_000);
 
   it("the synchronous interrupt sends SIGTERM, which lets the harness stop its own group", async () => {

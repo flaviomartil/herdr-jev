@@ -380,7 +380,7 @@ function tracked(scope: HarnessProcessScope, child: ChildProcess): boolean {
 }
 
 export function interruptHarnessProcesses(scope: HarnessProcessScope = defaultScope): void {
-  if (scope !== defaultScope) scope.stopped = true;
+  scope.stopped = true;
   for (const child of scope.groups.values()) signalGroup(child, "SIGTERM");
 }
 
@@ -462,7 +462,11 @@ export function registerProcessGuard(scope: HarnessProcessScope, options: Proces
 
 function guardDefaultScope(): void {
   if (defaultScopeGuard) return;
-  defaultScopeGuard = registerProcessGuard(defaultScope);
+  defaultScopeGuard = registerProcessGuard(defaultScope, {
+    cleanup: (willExit) => {
+      if (!willExit) defaultScope.stopped = false;
+    },
+  });
 }
 
 function releaseDefaultScopeGuard(): void {
