@@ -13,7 +13,15 @@ export async function publishDelegations($: EngineInterface, rows: DelegationRow
   await noteAgents($, rows.map(row => row.id))
 }
 
-export async function noteAgents($: EngineInterface, ids: string[]): Promise<void> {
+let rosterQueue: Promise<void> = Promise.resolve()
+
+export function noteAgents($: EngineInterface, ids: string[]): Promise<void> {
+  const run = rosterQueue.then(() => noteAgentsNow($, ids))
+  rosterQueue = run.catch(() => undefined)
+  return run
+}
+
+async function noteAgentsNow($: EngineInterface, ids: string[]): Promise<void> {
   const held = await read($, rosterIdsAtom)
   let known: Record<string, number> = held
   if (Object.keys(held).length === 0) {

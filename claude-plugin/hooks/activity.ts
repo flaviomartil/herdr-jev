@@ -210,14 +210,6 @@ export function noteToolEnd(
       break
     }
   }
-  if (target === undefined) {
-    for (let i = list.length - 1; i >= 0; i -= 1) {
-      if (list[i]!.endedAt === undefined) {
-        target = list[i]
-        break
-      }
-    }
-  }
   if (target === undefined) return
   target.endedAt = Math.max(target.startedAt, now)
   target.ok = outcome.ok
@@ -374,8 +366,8 @@ async function flush($: EngineInterface, now: number): Promise<void> {
   const snap = snapshotActivity()
   const json = JSON.stringify(snap)
   if (json !== lastFlushedJson) {
-    lastFlushedJson = json
-    await update($, activityAtom, () => snap).catch(() => undefined)
+    const published = await update($, activityAtom, () => snap).then(() => true, () => false)
+    if (published) lastFlushedJson = json
   }
   if (hasRunning()) ensureTicker($)
 }

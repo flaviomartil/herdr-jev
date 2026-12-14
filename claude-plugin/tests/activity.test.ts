@@ -3,7 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import { resetDelegation } from '../hooks/delegation'
 import { resetModPane } from '../hooks/mod-pane'
 import type { Activity } from '../types'
-import { MAX_AGENTS, RING, TIMELINE_CAP, applyTail, cursorOf, isGenericHeartbeat, noteEnd, noteSnippet, noteStep, noteTool, noteToolEnd, parseTail, percentOf, resetActivity, setCursor, snapshotActivity, tokensDown } from '../hooks/activity'
+import { MAX_AGENTS, RING, TIMELINE_CAP, applyTail, cursorOf, isGenericHeartbeat, noteEnd, noteSnippet, noteStep, noteTool, noteToolEnd, parseTail, percentOf, publishActivity, resetActivity, setCursor, snapshotActivity, tokensDown } from '../hooks/activity'
 import { extractToolOutcome, toolLine } from '../hooks/activity-hooks'
 import { sanitizeCode } from '../hooks/pane-tabs'
 import { CWD, PANE_PROPS, wire } from './support'
@@ -145,6 +145,41 @@ test('activity: redraws are throttled to 4 per second and the log is a ring buff
   expect(toolLine('Bash', { command: 'bun test' })).toBe('Bash: bun test')
 })
 
+test('activity: a failed publish retries the same snapshot on the next publish', async () => {
+  resetActivity()
+  let now = 1_000_000
+  let value: unknown
+  let version = 0
+  let fail = true
+  let sets = 0
+  const timer = { cancel: () => undefined }
+  const fake = {
+    clock: { now: async () => now, after: () => timer, every: () => timer },
+    ui: { invalidate: () => undefined },
+    state: {
+      get: async () => ({ value, version }),
+      set: async (_ref: unknown, next: unknown) => {
+        sets += 1
+        if (fail) {
+          fail = false
+          throw new Error('state down')
+        }
+        value = next
+        version += 1
+        return { isSet: true, version }
+      },
+    },
+  } as never
+  noteStep('retry', now)
+  await publishActivity(fake)
+  expect(sets).toBe(1)
+  now += 300
+  await publishActivity(fake)
+  expect(sets).toBe(2)
+  expect((value as { value: Record<string, unknown> }).value.retry).toBeDefined()
+  resetActivity()
+})
+
 test('activity: finished agent collapses to one line and expands on press', live, async ($, on) => {
   const seen = setup(on)
   await start($)
@@ -251,6 +286,22 @@ test('activity: tokensDown omits space, heartbeats never clobber real tool lines
   expect(capped).toHaveLength(TIMELINE_CAP)
   expect(capped[0]?.id).toBe('c-6')
   expect(capped.at(-1)?.id).toBe('c-29')
+})
+
+test('activity: an end for a step evicted by the timeline cap leaves every open step alone', () => {
+  resetActivity()
+  const orphan = noteTool('evict', 1000, 'Read', 'Read old.ts', { stepId: 'old-step' })
+  for (let i = 0; i < TIMELINE_CAP; i += 1) noteTool('evict', 1100 + i, 'Bash', `Bash cmd${i}`, { stepId: `new-${i}` })
+  noteToolEnd('evict', orphan, 9000, { ok: false, detail: 'late failure', diff: '--- a/x.ts\n+++ b/x.ts' })
+  const tl = snapshotActivity().evict?.timeline ?? []
+  expect(tl).toHaveLength(TIMELINE_CAP)
+  const last = tl.at(-1)
+  expect(last?.id).toBe(`new-${TIMELINE_CAP - 1}`)
+  expect(last?.endedAt).toBeUndefined()
+  expect(last?.ok).toBeUndefined()
+  expect(last?.detail).toBeUndefined()
+  expect(last?.diff).toBeUndefined()
+  expect(tl.every(step => step.endedAt === undefined)).toBe(true)
 })
 
 test('activity, activity-hooks and sanitizeCode strip ANSI CSI/OSC sequences and redact secrets', () => {

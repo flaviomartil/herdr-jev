@@ -11,7 +11,7 @@ import {
 } from '../hooks/budget'
 import type { BudgetNotifyOpts } from '../hooks/budget'
 import { notifyToast, resetToastPolicy } from '../hooks/toast'
-import { CWD, makePlan, wire } from './support'
+import { CWD, makePlan, settle, wire } from './support'
 
 const start = ($: Engine) => $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
 
@@ -153,6 +153,95 @@ test('checkSessionBudget tracks highest rung, never repeats, skips back-fill on 
     }),
   ).not.toThrow()
   resetBudgetState()
+})
+
+test('checkSessionBudget keeps a rung pending for retry when delivery throws, rejects, or returns false', async () => {
+  resetBudgetState()
+  resetToastPolicy()
+  const fakeEngine = { ui: { toast: () => undefined } } as never
+  const delivered: string[] = []
+
+  let syncAttempts = 0
+  const flakySync = (opts: BudgetNotifyOpts) => {
+    syncAttempts += 1
+    if (syncAttempts === 1) throw new Error('toast sink down')
+    delivered.push(opts.text)
+  }
+  checkSessionBudget(fakeEngine, 2.5, 5, flakySync)
+  expect(getSessionBudgetRung()).toBe(0)
+  checkSessionBudget(fakeEngine, 2.5, 5, flakySync)
+  expect(delivered).toEqual(['Session budget 50%: $2.50 / $5.00'])
+  expect(getSessionBudgetRung()).toBe(50)
+
+  resetBudgetState()
+  delivered.length = 0
+  let asyncAttempts = 0
+  const flakyAsync = async (opts: BudgetNotifyOpts) => {
+    asyncAttempts += 1
+    if (asyncAttempts === 1) throw new Error('toast sink down')
+    delivered.push(opts.text)
+  }
+  checkSessionBudget(fakeEngine, 2.5, 5, flakyAsync)
+  await settle()
+  expect(getSessionBudgetRung()).toBe(0)
+  checkSessionBudget(fakeEngine, 2.5, 5, flakyAsync)
+  await settle()
+  expect(delivered).toEqual(['Session budget 50%: $2.50 / $5.00'])
+  expect(getSessionBudgetRung()).toBe(50)
+
+  resetBudgetState()
+  resetToastPolicy()
+  delivered.length = 0
+  let sinkAttempts = 0
+  const flakyEngine = {
+    ui: {
+      toast: (text: string) => {
+        sinkAttempts += 1
+        if (sinkAttempts === 1) throw new Error('toast sink down')
+        delivered.push(text)
+      },
+    },
+  }
+  const send = (opts: BudgetNotifyOpts) => notifyToast(flakyEngine as never, opts)
+  checkSessionBudget(flakyEngine as never, 2.5, 5, send)
+  expect(getSessionBudgetRung()).toBe(0)
+  checkSessionBudget(flakyEngine as never, 2.5, 5, send)
+  expect(delivered).toEqual(['Session budget 50%: $2.50 / $5.00'])
+  expect(getSessionBudgetRung()).toBe(50)
+
+  resetBudgetState()
+  delivered.length = 0
+  let refusals = 0
+  const refusingAsync = async (opts: BudgetNotifyOpts) => {
+    refusals += 1
+    if (refusals === 1) return false
+    delivered.push(opts.text)
+    return true
+  }
+  checkSessionBudget(fakeEngine, 2.5, 5, refusingAsync)
+  await settle()
+  expect(getSessionBudgetRung()).toBe(0)
+  checkSessionBudget(fakeEngine, 2.5, 5, refusingAsync)
+  await settle()
+  expect(delivered).toEqual(['Session budget 50%: $2.50 / $5.00'])
+  expect(getSessionBudgetRung()).toBe(50)
+
+  resetBudgetState()
+  resetToastPolicy()
+})
+
+test('checkSessionBudget records a rung whose toast the policy suppresses', () => {
+  const emitted: string[] = []
+  const fakeEngine = { ui: { toast: (text: string) => { emitted.push(text) } } }
+  for (const mode of ['off', 'important'] as const) {
+    resetBudgetState()
+    resetToastPolicy({ toastMode: mode })
+    checkSessionBudget(fakeEngine as never, 2.5, 5, undefined, { mode })
+    expect(getSessionBudgetRung()).toBe(50)
+  }
+  expect(emitted).toEqual([])
+  resetBudgetState()
+  resetToastPolicy()
 })
 
 test('checkSessionBudget + notifyToast respects toastMode all, important, and off', () => {

@@ -240,7 +240,7 @@ const TAINT_EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
 function maybeCheckSessionBudget($: EngineInterface, options: PluginOptions, spendUsd: number | undefined): void {
   const budgetUsd = readSessionBudgetUsd(options)
   if (budgetUsd <= 0 || typeof spendUsd !== 'number' || !Number.isFinite(spendUsd) || spendUsd < 0) return
-  checkSessionBudget($, spendUsd, budgetUsd, toastOpts => notifyToast($, toastOpts), {
+  checkSessionBudget($, spendUsd, budgetUsd, undefined, {
     mode: normalizeToastMode(options.toastMode),
   })
 }

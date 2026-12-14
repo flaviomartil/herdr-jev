@@ -103,6 +103,92 @@ test('delegation: harness_wait names a lost run instead of hanging', opts, async
   expect(body.results[0]!.result).toContain('perdido')
 })
 
+test('delegation: harness_wait stops after a slow external pump passes the deadline', opts, async ($, on) => {
+  const seen = setup(on)
+  let pumps = 0
+  let releasePump: () => void = () => undefined
+  let markPumpStarted: () => void = () => undefined
+  const pumpStarted = new Promise<void>(resolve => {
+    markPumpStarted = resolve
+  })
+  seen.runHook = async (argv) => {
+    if (argv[0] === 'sh') return { exitCode: 0, stdout: '/bin/codex', stderr: '' }
+    if (argv[0] === 'sleep') return { exitCode: 0, stdout: '', stderr: '' }
+    if (argv[1] === 'panes' && argv[2] === 'start') {
+      return { exitCode: 0, stdout: JSON.stringify({ runId: 'x1', status: 'started', host: 'background', paneId: null, eventsFile: '/tmp/x1.jsonl' }), stderr: '' }
+    }
+    if (argv[1] === 'panes' && argv[2] === 'pump') {
+      pumps += 1
+      if (pumps === 1) {
+        markPumpStarted()
+        await new Promise<void>(resolve => {
+          releasePump = resolve
+        })
+      }
+      return { exitCode: 0, stdout: JSON.stringify({ ok: true }), stderr: '' }
+    }
+    return undefined
+  }
+  await start($)
+  const out = await call($, 'harness_delegate', { tasks: [{ task: 'Find the config', prefer: 'codex' }] })
+  const id = (JSON.parse(String(out.result)) as { runs: { runId: string }[] }).runs[0]!.runId
+  const runsBefore = seen.runs.length
+  const initsBefore = seen.inits.length
+  const waiting = call($, 'harness_wait', { runIds: [id], timeoutMs: 6000 })
+  await pumpStarted
+  await seen.clock.advance(7000)
+  releasePump()
+  const body = JSON.parse(String((await waiting).result)) as { results: { state: string }[]; pending: string[] }
+  expect(body.pending).toEqual([id])
+  expect(body.results[0]!.state).toBe('running')
+  const waitRuns = seen.runs.slice(runsBefore)
+  const waitInits = seen.inits.slice(initsBefore)
+  expect(waitRuns.filter(argv => argv[1] === 'panes' && argv[2] === 'pump')).toHaveLength(1)
+  expect(waitInits.find(i => i.argv[1] === 'panes' && i.argv[2] === 'pump')?.timeoutMs).toBeLessThanOrEqual(6000)
+  expect(waitRuns.filter(argv => argv[0] === 'sleep')).toHaveLength(0)
+})
+
+function sleepingCodex(seen: ReturnType<typeof setup>) {
+  return async (argv: string[]) => {
+    if (argv[0] === 'sh') return { exitCode: 0, stdout: '/bin/codex', stderr: '' }
+    if (argv[0] === 'sleep') {
+      await seen.clock.advance(Number(argv[1]) * 1000)
+      return { exitCode: 0, stdout: '', stderr: '' }
+    }
+    if (argv[1] === 'panes' && argv[2] === 'start') {
+      return { exitCode: 0, stdout: JSON.stringify({ runId: 'x1', status: 'started', host: 'background', paneId: null, eventsFile: '/tmp/x1.jsonl' }), stderr: '' }
+    }
+    return undefined
+  }
+}
+
+test('delegation: harness_wait skips a pump shorter than the floor', opts, async ($, on) => {
+  const seen = setup(on)
+  seen.runHook = sleepingCodex(seen)
+  await start($)
+  const out = await call($, 'harness_delegate', { tasks: [{ task: 'Find the config', prefer: 'codex' }] })
+  const id = (JSON.parse(String(out.result)) as { runs: { runId: string }[] }).runs[0]!.runId
+  const initsBefore = seen.inits.length
+  const startedAt = seen.clock.now()
+  await call($, 'harness_wait', { runIds: [id], timeoutMs: 3000 })
+  const pumps = seen.inits.slice(initsBefore).filter(i => i.argv[1] === 'panes' && i.argv[2] === 'pump')
+  expect(pumps.filter(p => (p.timeoutMs ?? 0) < 5000)).toEqual([])
+  expect(seen.clock.now() - startedAt).toBeLessThanOrEqual(3000)
+})
+
+test('delegation: harness_wait caps each pump at 20 s', opts, async ($, on) => {
+  const seen = setup(on)
+  seen.runHook = sleepingCodex(seen)
+  await start($)
+  const out = await call($, 'harness_delegate', { tasks: [{ task: 'Find the config', prefer: 'codex' }] })
+  const id = (JSON.parse(String(out.result)) as { runs: { runId: string }[] }).runs[0]!.runId
+  const initsBefore = seen.inits.length
+  await call($, 'harness_wait', { runIds: [id], timeoutMs: 60000 })
+  const timeouts = seen.inits.slice(initsBefore).filter(i => i.argv[1] === 'panes' && i.argv[2] === 'pump').map(i => i.timeoutMs ?? 0)
+  expect(timeouts.length).toBeGreaterThan(0)
+  expect(Math.max(...timeouts)).toBe(20000)
+})
+
 test('delegation: the runs table is bounded', { ...opts, timeoutMs: 20_000 }, async ($, on) => {
   setup(on)
   await start($)
