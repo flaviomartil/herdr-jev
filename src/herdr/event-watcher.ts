@@ -446,7 +446,9 @@ export class HerdrWakeWatcher {
           this.consecutiveTerminalFailures = 0;
         } else if (resyncAfterGlobal) {
           resyncAfterGlobal = false;
+          this.stream = null;
           this.scheduleReconnect(true);
+          this.stream = stream;
         }
         return;
       } catch (err) {

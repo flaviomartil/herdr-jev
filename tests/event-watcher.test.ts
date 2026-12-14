@@ -400,11 +400,70 @@ describe("HerdrWakeWatcher", () => {
 
     const started = await watcher.start();
     watcher.stop();
-    await new Promise((r) => setTimeout(r, 250));
+    const stopDeadline = Date.now() + 3000;
+    while (liveStreamSockets.size > 0 && Date.now() < stopDeadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
     const liveAfterStop = liveStreamSockets.size;
     for (const sock of liveStreamSockets) sock.destroy();
     expect(liveAfterStop).toBe(0);
     expect(started.started).toBe(true);
+  });
+
+  test("keeps the global-only event stream open after start so wake events arrive before the reconnect delay", async () => {
+    const liveStreamSockets = new Set<Socket>();
+    const wakes: string[][] = [];
+
+    const socketPath = await startMockHerdrServer((req, sock) => {
+      if (req.method === "session.snapshot") {
+        sock.end(`${JSON.stringify({ id: req.id, error: { code: "rpc_error", message: "snapshot unavailable" } })}\n`);
+        return;
+      }
+      if (req.method === "events.subscribe") {
+        const subs = req.params.subscriptions as Array<Record<string, unknown>>;
+        if (subs.some((s) => s.pane_id === "w1:gone")) {
+          sock.end(`${JSON.stringify({ id: req.id, error: { code: "pane_not_found", message: "no such pane" } })}\n`);
+          return;
+        }
+        liveStreamSockets.add(sock);
+        sock.on("close", () => liveStreamSockets.delete(sock));
+        sock.write(`${JSON.stringify({ id: req.id, result: { type: "subscription_started" } })}\n`);
+      }
+    });
+
+    const watcher = new HerdrWakeWatcher({
+      socketPath,
+      paneIds: ["w1:p1", "w1:gone"],
+      resyncOnStart: false,
+      debounceMs: 20,
+      reconnectDelayMs: 2000,
+      onWake: (keys) => {
+        wakes.push(keys);
+      },
+    });
+
+    try {
+      const started = await watcher.start();
+      expect(started.started).toBe(true);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(liveStreamSockets.size).toBe(1);
+      for (const sock of liveStreamSockets) {
+        sock.write(`${JSON.stringify({ event: "pane.agent_status_changed", data: { pane_id: "w1:p1" } })}\n`);
+      }
+      const wakeDeadline = Date.now() + 500;
+      while (wakes.length === 0 && Date.now() < wakeDeadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(wakes).toEqual([["w1:p1"]]);
+    } finally {
+      watcher.stop();
+    }
+
+    const stopDeadline = Date.now() + 3000;
+    while (liveStreamSockets.size > 0 && Date.now() < stopDeadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(liveStreamSockets.size).toBe(0);
   });
 
   test("starts and keeps tracked panes when subscribe fails with an id-less pane_not_found and the snapshot fails", async () => {
