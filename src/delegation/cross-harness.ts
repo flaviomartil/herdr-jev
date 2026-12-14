@@ -262,6 +262,8 @@ export function resolveDelegatedClient(
   },
 ): { client: ClientKind; delegated: boolean; reason: string; allExhausted?: boolean } {
   const config = options?.config ?? parseCrossHarnessConfig(undefined, { configDir: options?.configDir });
+  const isExhausted = (client: ClientKind, role: RoleKind): boolean =>
+    isClientExhausted(client, role) || clientTierHealth(client, role, { configDir: options?.configDir }) === "exhausted";
 
   // Honor explicit persistent cross-harness pin unless explicitly disabled by caller config
   if (!options?.explicitTarget && config.mode !== "disabled") {
@@ -269,7 +271,7 @@ export function resolveDelegatedClient(
       const pinHit = getPinFor(sourceClient, targetRole, options?.configDir);
       if (pinHit) {
         const pinnedClient = pinHit.pin.client;
-        const pinnedExhausted = isClientExhausted(pinnedClient, targetRole) || clientTierHealth(pinnedClient, targetRole, { configDir: options?.configDir }) === "exhausted";
+        const pinnedExhausted = isExhausted(pinnedClient, targetRole);
         if (!pinnedExhausted || pinHit.pin.fallback === "strict") {
           return {
             client: pinnedClient,
@@ -313,7 +315,7 @@ export function resolveDelegatedClient(
     }
 
     // Check if target peer has active quota
-    if (!isClientExhausted(target, targetRole)) {
+    if (!isExhausted(target, targetRole)) {
       return {
         client: target,
         delegated: true,
@@ -326,7 +328,7 @@ export function resolveDelegatedClient(
       .filter((p) => p !== target && p !== sourceClient);
 
     for (const peer of candidatePeers) {
-      if (!isClientExhausted(peer, targetRole)) {
+      if (!isExhausted(peer, targetRole)) {
         return {
           client: peer,
           delegated: true,
@@ -336,7 +338,7 @@ export function resolveDelegatedClient(
     }
 
     // All alternative peers exhausted: fallback to source harness
-    const sourceExhausted = isClientExhausted(sourceClient, targetRole);
+    const sourceExhausted = isExhausted(sourceClient, targetRole);
     return {
       client: sourceClient,
       delegated: false,
@@ -349,7 +351,7 @@ export function resolveDelegatedClient(
   if (config.mode === "auto") {
     const recommended = getJevRecommendedClientForRole(targetRole, options?.triage);
 
-    if (!isClientExhausted(recommended, targetRole)) {
+    if (!isExhausted(recommended, targetRole)) {
       return {
         client: recommended,
         delegated: recommended !== sourceClient,
@@ -360,7 +362,7 @@ export function resolveDelegatedClient(
     // Recommended client is exhausted: cascade to other clients
     const alternativeClients = ALL_CLIENTS.filter((c) => c !== recommended && c !== sourceClient);
     for (const candidate of alternativeClients) {
-      if (!isClientExhausted(candidate, targetRole)) {
+      if (!isExhausted(candidate, targetRole)) {
         return {
           client: candidate,
           delegated: true,
@@ -369,7 +371,7 @@ export function resolveDelegatedClient(
       }
     }
 
-    const sourceExhausted = isClientExhausted(sourceClient, targetRole);
+    const sourceExhausted = isExhausted(sourceClient, targetRole);
     return {
       client: sourceClient,
       delegated: false,
@@ -394,7 +396,7 @@ export function resolveDelegatedClient(
   const recommended = getJevRecommendedClientForRole(targetRole, options?.triage);
 
   // If Jev recommends sourceClient itself and sourceClient has quota
-  if ((recommended === sourceClient || recommended === baseSource) && !isClientExhausted(sourceClient, targetRole)) {
+  if ((recommended === sourceClient || recommended === baseSource) && !isExhausted(sourceClient, targetRole)) {
     return {
       client: sourceClient,
       delegated: false,
@@ -406,8 +408,8 @@ export function resolveDelegatedClient(
   const candidatePeers = [...externalPeers];
 
   for (const peer of candidatePeers) {
-    if (!isClientExhausted(peer, targetRole)) {
-      const isCascade = isClientExhausted(recommended, targetRole);
+    if (!isExhausted(peer, targetRole)) {
+      const isCascade = isExhausted(recommended, targetRole);
       return {
         client: peer,
         delegated: true,
@@ -421,7 +423,7 @@ export function resolveDelegatedClient(
   }
 
   // All mapped external peers exhausted: safely return to source harness
-  const sourceExhausted = isClientExhausted(sourceClient, targetRole);
+  const sourceExhausted = isExhausted(sourceClient, targetRole);
   return {
     client: sourceClient,
     delegated: false,
