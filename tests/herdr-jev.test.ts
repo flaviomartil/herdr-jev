@@ -557,6 +557,22 @@ describe("Cross-Harness Delegation & Peering Matrix", () => {
     resetQuotas();
   });
 
+  it("cascades past a mapped peer whose tier health is exhausted even when catalog quota is available", () => {
+    resetQuotas();
+    const previous = process.env.HERDR_JEV_CODEX_EXHAUSTED;
+    process.env.HERDR_JEV_CODEX_EXHAUSTED = "1";
+    try {
+      const config = parseCrossHarnessConfig("claude:codex,antigravity");
+      const target = resolveDelegatedClient("claude", "implementer", { config });
+      expect(target.client).toBe("antigravity");
+      expect(target.delegated).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.HERDR_JEV_CODEX_EXHAUSTED;
+      else process.env.HERDR_JEV_CODEX_EXHAUSTED = previous;
+      resetQuotas();
+    }
+  });
+
   it("safely falls back to source harness when all mapped peers are quota exhausted", () => {
     resetQuotas();
     const config = parseCrossHarnessConfig("claude:codex,antigravity");

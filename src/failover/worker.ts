@@ -54,10 +54,15 @@ export async function runWorkerFailover(opts: FailoverWorkerOptions): Promise<nu
       emit: (event) => appendEvent(opts.runId, event, env),
       runAttempt: async (target) => {
         attemptCount += 1;
-        const report = await runWorkerDetailed({ ...opts, cli: target.cli, model: target.model, effort: target.effort ?? opts.effort, finalExit: false });
-        lastOutput = report.output;
-        lastResult = report.result;
-        return report;
+        try {
+          const report = await runWorkerDetailed({ ...opts, cli: target.cli, model: target.model, effort: target.effort ?? opts.effort, finalExit: false });
+          lastOutput = report.output;
+          lastResult = report.result;
+          return report;
+        } catch (error) {
+          lastOutput = error instanceof Error ? error.message : String(error);
+          throw error;
+        }
       },
     });
     const safeOutput = redactSecrets(lastOutput);

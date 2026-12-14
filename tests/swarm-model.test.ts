@@ -18,6 +18,11 @@ test('plano: ids, dependências e ciclos', async () => {
   expect(validatePlan([{ id: 'a', prompt: 'x' }, { id: 'b', prompt: 'y', depends_on: ['a'] }]).length).toBe(2)
 })
 
+test('plano: dependência repetida não vira ciclo', async () => {
+  const plan = validatePlan([{ id: 'a', prompt: 'x' }, { id: 'b', prompt: 'y', depends_on: ['a', 'a'] }])
+  expect(plan.length).toBe(2)
+})
+
 test('parser SSE: texto em pedaços, usage e status HTTP do curl', async () => {
   const p = createSseParser()
   const a = p.push('data: {"choices":[{"delta":{"content":"Olá"}}]}\n\ndata: {"choices":[{"de')
