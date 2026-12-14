@@ -20,11 +20,24 @@ describe("exact-message search", () => {
         { id: "2", scope: "tool", message: "Deploy started on prod", ms: 5 },
         { id: "3", scope: "turn", message: "Rolling back", ms: 15 },
       ]);
-      // The query is a regex matched against each JSONL record line.
       const hits = findExactMessage("Deploy started", { scope: "all" }, dir);
       expect(hits.length).toBe(1);
       expect(hits[0].messageId).toBe("2");
       expect(hits[0].scope).toBe("tool");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("matches decoded message text containing quotes and ignores metadata", () => {
+    const dir = mkdtempSync(join(tmpdir(), "search-"));
+    try {
+      writeMsgs(dir, [
+        { id: "quoted", message: 'disse "olá"' },
+        { id: "metadata", note: 'disse "olá"', message: "outro texto" },
+        { id: "object", message: { text: 'disse "olá"' } },
+      ]);
+      expect(findExactMessage('disse "olá"', {}, dir).map(hit => hit.messageId)).toEqual(["quoted", "object"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

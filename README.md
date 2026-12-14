@@ -228,29 +228,16 @@ Shipped a PR? Open another one adding yourself to this table.
 
 MIT — see [LICENSE](LICENSE).
 
-## Watch Pod (maintainers)
+## Local orchestration tools
 
-`scripts/watch_pod.py` sets GitHub **watch** (subscription) on this repo from a list of
-accounts. Watch is the only engagement signal that carries a real function: a subscriber
-gets release notifications and appears in `subscribers_count`, unlike a star.
+These commands are available from the CLI even when omitted from the main help.
 
-```bash
-cp accounts.example.csv accounts.csv   # login,token — one account per line
-chmod 600 accounts.csv
-python3 scripts/watch_pod.py --dry     # verify each token's identity, change nothing
-python3 scripts/watch_pod.py           # watch, 15s apart
-python3 scripts/watch_pod.py --unwatch # undo
-```
-
-Stdlib only — no dependencies. Notes worth knowing before running it:
-
-- The token's real login is checked against the CSV row; mismatches are skipped, not guessed.
-- `PUT /repos/{owner}/{repo}/subscription` is idempotent, so re-runs are safe.
-- `--pause` exists because a burst of token calls from one IP is the fastest way to get
-  a token flagged; 15s per account is deliberately slow.
-- A repo you already own cannot be subscribed by a second account without that account
-  having access — for private repos add it as a collaborator first.
-- Growing `subscribers_count` with fresh, no-history accounts is visible in
-  [star-history](https://star-history.com/#flaviomartil/herdr-jev) style charts and in
-  GitHub's own spam heuristics. Use it for real early users, not for numbers.
+- **Capability presets** — `herdr-jev presets` lists presets and `herdr-jev presets <name>` runs preflight checks. Set `HERDR_JEV_CAPABILITY_PRESET` to select a preset for supported Claude launches. The role and client must match, permission must be `ask`, and preset env, extra flags, MCP and skill selection are unsupported. Presets are not supported by `worker-run`.
+- **Trace** — `herdr-jev trace [run]` shows recorded worker spans. Use `--failed`, `--slow`, `--model <model>` or `--json` to filter or format them. Worker spans are recorded automatically, without prompts or tool output.
+- **Turn diff** — Set `HERDR_JEV_TURN_DIFF=1` to opt in to worker diff capture, then use `herdr-jev turn-diff <run> <span>` to inspect a recorded diff. Capture requires a clean tracked worktree with `HEAD`, excludes untracked files, and applies redaction before saving.
+- **Dependency radar** — `herdr-jev radar-deps [run] --json` shows the dependency graph and validation problems for a recorded run. Omit `--json` for text output. Missing dependencies or cycles produce a nonzero exit status.
+- **Session search** — `herdr-jev sessions search <query>` searches message text in the local Harness history for the current project. Use `--project <path>` or `--all`, `--limit <count>` from 1 to 200, and `--json` as needed. The history database must exist.
+- **Checkpoints** — `herdr-jev checkpoint create <message>` snapshots tracked worktree content. Add `--include-untracked` to include untracked files. `herdr-jev checkpoint list` lists snapshots. `herdr-jev checkpoint rollback <id>` previews changes and returns a token. Pass it with `--confirm <preview-token>` to apply the rollback in the same worktree. A changed worktree requires a new preview.
+- **Approvals** — `herdr-jev approvals request <id>` requires `--session-id`, `--operation-id`, `--tool` and `--summary`. Use `herdr-jev approvals list --json` and `herdr-jev approvals decide <id> <decision> --session-id <id> --operation-id <id>` to inspect and decide. Decisions are `approve`, `reject`, `skip` or `edit`. Recovery requires the exact original request through `approvals recover`.
+- **Mobile API** — Set `HERDR_JEV_MOBILE_TOKEN` to a token of at least 32 characters and run `herdr-jev mobile --port <port>`. The default port `0` selects an available port. The API binds only to `127.0.0.1`, requires bearer authentication and rejects requests with an Origin header. It exposes health, approvals, checkpoints and radar reads, plus bound approval decisions. It does not expose checkpoint rollback.
 

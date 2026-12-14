@@ -27,6 +27,7 @@ export interface DiffResult {
 export function diffLines(a: string[], b: string[]): DiffLine[] {
   const n = a.length;
   const m = b.length;
+  if ((n + 1) * (m + 1) > 4_000_000) throw new RangeError("Diff too large for in-memory comparison");
   // Row-major LCS lengths.
   const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
   for (let i = n - 1; i >= 0; i--) {
@@ -69,15 +70,22 @@ export interface DiffParams {
 }
 
 export function makeDiff(params: DiffParams): DiffResult {
-  const before = typeof params.before === "string" ? params.before.split("\n") : params.before;
-  const after = typeof params.after === "string" ? params.after.split("\n") : params.after;
+  const toLines = (value: string | string[]): string[] => {
+    if (typeof value !== "string") return value;
+    if (!value) return [];
+    const lines = value.split("\n");
+    if (value.endsWith("\n")) lines.pop();
+    return lines;
+  };
+  const before = toLines(params.before);
+  const after = toLines(params.after);
   const lines = diffLines(before, after);
   const added = lines.filter((l) => l.type === "added").length;
   const removed = lines.filter((l) => l.type === "removed").length;
   const unified = [
     `--- ${params.aTitle ?? "before"}`,
     `+++ ${params.bTitle ?? "after"}`,
-    ...lines.map((l) => `${l.type === "added" ? "+" : l.type === "removed" ? "-" : " "} ${l.content}`),
+    ...lines.map((l) => `${MARK[l.type]}${l.content}`),
   ].join("\n");
   return {
     aTitle: params.aTitle ?? "before",
@@ -91,7 +99,6 @@ export function makeDiff(params: DiffParams): DiffResult {
 
 export interface PageOpts {
   pageSize?: number;
-  context?: number;
 }
 
 export interface Page {
@@ -101,9 +108,9 @@ export interface Page {
   total: number;
 }
 
-/** Splits a diff into numbered pages; with context>0 unchanged lines are grouped into pages. */
 export function paginate(diff: DiffResult, opts: PageOpts = {}): Page[] {
   const pageSize = opts.pageSize ?? 40;
+  if (!Number.isSafeInteger(pageSize) || pageSize < 1) throw new RangeError("Invalid page size");
   const pages: Page[] = [];
   let cursor = 0;
   let number = 1;
@@ -144,40 +151,29 @@ export function formatDiff(diff: DiffResult): string {
  * wrapped form (formatDiff output), parsing the titles off the header pair.
  */
 export function readDiffFile(path: string, opts: { aTitle?: string; bTitle?: string } = {}): DiffResult {
-  const raw = readFileSync(path, "utf8");
-  const rawLines = raw.split("\n");
-
-  let start = 0;
+  const raw = readFileSync(path, "utf8").replace(/^───.*\n\n/, "");
+  const rows = raw.split("\n");
+  const lines: DiffLine[] = [];
   let aTitle = opts.aTitle ?? "before";
   let bTitle = opts.bTitle ?? "after";
-
-  // Skip `─── diff ─── (title → title)` box headers + any blank line after them.
-  while (start < rawLines.length && rawLines[start].startsWith("───")) {
-    start += 1;
-    if (start < rawLines.length && rawLines[start].trim() === "") start += 1;
+  let inHunk = false;
+  let files = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (row.startsWith("diff --git ")) { inHunk = false; continue; }
+    if (!inHunk && row.startsWith("--- ") && rows[i + 1]?.startsWith("+++ ")) {
+      if (++files === 1) {
+        aTitle = opts.aTitle ?? row.slice(4);
+        bTitle = opts.bTitle ?? rows[i + 1]!.slice(4);
+      }
+      i++;
+      inHunk = true;
+      continue;
+    }
+    if (row.startsWith("@@ ")) { inHunk = true; continue; }
+    if (!inHunk || !/^[+ -]/.test(row)) continue;
+    lines.push({ type: row[0] === "+" ? "added" : row[0] === "-" ? "removed" : "unchanged", content: row.slice(1) });
   }
-
-  // Skip an optional `--- `/`+++ ` header pair (parse titles unless overridden).
-  if (rawLines[start]?.startsWith("---") && rawLines[start + 1]?.startsWith("+++")) {
-    aTitle = opts.aTitle ?? rawLines[start].slice(3).trim();
-    bTitle = opts.bTitle ?? rawLines[start + 1].slice(3).trim();
-    start += 2;
-  }
-
-  const lines: DiffLine[] = rawLines
-    .slice(start)
-    .filter((l: string) => l.length > 0)
-    .map((l: string) => {
-      const mark = l[0];
-      const content = l.slice(1);
-      if (mark === "+") return { type: "added", content, a: undefined, b: undefined };
-      if (mark === "-") return { type: "removed", content, a: undefined, b: undefined };
-      return { type: "unchanged", content, a: undefined, b: undefined };
-    });
-
-  const added = lines.filter((l) => l.type === "added").length;
-  const removed = lines.filter((l) => l.type === "removed").length;
-  const unified = [`--- ${aTitle}`, `+++ ${bTitle}`, ...lines.map((l) => `${MARK[l.type]} ${l.content}`)].join("\n");
-
-  return { aTitle: aTitle, bTitle: bTitle, lines, added, removed, unified };
+  return { aTitle, bTitle, lines, added: lines.filter(l => l.type === "added").length,
+    removed: lines.filter(l => l.type === "removed").length, unified: raw };
 }

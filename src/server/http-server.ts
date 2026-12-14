@@ -1,158 +1,134 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { ApprovalDecision } from "../gate/approvals.js";
-import {
-  createCheckpoint,
-  formatCheckpoints,
-  listCheckpoints,
-  rollbackTo,
-} from "../orchestration/checkpoints.js";
-import { findExactMessage, formatSearchHits } from "../orchestration/message-search.js";
-import { formatRadar, readRadar, validateRadar, writeRadar } from "../herdr/radar-deps.js";
-import { formatApprovals, listApprovals, recordApprovalDecision } from "../gate/approvals.js";
-
-/**
- * Mobile client over HTTP = the terminal translation of cc-haha's mobile app +
- * H5. The mobile app talks to jev over the LAN/Cloudflare tunnel and approves
- * / dispatches / stops tasks; the actual work keeps running in jev. This server
- * exposes the approval + checkpoint + radar + search modules as a tiny REST API
- * (pure stdlib http, no express dependency).
- */
+import { join } from "node:path";
+import { resolveStateDir } from "../herdr/state-dir.js";
+import { radarJobs, validateRadar } from "../herdr/radar-deps.js";
+import { listRunHistory } from "../orchestration/run-history.js";
+import { ApprovalError, isApprovalDecision, listApprovals, recordApprovalDecision } from "../gate/approvals.js";
 
 export interface HttpServerOptions {
+  enabled?: boolean;
+  token?: string;
   port?: number;
   host?: string;
-  /** Optional path prefix to mount the API under. */
   prefix?: string;
+  stateDir?: string;
 }
-
 export interface StartedHttpServer {
   server: Server;
   url: string;
   port: number;
   close: () => Promise<void>;
 }
-
-function json(res: ServerResponse, status: number, body: unknown): void {
-  const text = typeof body === "string" ? body : JSON.stringify(body);
-  res.writeHead(status, {
-    "content-type": "application/json",
-    "access-control-allow-origin": "*",
-  });
-  res.end(text);
-}
-
-function readBody(req: IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    req.on("data", (c) => chunks.push(c as Buffer));
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    req.on("error", reject);
-  });
-}
-
-/** Dispatches a request to a handler and returns { status, body } without binding a socket. */
-export interface HttpResponse {
-  status: number;
-  body: unknown;
-}
-
-export async function handleRequest(req: {
+export interface HttpResponse { status: number; body: unknown }
+export interface HttpRequest {
   method?: string;
   path?: string;
   query?: string;
   body?: string;
-}): Promise<HttpResponse> {
-  const method = (req.method ?? "GET").toUpperCase();
-  const path = (req.path ?? "/").replace(/^\/+/, "").replace(/\/+$/, "");
-  const segments = path.split("/").filter(Boolean);
-  const qs = Object.fromEntries(new URLSearchParams(req.query ?? ""));
-
-  const body = req.body ? JSON.parse(req.body) : {};
-  const ok = <T>(data: T): HttpResponse => ({ status: 200, body: data });
-  const fail = (message: string, status = 400): HttpResponse => ({ status, body: { error: message } });
-
-  // /health
-  if (segments.length === 0) {
-    if (method === "GET") return ok({ status: "ok", service: "herdr-jev-mobile" });
-    return fail("method not allowed", 405);
-  }
-
-  const [root, ...rest] = segments;
-  switch (root) {
-    case "health":
-      if (method === "GET") return ok({ status: "ok" });
-      return fail("method not allowed", 405);
-
-    case "approvals": {
-      if (method === "GET") return ok(formatApprovals(listApprovals()));
-      if (method === "POST") return ok(recordApprovalDecision(rest[0] ?? "", body.decision as ApprovalDecision, body.by ?? "mobile"));
-      return fail("method not allowed", 405);
-    }
-
-    case "checkpoints": {
-      if (method === "GET") return ok(formatCheckpoints(listCheckpoints()));
-      if (method === "POST") {
-        const checkpoint = createCheckpoint(body as Parameters<typeof createCheckpoint>[0]);
-        return ok(checkpoint);
-      }
-      if (rest[0] === "rollback") {
-        const res = rollbackTo({ ...body } as any);
-        return ok(res);
-      }
-      return fail("method not allowed", 405);
-    }
-
-    case "radar": {
-      if (method === "GET") {
-        const graph = readRadar();
-        const problems = validateRadar(graph);
-        return ok({ graph, problems });
-      }
-      if (method === "POST") {
-        const graph = body as any;
-        writeRadar(graph);
-        return ok(formatRadar(graph));
-      }
-      return fail("method not allowed", 405);
-    }
-
-    case "search": {
-      if (method !== "GET") return fail("method not allowed", 405);
-      const hits = findExactMessage(qs.q ?? "", { limit: Number(qs.limit ?? 20) });
-      return ok(formatSearchHits(hits));
-    }
-
-    default:
-      return fail(`unknown route: /${segments.join("/")}`, 404);
-  }
+  authorization?: string;
+  origin?: string;
+  contentType?: string;
 }
 
-/** Starts a small HTTP server around handleRequest and returns a handle. */
+function authenticated(header: string | undefined, token: string): boolean {
+  const supplied = Buffer.from(header ?? "");
+  const expected = Buffer.from(`Bearer ${token}`);
+  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+}
+function readStateFile(path: string, fallback: unknown): unknown {
+  try { return JSON.parse(readFileSync(path, "utf8")); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return fallback;
+    throw error;
+  }
+}
+export async function handleRequest(req: HttpRequest, opts: { token: string; stateDir?: string }): Promise<HttpResponse> {
+  const fail = (message: string, status: number): HttpResponse => ({ status, body: { error: message } });
+  const ok = (body: unknown): HttpResponse => ({ status: 200, body });
+  if (typeof opts?.token !== "string" || opts.token.length < 32 || !authenticated(req.authorization, opts.token)) return fail("unauthorized", 401);
+  if (req.origin !== undefined) return fail("origin not allowed", 403);
+  const method = (req.method ?? "GET").toUpperCase();
+  const path = req.path ?? "/";
+  const stateDir = opts.stateDir ?? resolveStateDir();
+  if (method === "GET") {
+    if (path === "/" || path === "/health") return ok({ status: "ok" });
+    if (path === "/approvals") return ok(listApprovals(stateDir));
+    if (path === "/checkpoints") return ok(readStateFile(join(stateDir, "checkpoints", "index.json"), {}));
+    if (path === "/radar") {
+      const tasks = listRunHistory(stateDir, 1)[0]?.projection.tasks;
+      const graph = radarJobs(Array.isArray(tasks) ? tasks : []);
+      return ok({ graph, problems: validateRadar(graph) });
+    }
+  }
+  const match = /^\/approvals\/([^/]+)\/decide$/.exec(path);
+  if (method === "POST" && match) {
+    if (!/^application\/json(?:\s*;|$)/i.test(req.contentType ?? "")) return fail("content type must be application/json", 415);
+    if (Buffer.byteLength(req.body ?? "") > 16384) return fail("body too large", 413);
+    let body: unknown;
+    let id: string;
+    try { body = JSON.parse(req.body ?? ""); id = decodeURIComponent(match[1]!); }
+    catch { return fail("invalid request", 400); }
+    if (!body || typeof body !== "object" || Array.isArray(body)) return fail("invalid request", 400);
+    const input = body as Record<string, unknown>;
+    if (!isApprovalDecision(input.decision) || typeof input.sessionId !== "string" || typeof input.operationId !== "string"
+      || Object.keys(input).some((key) => !["decision", "sessionId", "operationId"].includes(key))) return fail("invalid request", 400);
+    try {
+      return ok(recordApprovalDecision(id, input.decision, { sessionId: input.sessionId, operationId: input.operationId }, "http", stateDir));
+    } catch (error) {
+      if (error instanceof ApprovalError) return fail(error.message, error.code === "not_found" ? 404 : error.code === "conflict" ? 409 : 400);
+      throw error;
+    }
+  }
+  if (["/approvals", "/checkpoints", "/radar", "/health", "/"].includes(path) || match || path.startsWith("/checkpoints/")) return fail("method not allowed", 405);
+  return fail("not found", 404);
+}
+function json(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+  res.end(JSON.stringify(body));
+}
+async function readBody(req: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += data.length;
+    if (size <= 16384) chunks.push(data);
+  }
+  if (size > 16384) throw new Error("body_too_large");
+  return Buffer.concat(chunks).toString("utf8");
+}
 export function startHttpServer(opts: HttpServerOptions = {}): Promise<StartedHttpServer> {
+  if (opts.enabled !== true) return Promise.reject(new Error("http_server_disabled"));
+  if (typeof opts.token !== "string" || opts.token.length < 32 || /[\r\n]/.test(opts.token)) return Promise.reject(new Error("http_server_token_required"));
+  if (opts.host !== undefined && opts.host !== "127.0.0.1") return Promise.reject(new Error("http_server_loopback_required"));
+  const token = opts.token;
+  const prefix = opts.prefix ?? "";
+  if (prefix && !/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(prefix)) return Promise.reject(new Error("http_server_invalid_prefix"));
   const server = createServer(async (req, res) => {
     try {
-      const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
-      const full = url.pathname;
-      const payload = await readBody(req);
-      const { status, body } = await handleRequest({ method: req.method, path: full, query: url.search, body: payload });
-      json(res, status, body);
-    } catch (err) {
-      json(res, 500, { error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  return new Promise((resolve) => {
-    server.listen(opts.port ?? 0, opts.host ?? "127.0.0.1", () => {
+      if (!authenticated(req.headers.authorization, token)) return json(res, 401, { error: "unauthorized" });
+      if (req.headers.origin !== undefined) return json(res, 403, { error: "origin not allowed" });
+      if (Number(req.headers["content-length"] ?? 0) > 16384) { req.resume(); return json(res, 413, { error: "body too large" }); }
       const address = server.address();
-      const port = typeof address === "object" && address ? address.port : (opts.port ?? 0);
-      resolve({
-        server,
-        url: `http://127.0.0.1:${port}`,
-        port,
-        close: () =>
-          new Promise<void>((r) => server.close(() => r())),
-      });
+      const port = typeof address === "object" && address ? address.port : 0;
+      if (req.headers.host !== `127.0.0.1:${port}`) return json(res, 403, { error: "invalid host" });
+      const url = new URL(req.url ?? "/", `http://127.0.0.1:${port}`);
+      if (prefix && url.pathname !== prefix && !url.pathname.startsWith(`${prefix}/`)) return json(res, 404, { error: "not found" });
+      const path = prefix ? url.pathname.slice(prefix.length) || "/" : url.pathname;
+      const payload = await readBody(req);
+      const result = await handleRequest({ method: req.method, path, query: url.search, body: payload, authorization: req.headers.authorization, origin: req.headers.origin, contentType: req.headers["content-type"] }, { token, stateDir: opts.stateDir });
+      json(res, result.status, result.body);
+    } catch (error) { json(res, error instanceof Error && error.message === "body_too_large" ? 413 : 500, { error: "request failed" }); }
+  });
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(opts.port ?? 0, "127.0.0.1", () => {
+      server.removeListener("error", reject);
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      resolve({ server, url: `http://127.0.0.1:${port}${prefix}`, port, close: () => new Promise<void>((done, fail) => server.close((error) => error ? fail(error) : done())) });
     });
   });
 }

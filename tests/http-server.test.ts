@@ -1,55 +1,61 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createApproval } from "../src/gate/approvals.js";
 import { handleRequest, startHttpServer } from "../src/server/http-server.js";
 
-describe("mobile HTTP server", () => {
-  test("handleRequest routes health / approvals / checkpoints / radar / search", async () => {
-    const health = await handleRequest({ method: "GET", path: "/health" });
-    expect(health.status).toBe(200);
-    expect(health.body).toEqual({ status: "ok" });
+const token = crypto.randomUUID();
+const dir = () => mkdtempSync(join(tmpdir(), "http-"));
+const plan = { id: "approval-1", sessionId: "session-1", operationId: "operation-1", tool: "bash", summary: "run build" };
+const authorization = `Bearer ${token}`;
 
-    const decided = await handleRequest({ method: "POST", path: "/approvals/abc123", body: JSON.stringify({ decision: "approve", by: "mobile" }) });
-    expect(decided.status).toBe(200);
-
-    const checkpoints = await handleRequest({ method: "GET", path: "/checkpoints" });
-    expect(checkpoints.status).toBe(200);
-
-    const radar = await handleRequest({ method: "POST", path: "/radar", body: JSON.stringify([{ id: "a", agent: "r", task: "t", status: "queued", deps: [] }]) });
-    expect(radar.status).toBe(200);
-
-    const search = await handleRequest({ method: "GET", path: "/search", query: "q=hello" });
-    expect(search.status).toBe(200);
+describe("HTTP server", () => {
+  test("requires opt-in, a token and loopback", async () => {
+    await expect(startHttpServer()).rejects.toThrow("http_server_disabled");
+    await expect(startHttpServer({ enabled: true })).rejects.toThrow("http_server_token_required");
+    await expect(startHttpServer({ enabled: true, token, host: "0.0.0.0" })).rejects.toThrow("http_server_loopback_required");
+    expect((await handleRequest({ path: "/health" }, { token, stateDir: dir() })).status).toBe(401);
   });
-
-  test("unknown route returns 404", async () => {
-    const res = await handleRequest({ method: "GET", path: "/nope" });
-    expect(res.status).toBe(404);
+  test("reads do not create approval state", async () => {
+    const stateDir = dir();
+    const result = await handleRequest({ path: "/approvals", authorization }, { token, stateDir });
+    expect(result.body).toEqual([]);
+    expect(existsSync(join(stateDir, "approvals"))).toBe(false);
   });
-
-  test("startHttpServer serves real requests over the network", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mobile-"));
-    process.env.HERDR_JEV_STATE_DIR = dir;
+  test("exposes only authenticated reads and existing bound decisions", async () => {
+    const stateDir = dir();
+    createApproval(plan, stateDir);
+    const runId = "12345678-1234-1234-1234-123456789abc";
+    mkdirSync(join(stateDir, runId));
+    writeFileSync(join(stateDir, runId, "run.json"), JSON.stringify({ tasks: [{ id: "build", state: "running" }] }));
+    const app = await startHttpServer({ enabled: true, token, stateDir, prefix: "/api" });
+    const auth = { authorization };
     try {
-      const app = await startHttpServer();
-      try {
-        const res = await fetch(`${app.url}/health`);
-        expect(res.status).toBe(200);
-        const json = (await res.json()) as { status: string };
-        expect(json.status).toBe("ok");
-
-        const post = await fetch(`${app.url}/approvals/some-id/decide`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ decision: "reject", by: "mobile" }),
-        });
-        expect(post.status).toBe(200);
-      } finally {
-        await app.close();
+      expect((await fetch(`${app.url}/health`)).status).toBe(401);
+      const health = await fetch(`${app.url}/health`, { headers: auth });
+      expect(health.status).toBe(200);
+      expect(health.headers.get("access-control-allow-origin")).toBeNull();
+      expect((await fetch(`${app.url}/health`, { headers: { ...auth, origin: "https://example.com" } })).status).toBe(403);
+      expect((await fetch(`${app.url}/health`, { headers: { ...auth, host: "attacker.example" } })).status).toBe(403);
+      expect((await fetch(`${app.url}/search?q=secret`, { headers: auth })).status).toBe(404);
+      const radar = await (await fetch(`${app.url}/radar`, { headers: auth })).json() as { graph: { id: string; status: string }[] };
+      expect(radar.graph).toMatchObject([{ id: "build", status: "running" }]);
+      for (const path of ["/radar", "/checkpoints", "/checkpoints/rollback"]) {
+        expect((await fetch(`${app.url}${path}`, { method: "POST", headers: auth, body: "{}" })).status).toBe(405);
       }
-    } finally {
-      delete process.env.HERDR_JEV_STATE_DIR;
-    }
+      const decide = (id: string, body: unknown) => fetch(`${app.url}/approvals/${id}/decide`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) });
+      const body = { decision: "approve", sessionId: plan.sessionId, operationId: plan.operationId };
+      expect((await fetch(`${app.url}/approvals/${plan.id}/decide`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: "{" })).status).toBe(400);
+      expect((await fetch(`${app.url}/approvals/${plan.id}/decide`, { method: "POST", headers: auth, body: "{}" })).status).toBe(415);
+      expect((await fetch(`${app.url}/approvals/${plan.id}/decide`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: "x".repeat(17000) })).status).toBe(413);
+      expect((await decide("missing", body)).status).toBe(404);
+      expect((await decide(plan.id, { ...body, sessionId: "other" })).status).toBe(409);
+      expect((await decide(plan.id, { ...body, decision: "unknown" })).status).toBe(400);
+      expect((await decide(plan.id, body)).status).toBe(200);
+      expect((await decide(plan.id, body)).status).toBe(200);
+      expect((await decide(plan.id, { ...body, decision: "reject" })).status).toBe(409);
+      expect((await fetch(`http://127.0.0.1:${app.port}/health`, { headers: auth })).status).toBe(404);
+    } finally { await app.close(); }
   });
 });

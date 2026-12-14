@@ -66,6 +66,7 @@ export function codexProfileExists(name: string, home = homedir()): boolean {
 }
 
 export function buildInvocation(input: InvocationInput, deps: InvocationDeps = {}): Invocation {
+  if ((deps.env ?? process.env).HERDR_JEV_CAPABILITY_PRESET !== undefined) throw new Error("Capability presets are unsupported in worker-run");
   if (!MODEL.test(input.model)) throw new Error(`invalid model: ${input.model}`);
   if (input.effort !== undefined && !EFFORT.test(input.effort)) throw new Error(`invalid effort: ${input.effort}`);
   const effort = input.effort;
@@ -268,7 +269,65 @@ export async function runWorker(opts: WorkerOptions): Promise<number> {
   return (await runWorkerDetailed(opts)).code;
 }
 
+import { createToolSpan, finishToolSpan, recordTraceSpan } from "../orchestration/trace.js";
+import { resolveStateDir as traceStateDir } from "../herdr/state-dir.js";
+
+function redactDiff(diff: string): string {
+  const privateKeys = new Set<string>();
+  return diff.split("\n").map((line) => {
+    if (line.length > 8192) throw new Error("diff contains a line too long to redact safely");
+    const prefix = line[0];
+    const content = /^[+ -]/.test(prefix ?? "") ? line.slice(1) : line;
+    const sides = prefix === " " ? ["+", "-"] : [prefix ?? ""];
+    if (/-----BEGIN\s+(?:[A-Z0-9-]+\s+)*PRIVATE KEY(?:\s+BLOCK)?-----/.test(content)) {
+      for (const side of sides) privateKeys.add(side);
+    }
+    const inKey = privateKeys.size > 0;
+    if (/-----END\s+(?:[A-Z0-9-]+\s+)*PRIVATE KEY(?:\s+BLOCK)?-----/.test(content)) {
+      for (const side of sides) privateKeys.delete(side);
+    }
+    return inKey ? `${prefix ?? ""}[REDACTED]` : redactSecrets(line);
+  }).join("\n");
+}
+
 export async function runWorkerDetailed(opts: WorkerOptions): Promise<WorkerReport> {
+  const span = createToolSpan({ tool: "worker-run", subagent: opts.runId, model: opts.model, client: opts.cli, role: opts.role });
+  const record = () => {
+    try { recordTraceSpan(span, traceStateDir(opts.env ?? process.env)); }
+    catch { process.stderr.write("Worker trace unavailable\n"); }
+  };
+  record();
+  const env = opts.env ?? process.env;
+  const capture = env.HERDR_JEV_TURN_DIFF === "1";
+  const git = (args: string[]) => spawnSync("git", args, {
+    cwd: opts.cwd, env, encoding: "utf8", timeout: 10000, maxBuffer: 4 * 1024 * 1024,
+  });
+  const base = capture && git(["diff", "--quiet", "--no-ext-diff", "HEAD", "--"]).status === 0
+    ? git(["rev-parse", "--verify", "HEAD"]).stdout?.trim() : undefined;
+  if (capture && !base) process.stderr.write("Turn diff skipped: requires a clean tracked worktree with HEAD\n");
+  let report: WorkerReport | undefined;
+  try {
+    report = await executeWorker(opts);
+    return report;
+  } finally {
+    finishToolSpan(span, {
+      status: report?.outcome === "done" ? "ok" : report?.outcome === "timeout" ? "timeout" : "error",
+      exitCode: report?.code ?? null,
+    });
+    record();
+    if (base && /^[a-f0-9]{40,64}$/.test(base)) {
+      const diff = git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", base, "--"]);
+      try {
+        if (diff.status !== 0) throw new Error("diff failed");
+        const dir = runDir(opts.runId, env);
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        writeFileSync(join(dir, span.id + ".diff"), redactDiff(diff.stdout), { mode: 0o600, flag: "wx" });
+      } catch (error) { process.stderr.write(`Turn diff unavailable: ${error instanceof Error ? error.message : String(error)}\n`); }
+    }
+  }
+}
+
+async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
   const env = opts.env ?? process.env;
   const echo = opts.echo ?? ((line: string) => process.stdout.write(`${line}\n`));
   const prompt = readFileSync(opts.promptFile, "utf8");

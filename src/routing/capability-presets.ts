@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { dirname, join, resolve as resolvePath } from "node:path";
+import { randomBytes } from "node:crypto";
+import { delimiter, isAbsolute, join, resolve as resolvePath } from "node:path";
 import type { ClientKind, ReasoningEffort, RoleKind, StageSpec } from "../types/index.js";
 import { resolveBaseClientKind, resolveClientExecutable } from "../config/aliases.js";
 import { resolveStateDir } from "../herdr/state-dir.js";
@@ -29,6 +30,8 @@ export interface CapabilityPreset {
   env?: Record<string, string>;
   preflight?: CapabilityPreflightRule[];
   description?: string;
+  mcps?: string[];
+  skills?: string[];
 }
 
 export type CapabilityPreflightRule =
@@ -47,16 +50,16 @@ export const BUILTIN_PRESETS: Record<string, CapabilityPreset> = {
     permission: "ask",
     tools: ["Read", "Glob", "Grep"],
     description: "Classify + delegate with Jev (read-only advisor).",
-    preflight: ["git_root", "model_key", "executable"],
+    preflight: ["git_root", "executable"],
   },
   implementer: {
     name: "implementer",
     role: "implementer",
     effort: "high",
-    permission: "skip",
+    permission: "ask",
     tools: ["Read", "Write", "Edit", "Bash", "Grep", "Glob"],
-    description: "Full-edit implementer with skip-permissions.",
-    preflight: ["git_root", "model_key", "executable"],
+    description: "Full-edit implementer with permission prompts.",
+    preflight: ["git_root", "executable"],
   },
   reviewer: {
     name: "reviewer",
@@ -64,32 +67,37 @@ export const BUILTIN_PRESETS: Record<string, CapabilityPreset> = {
     effort: "standard",
     permission: "ask",
     tools: ["Read", "Grep", "Glob"],
-    flags: ["--sandbox", "read-only"],
     description: "Read-only reviewer / second opinion.",
-    preflight: ["git_root", "model_key"],
+    preflight: ["git_root", "executable"],
   },
   researcher: {
     name: "researcher",
     role: "researcher",
     effort: "high",
-    permission: "auto",
+    permission: "ask",
     tools: ["Read", "Grep", "Bash"],
     description: "Isolated research subagent via captured exec.",
-    preflight: ["git_root"],
+    preflight: ["git_root", "executable"],
   },
   fast: {
     name: "fast",
     role: "implementer",
     effort: "standard",
-    permission: "skip",
+    permission: "ask",
     tools: ["Read", "Write", "Edit", "Bash"],
     description: "Low-latency direct run (default preflight).",
-    preflight: ["git_root"],
+    preflight: ["git_root", "executable"],
   },
 };
 
 function presetsDir(stateDir?: string): string {
-  return join(resolveStateDir(), "capability-presets");
+  return join(stateDir ?? resolveStateDir(), "capability-presets");
+}
+
+const PRESET_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+
+function validName(name: string): boolean {
+  return PRESET_NAME.test(name);
 }
 
 export function listCapabilityPresetFiles(stateDir?: string): string[] {
@@ -99,11 +107,12 @@ export function listCapabilityPresetFiles(stateDir?: string): string[] {
 }
 
 export function readCustomCapabilityPreset(name: string, stateDir?: string): CapabilityPreset | null {
+  if (!validName(name)) return null;
   const path = join(presetsDir(stateDir), `${name}.json`);
   if (!existsSync(path)) return null;
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as CapabilityPreset;
-    return parsed && parsed.name ? parsed : null;
+    return parsed && parsed.name === name ? parsed : null;
   } catch {
     return null;
   }
@@ -120,17 +129,31 @@ export function resolveCapabilityPreset(
 }
 
 export function listCapabilityPresets(stateDir?: string): CapabilityPreset[] {
-  const custom = listCapabilityPresetFiles(stateDir).map(
-    (file: string): CapabilityPreset => readCustomCapabilityPreset(file.slice(0, -5), stateDir) ?? BUILTIN_PRESETS[file.slice(0, -5)],
-  );
+  const custom = listCapabilityPresetFiles(stateDir).flatMap((file) => {
+    const name = file.slice(0, -5);
+    const preset = readCustomCapabilityPreset(name, stateDir);
+    return preset && !Object.hasOwn(BUILTIN_PRESETS, name) ? [preset] : [];
+  });
   return [...Object.values(BUILTIN_PRESETS), ...custom];
 }
 
 export function writeCapabilityPreset(preset: CapabilityPreset, stateDir?: string): string {
+  if (!preset || typeof preset.name !== "string" || !validName(preset.name)) throw new Error("Invalid capability preset name");
+  if (Object.hasOwn(BUILTIN_PRESETS, preset.name)) throw new Error("Cannot overwrite a builtin capability preset");
   const dir = presetsDir(stateDir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, `${preset.name}.json`);
-  writeFileSync(path, JSON.stringify(preset, null, 2) + "\n", { mode: 0o600 });
+  const temporary = join(dir, `.${preset.name}.${randomBytes(16).toString("hex")}.tmp`);
+  let created = false;
+  try {
+    const fd = openSync(temporary, "wx", 0o600);
+    created = true;
+    try { writeFileSync(fd, JSON.stringify(preset, null, 2) + "\n"); }
+    finally { closeSync(fd); }
+    renameSync(temporary, path);
+  } finally {
+    if (created && existsSync(temporary)) unlinkSync(temporary);
+  }
   return path;
 }
 
@@ -161,7 +184,8 @@ function hasGitRoot(cwd: string): boolean {
 }
 
 function hasModelEnv(model?: string): boolean {
-  const base = (model ?? "implementer").trim().toLowerCase();
+  const base = (model ?? "").trim().toLowerCase();
+  if (!base) return false;
   const name = base.replace(/[^a-z0-9]/g, "_").toUpperCase();
   const env = process.env[`HERDR_JEV_${name}_KEY`] ?? process.env[`${name}_KEY`];
   return Boolean(env && env.trim());
@@ -169,12 +193,10 @@ function hasModelEnv(model?: string): boolean {
 
 function hasExecutable(client: ClientKind): boolean {
   const bin = resolveClientExecutable(client);
-  try {
-    const result = spawnSync(bin, ["--version"], { stdio: "ignore", timeout: 3000 });
-    return result.status === 0 || result.status === undefined;
-  } catch {
-    return true;
-  }
+  const candidates = isAbsolute(bin) || bin.includes("/") ? [bin] : (process.env.PATH ?? "").split(delimiter).map((dir) => join(dir || ".", bin));
+  return candidates.some((path) => {
+    try { accessSync(path, constants.X_OK); return statSync(path).isFile(); } catch { return false; }
+  });
 }
 
 export function preflightCapabilityPreset(
@@ -202,6 +224,8 @@ export function preflightCapabilityPreset(
     } else if (rule === "present") {
       const ok = existsSync(resolvePath(cwd));
       push("present", ok, ok ? "cwd present" : "cwd missing");
+    } else {
+      push(rule, false, "unknown preflight rule");
     }
   }
 
@@ -219,6 +243,42 @@ export function capabilityPresetStage(
     role ?? preset.role,
     preset.effort,
   );
-  const flags = [...(preset.flags ?? []), ...(resolved.extraFlags ?? [])];
-  return { ...resolved, extraFlags: flags, capabilityLaunch: preset.env ? { flags, env: preset.env } : { flags } };
+  return applyCapabilityPreset(preset, client ?? preset.client ?? base, resolved, process.cwd());
+}
+
+export function prepareCapabilityPresetLaunch(client: ClientKind, stage: StageSpec, cwd = process.cwd(), name = process.env.HERDR_JEV_CAPABILITY_PRESET): StageSpec {
+  if (name === undefined) return stage;
+  if (!validName(name)) throw new Error("Invalid capability preset name");
+  const preset = resolveCapabilityPreset(name);
+  if (!preset || typeof preset !== "object" || Array.isArray(preset)) throw new Error(`Capability preset not found or invalid: ${name}`);
+  return applyCapabilityPreset(preset, client, stage, cwd);
+}
+
+function applyCapabilityPreset(preset: CapabilityPreset, client: ClientKind, stage: StageSpec, cwd: string): StageSpec {
+  const allowedKeys = new Set(["name", "role", "client", "model", "effort", "permission", "tools", "flags", "env", "preflight", "description", "mcps", "skills"]);
+  if (Object.keys(preset).some((key) => !allowedKeys.has(key))) throw new Error("Unsupported capability preset field");
+  if (!["advisor", "implementer", "reviewer", "researcher", "reader", "bulk"].includes(preset.role)) throw new Error("Invalid capability preset role");
+  if (!["standard", "high", "xhigh", "max"].includes(preset.effort)) throw new Error("Invalid capability preset effort");
+  if (preset.permission !== "ask") throw new Error("Capability preset permission must be ask; permission escalation is unsupported");
+  if (preset.client !== undefined && (typeof preset.client !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(preset.client))) throw new Error("Invalid capability preset client");
+  if (preset.model !== undefined && (typeof preset.model !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*(?:\[1m\])?$/.test(preset.model))) throw new Error("Invalid capability preset model");
+  if (preset.description !== undefined && typeof preset.description !== "string") throw new Error("Invalid capability preset description");
+  if (preset.flags !== undefined && (!Array.isArray(preset.flags) || preset.flags.length > 0)) throw new Error("Capability preset flags are unsupported");
+  if (preset.env !== undefined) throw new Error("Capability preset env is unsupported");
+  if (preset.mcps !== undefined || preset.skills !== undefined) throw new Error("Capability preset MCP and skill selection is unsupported");
+  if (preset.preflight !== undefined && (!Array.isArray(preset.preflight) || preset.preflight.some((rule) => !["git_root", "model_key", "executable", "present"].includes(rule)))) throw new Error("Invalid capability preset preflight");
+  if (stage.role !== preset.role) throw new Error("Capability preset role does not match the requested role");
+  if ((stage.client && stage.client !== client) || (preset.client && preset.client !== client)) throw new Error("Capability preset client does not match the requested client");
+  if (stage.extraFlags.length || stage.capabilityLaunch) throw new Error("Existing launch flags or capability configuration cannot be combined with a preset");
+  const effectiveClient = client;
+  if (resolveBaseClientKind(effectiveClient) !== "claude") throw new Error("Capability presets are supported only for Claude");
+  const tools = preset.tools;
+  const allowedTools = new Set(["Read", "Glob", "Grep", "Write", "Edit", "Bash"]);
+  if (!Array.isArray(tools) || tools.length === 0 || tools.some((tool) => typeof tool !== "string" || !allowedTools.has(tool))) throw new Error("Invalid or unsupported capability preset tools");
+  if ((preset.role === "reviewer" || preset.role === "reader") && tools.some((tool) => !["Read", "Glob", "Grep"].includes(tool))) throw new Error("Read-only capability preset contains a write tool");
+  const model = preset.model ?? stage.model;
+  if (typeof model !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*(?:\[1m\])?$/.test(model)) throw new Error("Invalid capability preset model");
+  const outcome = preflightCapabilityPreset({ ...preset, model, client: effectiveClient }, cwd);
+  if (!outcome.ok) throw new Error(`Capability preset preflight failed: ${outcome.problems.join("; ")}`);
+  return { ...stage, role: preset.role, client: effectiveClient, model, cliModel: preset.model ? undefined : stage.cliModel, effort: preset.effort, extraFlags: [], capabilityLaunch: { flags: ["--tools", tools.join(","), "--permission-mode", "default", "--strict-mcp-config", "--disable-slash-commands"], presetPermission: "ask" } };
 }

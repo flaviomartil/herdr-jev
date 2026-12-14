@@ -1,4 +1,5 @@
 import { emitKeypressEvents } from "node:readline";
+import { findBlocked, radarJobs } from "./radar-deps.js";
 import { basename, isAbsolute } from "node:path";
 import { createProcessCommandAdapter, type RunCommand } from "./client.js";
 import { readOverview } from "./overview.js";
@@ -181,6 +182,8 @@ export function renderRadar(agents: Agent[], view: View, columns: number, rows: 
     if (height >= 11 && stages.length) {
       const offset = (view.stageOffset || 0) % stages.length;
       const stage = stages[offset]!;
+      const waiting = findBlocked(radarJobs(stages)).find(job => job.id === stage.id && job.reason === "blocked");
+      if (waiting) top.push("  " + clean(stage.id) + " ← " + waiting.deps.map(clean).join(", "));
       top.push(`  ${paint(tone.muted, `Stage ${offset + 1}/${stages.length}`)}  ${stageState(stage.state)}  ${clean(stage.id)}${stages.length > 1 ? "  ·  s next" : ""}`);
     }
   } else top.push(`  ${paint(tone.phase, "Phase")}  no associated run`);

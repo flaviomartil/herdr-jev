@@ -180,7 +180,8 @@ export async function readOverview(
         focusedPaneId: typeof snapshot.focused_pane_id === "string" ? snapshot.focused_pane_id : null,
         stages: Array.isArray(stages) ? stages.flatMap((stage: any) => stage && typeof stage === "object"
           && typeof stage.id === "string" && typeof stage.state === "string"
-          ? [{ id: stage.id, state: stage.state }] : []) : [],
+          ? [{ id: stage.id, state: stage.state, ...(Array.isArray(stage.deps)
+            ? { deps: stage.deps.filter((id: unknown) => typeof id === "string") } : {}) }] : []) : [],
         hasRun: Boolean(radarRun),
         runTimestamp: radarRun?.timestampMs ?? null,
       } : {}),

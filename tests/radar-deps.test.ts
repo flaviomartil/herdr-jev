@@ -8,6 +8,7 @@ import {
   findGraphCycle,
   formatRadar,
   makeRadarId,
+  radarJobs,
   readRadar,
   topoSort,
   validateRadar,
@@ -23,8 +24,7 @@ function graph(): RadarJob[] {
   ];
 }
 
-const savedStateDir = process.env.HERDR_JEV_STATE_DIR;
-process.env.HERDR_JEV_STATE_DIR = mkdtempSync(join(tmpdir(), "herdr-jev-test-radar-"));
+const stateDir = mkdtempSync(join(tmpdir(), "herdr-jev-test-radar-"));
 
 describe("radar dependencies", () => {
   test("validateRadar flags unknown deps", () => {
@@ -57,9 +57,25 @@ describe("radar dependencies", () => {
     expect(b?.reason).toBe("idle");
   });
 
+  test("ignores finished jobs and keeps unverified dependencies blocked", () => {
+    const jobs = radarJobs([
+      { id: "unverified", state: "settled_unverified" },
+      { id: "verified", state: "verified" },
+      { id: "finished", state: "done", deps: ["unverified"] },
+      { id: "failed", state: "failed", deps: ["unverified"] },
+      { id: "waiting", state: "queued", deps: ["unverified"] },
+      { id: "ready", state: "queued", deps: ["verified"] },
+    ]);
+    expect(jobs.find((job) => job.id === "unverified")?.status).toBe("blocked");
+    expect(findBlocked(jobs)).toEqual([
+      { id: "waiting", agent: "waiting", reason: "blocked", deps: ["unverified"] },
+      { id: "ready", agent: "ready", reason: "idle", deps: ["verified"] },
+    ]);
+  });
+
   test("writeRadar/readRadar round-trips", () => {
-    writeRadar(graph());
-    expect(readRadar().length).toBe(3);
+    writeRadar(graph(), stateDir);
+    expect(readRadar(stateDir).length).toBe(3);
   });
 
   test("formatRadar renders a summary and rows", () => {

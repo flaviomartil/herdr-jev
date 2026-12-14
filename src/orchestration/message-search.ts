@@ -1,5 +1,7 @@
 import { readdirSync, readFileSync, type Dirent } from "node:fs";
 import { join } from "node:path";
+import { Database } from "bun:sqlite";
+import { historyPath } from "../herdr/radar-activity.js";
 import { resolveStateDir } from "../herdr/state-dir.js";
 
 /**
@@ -70,8 +72,10 @@ export function findExactMessage(query: string, opts: SearchOptions = {}, stateD
     }
     for (const line of text.split("\n")) {
       const trimmed = line.trim();
-      if (!trimmed || !re.test(trimmed)) continue;
-      const rec = JSON.parse(trimmed) as {
+      if (!trimmed) continue;
+      let parsed: unknown;
+      try { parsed = JSON.parse(trimmed); } catch { continue; }
+      const rec = parsed as {
         id?: string;
         scope?: string;
         message?: string | { text?: string };
@@ -81,7 +85,9 @@ export function findExactMessage(query: string, opts: SearchOptions = {}, stateD
       const message = rec.message ?? "";
       const raw = typeof message === "string" ? message : message.text ?? "";
       if (opts.scope && opts.scope !== "all" && rec.scope !== opts.scope) continue;
+      if (typeof raw !== "string") continue;
       const idx = raw.search(re);
+      if (idx < 0) continue;
       const start = Math.max(0, idx - 40);
       const snippet =
         (start > 0 ? "…" : "") + raw.slice(start, Math.min(raw.length, idx + (opts.wholeWord ? idx - start + query.length : 60))) +
@@ -101,11 +107,53 @@ export function findExactMessage(query: string, opts: SearchOptions = {}, stateD
   return hits.sort((a, b) => (a.ms ?? 0) - (b.ms ?? 0));
 }
 
+export function searchHistory(query: string, options: { session?: string; project?: string; limit?: number; path?: string } = {}): SearchHit[] {
+  if (!query.trim()) return [];
+  const limit = options.limit ?? 20;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new Error("Limit must be 1–200");
+  const path = options.path ?? historyPath();
+  const db = new Database(path, { readonly: true });
+  try {
+    const filters = ["m.kind IN ('message','text')"];
+    const args: string[] = [];
+    if (options.session) { filters.push("m.session_key=?"); args.push(options.session); }
+    if (options.project) { filters.push("(s.cwd=? OR s.project_key=?)"); args.push(options.project, options.project); }
+    if (/[^\x00-\x7f]/.test(query)) {
+      const rows = db.query(`SELECT m.session_key, m.event_id, m.timestamp, m.text
+        FROM messages m JOIN sessions s ON s.key=m.session_key
+        WHERE ${filters.join(" AND ")}
+        ORDER BY m.timestamp DESC,m.seq DESC`).iterate(...args) as IterableIterator<
+        { session_key: string; event_id: string; timestamp: string; text: string | null }>;
+      const hits: SearchHit[] = [];
+      const needle = query.toLowerCase();
+      for (const row of rows) {
+        if (typeof row.text !== "string") continue;
+        const index = row.text.toLowerCase().indexOf(needle);
+        if (index < 0) continue;
+        const start = Math.max(0, index - 48);
+        const snippet = row.text.slice(start, start + query.length + 120);
+        hits.push({ path, file: row.session_key, messageId: row.event_id, scope: "turn",
+          text: snippet, snippet, ms: Date.parse(row.timestamp) });
+        if (hits.length >= limit) break;
+      }
+      return hits;
+    }
+    const rows = db.query(`SELECT m.session_key, m.event_id, m.timestamp,
+      substr(m.text,max(1,instr(lower(m.text),lower(?))-48),length(?)+120) AS snippet
+      FROM messages m JOIN sessions s ON s.key=m.session_key
+      WHERE ${filters.join(" AND ")} AND instr(lower(m.text),lower(?))>0
+      ORDER BY m.timestamp DESC,m.seq DESC LIMIT ?`).all(query, query, ...args, query, limit) as
+      { session_key: string; event_id: string; timestamp: string; snippet: string }[];
+    return rows.map(row => ({ path, file: row.session_key, messageId: row.event_id, scope: "turn",
+      text: row.snippet, snippet: row.snippet, ms: Date.parse(row.timestamp) }));
+  } finally { db.close(); }
+}
+
 export function formatSearchHit(hit: SearchHit): string {
   const scope = `[${hit.scope}]`;
   const where = `${hit.file}${hit.messageId ? `#${hit.messageId}` : ""}`;
   const snippet = hit.snippet.replace(/\s+/g, " ").trim();
-  return `${scope}  ${where}  ·  ${snippet.slice(0, 100)}`;
+  return `${scope}  ${where}  ·  ${snippet}`.replace(/[\p{Cc}\p{Cf}]/gu, " ");
 }
 
 export function formatSearchHits(hits: SearchHit[]): string {

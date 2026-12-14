@@ -1,7 +1,8 @@
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { createHash } from "node:crypto";
-import { resolveStateDir } from "../herdr/state-dir.js";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { isTestGuardActive, legacyStateDir, readToolEnv, resolveStateDir } from "../herdr/state-dir.js";
 
 /**
  * Execution trace = per-span recording of model requests (status + elapsed
@@ -31,18 +32,24 @@ export interface TraceSpan {
   payloadHash?: string;
 }
 
-function traceDir(stateDir?: string): string {
-  const dir = join(resolveStateDir(), "trace");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  return dir;
+function readStateDir(): string {
+  const env = process.env;
+  const explicit = env.HERDR_JEV_STATE_DIR?.trim();
+  const plugin = (!env.HERDR_PLUGIN_ID || env.HERDR_PLUGIN_ID === "herdr-jev")
+    ? env.HERDR_PLUGIN_STATE_DIR?.trim() : undefined;
+  const override = explicit || plugin;
+  if (override) return resolve(override === "~" ? homedir() : override.startsWith("~/") ? join(homedir(), override.slice(2)) : override);
+  if (isTestGuardActive(env)) throw new Error("state_dir_required_in_tests");
+  return readToolEnv(env).stateDir ?? legacyStateDir(env);
 }
 
 export function traceIndexPath(stateDir?: string): string {
-  return join(traceDir(stateDir), "index.jsonl");
+  return join(stateDir ?? readStateDir(), "trace", "index.jsonl");
 }
 
 export function recordTraceSpan(span: TraceSpan, stateDir?: string): TraceSpan {
-  const dir = traceDir(stateDir);
+  const dir = join(stateDir ?? resolveStateDir(), "trace");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, "index.jsonl");
   writeFileSync(file, JSON.stringify(span) + "\n", { flag: "a", mode: 0o600 });
   return span;
@@ -52,13 +59,24 @@ function readAllSpans(stateDir?: string): TraceSpan[] {
   const file = traceIndexPath(stateDir);
   try {
     const lines = readFileSync(file, "utf8").split("\n").filter((line) => line.trim().length > 0);
-    return lines.map((line) => JSON.parse(line) as TraceSpan).filter((span) => span && span.id);
-  } catch {
-    return [];
+    const latest = new Map<string, TraceSpan>();
+    for (const line of lines) {
+      try {
+        const span = JSON.parse(line) as TraceSpan;
+        if (!span?.id || !Number.isFinite(span.startMs)) continue;
+        if (span.status === "pending") span.ms = Math.max(0, Date.now() - span.startMs);
+        latest.set(span.id, span);
+      } catch { continue; }
+    }
+    return [...latest.values()];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
   }
 }
 
 export interface TraceFilter {
+  model?: string;
   tool?: string;
   status?: TraceSpanStatus | TraceSpanStatus[];
   subagent?: string;
@@ -70,13 +88,14 @@ export interface TraceFilter {
 
 export function filterTraceSpans(filter: TraceFilter = {}, stateDir?: string): TraceSpan[] {
   const statuses = filter.status ? (Array.isArray(filter.status) ? filter.status : [filter.status]) : null;
-  const toolRe = filter.tool ? new RegExp(filter.tool, "i") : null;
+  const tool = filter.tool?.toLowerCase();
   return readAllSpans(stateDir)
     .filter((span) => {
-      if (toolRe && !toolRe.test(span.tool)) return false;
+      if (tool && !span.tool.toLowerCase().includes(tool)) return false;
       if (statuses && !statuses.includes(span.status)) return false;
       if (filter.subagent && span.subagent !== filter.subagent) return false;
       if (filter.client && span.client !== filter.client) return false;
+      if (filter.model && span.model !== filter.model) return false;
       if (typeof filter.minMs === "number" && span.ms < filter.minMs) return false;
       if (typeof filter.maxMs === "number" && span.ms > filter.maxMs) return false;
       return true;
@@ -88,7 +107,7 @@ export function filterTraceSpans(filter: TraceFilter = {}, stateDir?: string): T
 /** Spans that never finished or finished with a non-zero status / slow timing. */
 export interface TraceStuckFinding {
   span: TraceSpan;
-  reason: "error" | "timeout" | "blocked" | "slow";
+  reason: TraceSpanStatus | "slow";
 }
 
 export function findStuckSpans(
@@ -99,6 +118,7 @@ export function findStuckSpans(
   const statuses = opts.statuses ?? ["error", "timeout", "blocked", "pending"];
   const findings: TraceStuckFinding[] = [];
   for (const span of readAllSpans(stateDir)) {
+    if (span.status === "pending" && span.ms < slowMs) continue;
     if (statuses.includes(span.status)) {
       findings.push({ span, reason: span.status as TraceStuckFinding["reason"] });
     } else if (span.ms >= slowMs) {
@@ -146,7 +166,7 @@ export function createToolSpan(params: {
 }): TraceSpan {
   const now = params.startMs ?? Date.now();
   const span: TraceSpan = {
-    id: createHash("sha256").update(`${params.tool}:${params.subagent ?? ""}:${now}`).digest("hex").slice(0, 12),
+    id: randomUUID(),
     tool: params.tool,
     subagent: params.subagent,
     role: params.role,
@@ -165,10 +185,7 @@ export function createToolSpan(params: {
 export function finishToolSpan(span: TraceSpan, updates: Partial<Pick<TraceSpan, "status" | "ms" | "error" | "exitCode">>): TraceSpan {
   const endMs = Date.now();
   span.endMs = endMs;
-  // Make the finished snapshot sort ahead of the pending record for the same id,
-  // even when Date.now() returns the same millisecond.
-  span.startMs = Math.max(endMs, span.startMs + 1);
-  span.ms = Math.max(span.ms, endMs - span.startMs);
+  span.ms = Math.max(0, updates.ms ?? endMs - span.startMs);
   span.status = updates.status ?? span.status;
   if (updates.error !== undefined) span.error = updates.error;
   if (updates.exitCode !== undefined) span.exitCode = updates.exitCode;

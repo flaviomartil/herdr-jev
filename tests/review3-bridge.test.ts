@@ -377,10 +377,9 @@ describe("uncovered 8: spawned CLI tests do not load the repository .env", () =>
     const env = cliEnv();
     delete env.HERDR_JEV_SPLIT_DIRECTION;
     expect(env.HERDR_JEV_TEST_GUARD).toBe("1");
-    const guarded = spawnSync(process.execPath, [join(copy, "src/cli.ts"), "status"], { encoding: "utf8", env, cwd: scratch, timeout: 120_000 });
+    const guarded = spawnSync(process.execPath, [join(copy, "src/cli.ts"), "status", "--json"], { encoding: "utf8", env, cwd: scratch, timeout: 120_000 });
     expect(guarded.status).toBe(0);
-    expect(guarded.stdout).toContain("Split Direction: Auto");
-    expect(guarded.stdout).not.toMatch(/Split Direction: Down/i);
+    expect(JSON.parse(guarded.stdout).splitDirection).toBe("auto");
   }, 120_000);
 });
 

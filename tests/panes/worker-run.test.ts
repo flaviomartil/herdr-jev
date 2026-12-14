@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
+import { filterTraceSpans } from "../../src/orchestration/trace";
 import { createTestStateDir } from "../helpers";
 import { readEvents, runDir, summarize } from "../../src/panes/events";
 import { boundResult, buildInvocation, cleanAnswer, HARD_DEADLINE_MARGIN_MS, runWorker, runWorkerDetailed } from "../../src/panes/worker-run";
@@ -167,10 +170,49 @@ test("cleanAnswer drops hook lines and the token footer", () => {
 test("a successful worker carries its answer in the exit event and result.txt", async () => {
   const env = fakes.env({ HERDR_JEV_STATE_DIR: state.stateDir });
   const report = await runWorkerDetailed({ runId: "r-result", cli: "claude", model: "claude-haiku-5-5", promptFile, cwd: work, env, echo: () => undefined });
+  const spans = filterTraceSpans({ subagent: "r-result" }, state.stateDir);
+  expect(spans).toHaveLength(1);
+  expect(spans[0].status).toBe("ok");
+  expect(JSON.stringify(spans)).not.toContain("do the thing");
   expect(report.result).toBe("out from claude");
   const sum = summarize("r-result", readEvents("r-result", env));
   expect(sum.result).toBe("out from claude");
   expect(readFileSync(join(runDir("r-result", env), "result.txt"), "utf8").trim()).toBe("out from claude");
+});
+
+test("opt-in turn diff captures the full redacted worker changes under its span", async () => {
+  const repo = mkTmp("diff-repo");
+  const worker = makeFakes();
+  const payload = join(worker.dir, "content.txt");
+  const home = mkTmp("diff-home");
+  const git = (...args: string[]) => {
+    const result = spawnSync("git", args, { cwd: repo, encoding: "utf8", env: { ...process.env, HOME: home } });
+    if (result.status !== 0) throw new Error(result.stderr);
+  };
+  git("init", "-q");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  writeFileSync(join(repo, "tracked.txt"), "before\n");
+  git("add", "tracked.txt");
+  git("commit", "-qm", "initial");
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const keyBody = pem.trim().split("\n").slice(1, -1);
+  writeFileSync(payload, `${"ordinary content for a long diff\n".repeat(500)}password=secret-value-123\n${pem}end-marker\n`);
+  writeFileSync(join(worker.dir, "agy"), '#!/bin/sh\ncp "$DIFF_CONTENT" tracked.txt\necho done\n');
+  chmodSync(join(worker.dir, "agy"), 0o755);
+  const env = worker.env({ HOME: home, HERDR_JEV_STATE_DIR: state.stateDir, HERDR_JEV_TURN_DIFF: "1", DIFF_CONTENT: payload });
+  const report = await runWorkerDetailed({ runId: "r-diff", cli: "agy", model: "gemini-flash", promptFile, cwd: repo, env, echo: () => undefined });
+  expect(report.outcome).toBe("done");
+  const spans = filterTraceSpans({ subagent: "r-diff" }, state.stateDir);
+  expect(spans).toHaveLength(1);
+  const diff = readFileSync(join(runDir("r-diff", env), `${spans[0]!.id}.diff`), "utf8");
+  expect(diff).toContain("+end-marker");
+  expect(diff).toContain("[REDACTED]");
+  expect(diff).not.toContain("secret-value-123");
+  expect(keyBody.length).toBeGreaterThan(0);
+  for (const line of keyBody) expect(diff).not.toContain(line);
+  expect(diff).not.toContain("[TRUNCATED]");
 });
 
 test("telemetryOwned suppresses worker-run telemetry emission and --telemetry-owned parses without swallowing adjacent flags", async () => {

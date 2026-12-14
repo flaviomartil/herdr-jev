@@ -5,6 +5,14 @@ import { join } from "node:path";
 import { diffLines, formatDiff, formatPage, makeDiff, paginate, readDiffFile } from "../src/orchestration/turn-diff.js";
 
 describe("per-turn diff", () => {
+  test("normalizes empty files and final newlines while preserving blank lines", () => {
+    expect(makeDiff({ before: "", after: "" }).lines).toEqual([]);
+    expect(makeDiff({ before: "", after: "hello\n" })).toMatchObject({ added: 1, removed: 0, lines: [{ type: "added", content: "hello", b: 1 }] });
+    expect(makeDiff({ before: "hello\n", after: "" })).toMatchObject({ added: 0, removed: 1 });
+    expect(makeDiff({ before: "hello", after: "hello\n" })).toMatchObject({ added: 0, removed: 0 });
+    expect(makeDiff({ before: "", after: "\n\n" }).lines.map(line => line.content)).toEqual(["", ""]);
+    expect(makeDiff({ before: "a\n\nb\n", after: ["a", "", "b"] })).toMatchObject({ added: 0, removed: 0 });
+  });
   test("diffLines computes added/removed/unchanged", () => {
     const lines = diffLines(["a", "b", "c"], ["a", "x", "c", "d"]);
     const added = lines.filter((l) => l.type === "added").length;

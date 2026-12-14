@@ -13,6 +13,7 @@ import { reserveHerdrHandle, claimHerdrSpawn, releaseHerdrSpawn } from "./reserv
 import { takeOverStale } from "./notify.js";
 import { autoTrustEnabled, confirmWorkspaceTrust, type TrustOutcome } from "./trust.js";
 import { createWorkerRun, harnessModelResolve, settleWorkerRun } from "../harness/bridge.js";
+import { prepareCapabilityPresetLaunch } from "../routing/capability-presets.js";
 
 export interface LaunchResult {
   ok: boolean;
@@ -1070,7 +1071,7 @@ function stageFlags(client: ClientKind, stage: StageSpec, profile: LaunchProfile
 
 function bypassFlags(client: ClientKind, stage: StageSpec, profile: LaunchProfile, present: readonly string[]): string[] {
   const base = resolveBaseClientKind(client);
-  if (isReadOnlyRole(stage.role) || !bypassEnabled() || !(base in FALLBACK_BYPASS_ARGS)) return [];
+  if (stage.capabilityLaunch?.presetPermission === "ask" || isReadOnlyRole(stage.role) || !bypassEnabled() || !(base in FALLBACK_BYPASS_ARGS)) return [];
   return profile.bypassArgs.filter((arg) => !present.includes(arg));
 }
 
@@ -1088,7 +1089,7 @@ function prepareLaunch(client: ClientKind, stage: StageSpec, structural: readonl
     model: profile.model,
     flags,
     bypass: bypassFlags(client, stage, profile, [...structural, ...flags]),
-    readonly: isReadOnlyRole(stage.role) ? profile.readonlyArgs : [],
+    readonly: isReadOnlyRole(stage.role) && !stage.capabilityLaunch?.presetPermission ? profile.readonlyArgs : [],
   };
 }
 
@@ -1721,6 +1722,11 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
 }
 
 export async function launchStageInHerdr(input: Parameters<typeof launchStageInHerdrAttempt>[0]): Promise<LaunchResult> {
+  try {
+    input = { ...input, stage: prepareCapabilityPresetLaunch(input.client, input.stage, input.cwd) };
+  } catch (error) {
+    return { ok: false, ackStatus: "rejected", paneCreated: false, error: error instanceof Error ? error.message : String(error) };
+  }
   if (!input.reuseExisting || !input.agentName || process.env.HERDR_ENV !== "1") return launchStageInHerdrAttempt(input);
   let release: (() => Promise<void>) | undefined;
   try {
@@ -1817,6 +1823,11 @@ export function runAgentInline(input: {
   promptText: string;
   nonInteractive?: boolean;
 }): InlineRunResult {
+  try {
+    input = { ...input, stage: prepareCapabilityPresetLaunch(input.client, input.stage) };
+  } catch (error) {
+    return { ok: false, commandText: "", error: error instanceof Error ? error.message : String(error) };
+  }
   const effectiveClient = input.stage.client ?? input.client;
   const args = buildInlineCommand(effectiveClient, input.stage, input.promptText, input.nonInteractive);
   const commandText = redactPrompt(args, input.promptText);
@@ -1866,6 +1877,11 @@ export function runAgentCaptured(input: {
   cwd?: string;
   timeoutMs?: number;
 }): CapturedRunResult {
+  try {
+    input = { ...input, stage: prepareCapabilityPresetLaunch(input.client, input.stage, input.cwd) };
+  } catch (error) {
+    return { ok: false, output: "", exitCode: null, commandText: "", error: error instanceof Error ? error.message : String(error) };
+  }
   const effectiveClient = input.stage.client ?? input.client;
   const args = buildInlineCommand(effectiveClient, input.stage, input.promptText, true);
   const commandText = redactPrompt(args, input.promptText);

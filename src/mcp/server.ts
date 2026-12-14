@@ -291,7 +291,28 @@ const TOOLS = [
   },
 ];
 
+import { createToolSpan, finishToolSpan, recordTraceSpan } from "../orchestration/trace.js";
+
 export async function handleToolCall(name: string, args: any): Promise<string> {
+  if (!TOOLS.some(tool => tool.name === name)) return dispatchTool(name, args);
+  const span = createToolSpan({ tool: name, client: "mcp" });
+  const record = () => {
+    try { recordTraceSpan(span); }
+    catch { process.stderr.write("MCP trace unavailable\n"); }
+  };
+  record();
+  let completed = false;
+  try {
+    const output = await dispatchTool(name, args);
+    completed = true;
+    return output;
+  } finally {
+    finishToolSpan(span, { status: completed ? "ok" : "error" });
+    record();
+  }
+}
+
+async function dispatchTool(name: string, args: any): Promise<string> {
   if (name === "herdr_plan") {
     const context = await resolveHerdrContext({ client: args.client, model: args.model,
       availableModels: args.availableModels, sourcePaneId: args.sourcePaneId });

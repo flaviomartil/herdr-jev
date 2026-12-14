@@ -21,7 +21,7 @@ export interface RadarJob {
 }
 
 function radarDir(stateDir?: string): string {
-  const dir = join(resolveStateDir(), "radar");
+  const dir = join(stateDir ?? resolveStateDir(), "radar");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   return dir;
 }
@@ -104,10 +104,10 @@ export function findBlocked(graph: RadarJob[], statusOf: (id: string) => RadarSt
 }): RadarFinding[] {
   const findings: RadarFinding[] = [];
   for (const job of graph) {
-    if (job.deps.length === 0) continue;
+    if (job.status === "done" || job.status === "failed" || job.deps.length === 0) continue;
     const stuck = job.deps.filter((dep) => {
       const st = statusOf(dep);
-      return st !== "done" && st !== "failed";
+      return st !== "done";
     });
     if (stuck.length > 0) findings.push({ id: job.id, agent: job.agent, reason: "blocked", deps: stuck });
     else findings.push({ id: job.id, agent: job.agent, reason: "idle", deps: job.deps });
@@ -148,6 +148,15 @@ export function makeRadarId(parts: Record<string, string | number>): string {
     .map(([k, v]) => `${k}=${v}`)
     .join("|");
   return createHash("sha256").update(payload).digest("hex").slice(0, 12);
+}
+
+export function radarJobs(stages: { id: string; state: string; deps?: string[]; title?: string }[]): RadarJob[] {
+  return stages.map(({ id, state, deps, title }) => ({
+    id, agent: title || id, task: id, deps: Array.isArray(deps) ? deps.filter(d => typeof d === "string") : [],
+    status: ["verified", "done"].includes(state) ? "done"
+      : ["working", "running"].includes(state) ? "running"
+      : state === "failed" ? "failed" : state === "queued" ? "queued" : "blocked",
+  }));
 }
 
 export function formatRadar(graph: RadarJob[]): string {

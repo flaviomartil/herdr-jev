@@ -143,8 +143,9 @@ describe("item 1: environment leak", () => {
     const cli = resolve(import.meta.dir, "../src/cli.ts");
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, HERDR_ENV: "0", TYPESAFE_API_KEY: "", HERDR_JEV_PROBE_EXPORTED: "exported-value" };
     delete env.HERDR_JEV_SPLIT_DIRECTION;
-    const status = spawnSync(process.execPath, [cli, "status"], { encoding: "utf8", env, cwd: repo, timeout: 120_000 });
-    expect(status.stdout).toContain("Split Direction: LEFT");
+    const status = spawnSync(process.execPath, [cli, "status", "--json"], { encoding: "utf8", env, cwd: repo, timeout: 120_000 });
+    expect(status.status).toBe(0);
+    expect(JSON.parse(status.stdout).splitDirection).toBe("left");
     const result = spawnSync(process.execPath, [cli, "review", "--client", "codex", "--json", "--scopes", "core=src", "--session", "env-cli"], { encoding: "utf8", env, cwd: repo, timeout: 120_000 });
     expect(JSON.parse(result.stdout).status).toBe("ready");
     const entries = fakeHarnessCommands(harness!);
