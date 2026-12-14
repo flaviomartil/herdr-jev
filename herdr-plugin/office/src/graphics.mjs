@@ -165,12 +165,17 @@ export class Graphics {
       }
       if (was !== this.caps.visible) log(`probe: visible=${this.caps.visible} cell=${cellW}x${cellH} layers=${this.caps.maxLayers}`);
       return this.caps;
-    } catch {
-      // No such method, or a server that would rather not say. Either way this is
-      // a terminal without graphics, and the text floor is already correct.
-      log('probe: no graphics on this server, text only from here');
+    } catch (err) {
+      // A method the server does not have is a terminal without graphics. Anything
+      // else may be temporary, so poll() gets to ask again.
       this.caps = null;
-      this.off = true;
+      const code = err?.code;
+      if (code === 'method_not_found' || code === 'unknown_command' || code === 'unsupported') {
+        log('probe: no graphics on this server, text only from here');
+        this.off = true;
+      } else {
+        log(`probe: ${code || 'transient'} failure, will retry`);
+      }
       return null;
     }
   }
