@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "node:net";
@@ -61,7 +61,8 @@ describe("HTTP server", () => {
     } finally { await app.close(); }
   });
   test("rejects chunked body over limit without waiting for stream end", async () => {
-    const app = await startHttpServer({ enabled: true, token, stateDir: dir() });
+    const stateDir = dir();
+    const app = await startHttpServer({ enabled: true, token, stateDir });
     const socket = connect(app.port, "127.0.0.1");
     try {
       const payload = "x".repeat(17000);
@@ -80,6 +81,7 @@ describe("HTTP server", () => {
     } finally {
       socket.destroy();
       await app.close();
+      rmSync(stateDir, { recursive: true, force: true });
     }
   });
   test("replies 413 to a terminated chunked body over limit", async () => {
@@ -105,6 +107,7 @@ describe("HTTP server", () => {
   });
   test("compares authorization hashes with fixed length for any supplied length", async () => {
     const spy = spyOn(crypto, "timingSafeEqual");
+    const stateDir = dir();
     try {
       const cases: Array<{ supplied: string; status: number }> = [
         { supplied: "Bearer short", status: 401 },
@@ -114,7 +117,7 @@ describe("HTTP server", () => {
       ];
       for (const { supplied, status } of cases) {
         spy.mockClear();
-        const result = await handleRequest({ path: "/health", authorization: supplied }, { token, stateDir: dir() });
+        const result = await handleRequest({ path: "/health", authorization: supplied }, { token, stateDir });
         expect(result.status).toBe(status);
         expect(spy).toHaveBeenCalledTimes(1);
         expect(spy.mock.calls[0]?.[0]).toHaveLength(32);
@@ -122,6 +125,7 @@ describe("HTTP server", () => {
       }
     } finally {
       spy.mockRestore();
+      rmSync(stateDir, { recursive: true, force: true });
     }
   });
 });
