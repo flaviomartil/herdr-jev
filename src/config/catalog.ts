@@ -142,8 +142,8 @@ export function saveUserOverride(clientRoleKey: string, newModel: string): void 
   writeAtomicJson(userConfigFile(), current);
 }
 
-export function loadQuotaRecords(): QuotaEntry[] {
-  const file = readableUserFile("herdr-jev-quotas.json");
+export function loadQuotaRecords(configDir?: string): QuotaEntry[] {
+  const file = configDir ? join(configDir, "herdr-jev-quotas.json") : readableUserFile("herdr-jev-quotas.json");
   if (existsSync(file)) {
     try {
       const records = JSON.parse(readFileSync(file, "utf-8")) as QuotaEntry[];
