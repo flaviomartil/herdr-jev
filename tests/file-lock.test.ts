@@ -104,12 +104,12 @@ describe("file-lock", () => {
 
     const realReadFileSync = fs.readFileSync;
     let third: ReturnType<typeof claimFence> | undefined;
-    let existedDuringSpy = false;
+    const seen: boolean[] = [];
     let injected = false;
     const spy = spyOn(fs, "readFileSync").mockImplementation(((target: any, ...args: any[]) => {
       if (!injected) {
         injected = true;
-        existedDuringSpy = existsSync(lockPath);
+        seen.push(existsSync(lockPath));
         try {
           third = claimFence(lockPath, { pid: 4400, hostname: "host-a", isPidAlive: () => "alive" });
         } catch {}
@@ -117,12 +117,13 @@ describe("file-lock", () => {
       return (realReadFileSync as any)(target, ...args);
     }) as any);
     try {
-      expect(releaseFence(lockPath, holderA.nonce, holderA.ino)).toBe(false);
+      expect(releaseFence(lockPath, holderA.nonce)).toBe(false);
     } finally {
       spy.mockRestore();
     }
+    expect(seen).toEqual([true]);
     expect(third).toBeUndefined();
-    expect(existedDuringSpy || existsSync(lockPath)).toBe(true);
+    expect(releaseFence(lockPath, holderA.nonce, holderA.ino)).toBe(false);
     expect(JSON.parse(readFileSync(lockPath, "utf8")).nonce).toBe(holderB.nonce);
   });
 
