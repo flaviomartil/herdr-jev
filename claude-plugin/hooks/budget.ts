@@ -1,5 +1,5 @@
 import type { EngineInterface } from 'claude-code'
-import { notifyToast } from './toast'
+import { deliverToast } from './toast'
 
 export type BudgetRung = 0 | 50 | 75 | 90 | 100
 export type BudgetLevel = 'ok' | 'info' | 'warn' | 'crit' | 'stop'
@@ -170,9 +170,11 @@ export function checkSessionBudget(
       if (res === false) return transition
       commit()
       if (res !== null && typeof res === 'object' && 'then' in res && typeof (res as PromiseLike<unknown>).then === 'function') {
-        void Promise.resolve(res).then(() => undefined, rollback)
+        void Promise.resolve(res).then(value => {
+          if (value === false) rollback()
+        }, rollback)
       }
-    } else if (notifyToast($ as EngineInterface, payload)) {
+    } else if (deliverToast($ as EngineInterface, payload) !== 'failed') {
       commit()
     }
   } catch {

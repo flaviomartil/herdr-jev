@@ -210,6 +210,37 @@ test('checkSessionBudget keeps a rung pending for retry when delivery throws, re
   expect(getSessionBudgetRung()).toBe(50)
 
   resetBudgetState()
+  delivered.length = 0
+  let refusals = 0
+  const refusingAsync = async (opts: BudgetNotifyOpts) => {
+    refusals += 1
+    if (refusals === 1) return false
+    delivered.push(opts.text)
+    return true
+  }
+  checkSessionBudget(fakeEngine, 2.5, 5, refusingAsync)
+  await settle()
+  expect(getSessionBudgetRung()).toBe(0)
+  checkSessionBudget(fakeEngine, 2.5, 5, refusingAsync)
+  await settle()
+  expect(delivered).toEqual(['Session budget 50%: $2.50 / $5.00'])
+  expect(getSessionBudgetRung()).toBe(50)
+
+  resetBudgetState()
+  resetToastPolicy()
+})
+
+test('checkSessionBudget records a rung whose toast the policy suppresses', () => {
+  const emitted: string[] = []
+  const fakeEngine = { ui: { toast: (text: string) => { emitted.push(text) } } }
+  for (const mode of ['off', 'important'] as const) {
+    resetBudgetState()
+    resetToastPolicy({ toastMode: mode })
+    checkSessionBudget(fakeEngine as never, 2.5, 5, undefined, { mode })
+    expect(getSessionBudgetRung()).toBe(50)
+  }
+  expect(emitted).toEqual([])
+  resetBudgetState()
   resetToastPolicy()
 })
 

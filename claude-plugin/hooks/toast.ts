@@ -161,24 +161,30 @@ function dispatchToUi($: EngineInterface, text: string, timeoutMs: number | unde
   }
 }
 
+export type ToastOutcome = 'sent' | 'suppressed' | 'failed'
+
 export function notifyToast($: EngineInterface, opts: ToastOptions): boolean {
+  return deliverToast($, opts) === 'sent'
+}
+
+export function deliverToast($: EngineInterface, opts: ToastOptions): ToastOutcome {
   const severity: ToastSeverity = opts.severity ?? 'info'
   const mode = resolveMode(opts)
   const force = opts.force === true
 
   if (!force) {
-    if (mode === 'off') return false
-    if (mode === 'important' && severity !== 'warn' && severity !== 'error') return false
+    if (mode === 'off') return 'suppressed'
+    if (mode === 'important' && severity !== 'warn' && severity !== 'error') return 'suppressed'
   }
 
   const text = washToastText(opts.text)
-  if (text.length === 0) return false
+  if (text.length === 0) return 'suppressed'
 
   const source = opts.source.trim() || 'harness'
   const timeoutMs = opts.timeoutMs ?? opts.ttlMs
 
   if (force) {
-    return dispatchToUi($, text, timeoutMs)
+    return dispatchToUi($, text, timeoutMs) ? 'sent' : 'failed'
   }
 
   const now = readMonotonicNow(opts.nowMs)
@@ -188,18 +194,18 @@ export function notifyToast($: EngineInterface, opts: ToastOptions): boolean {
   const compositeKey = `${source}\0${keyPart}`
   const prevAt = dedupeMap.get(compositeKey)
   if (prevAt !== undefined && now - prevAt < TOAST_WINDOW_MS) {
-    return false
+    return 'suppressed'
   }
 
   const bucket = getBucket(source, now)
   if (bucket.timestamps.length >= TOAST_RATE_CAP) {
     bucket.suppressed += 1
-    return false
+    return 'suppressed'
   }
 
-  if (!dispatchToUi($, text, timeoutMs)) return false
+  if (!dispatchToUi($, text, timeoutMs)) return 'failed'
 
   dedupeMap.set(compositeKey, now)
   bucket.timestamps.push(now)
-  return true
+  return 'sent'
 }
