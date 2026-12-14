@@ -43,6 +43,22 @@ describe("capability presets", () => {
     expect(readCustomCapabilityPreset("../escape", dir)).toBeNull();
   });
 
+  test("write and read reject unsafe or unsupported stored presets", () => {
+    for (const change of [{ permission: "auto" }, { env: { PATH: dir } }, { flags: ["--yolo"] }, { mcps: ["server"] }, { tools: ["Bash(*)"] }, { tools: new Array(2) }, { preflight: new Array(1) }, { client: "codex" }]) {
+      expect(() => writeCapabilityPreset({ ...preset, ...change } as CapabilityPreset, dir)).toThrow();
+    }
+    writeCapabilityPreset(preset, dir);
+    const folder = join(dir, "capability-presets");
+    writeFileSync(join(folder, "planted.json"), JSON.stringify({ ...preset, name: "planted", permission: "auto" }));
+    writeFileSync(join(folder, "planted-env.json"), JSON.stringify({ ...preset, name: "planted-env", env: { PATH: dir } }));
+    writeFileSync(join(folder, "planted-codex.json"), JSON.stringify({ ...preset, name: "planted-codex", client: "codex" }));
+    expect(readCustomCapabilityPreset("planted", dir)).toBeNull();
+    expect(readCustomCapabilityPreset("planted-env", dir)).toBeNull();
+    expect(readCustomCapabilityPreset("planted-codex", dir)).toBeNull();
+    expect(resolveCapabilityPreset("planted", dir)).toBeNull();
+    expect(listCapabilityPresets(dir).map((item) => item.name)).toEqual([...Object.keys(BUILTIN_PRESETS), "custom"]);
+  });
+
   test("replaces a destination symlink without changing its target", () => {
     writeCapabilityPreset(preset, dir);
     const path = join(dir, "capability-presets", "custom.json");
@@ -166,8 +182,8 @@ describe("capability presets", () => {
 
   test("rejects unsafe and unsupported requests before execution", () => {
     for (const change of [{ permission: "skip" }, { permission: "auto" }, { tools: ["Bash(*)"] }, { flags: ["--yolo"] }, { env: { PATH: dir } }, { mcps: [] }, { skills: [] }, { unknown: true }, { model: "--bad" }, { preflight: ["unknown"] }]) {
-      writeCapabilityPreset({ ...preset, ...change } as CapabilityPreset, dir);
-      expect(() => prepareCapabilityPresetLaunch("claude", stage, dir, "custom")).toThrow();
+      expect(() => writeCapabilityPreset({ ...preset, ...change } as CapabilityPreset, dir)).toThrow();
+      expect(() => capabilityPresetStage({ ...preset, ...change } as CapabilityPreset, "claude")).toThrow();
     }
     writeCapabilityPreset(preset, dir);
     expect(() => prepareCapabilityPresetLaunch("codex", stage, dir, "custom")).toThrow();
