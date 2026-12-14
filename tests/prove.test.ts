@@ -842,7 +842,7 @@ describe("runProve stale workspace sweep", () => {
     return report;
   }
 
-  it("removes an old copy and kills the orphan that runs inside it", async () => {
+  it.skipIf(!existsSync("/proc/self"))("removes an old copy and kills the orphan that runs inside it", async () => {
     const dir = entry("old-stale", { startedAt: Date.now() - 10 * hours, timeoutMs: 600000 });
     const child = orphan("31", dir);
     writeMetaFile("old-stale", { startedAt: Date.now() - 10 * hours, timeoutMs: 600000, pid: child.pid, argv: ["sh", "tests/run.sh"] });
@@ -853,7 +853,7 @@ describe("runProve stale workspace sweep", () => {
     expectClean(report);
   });
 
-  it("spares an unrelated process that has the recorded pid and command line but runs elsewhere", async () => {
+  it.skipIf(!existsSync("/proc/self"))("spares an unrelated process that has the recorded pid and command line but runs elsewhere", async () => {
     const dir = entry("old-reused-pid", { startedAt: Date.now() - 10 * hours, timeoutMs: 600000 });
     const child = orphan("32", tmpdir());
     writeMetaFile("old-reused-pid", { startedAt: Date.now() - 10 * hours, timeoutMs: 600000, pid: child.pid, argv: ["sleep", "32"] });
@@ -863,7 +863,7 @@ describe("runProve stale workspace sweep", () => {
     expectClean(report);
   });
 
-  it("spares a process inside the copy that is not a process group leader", async () => {
+  it.skipIf(!existsSync("/proc/self"))("spares a process inside the copy that is not a process group leader", async () => {
     const dir = entry("old-member", { startedAt: Date.now() - 10 * hours, timeoutMs: 600000 });
     const child = orphan("33", dir, false);
     writeMetaFile("old-member", { startedAt: Date.now() - 10 * hours, timeoutMs: 600000, pid: child.pid });
@@ -871,6 +871,31 @@ describe("runProve stale workspace sweep", () => {
     expect(existsSync(dir)).toBe(false);
     expect(() => process.kill(child.pid!, 0)).not.toThrow();
     expectClean(report);
+  });
+
+  it("keeps an old copy when its live orphan cannot be inspected", async () => {
+    const dir = entry("old-uninspectable", { startedAt: Date.now() - 10 * hours, timeoutMs: 600000, owner: 2147483000 });
+    const child = orphan("30", dir);
+    writeMetaFile("old-uninspectable", { startedAt: Date.now() - 10 * hours, timeoutMs: 600000, owner: 2147483000, pid: child.pid, argv: ["sleep", "30"] });
+    const savedGetuid = process.getuid;
+    try {
+      (process as unknown as { getuid: unknown }).getuid = undefined;
+      await sweepRun();
+      expect(existsSync(join(dir, "file"))).toBe(true);
+      expect(() => process.kill(child.pid!, 0)).not.toThrow();
+    } finally {
+      (process as unknown as { getuid: unknown }).getuid = savedGetuid;
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+      } catch {
+      }
+      try {
+        child.kill("SIGKILL");
+      } catch {
+      }
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(join(parent, "old-uninspectable.meta.json"), { force: true });
+    }
   });
 
   it("refuses to kill pid 1 or a missing pid and still removes the copy", async () => {
