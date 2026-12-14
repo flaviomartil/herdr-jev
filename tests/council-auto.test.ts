@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_COUNCIL_COOLDOWN_MS, decideAutoCouncil, forgetCouncilRun, parseCouncilCooldown, readLastCouncilRun, readRunObjective, recordCouncilRun, type TriageFn } from "../src/council/auto.js";
 import { consultCouncil, parsePipelineCouncilMode, parseReviewCouncilMode, renderReview, runCouncilCommand, startAutoCouncilAlongside, startCouncilAlongside } from "../src/council/command.js";
 import { parseCrossHarnessConfig } from "../src/delegation/cross-harness.js";
+import { buildReviewPatch } from "../src/council/review-dir.js";
 import { fakeSpawn, makeRepo, ok, writeIn } from "./council-helpers.js";
 import { fakeJev } from "./council-synth-support.js";
 import { createTestStateDir } from "./helpers.js";
@@ -269,6 +271,32 @@ describe("decideAutoCouncil", () => {
     const triage = triageOf("routine");
     await decideAutoCouncil({ task: "x".repeat(10_000), cwd: repo }, { triage, stateDir: state.stateDir });
     expect(triage.calls[0]!.length).toBe(4000);
+  });
+
+  it("runs again when the process that wrote a provisional record has exited", async () => {
+    const { repoRoot, hash } = await buildReviewPatch(repo);
+    const code = `import(process.env.COUNCIL_AUTO_MODULE).then(({ recordCouncilRun }) => recordCouncilRun(process.env.COUNCIL_STATE_DIR, process.env.COUNCIL_REPO_ROOT, process.env.COUNCIL_DIFF_HASH, Number(process.env.COUNCIL_AT), { pending: true })).catch((error) => { console.error(error); process.exit(1); });`;
+    const child = spawnSync(process.execPath, ["-e", code], {
+      env: {
+        ...process.env,
+        COUNCIL_AUTO_MODULE: join(import.meta.dir, "..", "src", "council", "auto.ts"),
+        COUNCIL_STATE_DIR: state.stateDir,
+        COUNCIL_REPO_ROOT: repoRoot,
+        COUNCIL_DIFF_HASH: hash,
+        COUNCIL_AT: String(clock),
+      },
+      encoding: "utf8",
+    });
+    expect(child.status).toBe(0);
+    const gate = await decideAutoCouncil({ task: "migrate", cwd: repo, cooldownMs: 0 }, { triage: triageOf("moderate"), stateDir: state.stateDir, now: () => clock });
+    expect(gate.run).toBe(true);
+  });
+
+  it("still skips the same diff while the process that wrote the provisional record is alive", async () => {
+    const { repoRoot, hash } = await buildReviewPatch(repo);
+    recordCouncilRun(state.stateDir, repoRoot, hash, clock, { pending: true });
+    const gate = await decideAutoCouncil({ task: "migrate", cwd: repo, cooldownMs: 0 }, { triage: triageOf("moderate"), stateDir: state.stateDir, now: () => clock });
+    expect(gate).toEqual({ run: false, note: "council skipped: same diff as the last council run" });
   });
 });
 

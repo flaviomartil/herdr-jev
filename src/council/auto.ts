@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { resolveStateDir } from "../herdr/state-dir.js";
 import { triageTaskWithJev } from "../triage/client.js";
 import { buildReviewPatch } from "./review-dir.js";
+import { alive } from "./scope.js";
 
 export const DEFAULT_COUNCIL_COOLDOWN_MS = 10 * 60 * 1000;
 export const MAX_COUNCIL_COOLDOWN_MS = 24 * 60 * 60 * 1000;
@@ -49,15 +50,17 @@ function statePath(stateDir: string, repoRoot: string): string {
 
 interface StoredCouncilRun extends LastCouncilRun {
   pending?: boolean;
+  pid?: number;
   previous?: LastCouncilRun;
 }
 
 function readStoredCouncilRun(stateDir: string, repoRoot: string): StoredCouncilRun | undefined {
   try {
-    const raw = JSON.parse(readFileSync(statePath(stateDir, repoRoot), "utf8")) as { diffHash?: unknown; at?: unknown; pending?: unknown; previous?: { diffHash?: unknown; at?: unknown } } | undefined;
+    const raw = JSON.parse(readFileSync(statePath(stateDir, repoRoot), "utf8")) as { diffHash?: unknown; at?: unknown; pending?: unknown; pid?: unknown; previous?: { diffHash?: unknown; at?: unknown } } | undefined;
     if (typeof raw?.diffHash !== "string" || typeof raw?.at !== "number" || !Number.isFinite(raw.at)) return undefined;
     const stored: StoredCouncilRun = { diffHash: raw.diffHash, at: raw.at };
     if (raw.pending === true) stored.pending = true;
+    if (typeof raw.pid === "number" && Number.isSafeInteger(raw.pid) && raw.pid > 0) stored.pid = raw.pid;
     const previous = raw.previous;
     if (typeof previous?.diffHash === "string" && typeof previous?.at === "number" && Number.isFinite(previous.at)) stored.previous = { diffHash: previous.diffHash, at: previous.at };
     return stored;
@@ -68,7 +71,11 @@ function readStoredCouncilRun(stateDir: string, repoRoot: string): StoredCouncil
 
 export function readLastCouncilRun(stateDir: string, repoRoot: string): LastCouncilRun | undefined {
   const stored = readStoredCouncilRun(stateDir, repoRoot);
-  return stored ? { diffHash: stored.diffHash, at: stored.at } : undefined;
+  if (!stored) return undefined;
+  if (stored.pending && (stored.pid === undefined || !alive(stored.pid))) {
+    return stored.previous ? { diffHash: stored.previous.diffHash, at: stored.previous.at } : undefined;
+  }
+  return { diffHash: stored.diffHash, at: stored.at };
 }
 
 function writeRecord(path: string, record: object): void {
@@ -86,7 +93,10 @@ export function recordCouncilRun(stateDir: string, repoRoot: string, diffHash: s
     const current = readStoredCouncilRun(stateDir, repoRoot);
     const previous = current?.pending ? current.previous : current ? { diffHash: current.diffHash, at: current.at } : undefined;
     const record: StoredCouncilRun = { diffHash, at };
-    if (options.pending) record.pending = true;
+    if (options.pending) {
+      record.pending = true;
+      record.pid = process.pid;
+    }
     if (previous) record.previous = { diffHash: previous.diffHash, at: previous.at };
     writeRecord(path, record);
   } catch {
