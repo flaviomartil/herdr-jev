@@ -261,7 +261,7 @@ export function lookupPin(
   if (canonical === null) return null
   const candidates =
     canonical === 'bulk'
-      ? [`${source}.bulk`, `${source}.reader`, `${source}.researcher`, '*.bulk', '*.reader', '*.researcher', 'bulk', 'reader']
+      ? [`${source}.bulk`, `${source}.reader`, `${source}.researcher`, '*.bulk', '*.reader', '*.researcher', 'bulk', 'reader', 'researcher']
       : [`${source}.${canonical}`, `*.${canonical}`, canonical]
   for (const key of candidates) {
     const pin = cfg.pins[key]

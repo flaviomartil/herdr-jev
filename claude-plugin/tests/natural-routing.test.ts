@@ -492,6 +492,19 @@ test('wildcard pins (*.implementer, *.bulk, *.reader) work in lookupPin, formatP
   expect(parsed.runs[0]!.reason).toContain('pinned *.implementer -> codex/gpt-6-luna')
 })
 
+test('bare researcher pin is found by lookupPin for bulk classes', () => {
+  const cfg = parseRoutingConfig(JSON.stringify({
+    pins: {
+      researcher: { client: 'codex', model: 'luna', effort: 'xhigh' },
+    },
+    overrides: {},
+  }))
+  expect(lookupPin(cfg, 'reader', 'claude')).toEqual({
+    key: 'researcher',
+    pin: { client: 'codex', model: 'gpt-6-luna', effort: 'xhigh' },
+  })
+})
+
 test('routing-config & scope parsers handle aliases, local models and blocks cleanly', () => {
   expect(resolveModelAlias('codex', 'luna')).toBe('gpt-6-luna')
   expect(resolveModelAlias('claude', 'fable')).toBe('claude-fable-5-2')
