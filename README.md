@@ -125,6 +125,25 @@ bun bin/herdr-jev.js mcp
 
 ---
 
+## Slim Claude worker profile
+
+Claude workers inherit the whole account by default (CLAUDE.md, rules, hooks, memory, every tool). The opt-in `slim` profile starts a short system prompt with only Bash, Read and Edit (read-only roles get Read, Glob and Grep with a matching read-only prompt), no MCP servers and no skills. In our internal benchmark (same model, easy suite, 25 runs per side) it sent a median of about 27k input tokens instead of about 273k, with the same pass rate (25/25 vs 25/25).
+
+The slim worker has no memory, skills or CLAUDE.md, so the orchestrator must write the brief: project rules, server context and decisions taken from memory. Pass it with `--brief-file` (a readable regular file, max 64 KiB). The brief and the slim prompt are written to a private 0600 file and passed with `--system-prompt-file`, so they never appear in argv, process listings or the command text returned to the orchestrator.
+
+```bash
+herdr-jev subagent "fix the failing parser test" --target claude --role implementer \
+  --worker-profile slim --brief-file /var/tmp/brief.md
+```
+
+Guards. The slim worker loads no settings sources, so the guards are copied into an explicit `--settings` file:
+- Preserved: the `PreToolUse` hooks from the account `settings.json` and `settings.local.json` (account dir is `CLAUDE_CONFIG_DIR` or `~/.claude`), plus their `permissions.deny` and `permissions.ask` rules. Reading `settings.local.json` from the account dir only adds guards; Claude does not read it from there by default, so this is not a mirror of what Claude loads.
+- Only `PreToolUse`, `deny` and `ask` are carried, not `permissions.allow` or `defaultMode`. With `HERDR_JEV_BYPASS=0` a slim `-p` worker therefore has Bash and Edit denied where the default worker would follow the account allow rules.
+- Not preserved: plugin hooks, project settings (`.claude/settings*.json` in the repository), user-level CLAUDE.md, MCP servers, skills and any other hook event.
+- Fail closed: if the account settings cannot be read or parsed, or no `PreToolUse` entry with at least one non-empty `command` hook is found (empty `hooks` arrays and malformed entries do not count), the slim worker refuses to start. Set `HERDR_JEV_SLIM_ALLOW_NO_GUARDS=1` to run without guards; a loud warning is printed.
+
+The profile can also be chosen with `HERDR_JEV_WORKER_PROFILE=slim`, the MCP `herdr_spawn_subagent` inputs `profile` and `briefFile`, `herdr-jev worker-run --worker-profile slim --brief-file <path>` or `herdr-jev panes start --worker-profile slim --brief-file <path>`. It keeps the logged-in subscription (it never uses `--bare`) and only applies to Claude workers; for other CLIs the profile and brief are ignored with a warning. The system prompt and the guard `settings.json` live together in one private 0700 directory (files 0600), and only their paths go into argv, so the guards are not visible in process listings. Inline, captured and `worker-run` runs delete that directory when the run ends. For a Herdr tab or split it is deleted as soon as the prompt is delivered, or when the launch fails; when the pane is left waiting on trust, a selection menu or an unconfirmed prompt, the worker record keeps the path and closing the pane deletes it. Each slim launch also removes `herdr-jev-slim-*` temp directories older than 24 hours. `panes start` copies the brief into the run directory, so `panes restart` keeps working if the original file changes or disappears. Through MCP, `briefFile` must be a regular file (not a symlink) inside the working directory, the state directory or the temp directory, and not denied by a `Read(...)` rule in the account or project `permissions.deny`.
+
 ## Child Supervision
 
 Peers opened with `herdr-jev subagent --tab|--split` are watched for you. When a child stops on a question, an approval prompt or an error, stalls for 20 minutes, or finishes, its parent agent receives a short notice with the state, the literal prompt text and the options. `--decide yolo` makes the parent answer from the child's original objective and never hand the decision to you; `--decide permission` tells the parent to ask you and also fires the notification path. Without the flag the mode follows the parent's own bypass or YOLO setting. The supervisor starts with the first supervised spawn (`herdr-jev supervise` runs it by hand). Details in [Technical Reference](docs/reference.md#child-supervision---decide-supervise).

@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, type Stats, readFileSync, writeFileSync, readdirSync, rmSync, rmdirSync, renameSync, statSync, unlinkSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join, resolve as resolvePath } from "node:path";
+import { existsSync, lstatSync, mkdirSync, type Stats, readFileSync, writeFileSync, readdirSync, rmSync, rmdirSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import type { ClientKind, RoleKind, StageSpec, TriageDecision, ReasoningEffort } from "../types/index.js";
 import { classifyHerdrCommandFailure, classifyPaneBlock, createHerdrClient, isTestSafeBinary, looksLikeSelectionMenu, normalizePaneText, readHerdrObservedState, readHerdrStructuredState, type HerdrClient, type HerdrObservedState, type PaneBlockKind } from "./client.js";
 import { ANSI_PATTERN } from "./pane-text.js";
@@ -14,6 +14,7 @@ import { takeOverStale } from "./notify.js";
 import { autoTrustEnabled, confirmWorkspaceTrust, type TrustOutcome } from "./trust.js";
 import { createWorkerRun, harnessModelResolve, settleWorkerRun } from "../harness/bridge.js";
 import { prepareCapabilityPresetLaunch } from "../routing/capability-presets.js";
+import { redactCommand, resolveWorkerProfile, SLIM_TMP_PREFIX, slimClaudeFlags } from "../panes/slim-prompt.js";
 
 export interface LaunchResult {
   ok: boolean;
@@ -216,6 +217,8 @@ export interface GridWorkerRecord {
   settleAttempts?: number;
   decide?: DecideMode;
   objective?: string;
+  /** Slim temp dir still needed by a pane whose prompt is pending; removed when the pane closes. */
+  slimCleanup?: string;
 }
 
 export const ATTENTION_TTL_MS = 3_600_000;
@@ -292,6 +295,7 @@ function parseGridFile(filePath: string): ParsedGridFile {
           ...(Number.isInteger(rec.settleAttempts) && (rec.settleAttempts as number) > 0 ? { settleAttempts: rec.settleAttempts as number } : {}),
           ...(workerDecideMode(rec.decide) ? { decide: workerDecideMode(rec.decide) } : {}),
           ...(typeof rec.objective === "string" && rec.objective ? { objective: rec.objective } : {}),
+          ...(typeof rec.slimCleanup === "string" && rec.slimCleanup ? { slimCleanup: rec.slimCleanup } : {}),
         });
       }
     }
@@ -414,6 +418,7 @@ function toGridRecords(workers: ReadonlyArray<string | GridWorkerRecord>): GridW
               ...(item.settleAttempts && item.settleAttempts > 0 ? { settleAttempts: item.settleAttempts } : {}),
               ...(workerDecideMode(item.decide) ? { decide: workerDecideMode(item.decide) } : {}),
               ...(item.objective ? { objective: item.objective } : {}),
+              ...(typeof item.slimCleanup === "string" && item.slimCleanup ? { slimCleanup: item.slimCleanup } : {}),
             },
       );
     }
@@ -691,6 +696,7 @@ function reapDeadRecords(callerPaneId: string, deadPaneIds: ReadonlySet<string>)
     ? records.filter((r) => !deadPaneIds.has(r.paneId)) : null);
   const claimed = before.filter((r) => deadPaneIds.has(r.paneId));
   if (claimed.length === 0) return;
+  for (const record of claimed) removeSlimDir(record.slimCleanup);
   const { kept } = settleDeadRecords(claimed);
   if (kept.size === 0) return;
   updateGridWorkers(callerPaneId, (records) => [...records.filter((r) => !kept.has(r.paneId)), ...kept.values()]);
@@ -708,7 +714,9 @@ export async function closeWorkerPanes(
     if (result.ok || PANE_ALREADY_GONE.test(`${result.stdout}\n${result.stderr}`)) closed.push(item.paneId);
     else failed.push({ paneId: item.paneId, error: (result.stderr || result.stdout).trim().slice(0, 200) || "close_failed" });
   }
-  const { settlements, kept } = settleDeadRecords(trackedRecordsForPanes(closed, stateDir));
+  const closedRecords = trackedRecordsForPanes(closed, stateDir);
+  for (const record of closedRecords) removeSlimDir(record.slimCleanup);
+  const { settlements, kept } = settleDeadRecords(closedRecords);
   const pruneFailures: PruneFailure[] = [];
   pruneGridWorkers(closed, stateDir, { failures: pruneFailures, kept });
   return { closed, failed, settlements, pruneFailures };
@@ -1093,6 +1101,98 @@ function prepareLaunch(client: ClientKind, stage: StageSpec, structural: readonl
   };
 }
 
+const SLIM_FORBIDDEN_VALUED = new Set([
+  "--mcp-config", "--add-dir", "--tools", "--system-prompt", "--system-prompt-file", "--append-system-prompt",
+  "--append-system-prompt-file", "--plugin-dir", "--agents", "--permission-mode", "--allowedTools", "--allowed-tools",
+  "--settings", "--setting-sources",
+]);
+const SLIM_FORBIDDEN_BARE = new Set(["--strict-mcp-config", "--disable-slash-commands"]);
+
+export function stripFlags(flags: readonly string[], valued: ReadonlySet<string>, bare: ReadonlySet<string>): { kept: string[]; dropped: string[] } {
+  const kept: string[] = [];
+  const dropped: string[] = [];
+  for (let i = 0; i < flags.length; i++) {
+    const flag = flags[i]!;
+    const name = flag.split("=", 1)[0]!;
+    if (valued.has(name)) {
+      dropped.push(name);
+      if (!flag.includes("=")) while (i + 1 < flags.length && !flags[i + 1].startsWith("-")) i++;
+    } else if (bare.has(name)) {
+      dropped.push(name);
+    } else {
+      kept.push(flag);
+    }
+  }
+  return { kept, dropped };
+}
+
+const SLIM_STALE_MS = 24 * 60 * 60 * 1000;
+
+/** Best-effort removal of slim temp dirs left behind by crashed or abandoned launches. */
+export function sweepStaleSlimDirs(now = Date.now(), dir = tmpdir()): string[] {
+  const removed: string[] = [];
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return removed; }
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  for (const name of names) {
+    if (!name.startsWith(SLIM_TMP_PREFIX)) continue;
+    const path = join(dir, name);
+    try {
+      const info = lstatSync(path);
+      if (!info.isDirectory() || info.isSymbolicLink()) continue;
+      if (uid !== undefined && info.uid !== uid) continue;
+      if (now - info.mtimeMs < SLIM_STALE_MS) continue;
+      rmSync(path, { recursive: true, force: true });
+      removed.push(path);
+    } catch {
+    }
+  }
+  return removed;
+}
+
+/** Only ever delete our own mkdtemp dirs, whatever a state file claims. */
+function removeSlimDir(path: string | null | undefined): void {
+  if (!path) return;
+  const resolved = resolvePath(path);
+  if (dirname(resolved) !== resolvePath(tmpdir()) || !basename(resolved).startsWith(SLIM_TMP_PREFIX)) return;
+  try { rmSync(resolved, { recursive: true, force: true }); } catch {}
+}
+
+export function applyWorkerProfile(client: ClientKind, stage: StageSpec, input: { profile?: string; briefFile?: string }, env: NodeJS.ProcessEnv = process.env): StageSpec {
+  if (resolveBaseClientKind(stage.client ?? client) !== "claude") {
+    if (input.briefFile) process.stderr.write("herdr-jev: --brief-file ignored, the slim profile only applies to Claude workers\n");
+    return stage;
+  }
+  if (resolveWorkerProfile(input.profile, env) !== "slim") {
+    if (input.briefFile) process.stderr.write("herdr-jev: --brief-file ignored, the slim worker profile is not active\n");
+    return stage;
+  }
+  if (stage.capabilityLaunch?.presetPermission) throw new Error("Slim worker profile cannot be combined with a capability preset");
+  sweepStaleSlimDirs();
+  const readOnly = isReadOnlyRole(stage.role);
+  const extra = stripFlags(stage.extraFlags, SLIM_FORBIDDEN_VALUED, SLIM_FORBIDDEN_BARE);
+  if (extra.dropped.includes("--settings")) process.stderr.write("herdr-jev: slim profile replaces the --settings carried by the stage\n");
+  const capability = stripFlags(stage.capabilityLaunch?.flags ?? [], SLIM_FORBIDDEN_VALUED, SLIM_FORBIDDEN_BARE);
+  const lean = slimClaudeFlags({
+    briefFile: input.briefFile,
+    readOnly,
+    env,
+    withTools: !readOnly,
+    settingsExtra: !readOnly && bypassEnabled(env) ? { skipDangerousModePermissionPrompt: true } : {},
+    disableSlashCommands: [...extra.dropped, ...capability.dropped].includes("--disable-slash-commands"),
+  });
+  return {
+    ...stage,
+    extraFlags: extra.kept,
+    capabilityLaunch: { ...stage.capabilityLaunch, flags: [...capability.kept, ...lean.flags], slimCleanup: lean.cleanup },
+  };
+}
+
+function removeSlimCleanup(stage: StageSpec): void {
+  const path = stage.capabilityLaunch?.slimCleanup;
+  if (path) rmSync(path, { recursive: true, force: true });
+}
+
 function kiroTrustFlags(stage: StageSpec): string[] {
   return isReadOnlyRole(stage.role) ? [] : ["--trust-all-tools"];
 }
@@ -1108,7 +1208,7 @@ export function buildAgentCommand(client: ClientKind, stage: StageSpec): string[
   const capFlags = stage.capabilityLaunch?.flags ?? [];
   switch (base) {
     case "claude": {
-      if ([...launch.bypass, ...launch.flags].includes("--dangerously-skip-permissions") && !launch.flags.some((flag) => /^--settings(?:=|$)/.test(flag))) {
+      if ([...launch.bypass, ...launch.flags].includes("--dangerously-skip-permissions") && ![...launch.flags, ...capFlags].some((flag) => /^--settings(?:=|$)/.test(flag))) {
         launch.flags.push("--settings", '{"skipDangerousModePermissionPrompt":true}');
       }
       return [bin, "--model", launch.model, ...launch.flags, ...capFlags, ...launch.bypass, ...launch.readonly];
@@ -1200,6 +1300,8 @@ const AGENT_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 type LaunchInput = {
   client: ClientKind;
   stage: StageSpec;
+  /** Applied inside the launch, after the reuseExisting lookup, so a retained peer never gets a fresh brief copy. */
+  workerProfile?: { profile?: string; briefFile?: string };
   handoffPrompt: string;
   herdr?: HerdrClient;
   direction?: SplitDirectionOption;
@@ -1228,10 +1330,18 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
   const clock = input.clock ?? { now: Date.now, sleep: (ms: number) => new Promise(r => setTimeout(r, ms)) };
   const herdr = input.herdr ?? createHerdrClient();
   const effectiveClient = input.stage.client ?? input.client;
-  const command = buildAgentCommand(effectiveClient, input.stage);
-  const commandText = command.join(" ");
+  let command = buildAgentCommand(effectiveClient, input.stage);
+  let commandText = redactCommand(command).join(" ");
+  const applyProfile = () => {
+    if (!input.workerProfile) return;
+    input.stage = applyWorkerProfile(effectiveClient, input.stage, input.workerProfile);
+    input.workerProfile = undefined;
+    command = buildAgentCommand(effectiveClient, input.stage);
+    commandText = redactCommand(command).join(" ");
+  };
 
   if (process.env.HERDR_ENV !== "1") {
+    applyProfile();
     return {
       ok: true,
       ackStatus: "not_attempted",
@@ -1284,6 +1394,7 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
     if (code !== "agent_not_found" && code !== "not_found") return { ok: false, ackStatus: "unknown", agentName, commandText,
       error: "Peer existence cannot be determined; inspect the existing attempt before retrying." };
   }
+  applyProfile();
   try { claimHerdrSpawn(`spawn:${agentName}`); }
   catch (error) { return { ok: false, ackStatus: "unknown", agentName, commandText,
     error: `Named spawn already attempted or cannot be fenced. Inspect existing tabs/panes before choosing a fresh handle: ${String(error)}` }; }
@@ -1398,6 +1509,7 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
       forkSha: gitInfo.forkSha,
       ...(gitInfo.gitDir ? { gitDir: gitInfo.gitDir } : {}),
       layout: input.layout === "tab" ? "tab" : splitLayout === "grid" ? "grid" : "split",
+      ...(input.stage.capabilityLaunch?.slimCleanup ? { slimCleanup: input.stage.capabilityLaunch.slimCleanup } : {}),
     };
     try {
       updateGridWorkers(callerPaneId, (records) => [...records.filter((r) => r.paneId !== paneId), newRecord]);
@@ -1724,9 +1836,32 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
 export async function launchStageInHerdr(input: Parameters<typeof launchStageInHerdrAttempt>[0]): Promise<LaunchResult> {
   try {
     input = { ...input, stage: prepareCapabilityPresetLaunch(input.client, input.stage, input.cwd) };
+    if (input.stage.capabilityLaunch?.presetPermission && input.workerProfile && resolveWorkerProfile(input.workerProfile.profile) === "slim") {
+      throw new Error("Slim worker profile cannot be combined with a capability preset");
+    }
   } catch (error) {
+    removeSlimCleanup(input.stage);
     return { ok: false, ackStatus: "rejected", paneCreated: false, error: error instanceof Error ? error.message : String(error) };
   }
+  const run: LaunchInput = { ...input };
+  let result: LaunchResult;
+  try {
+    result = await launchStageReserved(run);
+  } catch (error) {
+    removeSlimCleanup(run.stage);
+    throw error;
+  }
+  if (shouldRemoveSlimAfterLaunch(result)) removeSlimCleanup(run.stage);
+  return result;
+}
+
+export function shouldRemoveSlimAfterLaunch(result: LaunchResult): boolean {
+  if (result.promptDelivered === true) return true;
+  if (result.promptPending) return false;
+  return result.ok === false || result.paneCreated !== true;
+}
+
+async function launchStageReserved(input: Parameters<typeof launchStageInHerdrAttempt>[0]): Promise<LaunchResult> {
   if (!input.reuseExisting || !input.agentName || process.env.HERDR_ENV !== "1") return launchStageInHerdrAttempt(input);
   let release: (() => Promise<void>) | undefined;
   try {
@@ -1778,7 +1913,7 @@ export function buildInlineCommand(
   switch (base) {
     case "claude": {
       if (nonInteractive) return [bin, "-p", prompt, "--model", launch.model, ...launch.flags, ...capFlags, ...launch.bypass, ...launch.readonly];
-      if ([...launch.bypass, ...launch.flags].includes("--dangerously-skip-permissions") && !launch.flags.some((flag) => /^--settings(?:=|$)/.test(flag))) {
+      if ([...launch.bypass, ...launch.flags].includes("--dangerously-skip-permissions") && ![...launch.flags, ...capFlags].some((flag) => /^--settings(?:=|$)/.test(flag))) {
         launch.flags.push("--settings", '{"skipDangerousModePermissionPrompt":true}');
       }
       return [bin, "--model", launch.model, ...launch.flags, ...capFlags, ...launch.bypass, prompt, ...launch.readonly];
@@ -1811,7 +1946,7 @@ export function buildInlineCommand(
 
 function redactPrompt(args: readonly string[], promptText: string): string {
   const sent = optionSafe(promptText);
-  return args.map((arg) => arg === sent ? "<prompt>" : arg).join(" ");
+  return redactCommand(args).map((arg) => arg === sent ? "<prompt>" : arg).join(" ");
 }
 
 /**
@@ -1826,6 +1961,7 @@ export function runAgentInline(input: {
   try {
     input = { ...input, stage: prepareCapabilityPresetLaunch(input.client, input.stage) };
   } catch (error) {
+    removeSlimCleanup(input.stage);
     return { ok: false, commandText: "", error: error instanceof Error ? error.message : String(error) };
   }
   const effectiveClient = input.stage.client ?? input.client;
@@ -1834,6 +1970,7 @@ export function runAgentInline(input: {
 
   if (isTestGuardActive()) {
     if (!isTestSafeBinary(args[0])) {
+      removeSlimCleanup(input.stage);
       return { ok: false, exitCode: 126, error: "blocked_by_test_guard", commandText };
     }
   }
@@ -1855,6 +1992,8 @@ export function runAgentInline(input: {
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     return { ok: false, error: errorMsg, commandText };
+  } finally {
+    removeSlimCleanup(input.stage);
   }
 }
 
@@ -1880,6 +2019,7 @@ export function runAgentCaptured(input: {
   try {
     input = { ...input, stage: prepareCapabilityPresetLaunch(input.client, input.stage, input.cwd) };
   } catch (error) {
+    removeSlimCleanup(input.stage);
     return { ok: false, output: "", exitCode: null, commandText: "", error: error instanceof Error ? error.message : String(error) };
   }
   const effectiveClient = input.stage.client ?? input.client;
@@ -1888,6 +2028,7 @@ export function runAgentCaptured(input: {
 
   if (isTestGuardActive()) {
     if (!isTestSafeBinary(args[0])) {
+      removeSlimCleanup(input.stage);
       return { ok: false, output: "", exitCode: 126, error: "blocked_by_test_guard", commandText };
     }
   }
@@ -1916,5 +2057,7 @@ export function runAgentCaptured(input: {
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     return { ok: false, output: "", exitCode: 1, error: errorMsg, commandText };
+  } finally {
+    removeSlimCleanup(input.stage);
   }
 }

@@ -9,12 +9,23 @@ import { parseChain } from "../failover/failover.js";
 import { runWorkerFailover } from "../failover/worker.js";
 import { runWorker } from "./worker-run.js";
 import type { WorkerCli } from "./worker-run.js";
+import { resolveWorkerProfile } from "./slim-prompt.js";
+import type { WorkerProfile } from "./slim-prompt.js";
 import { ROLE_KINDS } from "../types/index.js";
 import type { RoleKind } from "../types/index.js";
 
 function role(value: string | undefined): RoleKind | undefined | false {
   if (value === undefined) return undefined;
   return (ROLE_KINDS as readonly string[]).includes(value) ? (value as RoleKind) : false;
+}
+
+function workerProfile(value: string | undefined): WorkerProfile | undefined | false {
+  if (value === undefined) return undefined;
+  try {
+    return resolveWorkerProfile(value, {});
+  } catch {
+    return false;
+  }
 }
 
 function flags(argv: string[]): { opts: Record<string, string | true>; rest: string[] } {
@@ -62,6 +73,11 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
 `);
       return 2;
     }
+    const profile = workerProfile(str(opts["worker-profile"]));
+    if (profile === false) {
+      process.stderr.write("worker-run: --worker-profile must be one of default|slim\n");
+      return 2;
+    }
     const timeout = num(opts.timeout);
     const inactivity = num(opts.inactivity);
     const run = opts.failover === true || str(opts.chain)
@@ -70,6 +86,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     return run({
       runId: str(opts["run-id"])!, cli: cli as WorkerCli, model: str(opts.model)!, effort: str(opts.effort),
       ...(workerRole ? { role: workerRole } : {}),
+      ...(profile ? { profile } : {}), ...(str(opts["brief-file"]) ? { briefFile: str(opts["brief-file"]) } : {}),
       promptFile: str(opts["prompt-file"])!, cwd: str(opts.cwd), env,
       telemetryOwned: opts["telemetry-owned"] === true,
       ...(timeout ? { timeoutMs: timeout * 1000 } : {}), ...(inactivity ? { inactivityMs: inactivity * 1000 } : {}),
@@ -95,6 +112,11 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           out({ error: `start --role must be one of ${ROLE_KINDS.join("|")}` });
           return 2;
         }
+        const startProfile = workerProfile(str(opts["worker-profile"]));
+        if (startProfile === false) {
+          out({ error: "start --worker-profile must be one of default|slim" });
+          return 2;
+        }
         const prompt = opts["stdin-prompt"] ? readFileSync(0, "utf8") : undefined;
         const started = await manager.start(ctx, {
           runId: str(opts.run)!, name: str(opts.name), cli: cli as WorkerCli, model: str(opts.model)!, effort: str(opts.effort),
@@ -103,6 +125,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           failover: opts.failover === true, chain: str(opts.chain), attemptsLeft: num(opts["attempts-left"]),
           telemetryOwned: opts["telemetry-owned"] === true,
           ...(startRole ? { role: startRole } : {}),
+          ...(startProfile ? { profile: startProfile } : {}), ...(str(opts["brief-file"]) ? { briefFile: str(opts["brief-file"]) } : {}),
         });
         out({ ...started, eventsFile: eventsFile(started.runId, env) });
         return 0;

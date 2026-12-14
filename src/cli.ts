@@ -8,6 +8,7 @@ import { startMcpServer } from "./mcp/server.js";
 import {
 
   launchStageInHerdr,
+  applyWorkerProfile,
   buildAgentCommand,
   shouldSplitSubagents,
   runAgentInline,
@@ -1251,6 +1252,8 @@ program
   .option("--name <handle>", "Stable peer name; retries retain an existing peer without respawning")
   .option("--model <id>", "Exact peer model ID")
   .option("--effort <effort>", "Peer effort: standard, high, xhigh; defaults to Jev triage")
+  .option("--worker-profile <profile>", "Claude worker profile: default or slim (short prompt, Bash/Read/Edit, no MCP or settings)")
+  .option("--brief-file <path>", "Orchestrator brief appended to the slim worker system prompt (max 64 KiB)")
   .option("--source-pane <id>", "Caller pane")
   .option("--cwd <path>", "Peer repository")
   .option("--no-split", "Execute subagent inline in current terminal without splitting pane")
@@ -1266,7 +1269,7 @@ program
   .option("--all-mcps", "Disable MCP filtering and keep all configured MCPs")
   .option("--all-skills", "Disable skill filtering and keep all installed skills")
   .option("--no-project-config", "Ignore .herdr-jev.json project capability config")
-  .action(async (promptText: string, options: { client?: string; target?: string; role: string; split?: boolean; tab?: boolean; name?: string; model?: string; effort?: string; sourcePane?: string; cwd?: string; direction?: string; crossHarness?: string; print?: boolean; worktree?: boolean | string; decide?: string; gitRunner?: any; pick?: boolean; mcp?: string; mcpTags?: string; skills?: string; allMcps?: boolean; allSkills?: boolean; projectConfig?: boolean }) => {
+  .action(async (promptText: string, options: { client?: string; target?: string; role: string; split?: boolean; tab?: boolean; name?: string; model?: string; effort?: string; workerProfile?: string; briefFile?: string; sourcePane?: string; cwd?: string; direction?: string; crossHarness?: string; print?: boolean; worktree?: boolean | string; decide?: string; gitRunner?: any; pick?: boolean; mcp?: string; mcpTags?: string; skills?: string; allMcps?: boolean; allSkills?: boolean; projectConfig?: boolean }) => {
     if (options.decide !== undefined) assertDecideMode(options.decide);
     const { setupWorktree } = await import("./herdr/agents.js");
     const context = await resolveHerdrContext({ client: options.client, sourcePaneId: options.sourcePane });
@@ -1321,6 +1324,8 @@ program
     const decision = splitMode && isHerdr
       ? await resolveDecideMode({ explicit: options.decide, parentPane: context.sourcePaneId })
       : undefined;
+    const workerProfile = { profile: options.workerProfile, briefFile: options.briefFile };
+    if (!(splitMode && isHerdr)) stage = applyWorkerProfile(effectiveClient, stage, workerProfile);
 
     if (splitMode) {
       if (!isHerdr) {
@@ -1340,6 +1345,7 @@ program
       const result = await launchStageInHerdr({
         client: effectiveClient,
         stage,
+        workerProfile,
         handoffPrompt: promptText,
         direction: (options.direction as SplitDirectionOption) || "auto",
         herdr,
