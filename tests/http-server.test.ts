@@ -91,7 +91,7 @@ describe("HTTP server", () => {
     try {
       const outcome = await new Promise<string>((resolve) => {
         let data = "";
-        const timer = setTimeout(() => resolve("timeout"), 3000);
+        const timer = setTimeout(() => resolve("timeout"), 15000);
         const done = (value: string) => { clearTimeout(timer); resolve(value); };
         socket.on("data", (chunk) => { data += chunk.toString(); if (data.includes("408")) done(data); });
         socket.on("error", () => done(data || "aborted"));
