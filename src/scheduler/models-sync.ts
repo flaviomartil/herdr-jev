@@ -265,7 +265,7 @@ export function renderCrontabBlock(binaryPath: string, hour = 9, minute = 17): s
   ].join("\n");
 }
 
-export function stripCrontabBlock(existing: string): { cleaned: string; found: boolean } {
+export function stripCrontabBlock(existing: string): { cleaned: string; found: boolean; unterminated: boolean } {
   const lines = existing.split(/\r?\n/);
   const kept: string[] = [];
   let inside = false;
@@ -283,7 +283,7 @@ export function stripCrontabBlock(existing: string): { cleaned: string; found: b
     kept.push(line);
   }
   while (kept.length > 0 && kept[kept.length - 1] === "") kept.pop();
-  return { cleaned: kept.length ? `${kept.join("\n")}\n` : "", found };
+  return { cleaned: kept.length ? `${kept.join("\n")}\n` : "", found, unterminated: inside };
 }
 
 function launchdDomain(deps: SchedulerDeps): string {
@@ -372,7 +372,18 @@ export function installModelsSyncSchedule(
     };
   }
   const existingText = current.ok ? current.stdout : "";
-  const { cleaned } = stripCrontabBlock(existingText);
+  const { cleaned, unterminated } = stripCrontabBlock(existingText);
+  if (unterminated) {
+    return {
+      ok: false,
+      backend: "crontab",
+      installed: false,
+      changed: false,
+      paths: [],
+      command,
+      message: `Refusing to update crontab with unterminated managed block (${CRONTAB_BEGIN} without ${CRONTAB_END}); fix the crontab manually.`,
+    };
+  }
   const block = renderCrontabBlock(bin, hour, minute);
   const nextText = `${cleaned}${block}\n`;
   const normalizedPrev = existingText ? (existingText.endsWith("\n") ? existingText : `${existingText}\n`) : "";
@@ -516,7 +527,18 @@ export function removeModelsSyncSchedule(
 
   const current = deps.run("crontab", ["-l"]);
   const existingText = current.ok ? current.stdout : "";
-  const { cleaned, found } = stripCrontabBlock(existingText);
+  const { cleaned, found, unterminated } = stripCrontabBlock(existingText);
+  if (unterminated) {
+    return {
+      ok: false,
+      backend: "crontab",
+      installed: false,
+      changed: false,
+      paths: [],
+      command: "",
+      message: `Refusing to update crontab with unterminated managed block (${CRONTAB_BEGIN} without ${CRONTAB_END}); fix the crontab manually.`,
+    };
+  }
   if (!found) {
     return {
       ok: true,

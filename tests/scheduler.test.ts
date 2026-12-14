@@ -224,6 +224,38 @@ describe("daily models sync scheduler", () => {
     }
   });
 
+  test("does not overwrite crontab with unterminated managed block on install or remove", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jev-sched-cron-unterminated-"));
+    try {
+      const original = `${CRONTAB_BEGIN}\n17 9 * * * /usr/local/bin/herdr-jev models sync --quiet\n0 6 * * * /usr/local/bin/other-job\n`;
+      let crontabContent = original;
+      const { deps } = createFakeDeps(dir, {
+        platform: "linux",
+        which: () => null,
+        run: (command, args, input) => {
+          if (command === "crontab" && args[0] === "-l") {
+            return { ok: true, stdout: crontabContent, stderr: "" };
+          }
+          if (command === "crontab" && args[0] === "-") {
+            crontabContent = input ?? "";
+            return { ok: true, stdout: "", stderr: "" };
+          }
+          return { ok: false, stdout: "", stderr: "unexpected" };
+        },
+      });
+      const installed = installModelsSyncSchedule({ backend: "crontab" }, deps);
+      expect(installed.ok).toBe(false);
+      expect(installed.installed).toBe(false);
+      expect(crontabContent).toBe(original);
+      const removed = removeModelsSyncSchedule({ backend: "crontab" }, deps);
+      expect(removed.ok).toBe(false);
+      expect(crontabContent).toBe(original);
+      expect(crontabContent).toContain("0 6 * * * /usr/local/bin/other-job");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("refuses to install on Windows instead of falling back to crontab", () => {
     const dir = mkdtempSync(join(tmpdir(), "jev-sched-win-"));
     try {
