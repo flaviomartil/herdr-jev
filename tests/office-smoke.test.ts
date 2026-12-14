@@ -236,6 +236,48 @@ test.skipIf(process.platform === "win32")("F-08: stalled child in pollJevOvervie
   }
 });
 
+test.skipIf(process.platform === "win32")("F-09: JEV poll timer survives a failing overview and retries", async () => {
+  const officeScript = resolve(import.meta.dir, "../herdr-plugin/office/office.mjs");
+  const rosterFixture = resolve(import.meta.dir, "fixtures/office/empty.json");
+  const mockBin = resolve(import.meta.dir, `../.test-failing-jev-${Date.now()}.mjs`);
+  const attemptLog = resolve(import.meta.dir, `../.test-attempts-${Date.now()}.tmp`);
+
+  writeFileSync(
+    mockBin,
+    `#!/usr/bin/env node\nimport fs from "fs";\nfs.appendFileSync(process.env.ATTEMPT_LOG, "attempt\\n");\nprocess.exit(1);\n`,
+  );
+  chmodSync(mockBin, 0o755);
+
+  const proc = spawn("node", [officeScript, "--roster", rosterFixture], {
+    env: {
+      ...process.env,
+      HERDR_JEV_BIN: mockBin,
+      HERDR_JEV_TIMEOUT_MS: "500",
+      ATTEMPT_LOG: attemptLog,
+      COLUMNS: "120",
+      LINES: "40",
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  let exited = false;
+  proc.on("exit", () => { exited = true; });
+  const attempts = () => (existsSync(attemptLog) ? (readFileSync(attemptLog, "utf8").match(/attempt/g) || []).length : 0);
+
+  try {
+    const deadline = Date.now() + 15000;
+    while (!exited && attempts() < 2 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(exited).toBe(false);
+    expect(attempts()).toBeGreaterThanOrEqual(2);
+  } finally {
+    proc.kill("SIGKILL");
+    try { unlinkSync(mockBin); } catch {}
+    try { unlinkSync(attemptLog); } catch {}
+  }
+});
+
 test("narrow-width shows hint and wide does not", () => {
   const officeScript = resolve(import.meta.dir, "../herdr-plugin/office/office.mjs");
   const narrow = spawnSync("node", [officeScript, "--once", "--demo"], {

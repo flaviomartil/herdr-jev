@@ -2669,7 +2669,7 @@ async function main() {
     saveTimer.unref?.();
   }
   const jevTimer = setInterval(async () => {
-    await pollJevOverview();
+    await pollJevOverview().catch(() => jevCache);
     applyJevData();
     draw();
   }, JEV_POLL_MS);
