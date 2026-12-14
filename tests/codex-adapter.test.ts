@@ -1,20 +1,24 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { POSIX_MODES } from "./helpers.js";
+import * as fs from "node:fs";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   acquireFileLock,
+  appendNormalizedEvents,
   classifyVerificationCommand,
   processCodexHookInput,
   redactSecrets,
@@ -34,6 +38,36 @@ function runHook(payload: string, env: NodeJS.ProcessEnv) {
     input: payload,
     encoding: "utf8",
   });
+}
+
+function eventsLockFixture(prefix: string) {
+  const stateDir = mkdtempSync(join(tmpdir(), prefix));
+  const runDir = join(stateDir, "runs", "run-owns");
+  const lockPath = join(runDir, "events.lock");
+  return {
+    stateDir,
+    runDir,
+    lockPath,
+    env: { HERDR_JEV_STATE_DIR: stateDir },
+    batch: (tag: string) => ({
+      runId: "run-owns",
+      sessionId: "session-owns",
+      events: [
+        { t: 1, type: "start", cli: "codex", sessionId: "session-owns" },
+        { t: 2, type: "status", tag },
+      ],
+    }),
+    ageLock: () => {
+      const old = (Date.now() - 31_000) / 1000;
+      utimesSync(lockPath, old, old);
+    },
+    tags: () =>
+      readFileSync(join(runDir, "events.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line).tag)
+        .filter(Boolean),
+  };
 }
 
 function padEventsFile(eventsPath: string, sessionId: string) {
@@ -256,6 +290,68 @@ describe("codex headless hook emitter", () => {
       expect(readFileSync(lockPath, "utf8")).toBe("4242");
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a holder whose events lock was reclaimed does not overwrite the newer log", () => {
+    const { stateDir, runDir, env, batch, ageLock, tags } = eventsLockFixture("herdr-jev-codex-owns-");
+    try {
+      appendNormalizedEvents(batch("seed"), { env });
+      const realWrite = fs.writeFileSync;
+      let reclaimed = false;
+      const spy = spyOn(fs, "writeFileSync").mockImplementation(((path: unknown, data: unknown, options?: unknown) => {
+        if (!reclaimed && String(path).endsWith(".tmp")) {
+          reclaimed = true;
+          ageLock();
+          appendNormalizedEvents(batch("B"), { env });
+        }
+        return realWrite(path as never, data as never, options as never);
+      }) as typeof fs.writeFileSync);
+      try {
+        expect(() => appendNormalizedEvents(batch("A"), { env })).toThrow("events lock was reclaimed");
+      } finally {
+        spy.mockRestore();
+      }
+      expect(reclaimed).toBe(true);
+      expect(tags()).toEqual(["seed", "B"]);
+      expect(readdirSync(runDir).filter((name) => name.endsWith(".tmp") || name.startsWith("events.lock"))).toEqual([]);
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a holder renews its events lock before the final ownership check", () => {
+    const { stateDir, lockPath, env, batch, ageLock, tags } = eventsLockFixture("herdr-jev-codex-renew-");
+    try {
+      appendNormalizedEvents(batch("seed"), { env });
+      const realWrite = fs.writeFileSync;
+      const realRename = fs.renameSync;
+      let reclaimable: boolean | undefined;
+      const writeSpy = spyOn(fs, "writeFileSync").mockImplementation(((path: unknown, data: unknown, options?: unknown) => {
+        if (String(path).endsWith(".tmp")) ageLock();
+        return realWrite(path as never, data as never, options as never);
+      }) as typeof fs.writeFileSync);
+      const renameSpy = spyOn(fs, "renameSync").mockImplementation(((from: unknown, to: unknown) => {
+        if (reclaimable === undefined && String(to).endsWith("events.jsonl")) {
+          try {
+            acquireFileLock(lockPath, 50)();
+            reclaimable = true;
+          } catch {
+            reclaimable = false;
+          }
+        }
+        return realRename(from as never, to as never);
+      }) as typeof fs.renameSync);
+      try {
+        appendNormalizedEvents(batch("A"), { env });
+      } finally {
+        writeSpy.mockRestore();
+        renameSpy.mockRestore();
+      }
+      expect(reclaimable).toBe(false);
+      expect(tags()).toEqual(["seed", "A"]);
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
     }
   });
 
