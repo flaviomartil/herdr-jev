@@ -2,6 +2,12 @@ import { expect, test } from "bun:test";
 import { radarAttention, sameRadarWorktree, sharedWorktreeFiles } from "../src/herdr/radar-attention.js";
 import { radarAge, radarEvidence, radarKey, renderRadar, focusVerifiedRadarAgent } from "../src/herdr/radar.js";
 import { readOverview } from "../src/herdr/overview.js";
+import { checkHarnessStatus } from "../src/harness/bridge.js";
+
+// historyCommand() (src/herdr/sessions.ts) checks for a local AI-Harness install before it
+// calls the injected run, so these two tests need one. Same condition as historyCommand (#61).
+const withHarness = checkHarnessStatus().available ? test : test.skip;
+const skippedWithoutHarness = checkHarnessStatus().available ? "" : " (skipped: AI-Harness is not installed)";
 
 const now = Date.now();
 const snapshot = { focused_workspace_id: "w1", workspaces: [
@@ -114,7 +120,7 @@ test("focus refuses a stale or unverified pane", async () => {
   expect(calls).toBe(1);
 });
 
-test("session actions refuse duplicate aliases and changed pane identity, and resume exact canonical session in its workspace", async () => {
+withHarness(`session actions refuse duplicate aliases and changed pane identity, and resume exact canonical session in its workspace${skippedWithoutHarness}`, async () => {
   const { openSession } = await import("../src/herdr/sessions.js");
   const source = { ...session, origin_account: "work" };
   let aliases = [source, { ...source, key: "codex:other-account", origin_account: "other" }];
@@ -165,7 +171,7 @@ test("selection follows equivalent pane and is disarmed when its target disappea
   expect(radarKey(agents, view, { name: "return" }, {})).toBeNull();
 });
 
-test("inbox merges bounded global results with older workspace events", async () => {
+withHarness(`inbox merges bounded global results with older workspace events${skippedWithoutHarness}`, async () => {
   const { readRadarInbox } = await import("../src/herdr/radar.js");
   const recent = Array.from({ length: 100 }, (_, i) => ({ ...item, id: `recent${i}` }));
   const old = { ...item, id: "old" };
