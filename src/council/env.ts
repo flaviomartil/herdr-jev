@@ -26,7 +26,7 @@ function trimTrailingSep(value: string, pathImpl: typeof path): string {
 }
 
 function under(value: string, root: string, pathImpl: typeof path): boolean {
-  if (pathImpl.isAbsolute(value) && pathImpl.isAbsolute(root)) {
+  if (pathImpl.sep === "\\" && pathImpl.isAbsolute(value) && pathImpl.isAbsolute(root)) {
     const rel = pathImpl.relative(root, value);
     return rel === "" || (rel !== ".." && !rel.startsWith(`..${pathImpl.sep}`) && !pathImpl.isAbsolute(rel));
   }
@@ -54,8 +54,12 @@ function withReal(values: readonly string[], pathImpl: typeof path): string[] {
 export function scrubbedEnv(cwd: string, repoRoots: readonly string[] = [], env: NodeJS.ProcessEnv = process.env, pathImpl: typeof path = path): { env: NodeJS.ProcessEnv; scrubbed: string[] } {
   const copy = cleanEnv(env);
   const scrubbed: string[] = [];
-  const home = trimTrailingSep(env.HOME ?? "", pathImpl);
-  const homes = withReal(home === "" ? [] : [home], pathImpl);
+  const homeCandidates = [env.HOME ?? ""];
+  if (pathImpl.sep === "\\") {
+    if (env.USERPROFILE) homeCandidates.push(env.USERPROFILE);
+    else if (env.HOMEDRIVE && env.HOMEPATH) homeCandidates.push(`${env.HOMEDRIVE}${env.HOMEPATH}`);
+  }
+  const homes = withReal(homeCandidates.map((candidate) => trimTrailingSep(candidate, pathImpl)).filter((candidate) => candidate !== ""), pathImpl);
   const roots = withReal(repoRoots.map((root) => trimTrailingSep(root, pathImpl)).filter((root) => root !== ""), pathImpl).filter((root) => root !== "" && !homes.some((candidate) => under(candidate, root, pathImpl)));
   const inside = (part: string): boolean => {
     if (roots.length === 0) return false;

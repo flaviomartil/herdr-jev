@@ -156,6 +156,30 @@ describe("council default spawn", () => {
     expect([...out.scrubbed].sort()).toEqual(["LOWER", "PATH", "REPO_HINT"]);
   });
 
+  it("keeps the Windows profile and PATH intact when the repository is rooted at USERPROFILE", () => {
+    const env = {
+      USERPROFILE: "C:\\Users\\x",
+      APPDATA: "C:\\Users\\x\\AppData\\Roaming",
+      LOCALAPPDATA: "C:\\Users\\x\\AppData\\Local",
+      TEMP: "C:\\Users\\x\\AppData\\Local\\Temp",
+      PATH: "C:\\Users\\x\\.bun\\bin;C:\\Windows\\System32",
+    };
+    const out = scrubbedEnv("C:\\work", ["C:\\Users\\x"], env, win32);
+    expect(out.env.USERPROFILE).toBe("C:\\Users\\x");
+    expect(out.env.APPDATA).toBe("C:\\Users\\x\\AppData\\Roaming");
+    expect(out.env.LOCALAPPDATA).toBe("C:\\Users\\x\\AppData\\Local");
+    expect(out.env.TEMP).toBe("C:\\Users\\x\\AppData\\Local\\Temp");
+    expect(out.env.PATH).toBe("C:\\Users\\x\\.bun\\bin;C:\\Windows\\System32");
+    expect(out.scrubbed).toEqual([]);
+  });
+
+  it("matches origin/main on POSIX for absolute entries containing '..'", () => {
+    const out = scrubbedEnv("/work", ["/zzrepo"], { HOME: "/home/nobody", A: "/zzrepo/../etc/x", B: "/zzother/../zzrepo/bin" });
+    expect(out.env.A).toBeUndefined();
+    expect(out.env.B).toBe("/zzother/../zzrepo/bin");
+    expect(out.scrubbed).toEqual(["A"]);
+  });
+
   it("leaves HOME and PATH intact when the repository is rooted at HOME", async () => {
     const savedHome = process.env.HOME;
     const savedPath = process.env.PATH;
