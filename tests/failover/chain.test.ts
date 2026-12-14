@@ -42,6 +42,22 @@ const A: Target = { cli: "codex", model: "m1" };
 const B: Target = { cli: "agy", model: "m2" };
 const C: Target = { cli: "claude", model: "m3" };
 
+async function runWithCeiling(output: string) {
+  const s = setup(() => bad(output));
+  (s.deps as { maxAttempts?: number }).maxAttempts = 1;
+  const code = await runChain([A], s.deps);
+  return { s, code };
+}
+
+async function runThrowing(message: string) {
+  const s = setup((t) => {
+    if (t.cli === "codex") throw new Error(message);
+    return ok();
+  });
+  const code = await runChain([A, B], s.deps);
+  return { s, code };
+}
+
 test("parseChain reads cli/model pairs and drops invalid ones", () => {
   expect(parseChain("codex/gpt-5, agy/gemini,bogus/x,noslash")).toEqual([
     { cli: "codex", model: "gpt-5" },
@@ -175,35 +191,29 @@ test("maxAttempts passed by the caller caps the chain", async () => {
 });
 
 test("attempt ceiling is checked before waiting on the only locked target", async () => {
-  const s = setup(() => bad("You've hit your usage limit. try again in 10 minutes"));
-  (s.deps as { maxAttempts?: number }).maxAttempts = 1;
-  expect(await runChain([A], s.deps)).toBe(1);
+  const { s, code } = await runWithCeiling("You've hit your usage limit. try again in 10 minutes");
+  expect(code).toBe(1);
   expect(s.ran.length).toBe(1);
   expect(s.sleeps).toEqual([]);
 });
 
 test("no transient backoff is slept once the attempt ceiling is reached", async () => {
-  const s = setup(() => bad("429 Too Many Requests retry-after: 100"));
-  (s.deps as { maxAttempts?: number }).maxAttempts = 1;
-  expect(await runChain([A], s.deps)).toBe(1);
+  const { s, code } = await runWithCeiling("429 Too Many Requests retry-after: 100");
+  expect(code).toBe(1);
   expect(s.ran.length).toBe(1);
   expect(s.sleeps).toEqual([]);
 });
 
 test("attempt ceiling is echoed when a transient retry is skipped", async () => {
-  const s = setup(() => bad("429 Too Many Requests retry-after: 100"));
-  (s.deps as { maxAttempts?: number }).maxAttempts = 1;
-  expect(await runChain([A], s.deps)).toBe(1);
+  const { s, code } = await runWithCeiling("429 Too Many Requests retry-after: 100");
+  expect(code).toBe(1);
   expect(s.lines).toContain("[failover] attempt ceiling 1 reached");
 });
 
 test("a thrown attempt is a plain failure, not provider output, and its message is redacted", async () => {
   const token = `sk-ant-${"a".repeat(40)}`;
-  const s = setup((t) => {
-    if (t.cli === "codex") throw new Error(`ENOENT: /state/runs/unauthorized-retry/pr-400-review/prompt.txt ${token}`);
-    return ok();
-  });
-  expect(await runChain([A, B], s.deps)).toBe(0);
+  const { s, code } = await runThrowing(`ENOENT: /state/runs/unauthorized-retry/pr-400-review/prompt.txt ${token}`);
+  expect(code).toBe(0);
   expect(s.ran).toEqual(["codex/m1", "agy/m2"]);
   expect(s.health.read().lockouts).toEqual({});
   expect(s.events.some((e) => e.type === "failover-end" && e.request === true)).toBe(false);
@@ -212,11 +222,8 @@ test("a thrown attempt is a plain failure, not provider output, and its message 
 });
 
 test("an attempt that throws is recorded as a failure and the chain falls to the next target", async () => {
-  const s = setup((t) => {
-    if (t.cli === "codex") throw new Error("spawn ENOENT");
-    return ok();
-  });
-  expect(await runChain([A, B], s.deps)).toBe(0);
+  const { s, code } = await runThrowing("spawn ENOENT");
+  expect(code).toBe(0);
   expect(s.ran).toEqual(["codex/m1", "agy/m2"]);
   expect(s.events.some((e) => e.type === "attempt" && e.target === "codex/m1" && e.outcome === "Failed")).toBe(true);
   expect(s.lines.some((l) => l.includes("spawn ENOENT"))).toBe(true);
