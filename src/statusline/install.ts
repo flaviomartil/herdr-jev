@@ -275,19 +275,22 @@ export function installStatusLineForTargets(
     if (options.settingsPath || options.backupPath) {
       throw new Error('Cannot pass explicit settingsPath or backupPath with target "all".');
     }
-    return (["claude", "agy"] as const).map((target) =>
-      installStatusLine({
-        target,
-        dryRun: options.dryRun,
-        uninstall: options.uninstall,
-        command: options.command,
-        style: options.style,
-        theme: options.theme,
-        caps: options.caps,
-        hud: options.hud,
-        ascii: options.ascii,
-        env: options.env,
-      }),
+    const targets = ["claude", "agy"] as const;
+    const shared = {
+      uninstall: options.uninstall,
+      command: options.command,
+      style: options.style,
+      theme: options.theme,
+      caps: options.caps,
+      hud: options.hud,
+      ascii: options.ascii,
+      env: options.env,
+    };
+    for (const target of targets) {
+      installStatusLine({ target, ...shared, dryRun: true });
+    }
+    return targets.map((target) =>
+      installStatusLine({ target, ...shared, dryRun: options.dryRun }),
     );
   }
   return [

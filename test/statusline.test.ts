@@ -721,6 +721,26 @@ describe("statusline installer", () => {
       rmSync(tempHome, { recursive: true, force: true });
     }
   });
+
+  test('target "all" leaves Claude settings untouched when AgY settings JSON is invalid', () => {
+    const tempHome = mkdtempSync(join(tmpdir(), "statusline-all-invalid-"));
+    try {
+      const env = { HOME: tempHome };
+      const claudePath = defaultClaudeSettingsPath(env);
+      const agyPath = defaultAgySettingsPath(env);
+      mkdirSync(join(tempHome, ".claude"), { recursive: true });
+      mkdirSync(join(tempHome, ".gemini", "antigravity-cli"), { recursive: true });
+      const claudeOriginal = `${JSON.stringify({ theme: "dark" }, null, 2)}\n`;
+      writeFileSync(claudePath, claudeOriginal);
+      writeFileSync(agyPath, "{invalid");
+
+      expect(() => installStatusLineForTargets({ target: "all", env })).toThrow();
+      expect(readFileSync(claudePath, "utf8")).toBe(claudeOriginal);
+      expect(readFileSync(agyPath, "utf8")).toBe("{invalid");
+    } finally {
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("statusline CLI & performance", () => {
