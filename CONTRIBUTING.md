@@ -35,6 +35,8 @@ Before you push:
 bun run typecheck && bun run test
 ```
 
+On a busy or constrained host, `bun run test:serial` runs the same suite one file at a time.
+
 Stuck on setup? Open an [issue](https://github.com/flaviomartil/herdr-jev/issues/new/choose). Setup questions mean the docs need work, so they're always welcome.
 
 ## Trying herdr-jev without an API key
