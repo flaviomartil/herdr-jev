@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
+
+const posixOnly = test.skipIf(process.platform === "win32");
 
 test("route.sh and triad.sh avoid bare empty-array expansion under set -u", () => {
   for (const name of ["route.sh", "triad.sh"]) {
@@ -11,6 +13,9 @@ test("route.sh and triad.sh avoid bare empty-array expansion under set -u", () =
     expect(withoutSafe, name).not.toContain('"${args[@]}"');
     expect(script, name).toContain('${args[@]+"${args[@]}"}');
   }
+});
+
+posixOnly("route.sh and triad.sh pass only the options that were given", () => {
   const repoDir = join(import.meta.dir, "..");
   const dir = mkdtempSync(join(tmpdir(), "herdr-plugin-shell-"));
   const mock = join(dir, "jev-mock");
@@ -32,7 +37,7 @@ test("route.sh and triad.sh avoid bare empty-array expansion under set -u", () =
   }
 }, 30000);
 
-test("overview.sh and assistant.sh preserve failure exit code after hold", () => {
+posixOnly("overview.sh and assistant.sh preserve failure exit code after hold", () => {
   const repoDir = join(import.meta.dir, "..");
   const dir = mkdtempSync(join(tmpdir(), "herdr-plugin-shell-fail-"));
   const binDir = join(dir, "path-bin");
@@ -43,7 +48,7 @@ test("overview.sh and assistant.sh preserve failure exit code after hold", () =>
   writeFileSync(fakeClaude, "#!/usr/bin/env bash\nexit 7\n", "utf8");
   chmodSync(fakeJev, 0o755);
   chmodSync(fakeClaude, 0o755);
-  const env = { ...process.env, HERDR_JEV_BIN: fakeJev, HERDR_PLUGIN_ROOT: repoDir, PATH: `${binDir}:${process.env.PATH}` };
+  const env = { ...process.env, HERDR_JEV_BIN: fakeJev, HERDR_PLUGIN_ROOT: repoDir, PATH: `${binDir}${delimiter}${process.env.PATH}` };
   try {
     const overview = spawnSync("bash", [join(repoDir, "herdr-plugin", "overview.sh")], { env, cwd: repoDir, encoding: "utf8", input: "\n", timeout: 30000 });
     expect(overview.status, `${overview.stdout}\n${overview.stderr}`).toBe(7);
