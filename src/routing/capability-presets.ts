@@ -100,6 +100,26 @@ function validName(name: string): boolean {
   return PRESET_NAME.test(name);
 }
 
+function validateCapabilityPreset(preset: CapabilityPreset): string[] {
+  const allowedKeys = new Set(["name", "role", "client", "model", "effort", "permission", "tools", "flags", "env", "preflight", "description", "mcps", "skills"]);
+  if (Object.keys(preset).some((key) => !allowedKeys.has(key))) throw new Error("Unsupported capability preset field");
+  if (!["advisor", "implementer", "reviewer", "researcher", "reader", "bulk"].includes(preset.role)) throw new Error("Invalid capability preset role");
+  if (!["standard", "high", "xhigh", "max"].includes(preset.effort)) throw new Error("Invalid capability preset effort");
+  if (preset.permission !== "ask") throw new Error("Capability preset permission must be ask; permission escalation is unsupported");
+  if (preset.client !== undefined && (typeof preset.client !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(preset.client))) throw new Error("Invalid capability preset client");
+  if (preset.model !== undefined && (typeof preset.model !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*(?:\[1m\])?$/.test(preset.model))) throw new Error("Invalid capability preset model");
+  if (preset.description !== undefined && typeof preset.description !== "string") throw new Error("Invalid capability preset description");
+  if (preset.flags !== undefined && (!Array.isArray(preset.flags) || preset.flags.length > 0)) throw new Error("Capability preset flags are unsupported");
+  if (preset.env !== undefined) throw new Error("Capability preset env is unsupported");
+  if (preset.mcps !== undefined || preset.skills !== undefined) throw new Error("Capability preset MCP and skill selection is unsupported");
+  if (preset.preflight !== undefined && (!Array.isArray(preset.preflight) || preset.preflight.some((rule) => !["git_root", "model_key", "executable", "present"].includes(rule)))) throw new Error("Invalid capability preset preflight");
+  const tools = preset.tools;
+  const allowedTools = new Set(["Read", "Glob", "Grep", "Write", "Edit", "Bash"]);
+  if (!Array.isArray(tools) || tools.length === 0 || tools.some((tool) => typeof tool !== "string" || !allowedTools.has(tool))) throw new Error("Invalid or unsupported capability preset tools");
+  if ((preset.role === "reviewer" || preset.role === "reader") && tools.some((tool) => !["Read", "Glob", "Grep"].includes(tool))) throw new Error("Read-only capability preset contains a write tool");
+  return tools;
+}
+
 export function listCapabilityPresetFiles(stateDir?: string): string[] {
   const dir = presetsDir(stateDir);
   if (!existsSync(dir)) return [];
@@ -112,7 +132,9 @@ export function readCustomCapabilityPreset(name: string, stateDir?: string): Cap
   if (!existsSync(path)) return null;
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as CapabilityPreset;
-    return parsed && parsed.name === name ? parsed : null;
+    if (!parsed || parsed.name !== name) return null;
+    validateCapabilityPreset(parsed);
+    return parsed;
   } catch {
     return null;
   }
@@ -140,6 +162,7 @@ export function listCapabilityPresets(stateDir?: string): CapabilityPreset[] {
 export function writeCapabilityPreset(preset: CapabilityPreset, stateDir?: string): string {
   if (!preset || typeof preset.name !== "string" || !validName(preset.name)) throw new Error("Invalid capability preset name");
   if (Object.hasOwn(BUILTIN_PRESETS, preset.name)) throw new Error("Cannot overwrite a builtin capability preset");
+  validateCapabilityPreset(preset);
   const dir = presetsDir(stateDir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, `${preset.name}.json`);
@@ -255,27 +278,12 @@ export function prepareCapabilityPresetLaunch(client: ClientKind, stage: StageSp
 }
 
 function applyCapabilityPreset(preset: CapabilityPreset, client: ClientKind, stage: StageSpec, cwd: string): StageSpec {
-  const allowedKeys = new Set(["name", "role", "client", "model", "effort", "permission", "tools", "flags", "env", "preflight", "description", "mcps", "skills"]);
-  if (Object.keys(preset).some((key) => !allowedKeys.has(key))) throw new Error("Unsupported capability preset field");
-  if (!["advisor", "implementer", "reviewer", "researcher", "reader", "bulk"].includes(preset.role)) throw new Error("Invalid capability preset role");
-  if (!["standard", "high", "xhigh", "max"].includes(preset.effort)) throw new Error("Invalid capability preset effort");
-  if (preset.permission !== "ask") throw new Error("Capability preset permission must be ask; permission escalation is unsupported");
-  if (preset.client !== undefined && (typeof preset.client !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(preset.client))) throw new Error("Invalid capability preset client");
-  if (preset.model !== undefined && (typeof preset.model !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*(?:\[1m\])?$/.test(preset.model))) throw new Error("Invalid capability preset model");
-  if (preset.description !== undefined && typeof preset.description !== "string") throw new Error("Invalid capability preset description");
-  if (preset.flags !== undefined && (!Array.isArray(preset.flags) || preset.flags.length > 0)) throw new Error("Capability preset flags are unsupported");
-  if (preset.env !== undefined) throw new Error("Capability preset env is unsupported");
-  if (preset.mcps !== undefined || preset.skills !== undefined) throw new Error("Capability preset MCP and skill selection is unsupported");
-  if (preset.preflight !== undefined && (!Array.isArray(preset.preflight) || preset.preflight.some((rule) => !["git_root", "model_key", "executable", "present"].includes(rule)))) throw new Error("Invalid capability preset preflight");
+  const tools = validateCapabilityPreset(preset);
   if (stage.role !== preset.role) throw new Error("Capability preset role does not match the requested role");
   if ((stage.client && stage.client !== client) || (preset.client && preset.client !== client)) throw new Error("Capability preset client does not match the requested client");
   if (stage.extraFlags.length || stage.capabilityLaunch) throw new Error("Existing launch flags or capability configuration cannot be combined with a preset");
   const effectiveClient = client;
   if (resolveBaseClientKind(effectiveClient) !== "claude") throw new Error("Capability presets are supported only for Claude");
-  const tools = preset.tools;
-  const allowedTools = new Set(["Read", "Glob", "Grep", "Write", "Edit", "Bash"]);
-  if (!Array.isArray(tools) || tools.length === 0 || tools.some((tool) => typeof tool !== "string" || !allowedTools.has(tool))) throw new Error("Invalid or unsupported capability preset tools");
-  if ((preset.role === "reviewer" || preset.role === "reader") && tools.some((tool) => !["Read", "Glob", "Grep"].includes(tool))) throw new Error("Read-only capability preset contains a write tool");
   const model = preset.model ?? stage.model;
   if (typeof model !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*(?:\[1m\])?$/.test(model)) throw new Error("Invalid capability preset model");
   const outcome = preflightCapabilityPreset({ ...preset, model, client: effectiveClient }, cwd);
