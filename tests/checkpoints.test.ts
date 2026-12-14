@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -202,6 +202,21 @@ describe("checkpoints", () => {
       expect(getCheckpoint(cp.id, f.state)).toEqual(cp);
       expect(git(f.dir, "rev-parse", cp.ref)).toBe(cp.commit);
     } finally { f.cleanup(); }
+  });
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("keeps the index entry when the checkpoint reference is unreadable", () => {
+    const f = fixture();
+    let refPath: string | undefined;
+    try {
+      const cp = createCheckpoint({ id: "unreadable", message: "snapshot" }, { cwd: f.dir, stateDir: f.state });
+      refPath = join(cp.gitDir, cp.ref);
+      chmodSync(refPath, 0o000);
+      expect(() => deleteCheckpoint(cp.id, { stateDir: f.state })).toThrow();
+      expect(getCheckpoint(cp.id, f.state)).toEqual(cp);
+    } finally {
+      if (refPath) chmodSync(refPath, 0o644);
+      f.cleanup();
+    }
   });
 
   test("validates worktree and stable identifiers", () => {
