@@ -976,6 +976,80 @@ test("Finding 18: commit subjects in daily report are redacted before sanitizati
   expect(subject).toContain("password=[REDACTED]");
 });
 
+test("buildDailyReport separates distinct repositories sharing basename and branch", async () => {
+  const fixedNow = new Date("2026-10-01T15:00:00Z").getTime();
+  const overview = [
+    {
+      project: "workspace-a",
+      pane: "pane-a",
+      agent: "codex",
+      model: "gpt-6.1-sol",
+      state: "working",
+      handle: "agent-a",
+      cwd: "/a/api",
+      branch: "main",
+    },
+    {
+      project: "workspace-b",
+      pane: "pane-b",
+      agent: "claude",
+      model: "claude-sonnet-5",
+      state: "working",
+      handle: "agent-b",
+      cwd: "/b/api",
+      branch: "main",
+    },
+  ];
+
+  const fakeGit: GitRunner = async (args, cwd) => {
+    if (args.includes("--git-common-dir")) {
+      if (cwd === "/a/api") return { ok: true, stdout: "/a/api/.git\n", stderr: "" };
+      if (cwd === "/b/api") return { ok: true, stdout: "/b/api/.git\n", stderr: "" };
+      return { ok: false, stdout: "", stderr: "not git" };
+    }
+    if (args.includes("--abbrev-ref")) {
+      return { ok: true, stdout: "main\n", stderr: "" };
+    }
+    if (args.includes("symbolic-ref")) {
+      return { ok: true, stdout: "origin/main\n", stderr: "" };
+    }
+    if (args[0] === "log") {
+      if (cwd === "/a/api") return { ok: true, stdout: "feat: a one\nfeat: a two\n", stderr: "" };
+      if (cwd === "/b/api") return { ok: true, stdout: "fix: b one\n", stderr: "" };
+      return { ok: true, stdout: "", stderr: "" };
+    }
+    if (args[0] === "status") {
+      if (cwd === "/a/api") return { ok: true, stdout: " M a1.ts\n M a2.ts\n?? a3.ts\n", stderr: "" };
+      if (cwd === "/b/api") return { ok: true, stdout: " M b1.ts\n", stderr: "" };
+      return { ok: true, stdout: "", stderr: "" };
+    }
+    return { ok: true, stdout: "", stderr: "" };
+  };
+
+  const report = await buildDailyReport(
+    { overview, git: fakeGit, runs: [], readPane: async () => "", paneList: [], now: fixedNow },
+    { now: fixedNow },
+  );
+
+  expect(report.projects.length).toBe(2);
+  const groupA = report.projects.find((p) => p.agents.some((a) => a.handle === "agent-a"));
+  const groupB = report.projects.find((p) => p.agents.some((a) => a.handle === "agent-b"));
+  expect(groupA).toBeDefined();
+  expect(groupB).toBeDefined();
+  expect(groupA?.project).toBe("api");
+  expect(groupB?.project).toBe("api");
+  expect(groupA?.branch).toBe("main");
+  expect(groupB?.branch).toBe("main");
+  expect(groupA?.agents.length).toBe(1);
+  expect(groupB?.agents.length).toBe(1);
+  expect(groupA?.commitsCount).toBe(2);
+  expect(groupA?.commitSubjects).toEqual(["feat: a one", "feat: a two"]);
+  expect(groupA?.uncommittedCount).toBe(3);
+  expect(groupB?.commitsCount).toBe(1);
+  expect(groupB?.commitSubjects).toEqual(["fix: b one"]);
+  expect(groupB?.uncommittedCount).toBe(1);
+});
+
 test("Finding 19: daily honours HERDR_PLUGIN_STATE_DIR via resolveStateDir helper and writes to same state directory as standup", () => {
   const cliScript = resolve(import.meta.dir, "../src/cli.ts");
   const tempState = mkdtempSync(join(tmpdir(), "herdr-jev-f19-state-"));
