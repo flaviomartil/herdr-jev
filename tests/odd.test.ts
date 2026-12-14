@@ -4,6 +4,7 @@ import {
   progress, renderDoc, repoKey, shouldAsk, slugify, verifyEvidence, writerWarning,
 } from "../src/odd/index.js";
 import type { EvidencePorts } from "../src/odd/index.js";
+import { shouldAsk as shippedShouldAsk } from "../claude-plugin/hooks/odd-core.js";
 
 const ports = (over: Partial<EvidencePorts> = {}): EvidencePorts => ({
   commitOk: async () => false,
@@ -98,6 +99,10 @@ test("signals and writer admission", () => {
 
 test("architecture judge class asks with zero tasks", () => {
   expect(shouldAsk({ tasks: 0, judgeClass: "architecture" })).toBe(true);
+});
+
+test("shipped odd-core asks on the architecture judge class", () => {
+  expect(shippedShouldAsk({ tasks: 0, judgeClass: "architecture" })).toBe(true);
 });
 
 test("command parsing and paths", () => {
