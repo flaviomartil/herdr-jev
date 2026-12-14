@@ -287,7 +287,7 @@ describe("simplified human CLI surface and herdr-plugin.toml", () => {
     }
   });
 
-  test("bin/herdr-jev.js route-turn --prompt includes the delegation route block only when delegating", () => {
+  test("route-turn --prompt (bin and src/cli.ts) includes the delegation route block only when delegating", () => {
     const root = mkdtempSync(join(tmpdir(), "jev-route-turn-prompt-"));
     try {
       const env = makeIsolatedEnv(root);
