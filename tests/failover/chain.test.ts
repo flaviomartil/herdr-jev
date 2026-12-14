@@ -197,6 +197,20 @@ test("attempt ceiling is echoed when a transient retry is skipped", async () => 
   expect(s.lines).toContain("[failover] attempt ceiling 1 reached");
 });
 
+test("a thrown attempt is a plain failure, not provider output, and its message is redacted", async () => {
+  const token = `sk-ant-${"a".repeat(40)}`;
+  const s = setup((t) => {
+    if (t.cli === "codex") throw new Error(`ENOENT: /state/runs/unauthorized-retry/pr-400-review/prompt.txt ${token}`);
+    return ok();
+  });
+  expect(await runChain([A, B], s.deps)).toBe(0);
+  expect(s.ran).toEqual(["codex/m1", "agy/m2"]);
+  expect(s.health.read().lockouts).toEqual({});
+  expect(s.events.some((e) => e.type === "failover-end" && e.request === true)).toBe(false);
+  expect(s.lines.some((l) => l.includes("[REDACTED]"))).toBe(true);
+  expect(s.lines.some((l) => l.includes(token))).toBe(false);
+});
+
 test("an attempt that throws is recorded as a failure and the chain falls to the next target", async () => {
   const s = setup((t) => {
     if (t.cli === "codex") throw new Error("spawn ENOENT");

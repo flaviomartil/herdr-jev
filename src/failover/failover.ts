@@ -2,6 +2,7 @@ import { classify } from "./outcome/index.js";
 import type { Outcome } from "./outcome/index.js";
 import { capParsedLockoutEnd } from "./health.js";
 import type { Health } from "./health.js";
+import { redactSecrets } from "../herdr/pane-text.js";
 
 export interface Target {
   cli: "codex" | "agy" | "claude" | "kimi" | "opencode";
@@ -141,17 +142,21 @@ export async function runChain(chain: Target[], deps: ChainDeps): Promise<number
     const target = current;
     deps.setTitle?.(`${targetKey(target)} #${attempts}`);
     let report: AttemptReport;
+    let threw = false;
     try {
       report = await deps.runAttempt(target, attempts);
     } catch (error) {
       if (signal.aborted) return finish(130);
       const message = error instanceof Error ? error.message : String(error);
-      echo(`[failover] ${targetKey(target)} attempt threw: ${message}`);
+      echo(`[failover] ${targetKey(target)} attempt threw: ${redactSecrets(message)}`);
       report = { code: 1, outcome: "failed", output: message };
+      threw = true;
     }
     lastCode = report.code;
     if (report.outcome === "interrupted" || signal.aborted) return finish(130);
-    const outcome = classify(target.cli, { code: report.code, timedOut: report.outcome === "timeout", output: report.output, now: now() });
+    const outcome = threw
+      ? ({ kind: "Failed", why: "attempt threw" } as Outcome)
+      : classify(target.cli, { code: report.code, timedOut: report.outcome === "timeout", output: report.output, now: now() });
     const key = targetKey(target);
     log(target, outcome, { attempt: attempts });
     emit({ type: "attempt", target: key, outcome: outcome.kind, why: outcome.why, attempt: attempts });
