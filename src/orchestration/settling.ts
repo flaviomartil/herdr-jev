@@ -63,7 +63,7 @@ export async function runSettlingPhase(options: SettlingOptions): Promise<Settli
       if (exists(options.handoffPath)) {
         return { settled: true, turnsUsed, source: "settling_turn" };
       }
-      return { settled: false, turnsUsed, source: "unavailable" };
+      continue;
     }
   }
 

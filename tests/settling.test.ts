@@ -52,6 +52,34 @@ describe("runSettlingPhase", () => {
     }
   });
 
+  test("keeps settling after a failed prompt while turns remain", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "herdr-settle-failed-prompt-"));
+    try {
+      const handoffPath = join(dir, "implementer.md");
+      let prompted = 0;
+      const result = await runSettlingPhase({
+        herdr: {
+          prompt: async () => {
+            prompted += 1;
+            if (prompted === 2) writeFileSync(handoffPath, "settled after retry\n");
+            return prompted === 1
+              ? { ok: false, code: 1, stdout: "", stderr: "command timed out" }
+              : { ok: true, code: 0, stdout: "", stderr: "" };
+          },
+          waitFor: async () => ({ ok: true, code: 0, stdout: "", stderr: "" }),
+        },
+        agent: "impl-4",
+        handoffPath,
+        budgetMs: 10_000,
+        maxTurns: 2,
+      });
+      expect(result).toEqual({ settled: true, turnsUsed: 2, source: "settling_turn" });
+      expect(prompted).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("times out cleanly after maxTurns when handoff is still missing", async () => {
     const dir = mkdtempSync(join(tmpdir(), "herdr-settle-timeout-"));
     try {
