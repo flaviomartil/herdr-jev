@@ -16,7 +16,7 @@ import {
 } from "../src/delegation/cross-harness.js";
 import { CLIENT_MODEL_MATRIX } from "../src/pipelines/matrix.js";
 import { checkHarnessStatus } from "../src/harness/bridge.js";
-import { resolveActiveModel, markModelExhausted, resetQuotas, isClientExhausted, isModelExhausted } from "../src/config/catalog.js";
+import { resolveActiveModel, markModelExhausted, resetQuotas, isClientExhausted, isModelExhausted, integrateDiscoveredModel } from "../src/config/catalog.js";
 import { processNewModel, getKnownModels } from "../src/discovery/model-detector.js";
 import type { TriageDecision } from "../src/types/index.js";
 import { resolveBaseClientKind, resolveClientExecutable, areAliasesEnabled } from "../src/config/aliases.js";
@@ -296,6 +296,21 @@ describe("Model Discovery & Auto-Classification", () => {
     expect(res.client).toBe("codex");
     expect(res.assignedRole).toBeDefined();
     expect(res.classification.tier).toBeDefined();
+  });
+
+  it("persists a discovered model added to the fallback chain", () => {
+    const result = integrateDiscoveredModel({
+      client: "claude",
+      modelName: "claude-sonnet-9-9-discovered",
+      role: "implementer",
+      effort: "xhigh",
+      replacePrimary: false,
+    });
+    expect(result.updated).toBe(true);
+    expect(result.chain).toContain("claude-sonnet-9-9-discovered");
+    const active = resolveActiveModel("claude", "implementer");
+    expect(active.model).toBe("claude-sonnet-5-5");
+    expect(active.entry.fallbackChain).toContain("claude-sonnet-9-9-discovered");
   });
 });
 

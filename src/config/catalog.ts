@@ -13,7 +13,7 @@ import {
   type ReasoningEffort,
 } from "../types/index.js";
 import { resolveBaseClientKind } from "./aliases.js";
-import { getPinFor, loadModelsLocal, loadRoutingConfig, resolveModelAlias } from "./pins.js";
+import { getPinFor, loadModelsLocal, loadRoutingConfig, resolveModelAlias, resolveModelsLocalPath } from "./pins.js";
 
 export interface ModelCatalogEntry {
   model: string;
@@ -375,11 +375,33 @@ export function integrateDiscoveredModel(input: {
     (catalog.clients as Record<string, Record<RoleKind, ModelCatalogEntry>>)[input.client]?.[input.role] ??
     catalog.clients[base]?.[input.role] ??
     catalog.clients.claude[input.role];
+  const tier = normalizeRoleToTier(input.role);
+  const localCatalog = loadModelsLocal();
+  const localRoles = localCatalog?.clients?.[input.client] ?? localCatalog?.clients?.[base];
+  const localEntry =
+    localRoles?.[input.role] ??
+    localRoles?.[tier] ??
+    (tier === "bulk" ? localRoles?.reader : undefined);
+  const resolvedEntry: ModelCatalogEntry = localEntry
+    ? {
+        model: localEntry.model || currentEntry.model,
+        fallbackChain:
+          Array.isArray(localEntry.fallbackChain) && localEntry.fallbackChain.length > 0
+            ? localEntry.fallbackChain
+            : currentEntry.fallbackChain,
+        defaultEffort:
+          localEntry.defaultEffort && VALID_EFFORTS.includes(localEntry.defaultEffort)
+            ? localEntry.defaultEffort
+            : currentEntry.defaultEffort,
+        extraFlags: Array.isArray(localEntry.extraFlags) ? localEntry.extraFlags : currentEntry.extraFlags,
+        description: localEntry.description || currentEntry.description,
+      }
+    : currentEntry;
   const userOverrides = loadUserOverrides();
   const overrideKey = `${input.client}.${input.role}`;
 
-  let currentPrimary = userOverrides[overrideKey] ?? currentEntry.model;
-  let chain = currentEntry.fallbackChain ? [...currentEntry.fallbackChain] : [currentPrimary];
+  let currentPrimary = userOverrides[overrideKey] ?? resolvedEntry.model;
+  let chain = resolvedEntry.fallbackChain ? [...resolvedEntry.fallbackChain] : [currentPrimary];
 
   if (!chain.includes(currentPrimary)) {
     chain.unshift(currentPrimary);
@@ -395,6 +417,23 @@ export function integrateDiscoveredModel(input: {
     if (!chain.includes(input.modelName)) {
       chain.push(input.modelName);
     }
+    const targetClients = { ...(localCatalog?.clients ?? {}) };
+    const targetClientRoles = { ...(targetClients[input.client] ?? {}) };
+    targetClientRoles[input.role] = {
+      model: resolvedEntry.model,
+      fallbackChain: chain,
+      defaultEffort: resolvedEntry.defaultEffort,
+      extraFlags: resolvedEntry.extraFlags,
+      description: resolvedEntry.description,
+    };
+    targetClients[input.client] = targetClientRoles;
+    const target = resolveModelsLocalPath();
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    writeAtomicJson(target, {
+      ...(localCatalog ?? {}),
+      updatedAt: new Date().toISOString(),
+      clients: targetClients,
+    });
   }
 
   return {
