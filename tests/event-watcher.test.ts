@@ -342,6 +342,7 @@ describe("HerdrWakeWatcher", () => {
     }
 
     try {
+      expect(subscribeRequests.length).toBeGreaterThanOrEqual(2);
       expect(watcher.getTrackedPaneIds().sort()).toEqual(["w1:p1", "w1:p2"]);
       expect(errors.length).toBeGreaterThan(0);
       const latest = subscribeRequests[subscribeRequests.length - 1]!;
@@ -350,6 +351,60 @@ describe("HerdrWakeWatcher", () => {
     } finally {
       watcher.stop();
     }
+  });
+
+  test("starts and leaves no event stream open when the global-only ack outlasts the reconnect delay", async () => {
+    const subscribeRequests: Array<Array<Record<string, unknown>>> = [];
+    const liveStreamSockets = new Set<Socket>();
+    let snapshotCount = 0;
+
+    const socketPath = await startMockHerdrServer((req, sock) => {
+      if (req.method === "session.snapshot") {
+        snapshotCount += 1;
+        if (snapshotCount === 1) {
+          sock.end(`${JSON.stringify({ id: req.id, error: { code: "rpc_error", message: "snapshot unavailable" } })}\n`);
+        } else {
+          sock.end(`${JSON.stringify({ id: req.id, result: { snapshot: { panes: [{ pane_id: "w1:p1" }] } } })}\n`);
+        }
+        return;
+      }
+      if (req.method === "events.subscribe") {
+        const subs = req.params.subscriptions as Array<Record<string, unknown>>;
+        subscribeRequests.push(subs);
+        if (subs.some((s) => s.pane_id === "w1:gone")) {
+          sock.end(`${JSON.stringify({ id: req.id, error: { code: "pane_not_found", message: "no such pane" } })}\n`);
+          return;
+        }
+        liveStreamSockets.add(sock);
+        sock.on("close", () => liveStreamSockets.delete(sock));
+        if (!subs.some((s) => s.pane_id !== undefined)) {
+          setTimeout(() => {
+            if (!sock.destroyed) {
+              sock.write(`${JSON.stringify({ id: req.id, result: { type: "subscription_started" } })}\n`);
+            }
+          }, 200);
+          return;
+        }
+        sock.write(`${JSON.stringify({ id: req.id, result: { type: "subscription_started" } })}\n`);
+      }
+    });
+
+    const watcher = new HerdrWakeWatcher({
+      socketPath,
+      paneIds: ["w1:p1", "w1:gone"],
+      resyncOnStart: false,
+      debounceMs: 20,
+      reconnectDelayMs: 15,
+      onWake: () => {},
+    });
+
+    const started = await watcher.start();
+    watcher.stop();
+    await new Promise((r) => setTimeout(r, 250));
+    const liveAfterStop = liveStreamSockets.size;
+    for (const sock of liveStreamSockets) sock.destroy();
+    expect(liveAfterStop).toBe(0);
+    expect(started.started).toBe(true);
   });
 
   test("starts and keeps tracked panes when subscribe fails with an id-less pane_not_found and the snapshot fails", async () => {

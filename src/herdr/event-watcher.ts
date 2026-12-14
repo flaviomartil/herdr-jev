@@ -429,6 +429,7 @@ export class HerdrWakeWatcher {
     const maxAttempts = Math.max(2, this.trackedPaneIds.size + 2);
     let lastError: unknown = null;
     let globalOnly = false;
+    let resyncAfterGlobal = false;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (this.stopped) return;
       const stream = new HerdrEventStream({ socketPath: this.socketPath, env: this.env });
@@ -443,17 +444,20 @@ export class HerdrWakeWatcher {
         if (!globalOnly) {
           this.consecutiveFailures = 0;
           this.consecutiveTerminalFailures = 0;
+        } else if (resyncAfterGlobal) {
+          resyncAfterGlobal = false;
+          this.scheduleReconnect(true);
         }
         return;
       } catch (err) {
         lastError = err;
-        this.stream = null;
+        if (this.stream === stream) this.stream = null;
         if (!globalOnly && err instanceof HerdrSocketError && err.code === "pane_not_found" && this.trackedPaneIds.size > 0) {
           const pruned = await this.pruneMissingPane(err);
           if (pruned) continue;
           this.consecutiveFailures += 1;
-          this.scheduleReconnect(true);
           globalOnly = true;
+          resyncAfterGlobal = true;
           continue;
         }
         throw err;
