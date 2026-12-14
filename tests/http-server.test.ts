@@ -85,7 +85,8 @@ describe("HTTP server", () => {
     }
   });
   test("replies 413 to a terminated chunked body over limit", async () => {
-    const app = await startHttpServer({ enabled: true, token, stateDir: dir() });
+    const stateDir = dir();
+    const app = await startHttpServer({ enabled: true, token, stateDir });
     const socket = connect(app.port, "127.0.0.1");
     try {
       const payload = "x".repeat(17000);
@@ -103,6 +104,7 @@ describe("HTTP server", () => {
     } finally {
       socket.destroy();
       await app.close();
+      rmSync(stateDir, { recursive: true, force: true });
     }
   });
   test("compares authorization hashes with fixed length for any supplied length", async () => {
