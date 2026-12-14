@@ -298,14 +298,16 @@ describe("herdr-jev review --council", () => {
     const alongside = startCouncilAlongside({ wait: "300", timeout: "30000" }, { cwd: repo, client: "claude" }, { spawn: members().spawn, jev: slowJev, stateDir: state.stateDir, crossHarness: all() });
     await started;
     const council = await alongside.settle();
+    const recordAtSettle = readLastCouncilRun(state.stateDir, repo);
     await alongside.promise;
-    return council;
+    return { council, recordAtSettle };
   }
 
   it("does not record a run cancelled during synthesis", async () => {
-    const council = await cancelDuringSynthesis();
+    const { council, recordAtSettle } = await cancelDuringSynthesis();
     expect(council.run.ran).toBe(false);
     expect(council.run.note).toBe(COUNCIL_CANCELLED_BY_REVIEW);
+    expect(recordAtSettle).toBeUndefined();
     expect(readLastCouncilRun(state.stateDir, repo)).toBeUndefined();
   });
 
@@ -314,7 +316,8 @@ describe("herdr-jev review --council", () => {
     expect(first.run.ran).toBe(true);
     const before = readLastCouncilRun(state.stateDir, repo);
     expect(before).toBeDefined();
-    await cancelDuringSynthesis();
+    const { recordAtSettle } = await cancelDuringSynthesis();
+    expect(recordAtSettle).toEqual(before);
     expect(readLastCouncilRun(state.stateDir, repo)).toEqual(before);
   });
 

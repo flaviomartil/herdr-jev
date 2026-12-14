@@ -47,13 +47,28 @@ function statePath(stateDir: string, repoRoot: string): string {
   return join(stateDir, AUTO_DIR, `${createHash("sha256").update(repoRoot).digest("hex")}.json`);
 }
 
-export function readLastCouncilRun(stateDir: string, repoRoot: string): LastCouncilRun | undefined {
+interface StoredCouncilRun extends LastCouncilRun {
+  pending?: boolean;
+  previous?: LastCouncilRun;
+}
+
+function readStoredCouncilRun(stateDir: string, repoRoot: string): StoredCouncilRun | undefined {
   try {
-    const parsed = JSON.parse(readFileSync(statePath(stateDir, repoRoot), "utf8"));
-    if (typeof parsed?.diffHash === "string" && typeof parsed?.at === "number" && Number.isFinite(parsed.at)) return { diffHash: parsed.diffHash, at: parsed.at };
+    const raw = JSON.parse(readFileSync(statePath(stateDir, repoRoot), "utf8")) as { diffHash?: unknown; at?: unknown; pending?: unknown; previous?: { diffHash?: unknown; at?: unknown } } | undefined;
+    if (typeof raw?.diffHash !== "string" || typeof raw?.at !== "number" || !Number.isFinite(raw.at)) return undefined;
+    const stored: StoredCouncilRun = { diffHash: raw.diffHash, at: raw.at };
+    if (raw.pending === true) stored.pending = true;
+    const previous = raw.previous;
+    if (typeof previous?.diffHash === "string" && typeof previous?.at === "number" && Number.isFinite(previous.at)) stored.previous = { diffHash: previous.diffHash, at: previous.at };
+    return stored;
   } catch {
   }
   return undefined;
+}
+
+export function readLastCouncilRun(stateDir: string, repoRoot: string): LastCouncilRun | undefined {
+  const stored = readStoredCouncilRun(stateDir, repoRoot);
+  return stored ? { diffHash: stored.diffHash, at: stored.at } : undefined;
 }
 
 function writeRecord(path: string, record: object): void {
@@ -62,25 +77,29 @@ function writeRecord(path: string, record: object): void {
   renameSync(temporary, path);
 }
 
-export function recordCouncilRun(stateDir: string, repoRoot: string, diffHash: string, at: number): void {
+export function recordCouncilRun(stateDir: string, repoRoot: string, diffHash: string, at: number, options: { pending?: boolean } = {}): void {
   try {
     const dir = join(stateDir, AUTO_DIR);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     chmodSync(dir, 0o700);
     const path = statePath(stateDir, repoRoot);
-    const previous = readLastCouncilRun(stateDir, repoRoot);
-    writeRecord(path, previous ? { diffHash, at, previous } : { diffHash, at });
+    const current = readStoredCouncilRun(stateDir, repoRoot);
+    const previous = current?.pending ? current.previous : current ? { diffHash: current.diffHash, at: current.at } : undefined;
+    const record: StoredCouncilRun = { diffHash, at };
+    if (options.pending) record.pending = true;
+    if (previous) record.previous = { diffHash: previous.diffHash, at: previous.at };
+    writeRecord(path, record);
   } catch {
   }
 }
 
-export function forgetCouncilRun(stateDir: string, repoRoot: string, diffHash: string): void {
+export function forgetCouncilRun(stateDir: string, repoRoot: string, diffHash: string, at: number): void {
   try {
     const path = statePath(stateDir, repoRoot);
-    const parsed = JSON.parse(readFileSync(path, "utf8"));
-    if (parsed?.diffHash === diffHash) {
-      const previous = parsed.previous;
-      if (typeof previous?.diffHash === "string" && typeof previous?.at === "number" && Number.isFinite(previous.at)) writeRecord(path, { diffHash: previous.diffHash, at: previous.at });
+    const stored = readStoredCouncilRun(stateDir, repoRoot);
+    if (stored?.pending === true && stored.diffHash === diffHash && stored.at === at) {
+      const previous = stored.previous;
+      if (previous) writeRecord(path, { diffHash: previous.diffHash, at: previous.at });
       else rmSync(path, { force: true });
     }
   } catch {

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_COUNCIL_COOLDOWN_MS, decideAutoCouncil, parseCouncilCooldown, readLastCouncilRun, readRunObjective, type TriageFn } from "../src/council/auto.js";
+import { DEFAULT_COUNCIL_COOLDOWN_MS, decideAutoCouncil, forgetCouncilRun, parseCouncilCooldown, readLastCouncilRun, readRunObjective, recordCouncilRun, type TriageFn } from "../src/council/auto.js";
 import { consultCouncil, parsePipelineCouncilMode, parseReviewCouncilMode, renderReview, runCouncilCommand, startAutoCouncilAlongside, startCouncilAlongside } from "../src/council/command.js";
 import { parseCrossHarnessConfig } from "../src/delegation/cross-harness.js";
 import { fakeSpawn, makeRepo, ok, writeIn } from "./council-helpers.js";
@@ -235,6 +235,26 @@ describe("hash and cooldown", () => {
     await consultCouncil({ cwd: repo, client: "claude" }, deps(triageOf("trivial")));
     clock += 60 * 60 * 1000;
     expect(JSON.parse((await run()).output).skipped).toBe("council skipped: same diff as the last council run");
+  });
+});
+
+describe("council run record", () => {
+  const repoRoot = "/repo";
+
+  it("restores the last finished record when two overlapping runs of different diffs are cancelled", () => {
+    recordCouncilRun(state.stateDir, repoRoot, "P", 1);
+    recordCouncilRun(state.stateDir, repoRoot, "H1", 10, { pending: true });
+    recordCouncilRun(state.stateDir, repoRoot, "H2", 20, { pending: true });
+    forgetCouncilRun(state.stateDir, repoRoot, "H1", 10);
+    forgetCouncilRun(state.stateDir, repoRoot, "H2", 20);
+    expect(readLastCouncilRun(state.stateDir, repoRoot)).toEqual({ diffHash: "P", at: 1 });
+  });
+
+  it("keeps the finished record when an abort arrives after the run finished", () => {
+    recordCouncilRun(state.stateDir, repoRoot, "H", 10, { pending: true });
+    recordCouncilRun(state.stateDir, repoRoot, "H", 20);
+    forgetCouncilRun(state.stateDir, repoRoot, "H", 10);
+    expect(readLastCouncilRun(state.stateDir, repoRoot)).toEqual({ diffHash: "H", at: 20 });
   });
 });
 
