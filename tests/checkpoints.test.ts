@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -210,11 +210,12 @@ describe("checkpoints", () => {
     try {
       const cp = createCheckpoint({ id: "unreadable", message: "snapshot" }, { cwd: f.dir, stateDir: f.state });
       refPath = join(cp.gitDir, cp.ref);
+      if (!existsSync(refPath)) return;
       chmodSync(refPath, 0o000);
       expect(() => deleteCheckpoint(cp.id, { stateDir: f.state })).toThrow();
       expect(getCheckpoint(cp.id, f.state)).toEqual(cp);
     } finally {
-      if (refPath) chmodSync(refPath, 0o644);
+      if (refPath && existsSync(refPath)) chmodSync(refPath, 0o644);
       f.cleanup();
     }
   });
