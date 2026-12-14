@@ -120,7 +120,11 @@ export class HerdrSocketClient {
   private readonly defaultTimeoutMs: number;
   private seq = 0;
   private active = 0;
-  private readonly queue: Array<() => void> = [];
+  private readonly queue: Array<{
+    resolve: () => void;
+    reject: (err: HerdrSocketError) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }> = [];
   private readonly liveSockets = new Set<net.Socket>();
   private closed = false;
 
@@ -142,25 +146,44 @@ export class HerdrSocketClient {
     this.defaultTimeoutMs = Math.max(1, options.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS);
   }
 
-  private acquireSlot(): Promise<void> {
+  private acquireSlot(deadline: number, method: string): Promise<void> {
+    const timeoutError = () =>
+      new HerdrSocketError(`timeout waiting for ${method}`, { code: "timeout", phase: "timeout" });
     if (this.closed) {
       return Promise.reject(
         new HerdrSocketError("herdr socket client is closed", { code: "client_closed", phase: "io" }),
       );
     }
     if (this.active < this.maxConcurrent) {
+      if (Date.now() >= deadline) return Promise.reject(timeoutError());
       this.active += 1;
       return Promise.resolve();
     }
-    return new Promise<void>((resolve) => {
-      this.queue.push(resolve);
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) return Promise.reject(timeoutError());
+    return new Promise<void>((resolve, reject) => {
+      const entry: {
+        resolve: () => void;
+        reject: (err: HerdrSocketError) => void;
+        timer: ReturnType<typeof setTimeout>;
+      } = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          const idx = this.queue.indexOf(entry);
+          if (idx >= 0) this.queue.splice(idx, 1);
+          reject(timeoutError());
+        }, remainingMs),
+      };
+      this.queue.push(entry);
     });
   }
 
   private releaseSlot(): void {
     const next = this.queue.shift();
     if (next) {
-      next();
+      clearTimeout(next.timer);
+      next.resolve();
     } else {
       this.active = Math.max(0, this.active - 1);
     }
@@ -177,7 +200,8 @@ export class HerdrSocketClient {
         phase: "connect",
       });
     }
-    await this.acquireSlot();
+    const deadline = Date.now() + timeoutMs;
+    await this.acquireSlot(deadline, method);
     try {
       if (this.closed) {
         throw new HerdrSocketError("herdr socket client is closed", {
@@ -185,7 +209,14 @@ export class HerdrSocketClient {
           phase: "io",
         });
       }
-      return await this.sendOnce<T>(this.socketPath, method, params, timeoutMs);
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        throw new HerdrSocketError(`timeout waiting for ${method}`, {
+          code: "timeout",
+          phase: "timeout",
+        });
+      }
+      return await this.sendOnce<T>(this.socketPath, method, params, remainingMs);
     } finally {
       this.releaseSlot();
     }
@@ -472,7 +503,10 @@ export class HerdrSocketClient {
     this.liveSockets.clear();
     while (this.queue.length > 0) {
       const next = this.queue.shift();
-      next?.();
+      if (next) {
+        clearTimeout(next.timer);
+        next.resolve();
+      }
     }
   }
 }
