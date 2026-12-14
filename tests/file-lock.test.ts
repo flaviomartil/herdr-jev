@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import * as fs from "node:fs";
 import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -69,6 +70,30 @@ describe("file-lock", () => {
     });
     expect(existsSync(lockPath)).toBe(true);
     expect(JSON.parse(readFileSync(lockPath, "utf8")).nonce).toBe("foreign-nonce");
+  });
+
+  it("keeps a lock reacquired between the final check and unlink", () => {
+    const lockPath = join(sandbox, "release-race.lock");
+    const holder = claimFence(lockPath, { pid: 4200, hostname: "host-a", isPidAlive: () => "alive" });
+    const competitor = { pid: 4300, hostname: "host-a", nonce: "competitor-nonce", createdAt: Date.now() };
+    const realUnlink = fs.unlinkSync;
+    let injected = false;
+    const spy = spyOn(fs, "unlinkSync").mockImplementation(((target: string) => {
+      if (!injected) {
+        injected = true;
+        try { realUnlink(lockPath); } catch {}
+        writeFileSync(lockPath, JSON.stringify(competitor));
+      }
+      return realUnlink(target);
+    }) as any);
+    try {
+      expect(releaseFence(lockPath, holder.nonce, holder.ino)).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(injected).toBe(true);
+    expect(existsSync(lockPath)).toBe(true);
+    expect(JSON.parse(readFileSync(lockPath, "utf8")).nonce).toBe("competitor-nonce");
   });
 
   it("reclaims stale lock ONLY on same hostname and ESRCH", async () => {

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, fstatSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { hostname as osHostname } from "node:os";
 import { dirname } from "node:path";
 
@@ -210,23 +210,35 @@ function tryReclaimStaleLock(
 }
 
 export function releaseFence(lockPath: string, nonce: string, expectedIno?: number): boolean {
+  const gravePath = `${lockPath}.${process.pid}.${randomBytes(4).toString("hex")}.release`;
   try {
-    if (expectedIno !== undefined) {
-      const st = statSync(lockPath);
-      if (st.ino !== expectedIno) return false;
-    }
-    const raw = readFileSync(lockPath, "utf8");
-    const parsed = parseLockPayload(raw);
-    if (!parsed || parsed.nonce !== nonce) return false;
-    if (expectedIno !== undefined) {
-      const stAfter = statSync(lockPath);
-      if (stAfter.ino !== expectedIno) return false;
-    }
-    unlinkSync(lockPath);
-    return true;
+    renameSync(lockPath, gravePath);
   } catch {
     return false;
   }
+  let matched = false;
+  try {
+    const parsed = parseLockPayload(readFileSync(gravePath, "utf8"));
+    matched = parsed !== null && parsed.nonce === nonce && (expectedIno === undefined || statSync(gravePath).ino === expectedIno);
+  } catch {
+    matched = false;
+  }
+  if (matched) {
+    try {
+      unlinkSync(gravePath);
+    } catch {
+    }
+    return true;
+  }
+  try {
+    linkSync(gravePath, lockPath);
+  } catch {
+  }
+  try {
+    unlinkSync(gravePath);
+  } catch {
+  }
+  return false;
 }
 
 function makeHandle(
