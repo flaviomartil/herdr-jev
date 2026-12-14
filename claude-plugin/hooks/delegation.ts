@@ -50,6 +50,7 @@ const MAX_QUEUE = 100
 const WAIT_DEFAULT_MS = 120_000
 const EXT_POLL_MS = 1000
 const MIN_PUMP_MS = 5000
+const MAX_PUMP_MS = 20_000
 const WAIT_MARGIN_MS = 2500
 const MODELS_FILE = '.config/jev/models.local.yml'
 const CLASSES: readonly string[] = ['explore', 'search', 'summary', 'mechanical', 'feature', 'fix', 'review', 'architecture']
@@ -512,7 +513,7 @@ async function refreshExternal($: EngineInterface, run: Run, options: PluginOpti
   void publish($)
 }
 
-async function pumpPanes($: EngineInterface, options: PluginOptions, timeoutMs = 20_000): Promise<void> {
+async function pumpPanes($: EngineInterface, options: PluginOptions, timeoutMs = MAX_PUMP_MS): Promise<void> {
   try {
     const extLimit = panesEnabled(options) ? maxWorkers(options) : swarmConcurrency(options, activeBatchLimit)
     await $.process.run([herdrJevBin(options), 'panes', 'pump', '--max', String(extLimit)], { timeoutMs })
@@ -901,7 +902,7 @@ async function waitRuns($: EngineInterface, input: Record<string, unknown>, opti
       let left = await remainingMs()
       if (left <= 0 || waited >= windowMs) break
       if (waited % (EXT_POLL_MS * 5) === 0 && left >= MIN_PUMP_MS) {
-        await pumpPanes($, options, left)
+        await pumpPanes($, options, Math.min(MAX_PUMP_MS, left))
         left = await remainingMs()
         if (left <= 0) break
       }

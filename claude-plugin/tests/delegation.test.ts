@@ -148,9 +148,8 @@ test('delegation: harness_wait stops after a slow external pump passes the deadl
   expect(waitRuns.filter(argv => argv[0] === 'sleep')).toHaveLength(0)
 })
 
-test('delegation: harness_wait skips a pump shorter than the floor', opts, async ($, on) => {
-  const seen = setup(on)
-  seen.runHook = async (argv) => {
+function sleepingCodex(seen: ReturnType<typeof setup>) {
+  return async (argv: string[]) => {
     if (argv[0] === 'sh') return { exitCode: 0, stdout: '/bin/codex', stderr: '' }
     if (argv[0] === 'sleep') {
       await seen.clock.advance(Number(argv[1]) * 1000)
@@ -161,6 +160,11 @@ test('delegation: harness_wait skips a pump shorter than the floor', opts, async
     }
     return undefined
   }
+}
+
+test('delegation: harness_wait skips a pump shorter than the floor', opts, async ($, on) => {
+  const seen = setup(on)
+  seen.runHook = sleepingCodex(seen)
   await start($)
   const out = await call($, 'harness_delegate', { tasks: [{ task: 'Find the config', prefer: 'codex' }] })
   const id = (JSON.parse(String(out.result)) as { runs: { runId: string }[] }).runs[0]!.runId
@@ -170,6 +174,19 @@ test('delegation: harness_wait skips a pump shorter than the floor', opts, async
   const pumps = seen.inits.slice(initsBefore).filter(i => i.argv[1] === 'panes' && i.argv[2] === 'pump')
   expect(pumps.filter(p => (p.timeoutMs ?? 0) < 5000)).toEqual([])
   expect(seen.clock.now() - startedAt).toBeLessThanOrEqual(3000)
+})
+
+test('delegation: harness_wait caps each pump at 20 s', opts, async ($, on) => {
+  const seen = setup(on)
+  seen.runHook = sleepingCodex(seen)
+  await start($)
+  const out = await call($, 'harness_delegate', { tasks: [{ task: 'Find the config', prefer: 'codex' }] })
+  const id = (JSON.parse(String(out.result)) as { runs: { runId: string }[] }).runs[0]!.runId
+  const initsBefore = seen.inits.length
+  await call($, 'harness_wait', { runIds: [id], timeoutMs: 60000 })
+  const timeouts = seen.inits.slice(initsBefore).filter(i => i.argv[1] === 'panes' && i.argv[2] === 'pump').map(i => i.timeoutMs ?? 0)
+  expect(timeouts.length).toBeGreaterThan(0)
+  expect(Math.max(...timeouts)).toBe(20000)
 })
 
 test('delegation: the runs table is bounded', { ...opts, timeoutMs: 20_000 }, async ($, on) => {
