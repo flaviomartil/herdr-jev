@@ -287,6 +287,26 @@ describe("simplified human CLI surface and herdr-plugin.toml", () => {
     }
   });
 
+  test("bin/herdr-jev.js route-turn --prompt includes the delegation route block only when delegating", () => {
+    const root = mkdtempSync(join(tmpdir(), "jev-route-turn-prompt-"));
+    try {
+      const env = makeIsolatedEnv(root);
+
+      const delegated = runBin(
+        ["route-turn", "--client", "claude", "--mode", "off", "--cold", "--prompt", "implement a new auth endpoint across 4 files"],
+        env,
+      );
+      expect(delegated.status).toBe(0);
+      expect(delegated.stdout).toContain("<delegation_route>");
+
+      const direct = runBin(["route-turn", "--client", "claude", "--mode", "off", "--cold", "--prompt", "continue"], env);
+      expect(direct.status).toBe(0);
+      expect(direct.stdout).not.toContain("<delegation_route>");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("bin/herdr-jev.js statusline fast-path handles style/theme/caps/hud/ascii/plain/width, --help, and install", () => {
     const root = mkdtempSync(join(tmpdir(), "jev-statusline-fast-"));
     try {
