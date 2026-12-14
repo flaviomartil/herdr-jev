@@ -31,7 +31,7 @@ if [ -z "$checks" ]; then
 fi
 
 echo
-if jev_cli route "$task" "${args[@]}" --triad --wait --verify-command-json "$checks"; then
+if jev_cli route "$task" "${args[@]+"${args[@]}"}" --triad --wait --verify-command-json "$checks"; then
   notify "Herdr-Jev" "Launched Triad pipeline for: ${task:0:60}" done
 else
   notify "Herdr-Jev" "Triad launch failed" request
