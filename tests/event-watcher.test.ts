@@ -159,6 +159,37 @@ describe("WAKE_HINT_EVENTS and DebouncedPump", () => {
 
     pump.dispose();
   });
+
+  test("DebouncedPump reports both rejections when debounce is zero", async () => {
+    const errors: string[] = [];
+    let calls = 0;
+    let releaseFirst: (() => void) | null = null;
+    const pump = new DebouncedPump(
+      async () => {
+        calls += 1;
+        if (calls === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+          throw new Error("first");
+        }
+        throw new Error("second");
+      },
+      0,
+      (err) => errors.push(err.message),
+    );
+
+    pump.trigger("a");
+    await new Promise((r) => setTimeout(r, 10));
+    pump.trigger("b");
+    releaseFirst!();
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(calls).toBe(2);
+    expect(errors).toEqual(["first", "second"]);
+
+    pump.dispose();
+  });
 });
 
 describe("HerdrWakeWatcher", () => {
