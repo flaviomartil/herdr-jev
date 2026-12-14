@@ -122,7 +122,6 @@ export class HerdrSocketClient {
   private active = 0;
   private readonly queue: Array<{
     resolve: () => void;
-    reject: (err: HerdrSocketError) => void;
     timer: ReturnType<typeof setTimeout>;
   }> = [];
   private readonly liveSockets = new Set<net.Socket>();
@@ -164,11 +163,9 @@ export class HerdrSocketClient {
     return new Promise<void>((resolve, reject) => {
       const entry: {
         resolve: () => void;
-        reject: (err: HerdrSocketError) => void;
         timer: ReturnType<typeof setTimeout>;
       } = {
         resolve,
-        reject,
         timer: setTimeout(() => {
           const idx = this.queue.indexOf(entry);
           if (idx >= 0) this.queue.splice(idx, 1);
