@@ -17,16 +17,18 @@ test("personal roster overrides the default list and ignores junk", () => {
 test("cli kind is detected from client and model", () => {
   expect(cliKind("codex")).toBe("codex");
   expect(cliKind("agy")).toBe("agy");
+  expect(cliKind(" OpenCode ", "haiku")).toBe("opencode");
+  expect(cliKind(null, "opencode/muse")).toBe("opencode");
   expect(cliKind("claude", "claude-haiku-5")).toBe("haiku");
   expect(cliKind("claude", "opus")).toBe("claude");
   expect(cliKind("kimi")).toBe("other");
 });
 
 test("avatars differ per CLI, stay stable per id and vary by hash", () => {
-  const kinds = ["claude", "codex", "agy", "haiku"] as const;
+  const kinds = ["claude", "codex", "agy", "opencode", "haiku"] as const;
   const sigs = kinds.map((k) => avatarSignature(avatar(k, "same-id")));
-  expect(new Set(sigs).size).toBe(4);
-  expect(new Set(kinds.map((k) => avatarText(avatar(k, "x")).join("|"))).size).toBe(4);
+  expect(new Set(sigs).size).toBe(kinds.length);
+  expect(new Set(kinds.map((k) => avatarText(avatar(k, "x")).join("|"))).size).toBe(kinds.length);
   expect(avatarSignature(avatar("codex", "id1"))).toBe(avatarSignature(avatar("codex", "id1")));
   const varied = new Set(Array.from({ length: 20 }, (_, i) => avatarSignature(avatar("claude", `id${i}`))));
   expect(varied.size).toBeGreaterThan(3);
