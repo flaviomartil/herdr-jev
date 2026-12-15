@@ -124,6 +124,30 @@ describe("daily models sync scheduler", () => {
     }
   });
 
+  test("systemd stops at the failed step and keeps a timer that could not be disabled", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jev-sched-errors-"));
+    try {
+      const steps: string[] = [];
+      const { deps } = createFakeDeps(dir, {
+        run: (_, args) => {
+          steps.push(args[1]);
+          return { ok: false, stdout: "", stderr: args[1] + " failed" };
+        },
+      });
+      const install = installModelsSyncSchedule({ backend: "systemd" }, deps);
+      expect(install.ok).toBe(false);
+      expect(install.message).toContain("daemon-reload failed");
+      expect(steps).toEqual(["daemon-reload"]);
+      const remove = removeModelsSyncSchedule({ backend: "systemd" }, deps);
+      expect(remove.ok).toBe(false);
+      expect(remove.message).toContain("disable failed");
+      expect(remove.changed).toBe(false);
+      expect(install.paths.every(p => existsSync(p))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("installs, checks status, and removes launchd plist on macOS", () => {
     const dir = mkdtempSync(join(tmpdir(), "jev-sched-launchd-"));
     try {
