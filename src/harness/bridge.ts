@@ -409,6 +409,7 @@ interface GuardEntry {
 const guardEntries = new Set<GuardEntry>();
 let guardRelease: (() => void) | undefined;
 let defaultScopeGuard: (() => void) | undefined;
+let defaultScopeExiting = false;
 
 function installGuard(): void {
   if (guardRelease) return;
@@ -425,6 +426,7 @@ function installGuard(): void {
       if (stopping) return;
       stopping = true;
       const entries = [...guardEntries];
+      defaultScopeExiting = !others && entries.some(entry => entry.scope === defaultScope);
       Promise.all(entries.map((entry) => terminateHarnessProcesses(entry.scope, entry.options.graceMs))).catch(() => {}).finally(() => {
         for (const entry of entries) {
           try { entry.options.cleanup?.(!others); } catch {}
@@ -507,6 +509,7 @@ export function harnessProbeAsync<T = any>(args: string[], options: ProbeOptions
       clearTimeout(timer);
       clearTimeout(killTimer);
       clearTimeout(backstop);
+      if (scope === defaultScope && defaultScopeExiting) return;
       resolvePromise(value);
     };
     const stop = (reason: string) => {
