@@ -37,7 +37,7 @@ export type ArcDiffCardProps = {
   dismissLabel?: string
 }
 
-const HUNK_HEADER_RE = /^@@\s+-\d+(?:,\d+)?\s+\+\d+(?:,\d+)?\s+@@/m
+const HUNK_HEADER_RE = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/m
 const BIDI_CHARS_RE = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
 
 function cleanDiffText(text: string): string {
@@ -51,103 +51,110 @@ function cleanInlineText(text: string): string {
     .trim()
 }
 
-function stripDiffPrefix(rawPath: string): string {
-  const sanitized = cleanInlineText(rawPath)
-  const trimmed = sanitized.replace(/^"(.*)"$/, '$1')
-  const withoutTab = trimmed.split('\t')[0]?.trim() ?? trimmed
-  if (withoutTab === '/dev/null') return ''
-  return withoutTab.replace(/^[ab]\//, '')
+function cleanPath(path: string): string {
+  return redactSecrets(path).replace(BIDI_CHARS_RE, '').replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
+}
+
+function gitPath(raw: string): string {
+  const path = raw.split('\t', 1)[0]!
+  if (!path.startsWith('"') || !path.endsWith('"')) return cleanPath(path)
+  const decoded = path.slice(1, -1).replace(/\\(?:[0-3][0-7]{2}(?:\\[0-3][0-7]{2})*|["\\abfnrtv])/g, escape => {
+    if (escape.length === 2) return escape === '\\"' || escape === '\\\\' ? escape[1]! : ' '
+    const bytes = escape.slice(1).split('\\').map(octal => parseInt(octal, 8))
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes))
+    } catch {
+      return escape
+    }
+  })
+  return cleanPath(decoded)
+}
+
+function gitHeaderPath(paths: string): string {
+  const mid = (paths.length - 1) / 2
+  if (paths[mid] === ' ') {
+    const oldPath = gitPath(paths.slice(0, mid))
+    const newPath = gitPath(paths.slice(mid + 1))
+    if (oldPath === newPath) return newPath
+    if (oldPath[1] === '/' && newPath[1] === '/' && oldPath.slice(2) === newPath.slice(2)) return newPath.slice(2)
+  }
+  const match = /^(?:"(?:[^"\\]|\\.)*"|[^"]+?) ("[abciwo12]\/.*"|[abciwo12]\/.*)$/.exec(paths)
+  return match ? gitPath(match[1]!).slice(2) : ''
+}
+
+function fileHeaderPath(oldHeader: string, newHeader: string, gitPathHint: string): string {
+  const oldPath = gitPath(oldHeader.slice(4))
+  const newPath = gitPath(newHeader.slice(4))
+  const path = newPath === '/dev/null' ? oldPath : newPath
+  if (path === gitPathHint || (path[1] === '/' && path.slice(2) === gitPathHint)) return gitPathHint
+  if (newPath === '/dev/null') return oldPath.replace(/^a\//, '')
+  return oldPath === '/dev/null' || oldPath.startsWith('a/') ? newPath.replace(/^b\//, '') : newPath
 }
 
 export function baseFileName(filePath: string): string {
-  const clean = stripDiffPrefix(filePath)
+  const clean = cleanPath(filePath)
   const parts = clean.split('/').filter(Boolean)
   return parts[parts.length - 1] ?? (clean || 'changes.diff')
 }
 
-function countDiffLines(lines: readonly string[]): { added: number; removed: number } {
-  let added = 0
-  let removed = 0
-  let inHunk = false
-  for (const line of lines) {
-    if (line.startsWith('@@ ')) {
-      inHunk = true
-      continue
-    }
-    if (!inHunk) continue
-    if (line.startsWith('+') && !line.startsWith('+++')) added += 1
-    else if (line.startsWith('-') && !line.startsWith('---')) removed += 1
-  }
-  if (!inHunk) {
-    // Handle raw +/- snippets without explicit @@ headers.
-    for (const line of lines) {
-      if (line.startsWith('+') && !line.startsWith('+++')) added += 1
-      else if (line.startsWith('-') && !line.startsWith('---')) removed += 1
-    }
-  }
-  return { added, removed }
-}
+type DiffLineKind = 'git' | 'file' | 'hunk' | 'add' | 'remove' | 'other'
 
-function extractFilePath(lines: readonly string[]): string {
-  let oldPath = ''
-  let newPath = ''
-  for (const line of lines) {
+function diffLineKinds(lines: readonly string[]): DiffLineKind[] {
+  const kinds: DiffLineKind[] = []
+  let remaining: number | undefined
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    const hunk = HUNK_HEADER_RE.exec(line)
     if (line.startsWith('diff --git ')) {
-      const m = /^diff --git\s+(?:"?a\/(.+?)"?)\s+(?:"?b\/(.+?)"?)$/.exec(line)
-      if (m !== null) {
-        oldPath = m[1] ?? oldPath
-        newPath = m[2] ?? newPath
-      }
-    } else if (line.startsWith('--- ')) {
-      oldPath = stripDiffPrefix(line.slice(4)) || oldPath
-    } else if (line.startsWith('+++ ')) {
-      newPath = stripDiffPrefix(line.slice(4)) || newPath
+      remaining = undefined
+      kinds.push('git')
+    } else if (hunk) {
+      remaining = Number(hunk[1] ?? 1) + Number(hunk[2] ?? 1)
+      kinds.push('hunk')
+    } else if (!remaining && line.startsWith('--- ') && lines[i + 1]?.startsWith('+++ ')) {
+      kinds.push('file', 'other')
+      i++
+      remaining = undefined
+    } else if (remaining !== 0 && (line.startsWith('+') || line.startsWith('-'))) {
+      kinds.push(line.startsWith('+') ? 'add' : 'remove')
+      if (remaining) remaining--
+    } else {
+      if (remaining && line.startsWith(' ')) remaining = Math.max(0, remaining - 2)
+      kinds.push('other')
     }
   }
-  return newPath || oldPath || 'changes.diff'
+  return kinds
 }
 
 export function parseUnifiedDiffFiles(unifiedDiff: string): ArcDiffFile[] {
-  const normalized = cleanDiffText(unifiedDiff).trimEnd()
+  const normalized = cleanDiffText(unifiedDiff).replace(/\n+$/, '')
   if (normalized.trim() === '') return []
 
-  const allLines = normalized.split('\n')
-  const sections: string[][] = []
-  let current: string[] = []
-
-  const hasGitHeaders = allLines.some(line => line.startsWith('diff --git '))
-  if (hasGitHeaders) {
-    for (const line of allLines) {
-      if (line.startsWith('diff --git ')) {
-        if (current.length > 0) sections.push(current)
-        current = [line]
-      } else {
-        current.push(line)
-      }
+  const lines = normalized.split('\n')
+  const kinds = diffLineKinds(lines)
+  const boundary = kinds.includes('git') ? 'git' : 'file'
+  const files: ArcDiffFile[] = []
+  let start = Math.max(0, kinds.indexOf(boundary))
+  while (start < lines.length) {
+    const next = kinds.indexOf(boundary, start + 1)
+    const end = next === -1 ? lines.length : next
+    let path = ''
+    let added = 0
+    let removed = 0
+    for (let i = start; i < end; i++) {
+      const kind = kinds[i]
+      const line = lines[i]!
+      if (kind === 'git') path = gitHeaderPath(line.slice('diff --git '.length))
+      else if (kind === 'file') path = fileHeaderPath(line, lines[i + 1]!, path) || path
+      else if (kind === 'add') added++
+      else if (kind === 'remove') removed++
+      else if (line.startsWith('rename to ')) path = gitPath(line.slice('rename to '.length))
+      else if (line.startsWith('copy to ')) path = gitPath(line.slice('copy to '.length))
     }
-    if (current.length > 0) sections.push(current)
-  } else {
-    for (let i = 0; i < allLines.length; i += 1) {
-      const line = allLines[i]!
-      const nextLine = allLines[i + 1] ?? ''
-      if (line.startsWith('--- ') && nextLine.startsWith('+++ ') && current.length > 0) {
-        sections.push(current)
-        current = [line]
-      } else {
-        current.push(line)
-      }
-    }
-    if (current.length > 0) sections.push(current)
+    files.push({ path: path || 'changes.diff', added, removed, diff: lines.slice(start, end).join('\n') })
+    start = end
   }
-
-  return sections
-    .map(lines => {
-      const diff = lines.join('\n').trimEnd()
-      const { added, removed } = countDiffLines(lines)
-      const path = extractFilePath(lines)
-      return { path, added, removed, diff }
-    })
-    .filter(file => file.diff.trim() !== '')
+  return files
 }
 
 type StructuredHunk = {
@@ -164,14 +171,14 @@ export function buildDiffFromStructuredPatch(filePath: string, structuredPatch: 
       ? (structuredPatch as Record<string, unknown>)
       : null
 
-  const resolvedPath = stripDiffPrefix(
+  const resolvedPath = cleanPath(
     filePath.trim() !== ''
       ? filePath
       : typeof record?.filePath === 'string'
         ? record.filePath
         : '',
   )
-  if (resolvedPath === '') return null
+  if (resolvedPath.trim() === '') return null
 
   const rawPatch = Array.isArray(structuredPatch)
     ? structuredPatch
@@ -188,6 +195,7 @@ export function buildDiffFromStructuredPatch(filePath: string, structuredPatch: 
     }
   } else if (record?.type === 'create' && typeof record.content === 'string') {
     const contentLines = cleanDiffText(record.content).split('\n')
+    if (contentLines.at(-1) === '') contentLines.pop()
     hunks.push({
       oldStart: 0,
       oldLines: 0,
@@ -199,7 +207,8 @@ export function buildDiffFromStructuredPatch(filePath: string, structuredPatch: 
 
   if (hunks.length === 0) return null
 
-  const outLines: string[] = [`--- a/${resolvedPath}`, `+++ b/${resolvedPath}`]
+  const oldHeader = record?.type === 'create' ? '--- /dev/null' : `--- a/${resolvedPath}`
+  const outLines: string[] = [oldHeader, `+++ b/${resolvedPath}`]
   let added = 0
   let removed = 0
 
@@ -268,11 +277,12 @@ export function ArcDiffCard(props: ArcDiffCardProps): RenderElement | null {
   const subtitle = props.subtitle !== undefined ? cleanInlineText(props.subtitle) : undefined
   const ruleWidth = Math.max(12, (props.width ?? 60) - 4)
   const cleanSource = cleanDiffText(active.diff)
-  const activePath = stripDiffPrefix(active.path) || 'changes.diff'
+  const activePath = cleanPath(active.path) || 'changes.diff'
   const canRenderCodeDiff = Code !== undefined && HUNK_HEADER_RE.test(cleanSource)
   const fallbackLimit = Math.max(4, props.maxFallbackLines ?? 24)
   const fallbackLines = cleanSource.split('\n')
   const shownFallback = fallbackLines.slice(0, fallbackLimit)
+  const fallbackKinds = canRenderCodeDiff ? [] : diffLineKinds(fallbackLines.slice(0, shownFallback.length + 1))
   const hiddenFallback = Math.max(0, fallbackLines.length - shownFallback.length)
 
   const defaultFooterNote =
@@ -395,12 +405,12 @@ export function ArcDiffCard(props: ArcDiffCardProps): RenderElement | null {
           <Code source={cleanSource} format="diff" path={activePath} wrap="truncate-end" />
         ) : (
           <Box flexDirection="column">
-            {shownFallback.map(line => {
-              const lineColor = line.startsWith('+') && !line.startsWith('+++')
+            {shownFallback.map((line, i) => {
+              const lineColor = fallbackKinds[i] === 'add'
                 ? palette.diffAddText
-                : line.startsWith('-') && !line.startsWith('---')
+                : fallbackKinds[i] === 'remove'
                   ? palette.diffDelText
-                  : line.startsWith('@@')
+                  : fallbackKinds[i] === 'hunk'
                     ? palette.accent
                     : palette.textMuted
               return (
