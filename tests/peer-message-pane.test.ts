@@ -2,10 +2,10 @@ import { expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { tempHomeEnv, writeFakeBin } from "./helpers";
+import { createTempHome, homeEnv, writeFakeBin } from "./helpers";
 
 function send(first: string, second: string) {
-  const home = tempHomeEnv();
+  const home = homeEnv(createTempHome());
   const log = join(home.HOME, "calls");
   const bin = writeFakeBin(join(home.HOME, "herdr"), `#!/usr/bin/env bun
 const fs = require("node:fs");
