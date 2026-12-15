@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { renderFrame } from "../herdr-plugin/office/src/render.mjs";
 import {
   broadcastTargets,
   cleanPrompt,
@@ -15,16 +16,18 @@ it("keeps the draft and retries only peers known not to have received it", () =>
     import { _testHooks } from "./office.mjs";
     const attempts = [];
     function launch(bin, [, , handle, text]) {
+      const retry = attempts.some(([target]) => target === handle);
       attempts.push([handle, text]);
       const child = new EventEmitter();
       child.stderr = new EventEmitter();
       queueMicrotask(() => {
-        if (handle === "missing" && attempts.length <= 5) {
+        if (handle === "missing" && !retry) {
           child.emit("error", Object.assign(new Error("spawn failed"), { code: "ENOENT" }));
+          child.emit("close", -2);
           return;
         }
-        child.emit("spawn");
-        if (handle === "busy" && attempts.length <= 5) {
+        child.pid = 123;
+        if (handle === "busy" && !retry) {
           child.stderr.emit("data", JSON.stringify({ error: "Peer is working; read or wait before sending another turn" }));
           child.emit("close", 1);
         } else if (handle === "uncertain") {
@@ -35,10 +38,12 @@ it("keeps the draft and retries only peers known not to have received it", () =>
       return child;
     }
     const to = ["ok", "missing", "busy", "uncertain", "crashed"].map(id => ({ id }));
+    to.push({ id: "alias", handle: "ok" });
     const draft = { scope: "all", to, text: "  check this  ", sending: true, confirm: true };
     const first = await _testHooks.deliverCompose(draft, "check this", launch);
     const second = await _testHooks.deliverCompose(first, "check this", launch);
-    console.log(JSON.stringify({ first, second, attempts }));
+    const success = await _testHooks.deliverCompose({ ...draft, to: [{ id: "single" }] }, "check this", launch);
+    console.log(JSON.stringify({ first, second, attempts, success }));
   `], {
     cwd: new URL("../herdr-plugin/office/", import.meta.url),
     env: { ...process.env, HERDR_OFFICE_TEST_UNIT: "1", HERDR_OFFICE_TEST_POLL: "0" },
@@ -46,12 +51,19 @@ it("keeps the draft and retries only peers known not to have received it", () =>
     timeout: 5000,
   });
   expect(probe.status, probe.stderr).toBe(0);
-  const { first, second, attempts } = JSON.parse(probe.stdout);
+  const { first, second, attempts, success } = JSON.parse(probe.stdout);
   expect(first).toMatchObject({ text: "  check this  ", sending: false, confirm: false, to: [{ id: "missing" }, { id: "busy" }] });
   expect(first.error).toContain("uncertain");
   expect(second.to).toEqual([]);
   expect(second.error).toContain("crashed");
-  expect(attempts).toEqual(["ok", "missing", "busy", "uncertain", "crashed", "missing", "busy"].map(id => [id, "check this"]));
+  expect(success).toBeNull();
+  expect(attempts).toEqual(["ok", "missing", "busy", "uncertain", "crashed", "missing", "busy", "single"].map(id => [id, "check this"]));
+  const { lines } = renderFrame({ size: { cols: 100, rows: 32 }, counts: {}, people: [], now: 1, compose: second });
+  const frame = Bun.stripANSI(lines.join("\n"));
+  expect(frame).toContain("check this");
+  expect(frame).toContain("check delivery: uncertain, crashed");
+  expect(frame).not.toContain("enter to send");
+  expect(frame).not.toContain("enter to review");
 });
 
 describe("typePromptChunk", () => {
