@@ -139,6 +139,11 @@ describe("codex headless hook emitter", () => {
     const progress = normalizeCodexHookEvent({ ...base, tool_response: { stdout: "starting", stderr: "boom" } });
     expect(empty?.events[1]).toMatchObject({ type: "receipt", status: "fail", summary: "bad config" });
     expect(progress?.events[1]).toMatchObject({ type: "receipt", status: "fail", summary: "boom" });
+    for (const flag of ["--private_key", "--private-key", "--privateKey"]) {
+      const hidden = normalizeCodexHookEvent({ ...base, tool_response: { stdout: "starting", stderr: `invalid ${flag} sample-value` } });
+      expect(hidden?.events[1]?.summary).toContain("invalid");
+      expect(JSON.stringify(hidden?.events)).not.toContain("sample-value");
+    }
   });
 
   test("parses Codex hook lifecycle stdin, writes normalized events with 0600/0700 perms, and feeds HUD/StatusLine", () => {
