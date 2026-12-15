@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   broadcastTargets,
   cleanPrompt,
@@ -7,6 +8,51 @@ import {
   typePromptChunk,
   wrapField,
 } from "../herdr-plugin/office/src/compose.mjs";
+
+it("keeps the draft and retries only peers known not to have received it", () => {
+  const probe = spawnSync("node", ["--input-type=module", "-e", `
+    import { EventEmitter } from "node:events";
+    import { _testHooks } from "./office.mjs";
+    const attempts = [];
+    function launch(bin, [, , handle, text]) {
+      attempts.push([handle, text]);
+      const child = new EventEmitter();
+      child.stderr = new EventEmitter();
+      queueMicrotask(() => {
+        if (handle === "missing" && attempts.length <= 5) {
+          child.emit("error", Object.assign(new Error("spawn failed"), { code: "ENOENT" }));
+          return;
+        }
+        child.emit("spawn");
+        if (handle === "busy" && attempts.length <= 5) {
+          child.stderr.emit("data", JSON.stringify({ error: "Peer is working; read or wait before sending another turn" }));
+          child.emit("close", 1);
+        } else if (handle === "uncertain") {
+          child.stderr.emit("data", JSON.stringify({ error: "Message acknowledgement uncertain (timeout)" }));
+          child.emit("close", 1);
+        } else child.emit("close", handle === "crashed" ? null : 0);
+      });
+      return child;
+    }
+    const to = ["ok", "missing", "busy", "uncertain", "crashed"].map(id => ({ id }));
+    const draft = { scope: "all", to, text: "  check this  ", sending: true, confirm: true };
+    const first = await _testHooks.deliverCompose(draft, "check this", launch);
+    const second = await _testHooks.deliverCompose(first, "check this", launch);
+    console.log(JSON.stringify({ first, second, attempts }));
+  `], {
+    cwd: new URL("../herdr-plugin/office/", import.meta.url),
+    env: { ...process.env, HERDR_OFFICE_TEST_UNIT: "1", HERDR_OFFICE_TEST_POLL: "0" },
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  expect(probe.status, probe.stderr).toBe(0);
+  const { first, second, attempts } = JSON.parse(probe.stdout);
+  expect(first).toMatchObject({ text: "  check this  ", sending: false, confirm: false, to: [{ id: "missing" }, { id: "busy" }] });
+  expect(first.error).toContain("uncertain");
+  expect(second.to).toEqual([]);
+  expect(second.error).toContain("crashed");
+  expect(attempts).toEqual(["ok", "missing", "busy", "uncertain", "crashed", "missing", "busy"].map(id => [id, "check this"]));
+});
 
 describe("typePromptChunk", () => {
   it("ignores an empty chunk", () => {

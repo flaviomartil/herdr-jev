@@ -1976,7 +1976,7 @@ function openCompose(scope) {
     name: person?.name || null,
     ask: scope === 'reply' ? person.ask || null : null,
     text: '',
-    to,
+    to: to.map(({ id, handle, name }) => ({ id, handle, name })),
     skipped,
     confirm: false,
     sending: false,
@@ -1991,6 +1991,87 @@ function closeCompose() {
   compose = null;
   prevLines = [];
   draw();
+}
+
+function peerRefusedBeforeSend(stderr) {
+  let error;
+  try {
+    error = JSON.parse(stderr).error;
+  } catch {
+    return false;
+  }
+  return typeof error === 'string' && (
+    /^Peer is (working|blocked|unknown|pending|timeout); read or wait before sending another turn$/.test(error)
+    || error === 'Cannot resolve the existing peer'
+    || error === 'Peer pane identity unavailable'
+    || error === 'Peer read unavailable'
+    || error === 'Resolve repository trust in the peer pane before messaging'
+    || error === 'Resolve the selection menu in the peer pane before messaging'
+    || error === 'Human draft present in peer prompt box (draft_hold); clear or submit it before messaging'
+  );
+}
+
+async function deliverCompose(draft, text, launch = spawn) {
+  const retry = [];
+  const uncertain = [...(draft.uncertain || [])];
+  const failed = [];
+  const attempted = new Set();
+  for (const person of draft.to) {
+    const target = person.handle || person.id;
+    if (attempted.has(target)) continue;
+    attempted.add(target);
+    let unsent = true;
+    try {
+      if (draft.scope === 'reply') {
+        const side = await new ApiClient().open();
+        try {
+          unsent = false;
+          await side.request('pane.send_input', { pane_id: person.id, text, keys: ['enter'] }, PROMPT_TIMEOUT_MS);
+        } finally {
+          side.close();
+        }
+        continue;
+      }
+      let args;
+      if (person.id === HIRE_ID) {
+        const caller = process.env.HERDR_JEV_SOURCE_PANE_ID || process.env.HERDR_PANE_ID || (roster.people.find((p) => p.focused) || roster.people[0])?.id || '';
+        const cwd = (roster.people.find((p) => p.focused) || roster.people[0])?.cwd || process.cwd();
+        args = ['subagent', '--role', 'implementer'];
+        if (caller) args.push('--source-pane', caller);
+        if (cwd) args.push('--cwd', cwd);
+        args.push('--', text);
+      } else {
+        args = ['peer-message', '--', target, text];
+      }
+      await new Promise((resolve, reject) => {
+        const child = launch(herdrJevBin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+        let stderr = '';
+        unsent = false;
+        child.stderr?.on('data', (d) => { stderr += d.toString('utf8'); });
+        child.once('error', (err) => {
+          unsent = !child.pid;
+          reject(err);
+        });
+        child.once('close', (code) => {
+          if (code === 0) return resolve();
+          if (code === 1 && args[0] === 'peer-message' && peerRefusedBeforeSend(stderr)) unsent = true;
+          reject(new Error(stderr.trim() || `exit code ${code}`));
+        });
+      });
+    } catch (err) {
+      const name = person.name || person.id;
+      if (unsent) {
+        retry.push(person);
+        failed.push(`${name} (${err.code || err.message})`);
+      } else uncertain.push(name);
+    }
+  }
+  if (!retry.length && !uncertain.length) return null;
+  const error = [
+    uncertain.length && `check delivery: ${uncertain.join(', ')}`,
+    retry.length && `not sent: ${failed.join(', ')}`,
+  ].filter(Boolean).join(' · ');
+  return { ...draft, to: retry, uncertain, sending: false, confirm: false, error };
 }
 
 async function sendCompose() {
@@ -2020,63 +2101,8 @@ async function sendCompose() {
   compose = { ...compose, sending: true, confirm: false, error: null };
   prevLines = [];
   draw();
-  let side = null;
-  const failed = [];
-  try {
-    for (const person of to) {
-      try {
-        if (replying) {
-          if (!side) side = await new ApiClient().open();
-          await side.request('pane.send_input', { pane_id: person.id, text, keys: ['enter'] }, PROMPT_TIMEOUT_MS);
-        } else if (person.id === HIRE_ID) {
-          const caller = process.env.HERDR_JEV_SOURCE_PANE_ID || process.env.HERDR_PANE_ID || (roster.people.find((p) => p.focused) || roster.people[0])?.id || '';
-          const cwd = (roster.people.find((p) => p.focused) || roster.people[0])?.cwd || process.cwd();
-          const args = ['subagent', '--role', 'implementer'];
-          if (caller) args.push('--source-pane', caller);
-          if (cwd) args.push('--cwd', cwd);
-          args.push('--', text);
-          await new Promise((resolve, reject) => {
-            const child = spawn(herdrJevBin, args, {
-              env: process.env,
-              stdio: ['ignore', 'pipe', 'pipe'],
-            });
-            let stderr = '';
-            child.stderr?.on('data', (d) => { stderr += d.toString('utf8'); });
-            child.on('close', (code) => {
-              if (code === 0) resolve();
-              else reject(new Error(stderr.trim() || `exit code ${code}`));
-            });
-            child.on('error', reject);
-          });
-        } else {
-          const handle = person.handle || person.id;
-          await new Promise((resolve, reject) => {
-            const child = spawn(herdrJevBin, ['peer-message', '--', handle, text], {
-              env: process.env,
-              stdio: ['ignore', 'pipe', 'pipe'],
-            });
-            let stderr = '';
-            child.stderr?.on('data', (d) => { stderr += d.toString('utf8'); });
-            child.on('close', (code) => {
-              if (code === 0) resolve();
-              else reject(new Error(stderr.trim() || `exit code ${code}`));
-            });
-            child.on('error', reject);
-          });
-        }
-      } catch (err) {
-        failed.push(`${person.name || person.id} (${err.code || err.message})`);
-      }
-    }
-  } catch (err) {
-    failed.push(`nobody (${err.code || err.message})`);
-  } finally {
-    side?.close();
-  }
-  const sent = to.length - failed.length;
-  compose = null;
-  if (!sent) note(replying ? `could not answer that: ${failed.join(', ')}` : `could not assign that: ${failed.join(', ')}`);
-  else if (failed.length) note(`sent to ${sent} of ${to.length}; not ${failed.join(', ')}`);
+  compose = await deliverCompose(compose, text);
+  if (compose) note(compose.error);
   else if (replying) {
     note(`answered ${to[0].name}`);
     clocks.answer();
@@ -2252,7 +2278,7 @@ function onInput(chunk) {
   // the prompt, and nothing falls through to the floor. It has to be this way, or a
   // `y` typed into a sentence would answer somebody's approval prompt for them.
   if (compose) {
-    if (compose.sending) return;
+    if (compose.sending || !compose.to.length) return;
     if (compose.confirm) {
       // The only two keys that mean anything here. Enter sends, and it is the second
       // deliberate enter, against a list of names that is on the screen.
@@ -2872,6 +2898,7 @@ async function pollJevClassify() {
 }
 
 export const _testHooks = {
+  deliverCompose,
   get jevCache() { return jevCache; },
   pollJevOverview,
   pollJevClassify,

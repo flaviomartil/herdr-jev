@@ -825,6 +825,7 @@ function keyHints(view) {
   // more than one agent, and it says so in as many words.
   if (view.compose) {
     if (view.compose.sending) return [['', 'sending']];
+    if (view.compose.to?.length === 0) return [['esc', 'close draft']];
     if (view.compose.confirm) {
       const n = (view.compose.to || []).length;
       return [['enter', `send it to ${n} ${n === 1 ? 'person' : 'people'}`], ['esc', 'back to the text']];
@@ -1554,7 +1555,7 @@ function composePanel(view, panelRows) {
   const row = (inner, spans = []) => framed(padEnd(inner, TEXT), spans, { ...chrome, rowBg: P.cubicle });
   const body = [];
 
-  const who = compose.scope === 'all'
+  const who = !to.length ? 'draft · delivery unconfirmed' : compose.scope === 'all'
     ? `standup · ${to.length} ${to.length === 1 ? 'person' : 'people'}`
     : `${compose.scope === 'reply' ? 'answer' : 'assign'} · ${compose.name || compose.id}`;
   const head = cells();
@@ -1587,7 +1588,7 @@ function composePanel(view, panelRows) {
     b.add(' ');
     b.add(text, { fg: P.ink });
     // The cursor lives on the last row, and only while the field has the keyboard.
-    if (i === lines.length - 1 && !compose.sending && !compose.confirm) b.add('▏', { fg: P.accent });
+    if (i === lines.length - 1 && to.length && !compose.sending && !compose.confirm) b.add('▏', { fg: P.accent });
     body.push(row(b.out().text, b.out().spans));
   });
 
@@ -1613,7 +1614,7 @@ function composePanel(view, panelRows) {
   }
 
   if (body.length < panelRows - 1) {
-    const hint = compose.sending
+    const hint = !to.length ? 'esc to close draft · check delivery before sending again' : compose.sending
       ? 'sending'
       : compose.confirm
         ? `enter to send this to ${to.length} ${to.length === 1 ? 'person' : 'people'} · esc to go back`
