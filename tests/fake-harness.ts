@@ -113,6 +113,7 @@ function legacyAllowed() {
 if (process.env.FAKE_STDERR_NOISE === "1") process.stderr.write("warning: unrelated noise\\n");
 if (process.env.FAKE_EMPTY_COMMAND === command) process.exit(0);
 if (process.env.FAKE_HANG === command) {
+  writeFileSync(join(dir, "probe.pid"), String(process.pid));
   const grandchild = spawn("sleep", ["120"], { stdio: "ignore" });
   writeFileSync(join(dir, "grandchild.pid"), String(grandchild.pid));
   await new Promise(() => {});

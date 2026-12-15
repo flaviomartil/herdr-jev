@@ -6,18 +6,21 @@ import { converseWithPeer, resolvePeerStage } from "../src/herdr/peer.js";
 import type { HerdrClient } from "../src/herdr/client.js";
 import { readHerdrObservedState, createHerdrClient, createProcessCommandAdapter, requiresTrustConfirmation, classifyHerdrCommandFailure } from "../src/herdr/client.js";
 import { buildAgentCommand, buildInlineCommand, formatHerdrAgentName, nativeStageEffort, writeGridWorkers } from "../src/herdr/launcher.js";
-import { createTestStateDir, assertNoRealHomeStateLeaks, createTempHome, prependPath, windowsShim, tempHomeEnv } from "./helpers.js";
+import { createTestStateDir, isolateTestEnv, assertNoRealHomeStateLeaks, createTempHome, prependPath, windowsShim, tempHomeEnv } from "./helpers.js";
 
 // Peer reservations run flock(1), which only Linux ships by default.
 const flockOnly = test.skipIf(process.platform !== "linux");
 
+let restoreEnv: () => void;
 let testEnv: { stateDir: string; cleanup: () => void };
 
 beforeEach(() => {
+  restoreEnv = isolateTestEnv("TYPESAFE_API_KEY", "TYPESAFE_VAULT_ENTRY");
   testEnv = createTestStateDir();
 });
 
 afterEach(() => {
+  restoreEnv();
   testEnv?.cleanup();
   assertNoRealHomeStateLeaks();
 });
@@ -40,6 +43,7 @@ test("Kiro aliases use the explicit peer model without a catalog entry", async (
   try {
     const input = { source: "codex", target: "peer-wrapper", prompt: "Review a bounded task", crossHarness: "auto" };
     const peer = await resolvePeerStage({ ...input, model: "verified-kiro-model" });
+    expect(peer.triage.rawAnswers).toMatchObject({ fallback: true, reason: "missing-api-key" });
     expect(peer.stage.client).toBe(input.target);
     expect(buildAgentCommand(peer.client, peer.stage)).toEqual(["peer-wrapper", "chat", "--trust-all-tools", "--agent", "ai-harness", "--model", "verified-kiro-model"]);
     await expect(resolvePeerStage({ ...input, model: " " })).rejects.toThrow("requires a verified model");

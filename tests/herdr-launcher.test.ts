@@ -8,7 +8,7 @@ import { createHerdrClient, readHerdrObservedState, type HerdrClient } from "../
 import { buildAgentCommand, buildInlineCommand, formatHerdrAgentName, launchStageInHerdr, parseHerdrPaneId, readGridWorkerRecords, resolveAntigravityModel } from "../src/herdr/launcher.js";
 import { converseWithPeer, resolvePeerStage } from "../src/herdr/peer.js";
 import type { HerdrCommandResult, StageSpec } from "../src/types/index.js";
-import { createTestStateDir, assertNoRealHomeStateLeaks, windowsShim } from "./helpers.js";
+import { createTestStateDir, isolateTestEnv, assertNoRealHomeStateLeaks, windowsShim } from "./helpers.js";
 
 const originalHerdrEnv = process.env.HERDR_ENV;
 const stage: StageSpec = {
@@ -53,13 +53,16 @@ function fakeHerdr(promptResult: HerdrCommandResult, completionResult = commandR
   };
 }
 
+let restoreEnv: () => void;
 let testEnv: { stateDir: string; cleanup: () => void };
 
 beforeEach(() => {
+  restoreEnv = isolateTestEnv("TYPESAFE_API_KEY", "TYPESAFE_VAULT_ENTRY");
   testEnv = createTestStateDir();
 });
 
 afterEach(() => {
+  restoreEnv();
   if (originalHerdrEnv === undefined) delete process.env.HERDR_ENV;
   else process.env.HERDR_ENV = originalHerdrEnv;
   testEnv?.cleanup();
@@ -69,7 +72,6 @@ afterEach(() => {
 describe("Herdr launch acknowledgement", () => {
   it("reports spawn lineage without exposing the task or repeating dispatch", async () => {
     process.env.HERDR_ENV = "1";
-    process.env.TYPESAFE_API_KEY = "";
     const herdr = fakeHerdr(commandResult(true));
     const agentName = `observed-peer-${process.pid}`;
     let reports = 0;
@@ -159,7 +161,7 @@ describe("Herdr launch acknowledgement", () => {
     expect(herdr.promptCalls).toBe(0);
   });
 
-  it("only spawns a named peer on a definite string not-found error", async () => {
+  it.skipIf(!Bun.which("flock"))("only spawns a named peer on a definite string not-found error", async () => {
     process.env.HERDR_ENV = "1";
     const herdr = fakeHerdr(commandResult(true));
     const input = { client: "codex", stage, handoffPrompt: "task", herdr, agentName: "string-error-peer", reuseExisting: true };
