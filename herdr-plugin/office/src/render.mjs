@@ -398,14 +398,16 @@ export function resolveRunBadge(person, frame) {
     else if (run.summary) label = String(run.summary);
   } else if (typeof run === 'string' && run.trim()) {
     label = run.trim();
-    const summary = label.replace(/ \d+[smhd] ago$/, '');
+    const full = label.replace(/ \d+[smhd] ago$/, '');
+    const failedStage = full.split(',').find(stage => /^[^:,]+:\s*(?:failed|broke|error)(?:\(.*\))?$/i.test(stage));
+    const summary = failedStage?.trim().replace(/\(.*\)$/, '') ?? full;
     for (const pattern of RUN_STATUS_PATTERNS) {
       const token = summary.match(pattern)?.[1].toLowerCase();
       if (!token) continue;
       if (['verified', 'passed', 'done'].includes(token)) state = 'verified';
       else if (['failed', 'broke', 'error'].includes(token)) state = 'failed';
       else if (token !== 'working' && token !== 'running') continue;
-      age = label.slice(summary.length);
+      age = label.slice(full.length);
       label = summary.replace(pattern, '').trim() || role || state;
       break;
     }

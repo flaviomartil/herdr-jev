@@ -35,6 +35,13 @@ test.each([
   expect(resolveRunBadge({ jevRun, status: 'working' }, 0)?.text).toBe(expected);
 });
 
+test('an earlier failed stage wins over the last stage and the finished pane', () => {
+  for (const last of ['queued', 'done', 'running']) {
+    const jevRun = `implementer:failed,reviewer:${last} 2m ago`;
+    expect(resolveRunBadge({ jevRun, status: 'done' }, 0)?.text).toBe('implementer: failed 2m ago');
+  }
+});
+
 test('structured run badges keep their state exactly once', () => {
   const jevRun = { state: 'failed', summary: 'lint: failed' };
   expect(resolveRunBadge({ jevRun }, 0)?.text).toBe('lint: failed');
