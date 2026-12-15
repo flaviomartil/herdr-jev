@@ -75,6 +75,8 @@ test('activity: worker-run events update tail, attempt and phase, and percent fr
   applyTail('x1', 9, parseTail('{"type":"exit","code":0,"outcome":"done","tail":"all green"}'))
   expect(snapshotActivity().x1?.end).toBe('done')
   expect(snapshotActivity().x1?.snippet).toBe('all green')
+  applyTail('x1', 10, parseTail('{"type":"error","message":"late diagnostic"}'))
+  expect(snapshotActivity().x1).toMatchObject({ end: 'done', phase: 'done', status: 'done', snippet: 'all green' })
 })
 
 test('activity: external run tail is read by cursor, only new bytes', { options: { delegation: true } }, async ($, on) => {

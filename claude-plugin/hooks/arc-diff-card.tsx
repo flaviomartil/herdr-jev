@@ -62,7 +62,7 @@ function gitPath(raw: string): string {
     if (escape.length === 2) return escape === '\\"' || escape === '\\\\' ? escape[1]! : ' '
     const bytes = escape.slice(1).split('\\').map(octal => parseInt(octal, 8))
     try {
-      return new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes))
+      return decodeURIComponent(bytes.map(byte => '%' + byte.toString(16).padStart(2, '0')).join(''))
     } catch {
       return escape
     }
