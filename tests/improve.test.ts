@@ -203,6 +203,8 @@ test("H2 redacts secrets from mined proposals, approved artifacts, and shadow en
 
   const d = { class: "search", worker: "codex", model: "m", effort: "low", tier: "luna", reason: "r" };
   const s = shadowEntry({ prompt: `fetch ${fakeUrl} with ${fakeBearer} and ${fakeSk}` }, d, 100);
+  const flags = shadowEntry({ prompt: "run --api_key 'sample value' --private_key example" }, d, 100);
+  expect(flags.summary).toBe("run --api_key [REDACTED] --private_key [REDACTED]");
   expect(s.summary).toContain("[REDACTED]");
   expect(s.summary).not.toContain("superSecretPw99");
   expect(s.summary).not.toContain("tok_secret_9876543210");
