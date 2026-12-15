@@ -487,6 +487,32 @@ test('arc-diff-card: keeps quoted file headers separate from hunk content in Git
   expect(files[1]).toMatchObject(expected)
 })
 
+test('arc-diff-card: counts original hunk lines and keeps the next file after multiline redaction', () => {
+  const marker = (side: 'BEGIN' | 'END') => `+-----${side} PRIVATE KEY-----`
+  const first = [
+    '--- /dev/null',
+    '+++ b/key.pem',
+    '@@ -0,0 +1,3 @@',
+    marker('BEGIN'),
+    '+dummyKeyMaterial',
+    marker('END'),
+  ].join('\n')
+  const second = '--- a/readme\n+++ b/readme\n@@ -1 +1 @@\n-old\n+new'
+  expect(parseUnifiedDiffFiles([first, second].join('\n'))).toEqual([
+    { path: 'key.pem', added: 3, removed: 0, diff: '--- /dev/null\n+++ b/key.pem\n@@ -0,0 +1,3 @@\n+[REDACTED]' },
+    { path: 'readme', added: 1, removed: 1, diff: second },
+  ])
+})
+
+test('arc-diff-card: keeps a plain unified patch before the first Git section', () => {
+  const plain = '--- a/first\n+++ b/first\n@@ -1 +0,0 @@\n-old'
+  const git = 'diff --git a/second b/second\n--- a/second\n+++ b/second\n@@ -0,0 +1 @@\n+new'
+  expect(parseUnifiedDiffFiles([plain, git].join('\n'))).toEqual([
+    { path: 'first', added: 0, removed: 1, diff: plain },
+    { path: 'second', added: 1, removed: 0, diff: git },
+  ])
+})
+
 test('arc-diff-card: preserves Git creation and deletion paths, zero ranges and trailing spaces', () => {
   const files = parseUnifiedDiffFiles([
     'diff --git a/e/a  b/hello  b/e/a  b/hello ',

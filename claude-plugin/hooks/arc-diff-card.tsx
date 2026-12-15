@@ -127,17 +127,28 @@ function diffLineKinds(lines: readonly string[]): DiffLineKind[] {
 }
 
 export function parseUnifiedDiffFiles(unifiedDiff: string): ArcDiffFile[] {
-  const normalized = cleanDiffText(unifiedDiff).replace(/\n+$/, '')
-  if (normalized.trim() === '') return []
+  const rawLines = unifiedDiff.replace(/\r\n?/g, '\n').split('\n')
+  const lines = rawLines.map(line => /[\x00-\x1f\x7f-\x9f]/.test(line) ? redactSecrets(line) : line)
+  while (lines.at(-1) === '') lines.pop()
+  if (!lines.some(line => line.trim() !== '')) return []
 
-  const lines = normalized.split('\n')
   const kinds = diffLineKinds(lines)
-  const boundary = kinds.includes('git') ? 'git' : 'file'
+  const starts: number[] = []
+  let awaitingGitHeader = false
+  for (let i = 0; i < kinds.length; i++) {
+    if (kinds[i] === 'git') {
+      starts.push(i)
+      awaitingGitHeader = true
+    } else if (kinds[i] === 'file') {
+      if (!awaitingGitHeader) starts.push(i)
+      awaitingGitHeader = false
+    }
+  }
+  if (starts.length === 0) starts.push(0)
+
   const files: ArcDiffFile[] = []
-  let start = Math.max(0, kinds.indexOf(boundary))
-  while (start < lines.length) {
-    const next = kinds.indexOf(boundary, start + 1)
-    const end = next === -1 ? lines.length : next
+  for (const [index, start] of starts.entries()) {
+    const end = starts[index + 1] ?? lines.length
     let path = ''
     let added = 0
     let removed = 0
@@ -151,8 +162,8 @@ export function parseUnifiedDiffFiles(unifiedDiff: string): ArcDiffFile[] {
       else if (line.startsWith('rename to ')) path = gitPath(line.slice('rename to '.length))
       else if (line.startsWith('copy to ')) path = gitPath(line.slice('copy to '.length))
     }
-    files.push({ path: path || 'changes.diff', added, removed, diff: lines.slice(start, end).join('\n') })
-    start = end
+    const diff = redactSecrets(rawLines.slice(start, end).join('\n'))
+    files.push({ path: path || 'changes.diff', added, removed, diff })
   }
   return files
 }
