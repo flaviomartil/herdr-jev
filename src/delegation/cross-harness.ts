@@ -133,10 +133,7 @@ export function parseCrossHarnessConfig(
   if (val.startsWith("{")) {
     try {
       const parsed = JSON.parse(val) as Record<string, string[]>;
-      const keys = Object.keys(parsed).map(sanitizeClient).filter(Boolean) as ClientKind[];
-      const allTargets = Object.values(parsed).flat().map((v) => sanitizeClient(String(v))).filter(Boolean) as ClientKind[];
-      const extra = Array.from(new Set([...keys, ...allTargets]));
-      const allowedPeers = createSelfOnlyPeers(extra);
+      const allowedPeers = createSelfOnlyPeers();
       for (const [k, v] of Object.entries(parsed)) {
         const clientKey = sanitizeClient(k);
         if (clientKey && Array.isArray(v)) {
@@ -171,17 +168,7 @@ export function parseCrossHarnessConfig(
   // Comma/semicolon pair parsing: "claude:codex,antigravity;codex:claude"
   if (val.includes(":")) {
     const segments = val.split(";");
-    const mentioned: ClientKind[] = [];
-    for (const seg of segments) {
-      const parts = seg.split(":");
-      if (parts.length === 2) {
-        const s = sanitizeClient(parts[0]);
-        if (s) mentioned.push(s);
-        const tgts = parts[1].split(",").map(sanitizeClient).filter(Boolean) as ClientKind[];
-        mentioned.push(...tgts);
-      }
-    }
-    const allowedPeers = createSelfOnlyPeers(mentioned);
+    const allowedPeers = createSelfOnlyPeers();
     for (const seg of segments) {
       const parts = seg.split(":");
       if (parts.length === 2) {
@@ -390,7 +377,7 @@ export function resolveDelegatedClient(
 
   // Mode 3: Mapped
   const baseSource = resolveBaseClientKind(sourceClient);
-  const allowed = config.allowedPeers[sourceClient] ?? config.allowedPeers[baseSource] ?? [sourceClient];
+  const allowed = configuredPeers(sourceClient, config);
   const externalPeers = allowed.filter((p) => p !== sourceClient && p !== baseSource);
 
   if (externalPeers.length === 0) {

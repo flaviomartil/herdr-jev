@@ -409,7 +409,7 @@ interface GuardEntry {
 const guardEntries = new Set<GuardEntry>();
 let guardRelease: (() => void) | undefined;
 let defaultScopeGuard: (() => void) | undefined;
-let defaultScopeExiting = false;
+let deferredDefaultProbes: Array<() => void> | undefined;
 
 function installGuard(): void {
   if (guardRelease) return;
@@ -426,13 +426,15 @@ function installGuard(): void {
       if (stopping) return;
       stopping = true;
       const entries = [...guardEntries];
-      defaultScopeExiting = !others && entries.some(entry => entry.scope === defaultScope);
+      if (!others && entries.some(entry => entry.scope === defaultScope)) deferredDefaultProbes = [];
       Promise.all(entries.map((entry) => terminateHarnessProcesses(entry.scope, entry.options.graceMs))).catch(() => {}).finally(() => {
+        const willExit = !others && !process.listeners(signal).some(listener => listener !== handler);
         for (const entry of entries) {
-          try { entry.options.cleanup?.(!others); } catch {}
+          try { entry.options.cleanup?.(willExit); } catch {}
         }
+        if (!others && !willExit) process.emit(signal, signal);
         stopping = false;
-        if (others) return;
+        if (!willExit) return;
         guardEntries.clear();
         defaultScopeGuard = undefined;
         releaseGuard();
@@ -468,7 +470,11 @@ function guardDefaultScope(): void {
   if (defaultScopeGuard) return;
   defaultScopeGuard = registerProcessGuard(defaultScope, {
     cleanup: (willExit) => {
-      if (!willExit) defaultScope.stopped = false;
+      if (willExit) return;
+      defaultScope.stopped = false;
+      const deferred = deferredDefaultProbes;
+      deferredDefaultProbes = undefined;
+      deferred?.forEach(resolve => resolve());
     },
   });
 }
@@ -509,7 +515,10 @@ export function harnessProbeAsync<T = any>(args: string[], options: ProbeOptions
       clearTimeout(timer);
       clearTimeout(killTimer);
       clearTimeout(backstop);
-      if (scope === defaultScope && defaultScopeExiting) return;
+      if (scope === defaultScope && deferredDefaultProbes) {
+        deferredDefaultProbes.push(() => resolvePromise(value));
+        return;
+      }
       resolvePromise(value);
     };
     const stop = (reason: string) => {
