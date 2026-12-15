@@ -3,7 +3,43 @@ import { eventFromMatch } from '../herdr-plugin/office/src/events.mjs';
 import { timeChart } from '../herdr-plugin/office/src/charts.mjs';
 import { Graphics } from '../herdr-plugin/office/src/graphics.mjs';
 import { P } from '../herdr-plugin/office/src/theme.mjs';
-import { renderFrame } from '../herdr-plugin/office/src/render.mjs';
+import { renderFrame, resolveRunBadge } from '../herdr-plugin/office/src/render.mjs';
+
+test.each([
+  'reworking the parser',
+  'updating broker client',
+  'fixing error handling',
+  'error handling',
+  'diagnose error',
+  'review failed checks',
+  'unverified changes',
+  'bypassed cache',
+  'abandoned task',
+])('run badge preserves task text in "%s"', (jevRun) => {
+  expect(resolveRunBadge({ jevRun, status: 'working' }, 0)?.text).toBe(`${jevRun}: working`);
+});
+
+test.each([
+  ['reviewer: verified', 'reviewer: verified'],
+  ['triad: stage 1/3 (working)', 'triad: stage 1/3: working'],
+  ['implementer:failed 2m ago', 'implementer: failed 2m ago'],
+  ['failed · Bash 3s ago', 'Bash: failed 3s ago'],
+  ['error: lint', 'lint: failed'],
+  ['lint: error', 'lint: failed'],
+  ['fix failed checks failed', 'fix failed checks: failed'],
+  ['review (working) data (working)', 'review (working) data: working'],
+  ['parser done', 'parser: verified'],
+  ['fixing error handling: working', 'fixing error handling: working'],
+  ['reworking the parser (failed)', 'reworking the parser: failed'],
+])('run badge recognizes the status in "%s"', (jevRun, expected) => {
+  expect(resolveRunBadge({ jevRun, status: 'working' }, 0)?.text).toBe(expected);
+});
+
+test('structured run badges keep their state exactly once', () => {
+  const jevRun = { state: 'failed', summary: 'lint: failed' };
+  expect(resolveRunBadge({ jevRun }, 0)?.text).toBe('lint: failed');
+  expect(resolveRunBadge({ jevRun: { state: 'working', stage: 'reworking' } }, 0)?.text).toBe('reworking: working');
+});
 
 test('empty office fits the minimum supported pane width', () => {
   const { lines } = renderFrame({

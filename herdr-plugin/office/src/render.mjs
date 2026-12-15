@@ -374,13 +374,21 @@ function formatQuotaGauge(pct, width = 4) {
   return s;
 }
 
-function resolveRunBadge(person, frame) {
+const RUN_STATUS_PATTERNS = [
+  /\((\w+)\)$/,
+  /(?:^|:\s*)(\w+)$/,
+  /^(\w+)\s*[:·]\s*/,
+  /\s+(verified|passed|done|failed|broke|working|running)$/i,
+];
+
+export function resolveRunBadge(person, frame) {
   const run = person.jevRun;
   const role = person.role;
   if (!run && !role) return null;
 
   let state = 'working';
   let label = role || '';
+  let age = '';
 
   if (typeof run === 'object' && run !== null) {
     if (run.state === 'verified') state = 'verified';
@@ -389,11 +397,18 @@ function resolveRunBadge(person, frame) {
     if (run.stage) label = String(run.stage);
     else if (run.summary) label = String(run.summary);
   } else if (typeof run === 'string' && run.trim()) {
-    const lower = run.toLowerCase();
-    if (lower.includes('verified') || lower.includes('passed') || lower.includes('done')) state = 'verified';
-    else if (lower.includes('failed') || lower.includes('broke') || lower.includes('error')) state = 'failed';
-    else if (lower.includes('working') || lower.includes('running') || lower.includes('stage')) state = 'working';
-    label = run.replace(/\s*\(?(verified|failed|working|done)\)?\s*/gi, '').trim() || run;
+    label = run.trim();
+    const summary = label.replace(/ \d+[smhd] ago$/, '');
+    for (const pattern of RUN_STATUS_PATTERNS) {
+      const token = summary.match(pattern)?.[1].toLowerCase();
+      if (!token) continue;
+      if (['verified', 'passed', 'done'].includes(token)) state = 'verified';
+      else if (['failed', 'broke', 'error'].includes(token)) state = 'failed';
+      else if (token !== 'working' && token !== 'running') continue;
+      age = label.slice(summary.length);
+      label = summary.replace(pattern, '').trim() || role || state;
+      break;
+    }
   }
 
   if (person.status === 'done' && state === 'working') state = 'verified';
@@ -403,8 +418,8 @@ function resolveRunBadge(person, frame) {
   if (!label) label = 'stage';
 
   label = label.replace(/:+$/, '').trim();
-  let text = `${label}: ${state}`;
-  if (label.toLowerCase().includes(state)) text = label;
+  const hasState = label.toLowerCase().split(/:\s*/).at(-1) === state;
+  const text = (hasState ? label : `${label}: ${state}`) + age;
 
   if (state === 'working') {
     const isLit = (Math.floor(frame / 2) % 2) === 0;
