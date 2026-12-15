@@ -28,6 +28,21 @@ test("HUD keeps multiline output on one receipt row and fits small panes", () =>
   }
 });
 
+test("HUD removes erase commands and measures the following lockout reason", () => {
+  for (const ansi of [true, false]) {
+    for (const detail of ["retry", "retry " + "界".repeat(30)]) {
+      const lockouts = [{ key: "api", reason: "\x1b[2K" + detail, at: 0, until: 1000, remainingMs: 1000 }];
+      const frame = renderHudFrame({ ...state, health: { ...state.health, lockouts } },
+        { tab: "health", width: 24, height: 10, ansi });
+      const row = frame.split("\n").find(line => line.includes("retry"))!;
+      expect(Bun.stringWidth(row)).toBeLessThanOrEqual(24);
+      expect(row).not.toContain("\x1b[2K");
+      expect(row.includes("\x1b[")).toBe(ansi);
+      expect(Bun.stripANSI(row).endsWith("…")).toBe(detail !== "retry");
+    }
+  }
+});
+
 test("live HUD redraw honors NO_COLOR and leaves the last terminal row in place", async () => {
   const stdin = new EventEmitter();
   let output = "";

@@ -42,6 +42,11 @@ test('an earlier failed stage wins over the last stage and the finished pane', (
   }
 });
 
+test('a comma inside a failure reason keeps the failed stage and run age', () => {
+  const jevRun = 'implementer:failed(connection reset, retry exhausted),reviewer:done 2m ago';
+  expect(resolveRunBadge({ jevRun, status: 'done' }, 0)?.text).toBe('implementer: failed 2m ago');
+});
+
 test('structured run badges keep their state exactly once', () => {
   const jevRun = { state: 'failed', summary: 'lint: failed' };
   expect(resolveRunBadge({ jevRun }, 0)?.text).toBe('lint: failed');
@@ -95,6 +100,13 @@ test('test summaries report positive counts and a zero-only match never replays 
   expect(eventFromMatch({ matched_line: '0 tests passed, 2 tests failed' })?.kind).toBe('broke');
   expect(eventFromMatch({ matched_line: '0 tests failed', read: { text: '2 failed\n0 tests failed' } })).toBeNull();
   expect(eventFromMatch({ read: { text: '2 failed' } })?.kind).toBe('broke');
+});
+
+test('decimal percentages only suppress zero test results', () => {
+  expect(eventFromMatch({ matched_line: '95% tests passed, 5.0% tests failed' })?.kind).toBe('broke');
+  expect(eventFromMatch({ matched_line: '0.50% tests failed' })?.kind).toBe('broke');
+  expect(eventFromMatch({ matched_line: '100.0% tests passed, 0.00% tests failed' })?.kind).toBe('good');
+  expect(eventFromMatch({ matched_line: '0.0% tests passed' })).toBeNull();
 });
 
 test('swarm panel keeps both border corners within a narrow pane', () => {

@@ -94,7 +94,7 @@ const COMPILED = WATCHES.map((w) => ({ ...w, re: new RegExp(w.pattern, 'i') }));
 // so nothing off the wire can reach the screen even if the server's regex and
 // this one disagree about what matched.
 export function classify(line) {
-  const text = String(line ?? '').replace(/\b(?:0%?|no)\s+tests?\s+(?:failed|passed)\b/gi, ' ');
+  const text = String(line ?? '').replace(/(^|[^\w.])(?:0+(?:\.0+)?%?|no)\s+tests?\s+(?:failed|passed)\b/gi, '$1 ');
   if (!text) return null;
   for (const w of COMPILED) {
     if (w.re.test(text)) return { kind: w.kind, label: w.label };
