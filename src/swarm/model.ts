@@ -143,6 +143,14 @@ export function createSseParser() {
   let retryAfter: number | undefined
 
   const parseLine = (line: string, out: StreamEvent[]) => {
+    if (line.startsWith(HTTP_MARK_PREFIX)) {
+      status = Number(line.slice(HTTP_MARK_PREFIX.length)) || 0
+      return
+    }
+    if (line.startsWith(RETRY_MARK_PREFIX)) {
+      retryAfter = retryAfterSeconds(line.slice(RETRY_MARK_PREFIX.length))
+      return
+    }
     const l = line.trim()
     if (!l.startsWith('data:')) return
     sawSse = true
@@ -154,6 +162,7 @@ export function createSseParser() {
     } catch {
       return
     }
+    if (!j || typeof j !== 'object') return
     if (j.error) {
       out.push({ kind: 'error', message: String(j.error.message ?? JSON.stringify(j.error)) })
       return
@@ -172,21 +181,14 @@ export function createSseParser() {
       while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl)
         buf = buf.slice(nl + 1)
-        if (line.startsWith(HTTP_MARK_PREFIX)) status = Number(line.slice(HTTP_MARK_PREFIX.length)) || 0
-        else if (line.startsWith(RETRY_MARK_PREFIX)) retryAfter = retryAfterSeconds(line.slice(RETRY_MARK_PREFIX.length))
-        else parseLine(line, out)
+        parseLine(line, out)
       }
       return out
     },
     end(): { status: number | null; retryAfter?: number; events: StreamEvent[] } {
       const out: StreamEvent[] = []
-      const rest = buf
+      parseLine(buf, out)
       buf = ''
-      const m = rest.match(/__SWARM_HTTP__(\d+)/)
-      const r = rest.match(/__SWARM_RETRY__(\S*)/)
-      if (r) retryAfter = retryAfterSeconds(r[1])
-      if (m) status = Number(m[1])
-      else if (rest.trim()) parseLine(rest, out)
       const body = raw.split(STATUS_MARK)[0] ?? ''
       if (status !== null && status >= 400) {
         out.push({ kind: 'error', message: `HTTP ${status}: ${errorText(body)}` })

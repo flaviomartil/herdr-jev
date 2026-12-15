@@ -395,3 +395,12 @@ describe("item 4: failed verification", () => {
     expect(json.verify).toEqual({ status: "pending_review", command: ["bun", "test"] });
   });
 });
+
+it("includes both affected scopes for a staged rename", () => {
+  seedMergedRepository();
+  git(repo, "mv", "src/a.ts", "docs/renamed.ts");
+  for (const base of [undefined, "HEAD"]) {
+    const change = listChangedFiles(repo, base);
+    expect(change.files).toEqual(["docs/renamed.ts", "src/a.ts"]);
+  }
+});

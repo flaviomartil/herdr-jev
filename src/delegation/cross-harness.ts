@@ -1,6 +1,6 @@
 import type { BaseClientKind, ClientKind, RoleKind, TriageDecision } from "../types/index.js";
 import { isClientExhausted } from "../config/catalog.js";
-import { BASE_CLIENTS, resolveBaseClientKind, areAliasesEnabled } from "../config/aliases.js";
+import { BASE_CLIENTS, resolveBaseClientKind, loadClientAliases, areAliasesEnabled } from "../config/aliases.js";
 import { getPinFor, loadRoutingConfig } from "../config/pins.js";
 import { clientTierHealth } from "../config/quota-health.js";
 
@@ -13,6 +13,14 @@ export interface CrossHarnessConfig {
 }
 
 const ALL_CLIENTS: ClientKind[] = [...BASE_CLIENTS];
+
+function configuredPeers(source: ClientKind, config: CrossHarnessConfig): ClientKind[] {
+  if (Object.hasOwn(config.allowedPeers, source)) return config.allowedPeers[source];
+  const aliases = loadClientAliases();
+  if (!Object.hasOwn(aliases, source)) return [];
+  const base = aliases[source];
+  return (config.allowedPeers[base] ?? []).filter(peer => peer !== base);
+}
 
 /**
  * Creates a default peer dictionary with self-only delegation.
@@ -305,7 +313,7 @@ export function resolveDelegatedClient(
         reason: `Explicit self-target: ${sourceClient}`,
       };
     }
-    const allowed = config.allowedPeers[sourceClient] ?? [sourceClient];
+    const allowed = configuredPeers(sourceClient, config);
     if (config.mode !== "auto" && !allowed.includes(target)) {
       return {
         client: sourceClient,
@@ -443,7 +451,7 @@ export function availableDelegationClients(
   if (config.mode === "auto" && config.rawEnv !== undefined && !["1", "true", "on", "auto"].includes(config.rawEnv.trim().toLowerCase())) return [];
   const excluded = (process.env.HERDR_JEV_EXCLUDE_CLIENTS ?? "").toLowerCase().split(",").map((entry) => entry.trim()).filter(Boolean);
   const checkRole: RoleKind = role ?? "implementer";
-  return (config.allowedPeers[sourceClient] ?? [])
+  return configuredPeers(sourceClient, config)
     .filter((peer) => peer !== sourceClient && HARNESS_ROUTE_CLIENTS.includes(peer) && !excluded.includes(peer))
     .filter((peer) => peer !== "opencode" || process.env.HERDR_JEV_ENABLE_OPENCODE === "1")
     .filter((peer) => {

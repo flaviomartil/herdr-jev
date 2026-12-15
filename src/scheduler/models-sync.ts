@@ -272,6 +272,7 @@ export function stripCrontabBlock(existing: string): { cleaned: string; found: b
   let found = false;
   for (const line of lines) {
     if (line.trim() === CRONTAB_BEGIN) {
+      if (inside) return { cleaned: existing, found, unterminated: true };
       inside = true;
       found = true;
       continue;
@@ -526,6 +527,12 @@ export function removeModelsSyncSchedule(
   }
 
   const current = deps.run("crontab", ["-l"]);
+  if (!current.ok && !/no crontab/i.test(current.stderr)) {
+    return {
+      ok: false, backend, installed: false, changed: false, paths: [], command: "",
+      message: `Failed to read crontab: ${(current.stderr || "crontab command failed").trim()}`,
+    };
+  }
   const existingText = current.ok ? current.stdout : "";
   const { cleaned, found, unterminated } = stripCrontabBlock(existingText);
   if (unterminated) {

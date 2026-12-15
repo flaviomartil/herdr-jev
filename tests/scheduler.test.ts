@@ -313,3 +313,21 @@ describe("daily models sync scheduler", () => {
     }
   });
 });
+
+test("refuses nested crontab markers before removing an unrelated job", () => {
+  const original = [CRONTAB_BEGIN, "0 6 * * * /other-job", CRONTAB_BEGIN, "17 9 * * * /sync", CRONTAB_END, ""].join("\n");
+  const { deps, read } = createCrontabDeps("/unused", original);
+  for (const action of [installModelsSyncSchedule, removeModelsSyncSchedule]) {
+    expect(action({ backend: "crontab" }, deps).ok).toBe(false);
+    expect(read()).toBe(original);
+  }
+});
+
+test("reports a read error when removing a crontab entry", () => {
+  const { deps } = createFakeDeps("/unused", {
+    run: () => ({ ok: false, stdout: "", stderr: "permission denied" }),
+  });
+  expect(removeModelsSyncSchedule({ backend: "crontab" }, deps)).toMatchObject({
+    ok: false, changed: false, message: expect.stringContaining("permission denied"),
+  });
+});
