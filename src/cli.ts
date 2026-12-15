@@ -1515,14 +1515,16 @@ program
 
 program.command("peer-message [agent] [text]", { hidden: true })
   .description("Send the next turn to an existing peer without spawning another agent")
+  .option("--expected-pane-id <id>", "Require the handle to resolve to this pane")
   .option("--all", "Broadcast to all tracked grid workers")
   .option("--exclude <handles>", "Comma-separated list of peer handles to exclude")
   .option("--wait", "Wait for the peer response")
   .option("--lines <n>", "Terminal snapshot line limit", "2000")
   .option("--timeout-ms <ms>", "Peer wait deadline", "900000")
-  .action(async (agentOrText: string | undefined, maybeText: string | undefined, options: { all?: boolean; exclude?: string; wait?: boolean; lines: string; timeoutMs: string }) => {
+  .action(async (agentOrText: string | undefined, maybeText: string | undefined, options: { all?: boolean; expectedPaneId?: string; exclude?: string; wait?: boolean; lines: string; timeoutMs: string }) => {
     try {
       if (options.all) {
+        if (options.expectedPaneId !== undefined) throw new Error("Cannot specify both --expected-pane-id and --all");
         if (maybeText !== undefined) throw new Error("Cannot specify both <agent> and --all");
         if (!agentOrText?.trim()) throw new Error("A nonempty message is required");
         const result = await converseWithPeer({
@@ -1540,6 +1542,7 @@ program.command("peer-message [agent] [text]", { hidden: true })
       if (!agentOrText || !maybeText) throw new Error("Peer agent handle and message text are required");
       console.log(await converseWithPeer({
         target: agentOrText,
+        expectedPaneId: options.expectedPaneId,
         text: maybeText,
         wait: options.wait,
         lines: Number(options.lines),

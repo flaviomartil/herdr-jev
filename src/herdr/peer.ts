@@ -265,6 +265,7 @@ export async function broadcastPeerMessage(
 export async function converseWithPeer(
   input: {
     target?: string;
+    expectedPaneId?: string;
     all?: boolean;
     exclude?: string | string[];
     callerPaneId?: string;
@@ -290,14 +291,14 @@ export async function converseWithPeer(
     );
     return JSON.stringify(results);
   }
-  const target = input.target;
-  if (!target?.trim()) throw new Error("Peer agent handle is required");
+  const handle = input.target;
+  if (!handle?.trim()) throw new Error("Peer agent handle is required");
   if (input.text !== undefined && !input.text.trim()) throw new Error("A nonempty message is required");
   const timeoutMs = input.timeoutMs ?? 900000;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000) throw new Error("Timeout must be from 1 to 3600000 ms");
   const lines = input.lines ?? 2000;
   if (!Number.isInteger(lines) || lines < 1 || lines > 100000) throw new Error("Line limit must be an integer from 1 to 100000");
-  const identity = await herdr.getAgent?.(target);
+  const identity = await herdr.getAgent?.(handle);
   if (!identity?.ok) throw new Error("Cannot resolve the existing peer");
   let pane: string | undefined;
   let clientKind: string | undefined;
@@ -310,6 +311,8 @@ export async function converseWithPeer(
     }
   } catch {}
   if (!pane) throw new Error("Peer pane identity unavailable");
+  if (input.expectedPaneId !== undefined && pane !== input.expectedPaneId) throw new Error("Peer pane identity changed");
+  const target = input.expectedPaneId ?? handle;
   const snapshot = async (state: ReturnType<typeof readHerdrObservedState>) => {
     const screen = await herdr.readAgent!(target, lines, state === "idle" || state === "done" ? "recent" : "visible");
     if (!screen.ok) throw new Error(screen.stderr || screen.stdout);
@@ -331,13 +334,16 @@ export async function converseWithPeer(
     const status = await herdr.getAgent?.(target);
     const state = status?.ok ? readHerdrObservedState(status) : null;
     if (status?.ok) {
+      let statusPane: string | undefined;
       try {
         const parsedStatus = JSON.parse(status.stdout);
         const statusAgent = parsedStatus?.result?.agent ?? parsedStatus?.agent;
+        statusPane = statusAgent?.pane_id;
         if (typeof statusAgent?.agent === "string" && statusAgent.agent) {
           clientKind = statusAgent.agent === "agy" ? "antigravity" : statusAgent.agent;
         }
       } catch {}
+      if (input.expectedPaneId !== undefined && statusPane !== pane) throw new Error("Peer pane identity changed");
     }
     if (state !== "idle" && state !== "done") throw new Error(`Peer is ${state ?? "unknown"}; read or wait before sending another turn`);
     let before = await herdr.readAgent?.(target, undefined, undefined, "ansi");

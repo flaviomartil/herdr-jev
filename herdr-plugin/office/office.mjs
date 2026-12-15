@@ -2004,6 +2004,8 @@ function peerRefusedBeforeSend(stderr) {
     /^Peer is (working|blocked|unknown|pending|timeout); read or wait before sending another turn$/.test(error)
     || error === 'Cannot resolve the existing peer'
     || error === 'Peer pane identity unavailable'
+    || error === 'Peer pane identity changed'
+    || error === 'Peer turn already reserved; inspect the existing peer before retrying'
     || error === 'Peer read unavailable'
     || error === 'Resolve repository trust in the peer pane before messaging'
     || error === 'Resolve the selection menu in the peer pane before messaging'
@@ -2042,6 +2044,7 @@ async function deliverCompose(draft, text, launch = spawn) {
         args.push('--', text);
       } else {
         args = ['peer-message', '--', handle, text];
+        args.splice(1, 0, '--expected-pane-id', person.id);
       }
       await new Promise((resolve, reject) => {
         const child = launch(herdrJevBin, args, { stdio: ['ignore', 'ignore', 'pipe'] });

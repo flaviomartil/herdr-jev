@@ -15,9 +15,10 @@ it("keeps the draft and retries only peers known not to have received it", () =>
     import { EventEmitter } from "node:events";
     import { _testHooks } from "./office.mjs";
     const attempts = [];
-    function launch(bin, [, , handle, text]) {
-      const retry = attempts.some(([target]) => target === handle);
-      attempts.push([handle, text]);
+    function launch(bin, args) {
+      const handle = args.at(-2);
+      const retry = attempts.some(attempt => attempt.at(-2) === handle);
+      attempts.push(args);
       const child = new EventEmitter();
       child.stderr = new EventEmitter();
       queueMicrotask(() => {
@@ -30,6 +31,12 @@ it("keeps the draft and retries only peers known not to have received it", () =>
         if (handle === "busy" && !retry) {
           child.stderr.emit("data", JSON.stringify({ error: "Peer is working; read or wait before sending another turn" }));
           child.emit("close", 1);
+        } else if (handle === "reserved" && !retry) {
+          child.stderr.emit("data", JSON.stringify({ error: "Peer turn already reserved; inspect the existing peer before retrying" }));
+          child.emit("close", 1);
+        } else if (handle === "changed" && !retry) {
+          child.stderr.emit("data", JSON.stringify({ error: "Peer pane identity changed" }));
+          child.emit("close", 1);
         } else if (handle === "uncertain") {
           child.stderr.emit("data", JSON.stringify({ error: "Message acknowledgement uncertain (timeout)" }));
           child.emit("close", 1);
@@ -38,6 +45,7 @@ it("keeps the draft and retries only peers known not to have received it", () =>
       return child;
     }
     const to = ["ok", "missing", "busy", "uncertain", "crashed"].map(id => ({ id }));
+    to.push({ id: "w1:p1", handle: "reserved" }, { id: "w1:p2", handle: "changed" });
     to.push({ id: "alias", handle: "ok" });
     const draft = { scope: "all", to, text: "  check this  ", sending: true, confirm: true };
     const first = await _testHooks.deliverCompose(draft, "check this", launch);
@@ -52,12 +60,15 @@ it("keeps the draft and retries only peers known not to have received it", () =>
   });
   expect(probe.status, probe.stderr).toBe(0);
   const { first, second, attempts, success } = JSON.parse(probe.stdout);
-  expect(first).toMatchObject({ text: "  check this  ", sending: false, confirm: false, to: [{ id: "missing" }, { id: "busy" }] });
+  expect(first).toMatchObject({ text: "  check this  ", sending: false, confirm: false });
+  expect(first.to).toEqual([{ id: "missing" }, { id: "busy" }, { id: "w1:p1", handle: "reserved" }, { id: "w1:p2", handle: "changed" }]);
   expect(first.error).toContain("uncertain");
   expect(second.to).toEqual([]);
   expect(second.error).toContain("crashed");
   expect(success).toBeNull();
-  expect(attempts).toEqual(["ok", "missing", "busy", "uncertain", "crashed", "missing", "busy", "single"].map(id => [id, "check this"]));
+  const panes: Record<string, string> = { reserved: "w1:p1", changed: "w1:p2" };
+  expect(attempts).toEqual(["ok", "missing", "busy", "uncertain", "crashed", "reserved", "changed", "missing", "busy", "reserved", "changed", "single"]
+    .map(handle => ["peer-message", "--expected-pane-id", panes[handle] ?? handle, "--", handle, "check this"]));
   const { lines } = renderFrame({ size: { cols: 100, rows: 32 }, counts: {}, people: [], now: 1, compose: second });
   const frame = Bun.stripANSI(lines.join("\n"));
   expect(frame).toContain("check this");
