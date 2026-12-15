@@ -7,6 +7,7 @@ import {
   buildReceiptEvent,
   classifyVerificationCommand,
   extractEnvContext,
+  extractOutputText,
   extractShellCommand,
   extractToolSummary,
   finiteNonNegative,
@@ -99,26 +100,6 @@ function extractExitCode(payload, toolResponse) {
     }
   }
   return null;
-}
-
-function extractOutputText(payload, toolResponse) {
-  if (typeof toolResponse === "string") return toolResponse;
-  const candidates = [
-    toolResponse?.output,
-    toolResponse?.stdout,
-    toolResponse?.stderr,
-    toolResponse?.error,
-    toolResponse?.text,
-    payload?.error,
-    payload?.message,
-  ];
-  for (const item of candidates) {
-    if (typeof item === "string" && item.trim()) return item;
-    if (item && typeof item === "object" && typeof item.message === "string" && item.message.trim()) {
-      return item.message;
-    }
-  }
-  return "";
 }
 
 export function normalizeCodexHookEvent(payload, now = Date.now(), options = {}) {
@@ -248,7 +229,7 @@ export function normalizeCodexHookEvent(payload, now = Date.now(), options = {})
 
       const receiptKind = rawCommand ? classifyVerificationCommand(rawCommand) : null;
       if (receiptKind) {
-        const summary = redactSummary(extractOutputText(payload, toolResponse), 240);
+        const summary = redactSummary(extractOutputText(toolResponse, failed, payload), 240);
         events.push(
           buildReceiptEvent({
             t: now,
@@ -276,7 +257,7 @@ export function normalizeCodexHookEvent(payload, now = Date.now(), options = {})
         || payload.status === "failed"
         || payload.stop_reason === "error",
       );
-      const tail = redactSummary(extractOutputText(payload, toolResponse), 240);
+      const tail = redactSummary(extractOutputText(toolResponse, failed, payload), 240);
       events.push({
         t: now,
         type: "status",
@@ -298,7 +279,7 @@ export function normalizeCodexHookEvent(payload, now = Date.now(), options = {})
         || payload.status === "failed"
         || (typeof exitCode === "number" && exitCode !== 0),
       );
-      const tail = redactSummary(extractOutputText(payload, toolResponse), 240);
+      const tail = redactSummary(extractOutputText(toolResponse, failed, payload), 240);
       const reason = nonEmptyString(payload.reason) ?? nonEmptyString(payload.stop_reason);
       events.push({
         t: now,
