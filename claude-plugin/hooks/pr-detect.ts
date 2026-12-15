@@ -38,6 +38,7 @@ export function lex(src: string): Cmd[] {
   const subs: Cmd[] = []
   let pos = 0
   let nest = 0
+  let nextArithClose = 0
 
   const run = (stop: ')' | '`' | null, base: number, sink: Sink, sub: boolean): void => {
     let level = base
@@ -103,8 +104,10 @@ export function lex(src: string): Cmd[] {
     }
 
     const arithEnd = (from: number): number => {
-      let depth = 2
       const limit = Math.min(src.length, from + ARITH_SCAN)
+      if (nextArithClose >= 0 && nextArithClose < from) nextArithClose = src.indexOf('))', from)
+      if (nextArithClose < 0 || nextArithClose + 2 > limit) return -1
+      let depth = 2
       for (let i = from; i < limit; i += 1) {
         const ch = src[i]
         if (ch === '(') depth += 1
