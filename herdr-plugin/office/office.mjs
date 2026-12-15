@@ -2017,9 +2017,9 @@ async function deliverCompose(draft, text, launch = spawn) {
   const failed = [];
   const attempted = new Set();
   for (const person of draft.to) {
-    const target = person.handle || person.id;
-    if (attempted.has(target)) continue;
-    attempted.add(target);
+    const handle = person.handle || person.id;
+    if (attempted.has(handle)) continue;
+    attempted.add(handle);
     let unsent = true;
     try {
       if (draft.scope === 'reply') {
@@ -2041,7 +2041,7 @@ async function deliverCompose(draft, text, launch = spawn) {
         if (cwd) args.push('--cwd', cwd);
         args.push('--', text);
       } else {
-        args = ['peer-message', '--', target, text];
+        args = ['peer-message', '--', handle, text];
       }
       await new Promise((resolve, reject) => {
         const child = launch(herdrJevBin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
