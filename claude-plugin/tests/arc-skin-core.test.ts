@@ -539,6 +539,9 @@ test('arc-diff-card: preserves Git creation and deletion paths, zero ranges and 
   expect(files[1]).toMatchObject({ path: 'b/gone', added: 0, removed: 1 })
   expect(files[2]).toMatchObject({ path: 'b/new', added: 1, removed: 0 })
   expect(files[2]!.diff.endsWith('+   ')).toBe(true)
+  expect(buildDiffFromStructuredPatch('empty', { type: 'create', content: '' })).toEqual({
+    path: 'empty', added: 0, removed: 0, diff: '--- /dev/null\n+++ b/empty',
+  })
   const created = buildDiffFromStructuredPatch('b/new', { type: 'create', content: '   \n' })
   expect(created).toMatchObject({ path: 'b/new', added: 1, removed: 0 })
   expect(created?.diff).toBe('--- /dev/null\n+++ b/b/new\n@@ -0,0 +1,1 @@\n+   ')

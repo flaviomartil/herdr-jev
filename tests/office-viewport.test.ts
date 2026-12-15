@@ -26,6 +26,7 @@ test.each([
   ['failed · Bash 3s ago', 'Bash: failed 3s ago'],
   ['error: lint', 'lint: failed'],
   ['lint: error', 'lint: failed'],
+  ['build: failed (lint), review: passed', 'build: failed'],
   ['fix failed checks failed', 'fix failed checks: failed'],
   ['review (working) data (working)', 'review (working) data: working'],
   ['parser done', 'parser: verified'],

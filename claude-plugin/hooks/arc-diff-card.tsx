@@ -216,8 +216,6 @@ export function buildDiffFromStructuredPatch(filePath: string, structuredPatch: 
     })
   }
 
-  if (hunks.length === 0) return null
-
   const oldHeader = record?.type === 'create' ? '--- /dev/null' : `--- a/${resolvedPath}`
   const outLines: string[] = [oldHeader, `+++ b/${resolvedPath}`]
   let added = 0
@@ -258,7 +256,7 @@ export function buildDiffFromStructuredPatch(filePath: string, structuredPatch: 
     outLines.push(...normalizedHunkLines)
   }
 
-  if (outLines.length <= 2) return null
+  if (outLines.length <= 2 && !(record?.type === 'create' && record.content === '')) return null
 
   return {
     path: resolvedPath,

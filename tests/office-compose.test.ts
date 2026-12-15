@@ -13,6 +13,7 @@ import {
 it("keeps the draft and retries only peers known not to have received it", () => {
   const probe = spawnSync("node", ["--input-type=module", "-e", `
     import { EventEmitter } from "node:events";
+    import { writeSync } from "node:fs";
     import { _testHooks } from "./office.mjs";
     const attempts = [];
     function launch(bin, args) {
@@ -46,12 +47,12 @@ it("keeps the draft and retries only peers known not to have received it", () =>
     }
     const to = ["ok", "missing", "busy", "uncertain", "crashed"].map(id => ({ id }));
     to.push({ id: "w1:p1", handle: "reserved" }, { id: "w1:p2", handle: "changed" });
-    to.push({ id: "alias", handle: "ok" });
+    to.push({ id: "alias", handle: "ok" }, { id: "ok" });
     const draft = { scope: "all", to, text: "  check this  ", sending: true, confirm: true };
     const first = await _testHooks.deliverCompose(draft, "check this", launch);
     const second = await _testHooks.deliverCompose(first, "check this", launch);
     const success = await _testHooks.deliverCompose({ ...draft, to: [{ id: "single" }] }, "check this", launch);
-    console.log(JSON.stringify({ first, second, attempts, success }));
+    writeSync(1, JSON.stringify({ first, second, attempts, success }));
   `], {
     cwd: new URL("../herdr-plugin/office/", import.meta.url),
     env: { ...process.env, HERDR_OFFICE_TEST_UNIT: "1", HERDR_OFFICE_TEST_POLL: "0" },
@@ -67,8 +68,8 @@ it("keeps the draft and retries only peers known not to have received it", () =>
   expect(second.error).toContain("crashed");
   expect(success).toBeNull();
   const panes: Record<string, string> = { reserved: "w1:p1", changed: "w1:p2" };
-  expect(attempts).toEqual(["ok", "missing", "busy", "uncertain", "crashed", "reserved", "changed", "missing", "busy", "reserved", "changed", "single"]
-    .map(handle => ["peer-message", "--expected-pane-id", panes[handle] ?? handle, "--", handle, "check this"]));
+  expect(attempts).toEqual(["ok", "missing", "busy", "uncertain", "crashed", "reserved", "changed", "alias", "missing", "busy", "reserved", "changed", "single"]
+    .map(id => ["peer-message", "--expected-pane-id", panes[id] ?? id, "--", id === "alias" ? "ok" : id, "check this"]));
   const { lines } = renderFrame({ size: { cols: 100, rows: 32 }, counts: {}, people: [], now: 1, compose: second });
   const frame = Bun.stripANSI(lines.join("\n"));
   expect(frame).toContain("check this");

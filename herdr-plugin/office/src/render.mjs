@@ -399,7 +399,7 @@ export function resolveRunBadge(person, frame) {
   } else if (typeof run === 'string' && run.trim()) {
     label = run.trim();
     const full = label.replace(/ \d+[smhd] ago$/, '');
-    const failedStage = full.match(/(?:^|,)([^:,]+:\s*(?:failed|broke|error))(?:\(.*\))?(?:,|$)/i);
+    const failedStage = full.match(/(?:^|,)([^:,]+:\s*(?:failed|broke|error))\s*(?:\(.*\))?(?:,|$)/i);
     const summary = failedStage?.[1].trim() ?? full;
     for (const pattern of RUN_STATUS_PATTERNS) {
       const token = summary.match(pattern)?.[1].toLowerCase();

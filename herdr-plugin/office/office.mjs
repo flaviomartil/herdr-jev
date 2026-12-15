@@ -2020,8 +2020,8 @@ async function deliverCompose(draft, text, launch = spawn) {
   const attempted = new Set();
   for (const person of draft.to) {
     const handle = person.handle || person.id;
-    if (attempted.has(handle)) continue;
-    attempted.add(handle);
+    if (attempted.has(person.id)) continue;
+    attempted.add(person.id);
     let unsent = true;
     try {
       if (draft.scope === 'reply') {
