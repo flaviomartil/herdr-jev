@@ -162,6 +162,19 @@ function sleepingCodex(seen: ReturnType<typeof setup>) {
   }
 }
 
+test('delegation: an empty start response preserves the CLI diagnostic', opts, async ($, on) => {
+  const seen = setup(on)
+  seen.runHook = async argv => {
+    if (argv[1] === 'panes' && argv[2] === 'start') return { exitCode: 1, stdout: '', stderr: 'worker unavailable' }
+    return sleepingCodex(seen)(argv)
+  }
+  await start($)
+  const out = await call($, 'harness_delegate', { tasks: [{ task: 'Find the config', prefer: 'codex' }] })
+  const id = JSON.parse(String(out.result)).runs[0].runId
+  const result = await call($, 'harness_wait', { runIds: [id], timeoutMs: 3000 })
+  expect(String(result.result)).toContain('worker unavailable')
+})
+
 test('delegation: harness_wait skips a pump shorter than the floor', opts, async ($, on) => {
   const seen = setup(on)
   seen.runHook = sleepingCodex(seen)
