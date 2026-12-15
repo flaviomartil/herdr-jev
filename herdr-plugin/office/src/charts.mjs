@@ -97,8 +97,9 @@ export function timeChart(stats, cols, rows, caps) {
     if (first || last) {
       c.round(x, y0, w, barH, r, STATUS[key].fg);
       // Square off the inner end again, or the rounding eats into its neighbour.
-      if (first && !last) c.rect(x + w - r, y0, r, barH, STATUS[key].fg);
-      if (last && !first) c.rect(x, y0, r, barH, STATUS[key].fg);
+      const endWidth = Math.min(w, r);
+      if (first && !last) c.rect(x + w - endWidth, y0, endWidth, barH, STATUS[key].fg);
+      if (last && !first) c.rect(x, y0, endWidth, barH, STATUS[key].fg);
     } else {
       c.rect(x, y0, w, barH, STATUS[key].fg);
     }

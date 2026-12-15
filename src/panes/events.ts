@@ -291,6 +291,12 @@ export function resolveEffectiveStatusEvent(
   return null;
 }
 
+export function exitOutcome(exit: RunExitEvent): "done" | "failed" | "timeout" | "interrupted" {
+  const outcome = exit.outcome ?? (exit.code === 0 ? "done" : "failed");
+  if (outcome === "done" || outcome === "timeout" || outcome === "interrupted") return outcome;
+  return "failed";
+}
+
 export function summarize(runId: string, events: RunEvent[]): RunSummary {
   const start = [...events].reverse().find((e) => e.type === "start");
   const exit = [...events].reverse().find((e) => e.type === "exit");
@@ -298,7 +304,7 @@ export function summarize(runId: string, events: RunEvent[]): RunSummary {
   const timedOut = events.find((e) => e.type === "timeout");
   const hasActivity = events.some((e) => e.type === "status" || e.type === "tool");
   let state: RunOutcome = events.length === 0 || (!start && !exit && !hasActivity) ? "queued" : "running";
-  if (exit) state = exit.outcome === "done" ? "done" : exit.outcome === "timeout" ? "timeout" : exit.outcome === "interrupted" ? "interrupted" : "failed";
+  if (exit) state = exitOutcome(exit);
   if (interrupted) state = "interrupted";
   else if (timedOut && state === "failed") state = "timeout";
 

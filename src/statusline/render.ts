@@ -1,3 +1,4 @@
+import { clipTerminalLine } from "../hud/terminal-width.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
@@ -203,7 +204,6 @@ const MAX_STDIN_BYTES = 64 * 1024;
 const STDIN_TIMEOUT_MS = 2000;
 const NO_UNTIL_TTL_MS = 86_400_000;
 const CLAUDE_USAGE_FRESH_MS = 15 * 60_000;
-const SGR_ANSI_RE = /\x1b\[[0-9;:]*m/g;
 const BIDI_INVISIBLE_RE = /[\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
 const RESET = "\x1b[0m";
 const BOLD_ON = "\x1b[1m";
@@ -478,40 +478,8 @@ function isColorDisabledByEnv(env: NodeJS.ProcessEnv): boolean {
   return false;
 }
 
-function stripAnsi(text: string): string {
-  return text.replace(SGR_ANSI_RE, "");
-}
-
-function visibleLength(text: string): number {
-  return stripAnsi(text).length;
-}
-
 function truncateAnsi(text: string, maxWidth: number, ascii = false): string {
-  if (maxWidth <= 0) return "";
-  if (visibleLength(text) <= maxWidth) return text;
-  const ellipsis = ascii ? "." : "…";
-  const target = maxWidth > 1 ? maxWidth - 1 : maxWidth;
-  let visible = 0;
-  let out = "";
-  let i = 0;
-  let hasAnsi = false;
-  while (i < text.length && visible < target) {
-    if (text[i] === "\x1b" && text[i + 1] === "[") {
-      const end = text.indexOf("m", i);
-      if (end !== -1) {
-        out += text.slice(i, end + 1);
-        hasAnsi = true;
-        i = end + 1;
-        continue;
-      }
-    }
-    out += text[i];
-    visible += 1;
-    i += 1;
-  }
-  if (maxWidth > 1) out += ellipsis;
-  if (hasAnsi) out += RESET;
-  return out;
+  return clipTerminalLine(text, maxWidth, ascii ? "." : "…");
 }
 
 function escapeRegExp(literal: string): string {
@@ -566,10 +534,7 @@ export function sanitizeStatusLineText(
     .replace(/[\r\n\t]+/g, " ");
   cleaned = options.strictSecrets ? redactSecrets(cleaned) : redactIdentifierSecrets(cleaned);
   cleaned = collapseHomePath(cleaned, options.env).replace(/\s+/g, " ").trim();
-  if (maxLen > 0 && cleaned.length > maxLen) {
-    cleaned = `${cleaned.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
-  }
-  return cleaned;
+  return maxLen > 0 ? clipTerminalLine(cleaned, maxLen) : cleaned;
 }
 
 function toAsciiClean(text: string): string {
@@ -605,7 +570,7 @@ function shortModelForHud(raw: string | null | undefined, env?: NodeJS.ProcessEn
   if (geminiMatch) return geminiMatch[0].replace(/-(\d+)$/, ".$1");
   const slashIdx = clean.lastIndexOf("/");
   const leaf = slashIdx > 0 && slashIdx < clean.length - 1 ? clean.slice(slashIdx + 1) : clean;
-  return leaf.length > 24 ? `${leaf.slice(0, 23)}…` : leaf;
+  return clipTerminalLine(leaf, 24);
 }
 
 function effortLabel(input: StatusLineInput, env?: NodeJS.ProcessEnv): string | null {
@@ -1526,7 +1491,7 @@ function renderPowerlineLine1(
   for (const level of levels) {
     const segs = buildPowerlineSegments(input, state, quota, activeCount, level, ctx);
     rendered = joinPowerlineSegments(segs, ctx);
-    if (visibleLength(rendered) <= safeWidth) {
+    if (Bun.stringWidth(rendered) <= safeWidth) {
       return rendered;
     }
   }
@@ -1673,7 +1638,7 @@ function renderArcLines(
   const line2 = row2Groups.join(groupSep);
 
   const singleLine = `${line1}${groupSep}${line2}`;
-  if (visibleLength(singleLine) <= safeWidth) {
+  if (Bun.stringWidth(singleLine) <= safeWidth) {
     return [ascii ? toAsciiClean(singleLine) : singleLine];
   }
   return [
@@ -1761,7 +1726,7 @@ function renderMinimalLine(
   let active = [...candidates];
   for (;;) {
     const line = active.map((c) => c.text).join(sep);
-    if (visibleLength(line) <= safeWidth || active.length <= 2) {
+    if (Bun.stringWidth(line) <= safeWidth || active.length <= 2) {
       const finalLine = ascii ? toAsciiClean(line) : line;
       return truncateAnsi(finalLine, safeWidth, ascii);
     }
@@ -1930,6 +1895,7 @@ export function readGitStatus(cwd?: string): StatusLineGitInfo | null {
     if (res.status !== 0 || typeof res.stdout !== "string") return null;
     const lines = res.stdout.split(/\r?\n/).filter((l) => l.length > 0);
     let branch: string | null = null;
+    let dirty = 0;
     let staged = 0;
     let unstaged = 0;
     let untracked = 0;
@@ -1957,6 +1923,7 @@ export function readGitStatus(cwd?: string): StatusLineGitInfo | null {
         }
         continue;
       }
+      dirty += 1;
       if (line.startsWith("??")) {
         untracked += 1;
         continue;
@@ -1974,7 +1941,7 @@ export function readGitStatus(cwd?: string): StatusLineGitInfo | null {
     }
     return {
       branch,
-      dirty: staged + unstaged + untracked,
+      dirty,
       staged,
       unstaged,
       untracked,

@@ -211,7 +211,7 @@ export class Graphics {
     const jobs = [];
     for (const [id, f] of want) {
       const { x, y, w, h } = f.region;
-      const key = `${f.signature}@${w}x${h}+${x},${y}`;
+      const key = `${f.signature}@${f.canvas.w}x${f.canvas.h}/${w}x${h}+${x},${y}`;
       if (this.#drawn.get(id) === key) continue;
       jobs.push({ kind: 'set', id, key, frame: f });
     }

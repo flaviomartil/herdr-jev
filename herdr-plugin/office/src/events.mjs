@@ -94,7 +94,7 @@ const COMPILED = WATCHES.map((w) => ({ ...w, re: new RegExp(w.pattern, 'i') }));
 // so nothing off the wire can reach the screen even if the server's regex and
 // this one disagree about what matched.
 export function classify(line) {
-  const text = String(line ?? '');
+  const text = String(line ?? '').replace(/\b(?:0%?|no)\s+tests?\s+(?:failed|passed)\b/gi, ' ');
   if (!text) return null;
   for (const w of COMPILED) {
     if (w.re.test(text)) return { kind: w.kind, label: w.label };
@@ -108,8 +108,7 @@ export function classify(line) {
 // without saying which line did it, and only its last few lines are considered so
 // an old failure further up the screen cannot resurface.
 export function eventFromMatch(payload) {
-  const direct = classify(payload?.matched_line);
-  if (direct) return direct;
+  if (typeof payload?.matched_line === 'string' && payload.matched_line.trim()) return classify(payload.matched_line);
   const text = String(payload?.read?.text ?? '');
   if (!text) return null;
   const lines = text.split('\n').filter((l) => l.trim());

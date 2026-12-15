@@ -7,7 +7,7 @@ import { readBoundedHead } from "../herdr/bounded-read.js";
 import { redactSecrets } from "../herdr/pane-text.js";
 import { isTestGuardActive, legacyStateDir, resolveStateDir } from "../herdr/state-dir.js";
 import { readBoundedEvents } from "../panes/event-reader.js";
-import { resolveEffectiveStatusEvent, summarize } from "../panes/events.js";
+import { exitOutcome, resolveEffectiveStatusEvent, summarize } from "../panes/events.js";
 
 export const PRIMARY_HARNESSES = ["claude", "codex", "agy", "opencode", "pi"] as const;
 
@@ -277,13 +277,13 @@ function readRunsAndEvidence(stateDir: string | null): {
         });
       } else if (ev.type === "exit") {
         const exitCode = typeof ev.code === "number" ? ev.code : null;
-        const outcome = typeof ev.outcome === "string" ? ev.outcome : (exitCode === 0 ? "done" : "failed");
+        const outcome = exitOutcome(ev);
         const tail = typeof ev.tail === "string" ? redactSecrets(ev.tail).slice(0, 240) : "";
         evidence.push({
           runId,
           harness,
           kind: "run",
-          status: outcome === "done" || exitCode === 0 ? "pass" : "fail",
+          status: outcome === "done" ? "pass" : "fail",
           exitCode,
           command: null,
           summary: tail || `${runId}: ${outcome}`,
