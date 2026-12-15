@@ -29,16 +29,17 @@ export async function resolvePeerStage(input: { prompt: string; source: ClientKi
     throw new Error(`All configured peer and source harnesses are quota exhausted for role ${role}`);
   }
   if (!BASE_CLIENTS.includes(client as any) && !loadClientAliases()[client]) throw new Error(`Unknown peer harness: ${client}`);
-  if (resolveBaseClientKind(client) === "codex" && hasExhaustedUsageQuota("codex")) throw new Error("Codex account quota is exhausted in a fresh usage observation; select another permitted peer");
-  if (client === "kiro" && !input.model?.trim()) throw new Error("Kiro peer requires a verified model from kiro-cli chat --list-models --format json");
-  const isDifferentClient = resolveBaseClientKind(client) !== resolveBaseClientKind(input.source);
+  const base = resolveBaseClientKind(client);
+  if (base === "codex" && hasExhaustedUsageQuota("codex")) throw new Error("Codex account quota is exhausted in a fresh usage observation; select another permitted peer");
+  if (base === "kiro" && !input.model?.trim()) throw new Error("Kiro peer requires a verified model from kiro-cli chat --list-models --format json");
+  const isDifferentClient = base !== resolveBaseClientKind(input.source);
   const stageEffort = input.effort ?? (isDifferentClient || role === "reader" ? undefined : triage.effort);
-  const stage = client === "kiro"
+  const stage = base === "kiro"
     ? { role, client, model: input.model!.trim(), effort: (input.effort ?? triage.effort) as ReasoningEffort, extraFlags: [] as string[], description: "Kiro peer with explicit model; native scalar effort unavailable" }
     : resolveStageSpec(client, role, stageEffort as ReasoningEffort | undefined);
   if (input.model) stage.model = input.model;
   stage.client = client;
-  if (input.effort && !["codex", "claude", "antigravity"].includes(resolveBaseClientKind(client))) throw new Error(`Explicit effort is unsupported by ${client}`);
+  if (input.effort && !["codex", "claude", "antigravity"].includes(base)) throw new Error(`Explicit effort is unsupported by ${client}`);
   return { client, stage, triage };
 }
 
@@ -291,6 +292,7 @@ export async function converseWithPeer(
   }
   const target = input.target;
   if (!target?.trim()) throw new Error("Peer agent handle is required");
+  if (input.text !== undefined && !input.text.trim()) throw new Error("A nonempty message is required");
   const timeoutMs = input.timeoutMs ?? 900000;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000) throw new Error("Timeout must be from 1 to 3600000 ms");
   const lines = input.lines ?? 2000;
@@ -326,7 +328,6 @@ export async function converseWithPeer(
   }
   const release = await reserveHerdrHandle(`pane:${pane}`);
   try {
-    if (!input.text.trim()) throw new Error("A nonempty message is required");
     const status = await herdr.getAgent?.(target);
     const state = status?.ok ? readHerdrObservedState(status) : null;
     if (status?.ok) {

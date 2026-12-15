@@ -105,7 +105,8 @@ function parseHarnessResult<T>(args: string[], status: number | null, stdout: st
     throw new Error(errorCode(stdout, stderr));
   }
   if (!parseable) throw new Error("invalid_harness_output");
-  if (parsed && typeof parsed === "object" && typeof parsed.error === "string") throw new Error(errorCode(stdout, ""));
+  const code = resultErrorCode(parsed);
+  if (code !== undefined) throw new Error(code || "harness_command_failed");
   return parsed;
 }
 
@@ -305,14 +306,15 @@ const UNSUPPORTED_ERROR = /^(?:unknown_command|invalid_external_action|unknown_o
 
 const ERROR_MULTILINE_ATTEMPTS = 8;
 
+function resultErrorCode(value: any): string | undefined {
+  const error = value?.error;
+  return typeof error === "string" ? error : typeof error?.code === "string" ? error.code : undefined;
+}
+
 function jsonErrorCode(text: string): string | undefined {
   const trimmed = text.trim();
   if (!trimmed) return undefined;
-  const fromValue = (value: any): string | undefined => {
-    const error = value?.error;
-    return typeof error === "string" ? error : typeof error?.code === "string" ? error.code : undefined;
-  };
-  try { const code = fromValue(JSON.parse(trimmed)); if (code) return code; } catch {}
+  try { const code = resultErrorCode(JSON.parse(trimmed)); if (code) return code; } catch {}
   const lines = trimmed.split(/\r?\n/);
   let multiline = 0;
   for (let index = lines.length - 1; index >= 0; index--) {
@@ -320,7 +322,7 @@ function jsonErrorCode(text: string): string | undefined {
     if (!line.startsWith("{")) continue;
     const candidates = line === "{" && multiline++ < ERROR_MULTILINE_ATTEMPTS ? [lines.slice(index).join("\n"), line] : [line];
     for (const candidate of candidates) {
-      try { const code = fromValue(JSON.parse(candidate)); if (code) return code; } catch {}
+      try { const code = resultErrorCode(JSON.parse(candidate)); if (code) return code; } catch {}
     }
   }
   return undefined;
@@ -343,11 +345,11 @@ function interpretProbe<T>(status: number | null, stdout: string, stderr: string
   let parseable = false;
   try { parsed = JSON.parse(stdout); parseable = true; } catch {}
   const failed = status !== 0;
-  if (!failed && parseable && !(parsed && typeof parsed === "object" && typeof parsed.error === "string")) return { ok: true, value: parsed as T };
   if (failed && parseable && options.acceptNonZeroJson && parsed && typeof parsed === "object" && typeof parsed.status === "string") {
     return { ok: true, value: parsed as T };
   }
-  const code = failed || !parseable ? errorCode(stdout, stderr) : typeof parsed.error === "string" ? parsed.error : "harness_command_failed";
+  const code = failed || !parseable ? errorCode(stdout, stderr) : resultErrorCode(parsed);
+  if (code === undefined) return { ok: true, value: parsed as T };
   return { ok: false, error: code, unsupported: UNSUPPORTED_ERROR.test(code) };
 }
 
@@ -524,10 +526,11 @@ export function harnessProbeAsync<T = any>(args: string[], options: ProbeOptions
       stdoutBytes += chunk.length;
     });
     child.stderr?.on("data", (chunk: Buffer) => { if (stderrBytes < STDERR_LIMIT_BYTES) { stderr.push(chunk); stderrBytes += chunk.length; } });
-    child.on("error", () => finish({ ok: false, error: "harness_command_failed" }));
+    const stoppedError = () => stopReason ?? (scope.stopped ? "harness_interrupted" : undefined);
+    child.on("error", () => finish({ ok: false, error: stoppedError() ?? "harness_command_failed" }));
     child.on("close", (code) => {
-      if (stopReason) return finish({ ok: false, error: stopReason });
-      if (scope.stopped) return finish({ ok: false, error: "harness_interrupted" });
+      const error = stoppedError();
+      if (error) return finish({ ok: false, error });
       finish(interpretProbe<T>(code, Buffer.concat(stdout).toString("utf8"), Buffer.concat(stderr).toString("utf8"), options));
     });
   });

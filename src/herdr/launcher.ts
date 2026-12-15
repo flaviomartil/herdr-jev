@@ -1408,7 +1408,12 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
         error: "Existing peer retained. Use peer-read and peer-message on this handle; spawn recovery never resends a prompt or opens another tab." };
     }
     let code: string | undefined;
-    try { code = JSON.parse(existing.stdout || existing.stderr).error?.code; } catch {}
+    try {
+      const error = JSON.parse(existing.stdout || existing.stderr).error;
+      code = typeof error === "string" ? error : error?.code;
+    } catch {
+      code = undefined;
+    }
     if (code !== "agent_not_found" && code !== "not_found") return { ok: false, ackStatus: "unknown", agentName, commandText,
       error: "Peer existence cannot be determined; inspect the existing attempt before retrying." };
   }
@@ -1523,7 +1528,7 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
   const paneId = parseHerdrPaneId(split.stdout);
   const expectedTerminalId = parseHerdrTerminalId(split.stdout);
   if (!paneId) {
-    return { ok: false, ackStatus: "unknown", completionState: "not_requested", completionObserved: false, workEvidence: "not_checked", error: "Could not resolve pane ID from Herdr output", commandText, direction: splitDirection };
+    return { ok: false, ackStatus: "unknown", paneCreated: true, completionState: "not_requested", completionObserved: false, workEvidence: "not_checked", error: "Could not resolve pane ID from Herdr output", commandText, direction: splitDirection };
   }
 
   if (callerPaneId) {

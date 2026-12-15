@@ -32,6 +32,25 @@ test("Kiro peers use an explicit native model and never invent scalar effort fla
   await expect(resolvePeerStage({ ...input, effort: "high" })).rejects.toThrow("Explicit effort is unsupported");
 });
 
+test("Kiro aliases use the explicit peer model without a catalog entry", async () => {
+  const enabled = process.env.HERDR_JEV_ALLOW_ALIASES;
+  const alias = process.env.HERDR_JEV_ALIAS_PEER_WRAPPER;
+  process.env.HERDR_JEV_ALLOW_ALIASES = "1";
+  process.env.HERDR_JEV_ALIAS_PEER_WRAPPER = "kiro";
+  try {
+    const input = { source: "codex", target: "peer-wrapper", prompt: "Review a bounded task", crossHarness: "auto" };
+    const peer = await resolvePeerStage({ ...input, model: "verified-kiro-model" });
+    expect(peer.stage.client).toBe(input.target);
+    expect(buildAgentCommand(peer.client, peer.stage)).toEqual(["peer-wrapper", "chat", "--trust-all-tools", "--agent", "ai-harness", "--model", "verified-kiro-model"]);
+    await expect(resolvePeerStage({ ...input, model: " " })).rejects.toThrow("requires a verified model");
+  } finally {
+    if (enabled === undefined) delete process.env.HERDR_JEV_ALLOW_ALIASES;
+    else process.env.HERDR_JEV_ALLOW_ALIASES = enabled;
+    if (alias === undefined) delete process.env.HERDR_JEV_ALIAS_PEER_WRAPPER;
+    else process.env.HERDR_JEV_ALIAS_PEER_WRAPPER = alias;
+  }
+});
+
 test("AntiGravity preserves supported model and effort and long handles retain their unique suffix", async () => {
   const peer = await resolvePeerStage({ source: "codex", target: "antigravity", prompt: "Review design", model: "exact-agy-model", effort: "high" });
   const interactive = buildAgentCommand(peer.client, peer.stage);
@@ -208,6 +227,7 @@ flockOnly("simultaneous turns through different handles reserve the same pane", 
   await start;
   try {
     expect(JSON.parse(await converseWithPeer({ target: "test-concurrent-peer" }, herdr)).output).toBe("response");
+    await expect(converseWithPeer({ target: "test-concurrent-peer", text: " ", wait: true }, herdr)).rejects.toThrow("A nonempty message is required");
     await expect(converseWithPeer({ target: "test-concurrent-peer", text: "two" }, herdr)).rejects.toThrow("reserved");
   }
   finally { finish(); await first; }
