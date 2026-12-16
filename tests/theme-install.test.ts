@@ -1,0 +1,559 @@
+import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { ARC_PALETTES } from "../claude-plugin/hooks/arc-palette.js";
+import { ARC_PALETTES as PLUGIN_PALETTES } from "../claude-plugin/hooks/arc-theme.js";
+import { ARC_ROLE_MAP, renderThemeFiles, rolesFor, THEME_TARGETS, type ArcToken, type ThemeTarget } from "../src/theme/arc-map.js";
+import { getConfigValue, removeInserted, setConfigValue } from "../src/theme/config-edit.js";
+import { installThemes, themeStatus, type ThemeOptions, UNSUPPORTED_THEME_CLIENTS, uninstallThemes } from "../src/theme/install.js";
+
+const REPO_DIR = resolve(import.meta.dir, "..");
+const SECRET = ["sk", "test", "DO-NOT-LEAK", "0123456789"].join("-");
+
+const PI_REQUIRED = [
+  "accent", "border", "borderAccent", "borderMuted", "success", "error", "warning", "muted", "dim", "text", "thinkingText",
+  "selectedBg", "userMessageBg", "userMessageText", "customMessageBg", "customMessageText", "customMessageLabel",
+  "toolPendingBg", "toolSuccessBg", "toolErrorBg", "toolTitle", "toolOutput", "mdHeading", "mdLink", "mdLinkUrl", "mdCode",
+  "mdCodeBlock", "mdCodeBlockBorder", "mdQuote", "mdQuoteBorder", "mdHr", "mdListBullet", "toolDiffAdded", "toolDiffRemoved",
+  "toolDiffContext", "syntaxComment", "syntaxKeyword", "syntaxFunction", "syntaxVariable", "syntaxString", "syntaxNumber",
+  "syntaxType", "syntaxOperator", "syntaxPunctuation", "thinkingOff", "thinkingMinimal", "thinkingLow", "thinkingMedium",
+  "thinkingHigh", "thinkingXhigh", "bashMode",
+];
+const PI_EXPORT = ["pageBg", "cardBg", "infoBg"];
+const OPENCODE_THEME_KEYS = [
+  "primary", "secondary", "accent", "text", "textMuted", "background", "error", "warning", "success", "info", "backgroundPanel",
+  "backgroundElement", "border", "borderActive", "borderSubtle", "diffAdded", "diffRemoved", "diffContext", "diffHunkHeader",
+  "diffHighlightAdded", "diffHighlightRemoved", "diffAddedBg", "diffRemovedBg", "diffContextBg", "diffLineNumber",
+  "diffAddedLineNumberBg", "diffRemovedLineNumberBg", "markdownText", "markdownHeading", "markdownLink", "markdownLinkText",
+  "markdownCode", "markdownBlockQuote", "markdownEmph", "markdownStrong", "markdownHorizontalRule", "markdownListItem",
+  "markdownListEnumeration", "markdownImage", "markdownImageText", "markdownCodeBlock", "syntaxComment", "syntaxKeyword",
+  "syntaxFunction", "syntaxVariable", "syntaxString", "syntaxNumber", "syntaxType", "syntaxOperator", "syntaxPunctuation",
+];
+const KIMI_TOKENS = [
+  "primary", "accent", "text", "textStrong", "textDim", "textMuted", "border", "borderFocus", "success", "warning", "error",
+  "diffAdded", "diffRemoved", "diffAddedStrong", "diffRemovedStrong", "diffGutter", "diffMeta", "roleUser", "shellMode",
+];
+const CODEX_GLOBALS = ["background", "foreground", "caret", "selection", "lineHighlight"];
+const DECOR_ROLES: Record<ThemeTarget, string[]> = {
+  pi: ["border", "borderMuted", "mdCodeBlockBorder", "mdQuoteBorder", "mdHr", "thinkingOff"],
+  opencode: ["border", "borderSubtle", "markdownHorizontalRule"],
+  kimi: ["border"],
+  codex: [],
+};
+const DECOR_TOKENS: ArcToken[] = ["border", "borderSubtle", "textFaint"];
+
+function sha(path: string): string {
+  return new Bun.CryptoHasher("sha256").update(readFileSync(path)).digest("hex");
+}
+
+function luminance(hex: string): number {
+  const n = Number.parseInt(hex.slice(1), 16);
+  const lin = (c: number) => ((c / 255) <= 0.04045 ? c / 255 / 12.92 : (((c / 255) + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * lin(n >> 16) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+}
+
+function contrast(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function tree(root: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.name === ".bun") continue;
+      if (entry.isDirectory()) walk(full);
+      else out.push(`${full}:${sha(full)}`);
+    }
+  };
+  walk(root);
+  return out.sort();
+}
+
+interface Fixture {
+  root: string;
+  home: string;
+  env: NodeJS.ProcessEnv;
+  registryPath: string;
+  configs: Record<ThemeTarget, string>;
+}
+
+const ORIGINALS: Record<ThemeTarget, string> = {
+  pi: `{\n  "theme": "omarchy-system",\n  "defaultProvider": "x",\n  "apiToken": "${SECRET}"\n}\n`,
+  opencode: `{\n  "$schema": "https://opencode.ai/v2/cli.json",\n  "theme": {\n    "name": "dracula"\n  },\n  "animations": true,\n  "token": "${SECRET}"\n}\n`,
+  kimi: `# ~/.kimi-code/tui.toml\n\ntheme = "auto" # "auto" | "dark" | "light" | custom theme name\ndisable_paste_burst = false\n\n[editor]\ncommand = ""\n# token = "${SECRET}"\n`,
+  codex: `model = "gpt-5"\napi_key = "${SECRET}"\n\n[mcp_servers.x]\ncommand = "echo"\n`,
+};
+
+function makeFixture(): Fixture {
+  const root = mkdtempSync(join(tmpdir(), "theme-install-"));
+  const home = join(root, "home");
+  const configs: Record<ThemeTarget, string> = {
+    pi: join(home, ".pi", "agent", "settings.json"),
+    opencode: join(home, ".config", "opencode", "cli.json"),
+    kimi: join(home, ".kimi-code", "tui.toml"),
+    codex: join(home, ".codex", "config.toml"),
+  };
+  for (const target of THEME_TARGETS) {
+    mkdirSync(dirname(configs[target]), { recursive: true });
+    writeFileSync(configs[target], ORIGINALS[target]);
+    chmodSync(configs[target], target === "pi" ? 0o640 : 0o600);
+  }
+  return { root, home, env: { HOME: home }, registryPath: join(root, "state", "themes.json"), configs };
+}
+
+function withFixture(run: (fx: Fixture) => void): void {
+  const fx = makeFixture();
+  try {
+    run(fx);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+}
+
+function opts(fx: Fixture, extra: Partial<ThemeOptions> = {}): ThemeOptions {
+  return { env: fx.env, registryPath: fx.registryPath, ...extra };
+}
+
+function themeFiles(fx: Fixture): string[] {
+  return [
+    join(fx.home, ".pi/agent/themes/arc.json"),
+    join(fx.home, ".pi/agent/themes/arc-light.json"),
+    join(fx.home, ".config/opencode/themes/arc.json"),
+    join(fx.home, ".kimi-code/themes/arc.json"),
+    join(fx.home, ".kimi-code/themes/arc-light.json"),
+    join(fx.home, ".codex/themes/arc.tmTheme"),
+    join(fx.home, ".codex/themes/arc-light.tmTheme"),
+  ];
+}
+
+async function loadPiValidator(): Promise<((label: string, json: unknown) => unknown) | null> {
+  const bin = Bun.which("pi");
+  if (!bin) return null;
+  let dir = dirname(realpathSync(bin));
+  for (let i = 0; i < 5; i += 1) {
+    const pkg = join(dir, "package.json");
+    if (existsSync(pkg) && JSON.parse(readFileSync(pkg, "utf8")).name === "@earendil-works/pi-coding-agent") {
+      const file = join(dir, "dist/modes/interactive/theme/theme-schema.js");
+      return existsSync(file) ? ((await import(file)).validateThemeJson as (label: string, json: unknown) => unknown) : null;
+    }
+    dir = dirname(dir);
+  }
+  return null;
+}
+
+const piValidator = await loadPiValidator();
+
+describe("arc theme mapping", () => {
+  test("the generator reads the plugin palette and no other source", () => {
+    expect(PLUGIN_PALETTES).toBe(ARC_PALETTES);
+    const hexes = new Set(Object.values(ARC_PALETTES).flatMap((palette) => Object.values(palette).map((hex) => hex.toLowerCase())));
+    for (const target of THEME_TARGETS) {
+      for (const file of renderThemeFiles(target)) {
+        const found = file.content.match(/#[0-9a-fA-F]{3,8}\b/g) ?? [];
+        expect(found.length).toBeGreaterThan(0);
+        for (const hex of found) expect(hexes.has(hex.toLowerCase())).toBe(true);
+      }
+    }
+  });
+
+  test("every Arc token has an entry for every target and no role is mapped twice", () => {
+    expect(Object.keys(ARC_ROLE_MAP).sort()).toEqual(Object.keys(ARC_PALETTES.dark).sort());
+    for (const target of THEME_TARGETS) {
+      const roles = rolesFor(target).map((entry) => entry.role);
+      expect(new Set(roles).size).toBe(roles.length);
+    }
+  });
+
+  test("pi: every required role gets a color, nothing outside the strict schema, variables resolve", () => {
+    for (const file of renderThemeFiles("pi")) {
+      const theme = JSON.parse(file.content);
+      expect(Object.keys(theme.colors).sort()).toEqual([...PI_REQUIRED].sort());
+      expect(Object.keys(theme.export).sort()).toEqual([...PI_EXPORT].sort());
+      expect(Object.keys(theme).sort()).toEqual(["$schema", "appearance", "colors", "export", "name", "vars"]);
+      expect(theme.name).not.toContain("/");
+      const palette = ARC_PALETTES[theme.appearance as "dark" | "light"];
+      for (const [name, hex] of Object.entries(theme.vars)) expect(palette[name as ArcToken]).toBe(hex as string);
+      for (const ref of [...Object.values(theme.colors), ...Object.values(theme.export)]) expect(theme.vars[ref as string]).toBeDefined();
+    }
+    expect(renderThemeFiles("pi").map((file) => file.fileName)).toEqual(["arc.json", "arc-light.json"]);
+  });
+
+  test.skipIf(!piValidator)("pi: the installed Pi validator accepts both themes and rejects unknown or missing roles", () => {
+    for (const file of renderThemeFiles("pi")) {
+      expect(() => piValidator?.(file.fileName, JSON.parse(file.content))).not.toThrow();
+    }
+    const broken = JSON.parse(renderThemeFiles("pi")[0].content);
+    broken.colors.bogusRole = "accent";
+    delete broken.colors.syntaxType;
+    expect(() => piValidator?.("broken", broken)).toThrow(/syntaxType/);
+  });
+
+  test("opencode: V1 token set with dark and light variants resolving to defs", () => {
+    const [file] = renderThemeFiles("opencode");
+    const theme = JSON.parse(file.content);
+    expect(file.fileName).toBe("arc.json");
+    expect(Object.keys(theme.theme).sort()).toEqual([...OPENCODE_THEME_KEYS].sort());
+    for (const [name, hex] of Object.entries(theme.defs)) {
+      expect(name).toMatch(/^[a-zA-Z][a-zA-Z0-9_]*$/);
+      expect(hex).toMatch(/^#[0-9a-f]{6}$/);
+    }
+    for (const value of Object.values(theme.theme) as Array<{ dark: string; light: string }>) {
+      expect(theme.defs[value.dark]).toBeDefined();
+      expect(theme.defs[value.light]).toBeDefined();
+      expect(value.dark.startsWith("dark")).toBe(true);
+      expect(value.light.startsWith("light")).toBe(true);
+    }
+    expect(theme.theme.background).toEqual({ dark: "darkSurface0", light: "lightSurface0" });
+    expect(theme.defs.darkSurface0).toBe(ARC_PALETTES.dark.surface0);
+    expect(theme.defs.lightAccent).toBe(ARC_PALETTES.light.accent);
+  });
+
+  test("kimi: all 19 tokens with six-digit hex, base follows the mode", () => {
+    for (const file of renderThemeFiles("kimi")) {
+      const theme = JSON.parse(file.content);
+      expect(Object.keys(theme.colors).sort()).toEqual([...KIMI_TOKENS].sort());
+      for (const hex of Object.values(theme.colors)) expect(hex).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(theme.name).toBe(file.fileName.replace(/\.json$/, ""));
+      expect(theme.base).toBe(file.name === "arc-light" ? "light" : "dark");
+      expect(["dark", "light", "auto"]).not.toContain(theme.name);
+    }
+  });
+
+  test("codex: tmTheme is a plist with global settings and scoped rules for the shared syntax roles", () => {
+    const files = renderThemeFiles("codex");
+    expect(files.map((file) => file.fileName)).toEqual(["arc.tmTheme", "arc-light.tmTheme"]);
+    for (const file of files) {
+      expect(file.content.startsWith('<?xml version="1.0" encoding="UTF-8"?>')).toBe(true);
+      expect(file.content).toContain('<plist version="1.0">');
+      for (const key of CODEX_GLOBALS) expect(file.content).toContain(`<key>${key}</key>`);
+      for (const scope of ["comment", "string", "constant.numeric", "keyword, storage", "markup.inserted", "markup.deleted"]) {
+        expect(file.content).toContain(`<string>${scope}</string>`);
+      }
+      expect((file.content.match(/<dict>/g) ?? []).length).toBe((file.content.match(/<\/dict>/g) ?? []).length);
+    }
+  });
+
+  test("text roles stay legible and only decoration roles use border or faint tokens", () => {
+    for (const mode of ["dark", "light"] as const) {
+      const palette = ARC_PALETTES[mode];
+      for (const token of ["textPrimary", "textSecondary", "textMuted"] as const) {
+        for (const surface of ["surface0", "surface1", "surface2"] as const) {
+          expect(contrast(palette[token], palette[surface])).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+      for (const token of ["accent", "success", "warning", "danger", "diffAddText", "diffDelText"] as const) {
+        for (const surface of ["surface0", "surface1", "surface2"] as const) {
+          expect(contrast(palette[token], palette[surface])).toBeGreaterThanOrEqual(2.85);
+        }
+      }
+    }
+    for (const target of THEME_TARGETS) {
+      const faint = rolesFor(target).filter(({ token }) => DECOR_TOKENS.includes(token)).map(({ role }) => role);
+      for (const role of faint) expect(DECOR_ROLES[target]).toContain(role);
+    }
+  });
+});
+
+describe("config editor", () => {
+  test("json insert and removal are exact for multi-line, single-line and empty objects", () => {
+    for (const original of ['{\n  "a": 1,\n  "b": {\n    "c": 2\n  }\n}\n', '{"a":1}', "{}", '{\n  "a": 1\n}']) {
+      const edit = setConfigValue("json", original, ["theme"], "arc");
+      expect(edit.inserted).toBeDefined();
+      expect(getConfigValue("json", edit.text, ["theme"])).toBe("arc");
+      expect(JSON.parse(edit.text).theme).toBe("arc");
+      expect(removeInserted(edit.text, edit.inserted as string)).toBe(original);
+    }
+    expect(setConfigValue("json", '{\n  "a": 1\n}\n', ["theme"], "arc").text).toBe('{\n  "a": 1,\n  "theme": "arc"\n}\n');
+  });
+
+  test("json replace keeps comments, indentation and sibling bytes", () => {
+    const original = '{\n  // keep me\n  "theme": "dracula", /* inline */\n  "other": { "x": [1, 2, {"y": "}"}] },\n}\n';
+    const edit = setConfigValue("json", original, ["theme"], "arc");
+    expect(edit.text).toBe(original.replace('"dracula"', '"arc"'));
+    expect(getConfigValue("json", edit.text, ["other", "x"])).toEqual([1, 2, { y: "}" }]);
+  });
+
+  test("json creates a missing nested object and restores exactly", () => {
+    const original = '{\n  "a": 1\n}\n';
+    const first = setConfigValue("json", original, ["theme", "name"], "arc");
+    const second = setConfigValue("json", first.text, ["theme", "mode"], "dark");
+    expect(JSON.parse(second.text)).toEqual({ a: 1, theme: { name: "arc", mode: "dark" } });
+    const undoneSecond = removeInserted(second.text, second.inserted as string) as string;
+    expect(removeInserted(undoneSecond, first.inserted as string)).toBe(original);
+  });
+
+  test("toml replace keeps the trailing comment and CRLF endings", () => {
+    const original = '# head\r\ntheme = "auto" # "auto" | "dark"\r\nother = 1\r\n';
+    const edit = setConfigValue("toml", original, ["theme"], "arc");
+    expect(edit.text).toBe('# head\r\ntheme = "arc" # "auto" | "dark"\r\nother = 1\r\n');
+    expect(getConfigValue("toml", edit.text, ["theme"])).toBe("arc");
+  });
+
+  test("toml inserts a missing root key before the first table and removes it exactly", () => {
+    const original = "# head\nmodel = 1\n\n[editor]\ncommand = \"\"\n";
+    const edit = setConfigValue("toml", original, ["theme"], "arc");
+    expect(edit.text).toBe('# head\nmodel = 1\n\ntheme = "arc"\n[editor]\ncommand = ""\n');
+    expect(removeInserted(edit.text, edit.inserted as string)).toBe(original);
+    const bare = setConfigValue("toml", "model = 1", ["theme"], "arc");
+    expect(bare.text).toBe('model = 1\ntheme = "arc"\n');
+    expect(removeInserted(bare.text, bare.inserted as string)).toBe("model = 1");
+  });
+
+  test("toml adds a missing table at the end or the key inside an existing table", () => {
+    const noTable = 'model = "x"\n\n[mcp]\na = 1';
+    const created = setConfigValue("toml", noTable, ["tui", "theme"], "arc");
+    expect(created.text).toBe('model = "x"\n\n[mcp]\na = 1\n\n[tui]\ntheme = "arc"\n');
+    expect(removeInserted(created.text, created.inserted as string)).toBe(noTable);
+    const existing = '[tui]\nnotifications = true\n\n[other]\ntheme = "keep"\n';
+    const edit = setConfigValue("toml", existing, ["tui", "theme"], "arc");
+    expect(edit.text).toBe('[tui]\ntheme = "arc"\nnotifications = true\n\n[other]\ntheme = "keep"\n');
+    expect(getConfigValue("toml", edit.text, ["tui", "theme"])).toBe("arc");
+    expect(getConfigValue("toml", edit.text, ["other", "theme"])).toBe("keep");
+  });
+
+  test("toml refuses layouts it cannot edit safely", () => {
+    expect(() => setConfigValue("toml", 'tui.theme = "x"\n', ["tui", "theme"], "arc")).toThrow();
+    expect(() => setConfigValue("toml", "tui = { theme = \"x\" }\n", ["tui", "theme"], "arc")).toThrow();
+    expect(() => setConfigValue("toml", "theme = 3\n", ["theme"], "arc")).toThrow();
+  });
+});
+
+describe("theme installer", () => {
+  test("dry run writes nothing, not even the registry", () => {
+    withFixture((fx) => {
+      const before = tree(fx.root);
+      const actions = installThemes(opts(fx, { dryRun: true, activate: true }));
+      expect(actions.filter((action) => action.status === "created")).toHaveLength(7);
+      expect(actions.filter((action) => action.status === "would-activate")).toHaveLength(4);
+      expect(tree(fx.root)).toEqual(before);
+      expect(existsSync(fx.registryPath)).toBe(false);
+      expect(JSON.stringify(actions)).not.toContain(SECRET);
+    });
+  });
+
+  test("install without activate adds only the theme files, leaves every config byte-identical and is idempotent", () => {
+    withFixture((fx) => {
+      const configHashes = Object.values(fx.configs).map(sha);
+      const first = installThemes(opts(fx));
+      expect(first.every((action) => action.status === "created")).toBe(true);
+      expect(first).toHaveLength(7);
+      for (const file of themeFiles(fx)) expect(existsSync(file)).toBe(true);
+      expect(Object.values(fx.configs).map(sha)).toEqual(configHashes);
+      expect(readdirSync(dirname(fx.configs.pi))).not.toContain("settings.json.jev-theme.bak");
+      const afterFirst = tree(fx.root);
+      const second = installThemes(opts(fx));
+      expect(second.every((action) => action.status === "unchanged")).toBe(true);
+      expect(tree(fx.root)).toEqual(afterFirst);
+      const registry = JSON.parse(readFileSync(fx.registryPath, "utf8"));
+      expect(Object.keys(registry.files)).toHaveLength(7);
+      expect(statSync(fx.registryPath).mode & 0o777).toBe(0o600);
+      expect(JSON.stringify(first)).not.toContain(SECRET);
+    });
+  });
+
+  test("never overwrites a theme file it did not create or one the user edited afterwards", () => {
+    withFixture((fx) => {
+      const foreign = join(fx.home, ".pi/agent/themes/arc.json");
+      mkdirSync(dirname(foreign), { recursive: true });
+      writeFileSync(foreign, '{"name":"mine"}\n');
+      const first = installThemes(opts(fx, { targets: ["pi"] }));
+      expect(first.find((action) => action.subject.endsWith("arc.json"))?.status).toBe("skipped");
+      expect(readFileSync(foreign, "utf8")).toBe('{"name":"mine"}\n');
+      expect(first.find((action) => action.subject.endsWith("arc-light.json"))?.status).toBe("created");
+      const edited = join(fx.home, ".pi/agent/themes/arc-light.json");
+      writeFileSync(edited, '{"name":"edited"}\n');
+      const second = installThemes(opts(fx, { targets: ["pi"] }));
+      expect(second.find((action) => action.subject.endsWith("arc-light.json"))?.note).toBe("modified since install");
+      uninstallThemes(opts(fx));
+      expect(readFileSync(foreign, "utf8")).toBe('{"name":"mine"}\n');
+      expect(readFileSync(edited, "utf8")).toBe('{"name":"edited"}\n');
+    });
+  });
+
+  test("activate changes only the active-theme key per client and uninstall restores every byte", () => {
+    withFixture((fx) => {
+      installThemes(opts(fx, { activate: true }));
+      const read = (target: ThemeTarget) => readFileSync(fx.configs[target], "utf8");
+      expect(read("pi")).toBe(ORIGINALS.pi.replace('"omarchy-system"', '"arc"'));
+      expect(read("opencode")).toBe(ORIGINALS.opencode.replace('"name": "dracula"', '"name": "arc",\n    "mode": "dark"'));
+      expect(read("kimi")).toBe(ORIGINALS.kimi.replace('theme = "auto"', 'theme = "arc"'));
+      expect(read("codex")).toBe(`${ORIGINALS.codex}\n[tui]\ntheme = "arc"\n`);
+      for (const target of THEME_TARGETS) expect(read(target)).toContain(SECRET);
+      expect(statSync(fx.configs.pi).mode & 0o777).toBe(0o640);
+      expect(statSync(fx.configs.kimi).mode & 0o777).toBe(0o600);
+
+      const again = installThemes(opts(fx, { activate: true }));
+      expect(again.every((action) => action.status === "unchanged")).toBe(true);
+      expect(read("pi")).toBe(ORIGINALS.pi.replace('"omarchy-system"', '"arc"'));
+
+      const removed = uninstallThemes(opts(fx));
+      expect(removed.filter((action) => action.status === "restored")).toHaveLength(4);
+      expect(removed.filter((action) => action.status === "removed")).toHaveLength(7);
+      for (const target of THEME_TARGETS) expect(read(target)).toBe(ORIGINALS[target]);
+      for (const file of themeFiles(fx)) expect(existsSync(file)).toBe(false);
+      expect(existsSync(fx.registryPath)).toBe(false);
+      expect(readdirSync(dirname(fx.configs.pi))).not.toContain("settings.json.jev-theme.bak");
+      expect(JSON.stringify(removed)).not.toContain(SECRET);
+    });
+  });
+
+  test("--mode light activates the light variants", () => {
+    withFixture((fx) => {
+      installThemes(opts(fx, { activate: true, mode: "light" }));
+      expect(JSON.parse(readFileSync(fx.configs.pi, "utf8")).theme).toBe("arc-light");
+      const opencode = JSON.parse(readFileSync(fx.configs.opencode, "utf8"));
+      expect(opencode.theme).toEqual({ name: "arc", mode: "light" });
+      expect(readFileSync(fx.configs.kimi, "utf8")).toContain('theme = "arc-light"');
+      expect(readFileSync(fx.configs.codex, "utf8")).toContain('theme = "arc-light"');
+      uninstallThemes(opts(fx));
+      for (const target of THEME_TARGETS) expect(readFileSync(fx.configs[target], "utf8")).toBe(ORIGINALS[target]);
+    });
+  });
+
+  test("uninstall leaves a theme key alone when the user changed it after activation", () => {
+    withFixture((fx) => {
+      installThemes(opts(fx, { activate: true, targets: ["pi", "kimi"] }));
+      writeFileSync(fx.configs.pi, readFileSync(fx.configs.pi, "utf8").replace('"arc"', '"tokyo"'));
+      const actions = uninstallThemes(opts(fx));
+      const pi = actions.find((action) => action.subject === realpathSync(fx.configs.pi));
+      expect(pi?.status).toBe("kept");
+      expect(JSON.parse(readFileSync(fx.configs.pi, "utf8")).theme).toBe("tokyo");
+      expect(readFileSync(fx.configs.kimi, "utf8")).toBe(ORIGINALS.kimi);
+      expect(existsSync(`${fx.configs.pi}.jev-theme.bak`)).toBe(true);
+    });
+  });
+
+  test("a client directory that does not exist is skipped by default and created when targeted explicitly", () => {
+    const root = mkdtempSync(join(tmpdir(), "theme-install-empty-"));
+    try {
+      const env = { HOME: join(root, "home") };
+      mkdirSync(env.HOME, { recursive: true });
+      const registryPath = join(root, "state", "themes.json");
+      const skipped = installThemes({ env, registryPath });
+      expect(skipped.every((action) => action.status === "skipped")).toBe(true);
+      expect(existsSync(join(env.HOME, ".pi"))).toBe(false);
+      const explicit = installThemes({ env, registryPath, targets: ["pi"], activate: true });
+      expect(explicit.map((action) => action.status)).toEqual(["created", "created", "skipped"]);
+      expect(existsSync(join(env.HOME, ".pi/agent/settings.json"))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("unsupported config layouts are skipped without touching the file", () => {
+    withFixture((fx) => {
+      writeFileSync(fx.configs.codex, 'tui.theme = "x"\napi_key = "secret"\n');
+      const before = sha(fx.configs.codex);
+      const actions = installThemes(opts(fx, { activate: true, targets: ["codex"] }));
+      const config = actions.find((action) => action.subject === realpathSync(fx.configs.codex));
+      expect(config?.status).toBe("skipped");
+      expect(config?.note).toContain("unsupported config layout");
+      expect(sha(fx.configs.codex)).toBe(before);
+    });
+  });
+
+  test("symlinked account directories resolve to one target and are written once", () => {
+    withFixture((fx) => {
+      const shared = join(fx.root, "shared-themes");
+      mkdirSync(shared, { recursive: true });
+      const accountA = join(fx.root, "acct-a");
+      const accountB = join(fx.root, "acct-b");
+      for (const account of [accountA, accountB]) {
+        mkdirSync(account, { recursive: true });
+        symlinkSync(shared, join(account, "themes"));
+        writeFileSync(join(account, "settings.json"), ORIGINALS.pi);
+      }
+      const realSettings = join(fx.root, "real-settings.json");
+      writeFileSync(realSettings, ORIGINALS.pi);
+      rmSync(join(accountB, "settings.json"));
+      symlinkSync(realSettings, join(accountB, "settings.json"));
+
+      const first = installThemes({ ...opts(fx), env: { HOME: fx.home, PI_CODING_AGENT_DIR: accountA }, targets: ["pi"], activate: true });
+      expect(first.filter((action) => action.status === "created")).toHaveLength(2);
+      const second = installThemes({ ...opts(fx), env: { HOME: fx.home, PI_CODING_AGENT_DIR: accountB }, targets: ["pi"], activate: true });
+      expect(second.filter((action) => action.status === "unchanged").length).toBeGreaterThanOrEqual(2);
+      expect(second.some((action) => action.status === "created")).toBe(false);
+      expect(readdirSync(shared).sort()).toEqual(["arc-light.json", "arc.json"]);
+      expect(Object.keys(JSON.parse(readFileSync(fx.registryPath, "utf8")).files).sort()).toEqual(
+        [join(realpathSync(shared), "arc-light.json"), join(realpathSync(shared), "arc.json")].sort(),
+      );
+      expect(JSON.parse(readFileSync(realSettings, "utf8")).theme).toBe("arc");
+      expect(readFileSync(realSettings, "utf8")).toBe(ORIGINALS.pi.replace('"omarchy-system"', '"arc"'));
+      expect(statSync(join(accountB, "settings.json")).isFile()).toBe(true);
+      expect(readdirSync(accountB)).toContain("settings.json");
+      expect(readdirSync(fx.root).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+
+      uninstallThemes(opts(fx, { env: { HOME: fx.home, PI_CODING_AGENT_DIR: accountB } }));
+      expect(readdirSync(shared)).toEqual([]);
+      expect(readFileSync(realSettings, "utf8")).toBe(ORIGINALS.pi);
+    });
+  });
+
+  test("status reports installed files, activation, and the clients without theme support", () => {
+    withFixture((fx) => {
+      installThemes(opts(fx, { activate: true, targets: ["pi", "opencode"] }));
+      const statuses = themeStatus(opts(fx));
+      const pi = statuses.find((status) => status.target === "pi");
+      expect(pi?.activation).toBe("active");
+      expect(pi?.current).toBe("arc");
+      expect(pi?.files.map((file) => file.state)).toEqual(["installed", "installed"]);
+      expect(statuses.find((status) => status.target === "kimi")?.activation).toBe("inactive");
+      expect(statuses.find((status) => status.target === "kimi")?.files.map((file) => file.state)).toEqual(["missing", "missing"]);
+      expect([...UNSUPPORTED_THEME_CLIENTS]).toEqual(["kiro", "antigravity"]);
+      writeFileSync(join(fx.home, ".pi/agent/themes/arc.json"), "{}");
+      expect(themeStatus(opts(fx)).find((status) => status.target === "pi")?.files[0].state).toBe("modified");
+    });
+  });
+});
+
+describe("herdr-jev theme CLI", () => {
+  function runTheme(fx: Fixture, args: string[]) {
+    const env = { ...process.env, HOME: fx.home, HERDR_JEV_STATE_DIR: join(fx.root, "state") } as Record<string, string | undefined>;
+    for (const key of ["XDG_CONFIG_HOME", "PI_CODING_AGENT_DIR", "KIMI_CODE_HOME", "CODEX_HOME"]) delete env[key];
+    return spawnSync("bun", [join(REPO_DIR, "bin/herdr-jev.js"), "theme", ...args], { env, encoding: "utf8" });
+  }
+
+  test("install, status and uninstall run end to end without printing config contents", () => {
+    withFixture((fx) => {
+      const dry = runTheme(fx, ["install", "--target", "pi,kimi", "--activate", "--dry-run"]);
+      expect(dry.status).toBe(0);
+      expect(dry.stdout).toContain("[pi] created");
+      expect(dry.stdout).toContain("[kimi] would-activate");
+      expect(existsSync(join(fx.home, ".pi/agent/themes"))).toBe(false);
+
+      const installed = runTheme(fx, ["install", "--activate", "--mode", "light"]);
+      expect(installed.status).toBe(0);
+      expect(installed.stdout.match(/activated/g)).toHaveLength(4);
+      expect(`${installed.stdout}${installed.stderr}`).not.toContain(SECRET);
+
+      const status = runTheme(fx, ["status"]);
+      expect(status.status).toBe(0);
+      expect(status.stdout).toContain("[pi] client present, theme active (current: arc-light)");
+      expect(status.stdout).toContain("[kiro] sem suporte a tema customizado");
+      expect(status.stdout).toContain("[antigravity] sem suporte a tema customizado");
+      expect(JSON.parse(runTheme(fx, ["status", "--json"]).stdout).unsupported).toEqual(["kiro", "antigravity"]);
+
+      const removed = runTheme(fx, ["uninstall"]);
+      expect(removed.status).toBe(0);
+      expect(removed.stdout.match(/restored/g)).toHaveLength(4);
+      for (const target of THEME_TARGETS) expect(readFileSync(fx.configs[target], "utf8")).toBe(ORIGINALS[target]);
+    });
+  });
+
+  test("rejects unknown targets and modes, naming the clients without theme support", () => {
+    withFixture((fx) => {
+      const before = tree(fx.root);
+      const target = runTheme(fx, ["install", "--target", "kiro"]);
+      expect(target.status).toBe(1);
+      expect(target.stderr).toContain("kiro and antigravity have no custom theme support");
+      const mode = runTheme(fx, ["install", "--mode", "sepia"]);
+      expect(mode.status).toBe(1);
+      expect(mode.stderr).toContain("Unsupported theme mode");
+      expect(tree(fx.root)).toEqual(before);
+    });
+  });
+});

@@ -2324,6 +2324,87 @@ adapterCommand
     console.log(`Installed ${result.target} adapter to ${result.destPath}${result.backedUp ? ` (backup: ${result.backupPath})` : ""}.`);
   });
 
+const themeCommand = program
+  .command("theme", { hidden: true })
+  .description("Install the Arc skin as a theme in other agent CLIs (pi, opencode, kimi, codex)");
+
+function parseThemeOptions(options: { target?: string; mode?: string }): {
+  targets?: import("./theme/arc-map.js").ThemeTarget[];
+  mode: import("./theme/arc-map.js").ArcPaletteMode;
+} {
+  const mode = (options.mode ?? "dark").trim().toLowerCase();
+  if (mode !== "dark" && mode !== "light") throw new Error(`Unsupported theme mode "${options.mode}". Supported: dark, light.`);
+  if (options.target === undefined) return { mode };
+  const known = ["pi", "opencode", "kimi", "codex"] as const;
+  const targets = options.target.split(",").map((part) => part.trim().toLowerCase()).filter(Boolean);
+  const unknown = targets.filter((name) => !(known as readonly string[]).includes(name));
+  if (targets.length === 0 || unknown.length > 0) {
+    throw new Error(`Unsupported theme target "${unknown.join(",") || options.target}". Supported: ${known.join(", ")}. kiro and antigravity have no custom theme support.`);
+  }
+  return { targets: targets as import("./theme/arc-map.js").ThemeTarget[], mode };
+}
+
+function printThemeActions(actions: import("./theme/install.js").ThemeAction[]): void {
+  for (const action of actions) {
+    console.log(`[${action.target}] ${action.status} ${action.subject}${action.note ? ` (${action.note})` : ""}`);
+  }
+}
+
+themeCommand
+  .command("install")
+  .description("Add Arc theme files to pi, opencode, kimi and codex; --activate also selects the theme")
+  .option("--target <list>", "Comma-separated targets: pi, opencode, kimi, codex (default: every installed client)")
+  .option("--mode <mode>", "Variant to activate: dark or light", "dark")
+  .option("--activate", "Set the client's active theme key (previous value is kept for uninstall)")
+  .option("--dry-run", "Show what would change without writing")
+  .action(async (options: { target?: string; mode?: string; activate?: boolean; dryRun?: boolean }) => {
+    try {
+      const { installThemes } = await import("./theme/install.js");
+      printThemeActions(installThemes({ ...parseThemeOptions(options), activate: Boolean(options.activate), dryRun: Boolean(options.dryRun) }));
+    } catch (error) {
+      console.error(`theme: ${error instanceof Error ? error.message : String(error)}`);
+      process.exitCode = 1;
+    }
+  });
+
+themeCommand
+  .command("status")
+  .description("Show installed Arc theme files and active-theme state per client")
+  .option("--json", "Print status as JSON")
+  .action(async (options: { json?: boolean }) => {
+    try {
+      const { themeStatus, UNSUPPORTED_THEME_CLIENTS } = await import("./theme/install.js");
+      const statuses = themeStatus();
+      if (options.json) {
+        console.log(JSON.stringify({ clients: statuses, unsupported: UNSUPPORTED_THEME_CLIENTS }, null, 2));
+        return;
+      }
+      for (const status of statuses) {
+        console.log(`[${status.target}] client ${status.client}, theme ${status.activation}${status.current === undefined ? "" : ` (current: ${String(status.current)})`}`);
+        for (const file of status.files) console.log(`  ${file.state} ${file.path}`);
+      }
+      for (const client of UNSUPPORTED_THEME_CLIENTS) console.log(`[${client}] sem suporte a tema customizado`);
+    } catch (error) {
+      console.error(`theme: ${error instanceof Error ? error.message : String(error)}`);
+      process.exitCode = 1;
+    }
+  });
+
+themeCommand
+  .command("uninstall")
+  .description("Restore the previous active theme and remove only the files theme install created")
+  .option("--target <list>", "Comma-separated targets: pi, opencode, kimi, codex (default: all recorded)")
+  .option("--dry-run", "Show what would change without writing")
+  .action(async (options: { target?: string; dryRun?: boolean }) => {
+    try {
+      const { uninstallThemes } = await import("./theme/install.js");
+      printThemeActions(uninstallThemes({ targets: parseThemeOptions(options).targets, dryRun: Boolean(options.dryRun) }));
+    } catch (error) {
+      console.error(`theme: ${error instanceof Error ? error.message : String(error)}`);
+      process.exitCode = 1;
+    }
+  });
+
 program
   .command("filter-capabilities <query>", { hidden: true })
   .description("Rank the most relevant Skills and MCP servers for a task using Jev System One (with fail-open lexical fallback)")
