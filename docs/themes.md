@@ -1,6 +1,6 @@
 # Arc themes for other agent CLIs
 
-`herdr-jev theme` writes the Arc skin palette (the 18 dark/light tokens in `claude-plugin/hooks/arc-palette.ts`, the single source) as a native theme for the other agent CLIs. No color is defined anywhere else: every file is rendered from that palette.
+`herdr-jev theme` writes the Arc skin palette (the 18 dark/light tokens in `claude-plugin/hooks/arc-palette.ts`, the single source) as a native theme for the other agent CLIs. The generator holds no color of its own: every theme file is rendered from that palette.
 
 ```bash
 herdr-jev theme install [--target pi,opencode,kimi,codex] [--mode dark|light] [--activate] [--dry-run]
@@ -15,7 +15,7 @@ Without `--target`, install covers every client whose config directory exists.
 | Client | Theme files | Active-theme key (set only with `--activate`) | Confirmed against |
 |---|---|---|---|
 | Pi 1.7.0 | `<agent-dir>/themes/arc.json`, `arc-light.json` (strict schema: `vars`, 51 `colors`, `export`) | `theme` in `<agent-dir>/settings.json` | `docs/themes.md` and `theme-schema.js` of the installed package |
-| OpenCode 2.2.5 | `~/.config/opencode/themes/arc.json` (V1 `defs` + `theme`, dark and light variants in one file) | `theme.name` and `theme.mode` in `~/.config/opencode/cli.json` | built-in V1 theme extracted from the binary, OpenCode CLI theme docs |
+| OpenCode 2.2.5 | `$XDG_CONFIG_HOME/opencode/themes/arc.json` (default `~/.config/opencode`) (V1 `defs` + `theme`, dark and light variants in one file) | `theme.name` and `theme.mode` in `cli.json` of the same directory | built-in V1 theme extracted from the binary, OpenCode CLI theme docs |
 | Kimi Code 2.10.1 | `<KIMI_CODE_HOME>/themes/arc.json`, `arc-light.json` (`name`, `displayName`, `base`, 19 `colors`) | `theme` in `<KIMI_CODE_HOME>/tui.toml` | built-in palette and `custom-theme` skill embedded in the binary |
 | Codex 0.178.0 | `<CODEX_HOME>/themes/arc.tmTheme`, `arc-light.tmTheme` (syntax highlighting only) | `[tui] theme` in `<CODEX_HOME>/config.toml` | Codex TUI source (`highlight.rs`) and binary strings |
 | Kiro, Antigravity | none | none | `theme status` lists them as having no custom theme support |
@@ -26,7 +26,7 @@ Without `--target`, install covers every client whose config directory exists.
 
 - Without `--activate` it only adds theme files, never overwrites a file it did not create, and never touches a client config.
 - With `--activate` it changes only the active-theme key, keeps the previous value, and edits the single line or member in place so every other byte (keys, comments, credentials, indentation, file mode) is unchanged.
-- Created files, previous values and a `<config>.jev-theme.bak` copy are recorded in `<stateDir>/themes.json`. `uninstall` restores the key only if the user has not changed it since, and removes only files whose content still matches what install wrote.
+- Created files, previous values and a `<config>.jev-theme.bak` copy are recorded in `<stateDir>/themes.json`. `uninstall` restores the key only if the user has not changed it since, and removes only files whose content still matches what install wrote. If a config cannot be restored (missing or unsupported layout) it keeps the record and that client's theme files so the command can be run again.
 - Install is idempotent, `--dry-run` writes nothing (not even the registry), writes are atomic, and symlinked themes directories or configs (for example shared account directories) resolve to one real target that is written once.
 
 ## Mapping

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { ARC_PALETTES } from "../claude-plugin/hooks/arc-palette.js";
@@ -131,16 +131,20 @@ function themeFiles(fx: Fixture): string[] {
 }
 
 async function loadPiValidator(): Promise<((label: string, json: unknown) => unknown) | null> {
-  const bin = Bun.which("pi");
-  if (!bin) return null;
-  let dir = dirname(realpathSync(bin));
-  for (let i = 0; i < 5; i += 1) {
-    const pkg = join(dir, "package.json");
-    if (existsSync(pkg) && JSON.parse(readFileSync(pkg, "utf8")).name === "@earendil-works/pi-coding-agent") {
-      const file = join(dir, "dist/modes/interactive/theme/theme-schema.js");
-      return existsSync(file) ? ((await import(file)).validateThemeJson as (label: string, json: unknown) => unknown) : null;
+  try {
+    const bin = Bun.which("pi");
+    if (!bin) return null;
+    let dir = dirname(realpathSync(bin));
+    for (let i = 0; i < 5; i += 1) {
+      const pkg = join(dir, "package.json");
+      if (existsSync(pkg) && JSON.parse(readFileSync(pkg, "utf8")).name === "@earendil-works/pi-coding-agent") {
+        const file = join(dir, "dist/modes/interactive/theme/theme-schema.js");
+        return existsSync(file) ? ((await import(file)).validateThemeJson as (label: string, json: unknown) => unknown) : null;
+      }
+      dir = dirname(dir);
     }
-    dir = dirname(dir);
+  } catch {
+    return null;
   }
   return null;
 }
@@ -414,6 +418,54 @@ describe("theme installer", () => {
     });
   });
 
+  test("activating again with another mode keeps the original value for uninstall", () => {
+    withFixture((fx) => {
+      installThemes(opts(fx, { activate: true }));
+      installThemes(opts(fx, { activate: true, mode: "light" }));
+      expect(JSON.parse(readFileSync(fx.configs.pi, "utf8")).theme).toBe("arc-light");
+      expect(JSON.parse(readFileSync(fx.configs.opencode, "utf8")).theme).toEqual({ name: "arc", mode: "light" });
+      const removed = uninstallThemes(opts(fx));
+      expect(removed.filter((action) => action.status === "restored")).toHaveLength(4);
+      for (const target of THEME_TARGETS) expect(readFileSync(fx.configs[target], "utf8")).toBe(ORIGINALS[target]);
+      for (const file of themeFiles(fx)) expect(existsSync(file)).toBe(false);
+    });
+  });
+
+  test("uninstall keeps the record and the theme files while the active theme cannot be restored", () => {
+    withFixture((fx) => {
+      installThemes(opts(fx, { activate: true, targets: ["pi", "kimi"] }));
+      const active = readFileSync(fx.configs.pi, "utf8");
+      rmSync(fx.configs.pi);
+      const first = uninstallThemes(opts(fx));
+      expect(first.find((action) => action.subject.endsWith("settings.json"))?.status).toBe("skipped");
+      expect(first.filter((action) => action.target === "pi" && action.status === "kept")).toHaveLength(2);
+      expect(existsSync(join(fx.home, ".pi/agent/themes/arc.json"))).toBe(true);
+      expect(existsSync(join(fx.home, ".kimi-code/themes/arc.json"))).toBe(false);
+      expect(readFileSync(fx.configs.kimi, "utf8")).toBe(ORIGINALS.kimi);
+      expect(Object.keys(JSON.parse(readFileSync(fx.registryPath, "utf8")).activations)).toHaveLength(1);
+      writeFileSync(fx.configs.pi, active);
+      const second = uninstallThemes(opts(fx));
+      expect(second.filter((action) => action.status === "restored")).toHaveLength(1);
+      expect(readFileSync(fx.configs.pi, "utf8")).toBe(ORIGINALS.pi);
+      expect(existsSync(join(fx.home, ".pi/agent/themes/arc.json"))).toBe(false);
+      expect(existsSync(fx.registryPath)).toBe(false);
+    });
+  });
+
+  test("a registered theme path that is no longer a regular file is kept, not reported as removed", () => {
+    withFixture((fx) => {
+      installThemes(opts(fx, { targets: ["kimi"] }));
+      const path = join(fx.home, ".kimi-code/themes/arc.json");
+      rmSync(path);
+      mkdirSync(path);
+      const removed = uninstallThemes(opts(fx));
+      const action = removed.find((entry) => entry.subject.endsWith("/arc.json"));
+      expect(action?.status).toBe("kept");
+      expect(action?.note).toBe("not a regular file");
+      expect(statSync(path).isDirectory()).toBe(true);
+    });
+  });
+
   test("uninstall leaves a theme key alone when the user changed it after activation", () => {
     withFixture((fx) => {
       installThemes(opts(fx, { activate: true, targets: ["pi", "kimi"] }));
@@ -483,13 +535,16 @@ describe("theme installer", () => {
       );
       expect(JSON.parse(readFileSync(realSettings, "utf8")).theme).toBe("arc");
       expect(readFileSync(realSettings, "utf8")).toBe(ORIGINALS.pi.replace('"omarchy-system"', '"arc"'));
-      expect(statSync(join(accountB, "settings.json")).isFile()).toBe(true);
-      expect(readdirSync(accountB)).toContain("settings.json");
-      expect(readdirSync(fx.root).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+      expect(lstatSync(join(accountB, "settings.json")).isSymbolicLink()).toBe(true);
+      for (const dir of [fx.root, shared, accountA, accountB, dirname(fx.registryPath)]) {
+        expect(readdirSync(dir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+      }
 
       uninstallThemes(opts(fx, { env: { HOME: fx.home, PI_CODING_AGENT_DIR: accountB } }));
       expect(readdirSync(shared)).toEqual([]);
       expect(readFileSync(realSettings, "utf8")).toBe(ORIGINALS.pi);
+      expect(readFileSync(join(accountA, "settings.json"), "utf8")).toBe(ORIGINALS.pi);
+      expect(lstatSync(join(accountB, "settings.json")).isSymbolicLink()).toBe(true);
     });
   });
 

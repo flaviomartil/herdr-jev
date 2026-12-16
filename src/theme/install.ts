@@ -221,6 +221,25 @@ function installFile(
   return { status: state === "file" ? "updated" : "created" };
 }
 
+function revertEdits(format: ConfigFormat, source: string, edits: EditRecord[]): { text: string; skipped: EditRecord[] } {
+  let text = source;
+  const skipped: EditRecord[] = [];
+  for (const edit of [...edits].reverse()) {
+    if (!same(getConfigValue(format, text, edit.path), edit.applied)) {
+      skipped.push(edit);
+      continue;
+    }
+    if (edit.inserted === undefined) {
+      text = setConfigValue(format, text, edit.path, edit.previous).text;
+      continue;
+    }
+    const reverted = removeInserted(text, edit.inserted);
+    if (reverted === undefined) skipped.push(edit);
+    else text = reverted;
+  }
+  return { text, skipped };
+}
+
 function activate(
   target: ThemeTarget,
   layout: Layout,
@@ -231,9 +250,16 @@ function activate(
 ): { status: string; note?: string } {
   if (fileState(config) !== "file") return { status: "skipped", note: "config file not found" };
   const original = readFileSync(config, "utf8");
+  const existing = registry.activations[config];
   let text = original;
+  let stale: EditRecord[] = [];
   const edits: EditRecord[] = [];
   try {
+    if (existing) {
+      const reverted = revertEdits(layout.format, original, existing.edits);
+      text = reverted.text;
+      stale = reverted.skipped;
+    }
     for (const { path, value } of layout.wanted(mode)) {
       const current = getConfigValue(layout.format, text, path);
       if (same(current, value)) continue;
@@ -244,10 +270,9 @@ function activate(
   } catch (err) {
     return { status: "skipped", note: `unsupported config layout (${(err as Error).message})` };
   }
-  if (edits.length === 0) return { status: "unchanged", note: "theme already active" };
+  if (text === original) return { status: "unchanged", note: "theme already active" };
   if (dryRun) return { status: "would-activate" };
   const backup = `${config}.jev-theme.bak`;
-  const existing = registry.activations[config];
   let ownedBackup = existing?.backup;
   if (fileState(backup) === "missing") {
     copyFileSync(config, backup);
@@ -255,7 +280,7 @@ function activate(
     ownedBackup = backup;
   }
   writeAtomic(config, text, statSync(config).mode & 0o777);
-  const kept = (existing?.edits ?? []).filter((old) => !edits.some((fresh) => same(fresh.path, old.path)));
+  const kept = stale.filter((old) => !edits.some((fresh) => same(fresh.path, old.path)));
   registry.activations[config] = { target, edits: [...kept, ...edits], ...(ownedBackup ? { backup: ownedBackup } : {}) };
   return { status: "activated" };
 }
@@ -300,27 +325,17 @@ export function installThemes(options: ThemeOptions = {}): ThemeAction[] {
 
 function restore(config: string, format: ConfigFormat, activation: Activation, dryRun: boolean): { status: string; note?: string } {
   if (fileState(config) !== "file") return { status: "skipped", note: "config file not found" };
-  let text = readFileSync(config, "utf8");
-  const skipped: string[] = [];
+  const source = readFileSync(config, "utf8");
+  let reverted: ReturnType<typeof revertEdits>;
   try {
-    for (const edit of [...activation.edits].reverse()) {
-      if (!same(getConfigValue(format, text, edit.path), edit.applied)) {
-        skipped.push(edit.path.join("."));
-        continue;
-      }
-      if (edit.inserted === undefined) {
-        text = setConfigValue(format, text, edit.path, edit.previous).text;
-        continue;
-      }
-      const reverted = removeInserted(text, edit.inserted);
-      if (reverted === undefined) skipped.push(edit.path.join("."));
-      else text = reverted;
-    }
+    reverted = revertEdits(format, source, activation.edits);
   } catch (err) {
     return { status: "skipped", note: `unsupported config layout (${(err as Error).message})` };
   }
-  if (!dryRun && text !== readFileSync(config, "utf8")) writeAtomic(config, text, statSync(config).mode & 0o777);
-  if (skipped.length > 0) return { status: "kept", note: `changed since activation: ${skipped.join(", ")}` };
+  if (!dryRun && reverted.text !== source) writeAtomic(config, reverted.text, statSync(config).mode & 0o777);
+  if (reverted.skipped.length > 0) {
+    return { status: "kept", note: `changed since activation: ${reverted.skipped.map((edit) => edit.path.join(".")).join(", ")}` };
+  }
   if (!dryRun && activation.backup && fileState(activation.backup) === "file") unlinkSync(activation.backup);
   return { status: dryRun ? "would-restore" : "restored" };
 }
@@ -330,17 +345,24 @@ export function uninstallThemes(options: ThemeOptions = {}): ThemeAction[] {
   const dryRun = Boolean(options.dryRun);
   const targets = new Set<ThemeTarget>(options.targets ?? THEME_TARGETS);
   const actions: ThemeAction[] = [];
+  const unrestored = new Set<ThemeTarget>();
   return withRegistry({ ...options, dryRun }, (registry) => {
     for (const [config, activation] of Object.entries(registry.activations)) {
       if (!targets.has(activation.target)) continue;
       const result = restore(config, layoutFor(activation.target, env).format, activation, dryRun);
       actions.push({ target: activation.target, subject: config, ...result });
-      if (!dryRun) delete registry.activations[config];
+      if (result.status === "skipped") unrestored.add(activation.target);
+      else if (!dryRun) delete registry.activations[config];
     }
     for (const [path, entry] of Object.entries(registry.files)) {
       if (!targets.has(entry.target)) continue;
+      if (unrestored.has(entry.target)) {
+        actions.push({ target: entry.target, subject: path, status: "kept", note: "active theme not restored" });
+        continue;
+      }
       const state = fileState(path);
       if (state === "missing") actions.push({ target: entry.target, subject: path, status: "missing" });
+      else if (state === "other") actions.push({ target: entry.target, subject: path, status: "kept", note: "not a regular file" });
       else if (state === "file" && sha256(readFileSync(path)) !== entry.sha256) {
         actions.push({ target: entry.target, subject: path, status: "kept", note: "modified since install" });
       } else {
