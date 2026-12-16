@@ -327,6 +327,9 @@ describe("M1: buildLine shell interpolation validation", () => {
     };
     const valid = buildLine(ctx, base, true);
     expect(valid).toContain("--cli 'codex'");
+    expect(valid).not.toContain("HERDR_JEV_PARENT");
+    const owned = buildLine(ctx, { ...base, session: "sess-1'; id #" }, false);
+    expect(owned.startsWith("HERDR_JEV_PARENT='sess-1'\\''; id #' '/tmp/herdr-jev' worker-run ")).toBe(true);
     expect(valid).toContain("sleep 10;");
 
     expect(() => buildLine(ctx, { ...base, cli: "codex; id" as never }, true)).toThrow("invalid cli");
