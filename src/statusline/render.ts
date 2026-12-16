@@ -1495,7 +1495,8 @@ function renderPowerlineLine1(
       return rendered;
     }
   }
-  return truncateAnsi(rendered, safeWidth, ctx.ascii);
+  const clipped = truncateAnsi(rendered, safeWidth, ctx.ascii);
+  return ctx.color ? clipped + RESET : clipped;
 }
 
 function renderArcLines(
