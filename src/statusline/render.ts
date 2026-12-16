@@ -1963,8 +1963,9 @@ function locateGitCheckout(cwd: string): GitCheckout | null {
     const dotGit = join(dir, ".git");
     try {
       if (statSync(dotGit).isDirectory()) return { topLevel: dir, gitDir: dotGit };
-      const pointer = readBoundedHead(dotGit, GIT_POINTER_MAX_BYTES)?.match(/^gitdir:\s*(.+?)\s*$/m);
-      return pointer?.[1] ? { topLevel: dir, gitDir: resolve(dir, pointer[1]) } : null;
+      const pointerLine = readBoundedHead(dotGit, GIT_POINTER_MAX_BYTES)?.split(/\r?\n/).find((line) => line.startsWith("gitdir:"));
+      const target = pointerLine?.slice("gitdir:".length).trim();
+      return target ? { topLevel: dir, gitDir: resolve(dir, target) } : null;
     } catch {
       const parent = dirname(dir);
       if (parent === dir) return null;
