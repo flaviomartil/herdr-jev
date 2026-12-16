@@ -1299,73 +1299,69 @@ const SCOPE_NOW = 14_000_000
 const SCOPE_STATE = '/state-pane-scope'
 const SCOPE_CWD = '/work/herdr-jev'
 
-async function discoverSingleRun(
-  startEvent: Record<string, unknown>,
-  env: Record<string, string | undefined> = {},
-): Promise<Record<string, unknown>> {
+function scopeEngine(startEvent: Record<string, unknown>, env: Record<string, string | undefined>): EngineInterface {
   resetAll()
   const content = `${JSON.stringify({ t: SCOPE_NOW - 1000, type: 'start', cli: 'codex', model: 'gpt-6.1-terra', pid: 4001, ...startEvent })}\n`
-  const fake = fakeEngine({
-    env: { HOME: '/home/user', HERDR_JEV_STATE_DIR: SCOPE_STATE, HERDR_PANE_ID: 'pane-current', PWD: SCOPE_CWD, ...env },
-    files: new Map([[`${SCOPE_STATE}/runs/ext-1/events.jsonl`, { content, mtimeMs: SCOPE_NOW - 1000 }]]),
-    dirs: new Map([[`${SCOPE_STATE}/runs`, [{ name: 'ext-1', kind: 'dir', size: 0, mtimeMs: SCOPE_NOW - 1000, isLink: false }]]]),
-    now: () => SCOPE_NOW,
-    onRun: async argv => (argv[0] === 'ps' ? { exitCode: 0, stdout: 'S+\n', stderr: '' } : { exitCode: 0, stdout: '/bin/x', stderr: '' }),
-  })
-  return discoverExternalRuns(fake, { force: true })
-}
-
-test('pane scope: an independent run in the same cwd is not discovered', async () => {
-  const found = await discoverSingleRun({ cwd: SCOPE_CWD, sessionId: 'other-session' })
-  expect(Object.keys(found)).toEqual([])
-})
-
-test('pane scope: an independent run in a child cwd is not discovered', async () => {
-  const found = await discoverSingleRun({ cwd: `${SCOPE_CWD}/pkg/deep`, sessionId: 'other-session' })
-  expect(Object.keys(found)).toEqual([])
-})
-
-test('pane scope: an independent run in an ancestor cwd is not discovered', async () => {
-  const found = await discoverSingleRun({ cwd: '/work', sessionId: 'other-session' })
-  expect(Object.keys(found)).toEqual([])
-})
-
-test('pane scope: an independent run in another pane is not discovered even in the same cwd', async () => {
-  const found = await discoverSingleRun({ cwd: SCOPE_CWD, sessionId: 'other-session', paneId: 'pane-other', parent: 'pane-other' })
-  expect(Object.keys(found)).toEqual([])
-})
-
-test('pane scope: an unresolved session cwd and pane never admit unowned runs', async () => {
-  const found = await discoverSingleRun({ cwd: SCOPE_CWD, sessionId: 'other-session' }, { PWD: undefined, HERDR_PANE_ID: undefined })
-  expect(Object.keys(found)).toEqual([])
-})
-
-test('pane scope: a run owned through paneId is discovered whatever its cwd', async () => {
-  const found = await discoverSingleRun({ cwd: '/elsewhere', sessionId: 'owned-session', paneId: 'pane-current' })
-  expect(Object.keys(found)).toEqual(['ext-1'])
-})
-
-test('pane scope: a run owned through parent is discovered whatever its cwd', async () => {
-  const found = await discoverSingleRun({ cwd: '/elsewhere', sessionId: 'owned-session', parent: 'pane-current' })
-  expect(Object.keys(found)).toEqual(['ext-1'])
-})
-
-test('pane scope: an admitted run is dropped once its ownership link no longer matches the session', async () => {
-  resetAll()
-  const content = `${JSON.stringify({ t: SCOPE_NOW - 1000, type: 'start', cli: 'codex', model: 'gpt-6.1-terra', pid: 4001, cwd: SCOPE_CWD, paneId: 'pane-current' })}\n`
-  const env: Record<string, string | undefined> = { HOME: '/home/user', HERDR_JEV_STATE_DIR: SCOPE_STATE, HERDR_PANE_ID: 'pane-current', PWD: SCOPE_CWD }
-  const fake = fakeEngine({
+  return fakeEngine({
     env,
     files: new Map([[`${SCOPE_STATE}/runs/ext-1/events.jsonl`, { content, mtimeMs: SCOPE_NOW - 1000 }]]),
     dirs: new Map([[`${SCOPE_STATE}/runs`, [{ name: 'ext-1', kind: 'dir', size: 0, mtimeMs: SCOPE_NOW - 1000, isLink: false }]]]),
     now: () => SCOPE_NOW,
     onRun: async argv => (argv[0] === 'ps' ? { exitCode: 0, stdout: 'S+\n', stderr: '' } : { exitCode: 0, stdout: '/bin/x', stderr: '' }),
   })
+}
+
+const scopeEnv = (extra: Record<string, string | undefined> = {}): Record<string, string | undefined> => ({
+  HOME: '/home/user',
+  HERDR_JEV_STATE_DIR: SCOPE_STATE,
+  HERDR_PANE_ID: 'pane-current',
+  PWD: SCOPE_CWD,
+  ...extra,
+})
+
+const foreign = { sessionId: 'other-session' }
+const owned = { cwd: '/elsewhere', sessionId: 'owned-session' }
+const SCOPE_CASES: [string, Record<string, unknown>, Record<string, string | undefined>, string[]][] = [
+  ['an independent run in the same cwd is not discovered', { ...foreign, cwd: SCOPE_CWD }, {}, []],
+  ['an independent run in a child cwd is not discovered', { ...foreign, cwd: `${SCOPE_CWD}/pkg/deep` }, {}, []],
+  ['an independent run in an ancestor cwd is not discovered', { ...foreign, cwd: '/work' }, {}, []],
+  ['an independent run in another pane is not discovered even in the same cwd', { ...foreign, cwd: SCOPE_CWD, paneId: 'pane-other', parent: 'pane-other' }, {}, []],
+  ['an unresolved session cwd and pane never admit unowned runs', { ...foreign, cwd: SCOPE_CWD }, { PWD: undefined, HERDR_PANE_ID: undefined }, []],
+  ['a run owned through paneId is discovered whatever its cwd', { ...owned, paneId: 'pane-current' }, {}, ['ext-1']],
+  ['a run owned through parent is discovered whatever its cwd', { ...owned, parent: 'pane-current' }, {}, ['ext-1']],
+]
+
+for (const [name, startEvent, env, expected] of SCOPE_CASES) {
+  test(`pane scope: ${name}`, async () => {
+    const found = await discoverExternalRuns(scopeEngine(startEvent, scopeEnv(env)), { force: true })
+    expect(Object.keys(found)).toEqual(expected)
+  })
+}
+
+test('pane scope: an admitted run is dropped once its ownership link no longer matches the session', async () => {
+  const env = scopeEnv()
+  const fake = scopeEngine({ cwd: SCOPE_CWD, paneId: 'pane-current' }, env)
   expect(Object.keys(await discoverExternalRuns(fake, { force: true }))).toEqual(['ext-1'])
   env.HERDR_PANE_ID = 'pane-other'
   expect(Object.keys(await discoverExternalRuns(fake, { force: true }))).toEqual([])
   expect(snapshotActivity()['ext-1']).toBeUndefined()
 })
+
+function mountFakeFs(on: Parameters<typeof wire>[0], files: Map<string, FakeFsFile>, dirs: Map<string, FakeDirEntry[]>): void {
+  on('fs.list', (_$, e) => {
+    const entries = dirs.get(e.path)
+    if (entries === undefined) throw new Error('ENOENT')
+    return { value: entries } as never
+  })
+  on('fs.stat', (_$, e) => {
+    const f = files.get(e.path)
+    if (f !== undefined) {
+      return { value: { kind: 'file', size: new TextEncoder().encode(f.content).length, mtimeMs: f.mtimeMs, isLink: false } }
+    }
+    throw new Error('ENOENT')
+  })
+  on('fs.read', (_$, e) => ({ value: files.get(e.path)?.content ?? '' }))
+}
 
 test('pane scope: a child linked by parentRunId still enriches its delegation while an unlinked run in the same cwd stays out', live, async ($, on) => {
   resetAll()
@@ -1391,19 +1387,7 @@ test('pane scope: a child linked by parentRunId still enriches its delegation wh
       { name: 'codex-foreign', kind: 'dir', size: 0, mtimeMs: now - 500, isLink: false },
     ]],
   ])
-  on('fs.list', (_$, e) => {
-    const entries = dirs.get(e.path)
-    if (entries === undefined) throw new Error('ENOENT')
-    return { value: entries } as never
-  })
-  on('fs.stat', (_$, e) => {
-    const f = files.get(e.path)
-    if (f !== undefined) {
-      return { value: { kind: 'file', size: new TextEncoder().encode(f.content).length, mtimeMs: f.mtimeMs, isLink: false } }
-    }
-    throw new Error('ENOENT')
-  })
-  on('fs.read', (_$, e) => ({ value: files.get(e.path)?.content ?? '' }))
+  mountFakeFs(on, files, dirs)
   seen.runHook = async (argv) => {
     if (argv.includes('panes')) {
       return { exitCode: 0, stdout: JSON.stringify({ status: 'started', eventsFile: wrapperFile, host: 'background' }), stderr: '' }
