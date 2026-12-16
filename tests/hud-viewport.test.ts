@@ -15,6 +15,10 @@ const state: HudState = {
   health: { lockouts: [], breakers: [], activeLockouts: 0, openBreakers: 0 },
 };
 
+test("HUD restores visibility before the truncation marker at a style boundary", () => {
+  expect(clipTerminalLine("\x1b[8mabc\x1b[0mxyz", 4)).toBe("\x1b[8mabc\x1b[0m…");
+});
+
 test("HUD clips whole emoji across ANSI color changes", () => {
   const emoji = "👩‍\x1b[31m💻";
   expect(clipTerminalLine(emoji + "abc", 3)).toBe(emoji + "…\x1b[0m");
