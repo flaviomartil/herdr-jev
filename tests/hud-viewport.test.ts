@@ -16,19 +16,21 @@ const state: HudState = {
 };
 
 test("HUD restores visibility before the truncation marker at a style boundary", () => {
-  expect(clipTerminalLine("\x1b[8mabc\x1b[0mxyz", 4)).toBe("\x1b[8mabc\x1b[0m…");
+  for (const suffix of ["\x1b[0m", "\x1b[39m\x1b[0m", "\x1b[0;31m", ""]) {
+    expect(clipTerminalLine("\x1b[8mabc" + suffix + "xyz", 4)).toBe("\x1b[8mabc\x1b[0m…");
+  }
 });
 
 test("HUD clips whole emoji across ANSI color changes", () => {
   const emoji = "👩‍\x1b[31m💻";
-  expect(clipTerminalLine(emoji + "abc", 3)).toBe(emoji + "…\x1b[0m");
+  expect(clipTerminalLine(emoji + "abc", 3)).toBe(emoji + "\x1b[0m…");
   expect(clipTerminalLine(emoji + "abc", 2)).toBe("…");
   const narrow = clipTerminalLine("x".repeat(37) + emoji + "\u200b\ufe0fx", 40);
   expect(Bun.stringWidth(narrow)).toBeLessThanOrEqual(40);
   expect(narrow.startsWith("x".repeat(37))).toBe(true);
   const colored = clipTerminalLine("\x1b[31m" + "x".repeat(37) + emoji + "\u200b\ufe0fx", 40);
   expect(colored.startsWith("\x1b[31m")).toBe(true);
-  expect(colored.endsWith("\x1b[0m")).toBe(true);
+  expect(colored.endsWith("\x1b[0m…")).toBe(true);
   expect(Bun.stringWidth(colored)).toBeLessThanOrEqual(40);
 });
 

@@ -22,13 +22,7 @@ export function clipTerminalLine(text: string, width: number, ellipsis = "…"):
     let result = "";
     let styled = false;
     for (const [index, part] of parts.entries()) {
-      if (length === 0) {
-        if (styled && /^\x1b\[(?:0*|28)m$/.test(part)) {
-          result += part;
-          styled = part === "\x1b[28m";
-        }
-        break;
-      }
+      if (length === 0) break;
       if (index % 2 === 1) {
         result += part;
         styled = true;
@@ -38,7 +32,7 @@ export function clipTerminalLine(text: string, width: number, ellipsis = "…"):
       if (length < part.length) break;
       length -= part.length;
     }
-    return result + marker + (styled ? "\x1b[0m" : "");
+    return result + (styled ? "\x1b[0m" : "") + marker;
   };
   let clipped = prefix(keep);
   if (Bun.stringWidth(clipped) <= width) return clipped;
