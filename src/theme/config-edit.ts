@@ -130,15 +130,52 @@ interface TomlLine {
 const TOML_HEADER = /^\s*\[(\[)?\s*([^\[\]]*?)\s*\]\]?\s*(#.*)?\r?$/;
 const TOML_STRING = /^(\s*)(["']?)([A-Za-z0-9_-]+)\2(\s*=\s*)("(?:[^"\\\n]|\\.)*"|'[^'\n]*')([^\n]*)$/;
 
+function tomlKeyParts(raw: string): string[] | undefined {
+  const parts: string[] = [];
+  let i = 0;
+  try {
+    for (;;) {
+      while (raw[i] === " " || raw[i] === "\t") i += 1;
+      if (raw[i] === '"') {
+        const end = skipString(raw, i);
+        parts.push(JSON.parse(raw.slice(i, end)) as string);
+        i = end;
+      } else if (raw[i] === "'") {
+        const end = raw.indexOf("'", i + 1);
+        if (end === -1) return undefined;
+        parts.push(raw.slice(i + 1, end));
+        i = end + 1;
+      } else {
+        const bare = /^[A-Za-z0-9_-]+/.exec(raw.slice(i));
+        if (!bare) return undefined;
+        parts.push(bare[0]);
+        i += bare[0].length;
+      }
+      while (raw[i] === " " || raw[i] === "\t") i += 1;
+      if (i >= raw.length) return parts;
+      if (raw[i] !== ".") return undefined;
+      i += 1;
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+function tomlHeaderName(line: string): { name: string; array: boolean } | undefined {
+  const head = TOML_HEADER.exec(line);
+  if (!head) return undefined;
+  return { name: tomlKeyParts(head[2])?.join(".") ?? head[2], array: Boolean(head[1]) };
+}
+
 function tomlScan(lines: string[], table: string, key: string): { line?: TomlLine; header: number; firstHeader: number } {
   let current = "";
   let header = -1;
   let firstHeader = -1;
   let line: TomlLine | undefined;
   lines.forEach((raw, index) => {
-    const head = TOML_HEADER.exec(raw);
+    const head = tomlHeaderName(raw);
     if (head) {
-      current = head[1] ? `[[${head[2]}]]` : head[2];
+      current = head.array ? `[[${head.name}]]` : head.name;
       if (firstHeader === -1) firstHeader = index;
       if (current === table) header = index;
       return;
@@ -206,7 +243,11 @@ function removeTableInsert(text: string, inserted: string): string | undefined {
   const [, prefix, header, entry] = parsed;
   const bare = (line: string) => line.replace(/\r?\n$/, "");
   const lines = text.split(/(?<=\n)/);
-  const headers = lines.flatMap((line, index) => (bare(line).trim() === header ? [index] : []));
+  const target = tomlHeaderName(header)?.name;
+  const headers = lines.flatMap((line, index) => {
+    const found = tomlHeaderName(bare(line));
+    return found && !found.array && found.name === target ? [index] : [];
+  });
   if (headers.length !== 1) return undefined;
   const start = headers[0];
   let end = start + 1;
@@ -232,4 +273,79 @@ export function removeInserted(text: string, inserted: string, at?: number): str
   if (first === -1 || first !== text.lastIndexOf(inserted)) return undefined;
   const glued = /^[\w"'-]/.test(inserted) && /[\w"'-]/.test(text[first - 1] ?? "");
   return glued ? undefined : splice(first);
+}
+
+function stripJsonc(text: string): string {
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === '"') {
+      const end = skipString(text, i);
+      out += text.slice(i, end);
+      i = end;
+    } else if (text.startsWith("//", i) || text.startsWith("/*", i)) {
+      i = skipSpace(text, i);
+    } else if (text[i] === ",") {
+      const next = skipSpace(text, i + 1);
+      if (text[next] !== "}" && text[next] !== "]") out += ",";
+      i += 1;
+    } else {
+      out += text[i];
+      i += 1;
+    }
+  }
+  return out;
+}
+
+function parseConfig(format: ConfigFormat, text: string): unknown {
+  if (format === "json") return JSON.parse(stripJsonc(text));
+  if (typeof Bun === "undefined") throw new Error("no TOML parser available");
+  return Bun.TOML.parse(text);
+}
+
+function isTable(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) && !(value instanceof Date);
+}
+
+function withoutKeys(value: unknown, paths: string[][]): unknown {
+  const copy = JSON.parse(JSON.stringify(value)) as unknown;
+  for (const path of paths) {
+    let node: unknown = copy;
+    for (const part of path.slice(0, -1)) node = isTable(node) ? node[part] : undefined;
+    if (isTable(node)) delete node[path[path.length - 1]];
+  }
+  const prune = (node: unknown): void => {
+    if (!isTable(node)) return;
+    for (const [name, child] of Object.entries(node)) {
+      prune(child);
+      if (isTable(child) && Object.keys(child).length === 0) delete node[name];
+    }
+  };
+  prune(copy);
+  return copy;
+}
+
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, item) =>
+    isTable(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : item,
+  );
+}
+
+export function assertOnlyChanged(format: ConfigFormat, before: string, after: string, paths: string[][]): void {
+  const label = format === "json" ? "JSON" : "TOML";
+  let original: unknown;
+  let result: unknown;
+  try {
+    original = parseConfig(format, before);
+  } catch {
+    throw new Error(`current config is not valid ${label}`);
+  }
+  try {
+    result = parseConfig(format, after);
+  } catch {
+    throw new Error(`result would not be valid ${label}`);
+  }
+  if (canonical(withoutKeys(original, paths)) !== canonical(withoutKeys(result, paths))) {
+    throw new Error("result would change more than the theme key");
+  }
 }

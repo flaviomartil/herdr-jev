@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { ARC_PALETTES } from "../claude-plugin/hooks/arc-palette.js";
 import { ARC_PALETTES as PLUGIN_PALETTES } from "../claude-plugin/hooks/arc-theme.js";
 import { ARC_ROLE_MAP, renderThemeFiles, rolesFor, THEME_TARGETS, type ArcToken, type ThemeTarget } from "../src/theme/arc-map.js";
-import { getConfigValue, removeInserted, setConfigValue } from "../src/theme/config-edit.js";
+import { assertOnlyChanged, getConfigValue, removeInserted, setConfigValue } from "../src/theme/config-edit.js";
 import { installThemes, themeStatus, type ThemeOptions, UNSUPPORTED_THEME_CLIENTS, uninstallThemes } from "../src/theme/install.js";
 
 const REPO_DIR = resolve(import.meta.dir, "..");
@@ -340,6 +340,63 @@ describe("config editor", () => {
     expect(removeInserted(edit.text, edit.inserted as string, edit.at)).toBe(original);
   });
 
+  test.each([
+    ["[tui]"],
+    ["[ tui ]"],
+    ['["tui"]'],
+    ["['tui']"],
+    ['["tui" ]'],
+    ['[ "tui" ]'],
+    ["  [tui]   # the tui table"],
+    ['\t["tui" ]\t# quoted'],
+  ])("toml recognises the table header %p, edits inside it and undoes exactly", (header) => {
+    const original = `model = "x"\n\n${header}\nnotifications = true\n\n[other]\ntheme = "keep"\n`;
+    const edit = setConfigValue("toml", original, ["tui", "theme"], "arc");
+    expect(edit.text).toBe(`model = "x"\n\n${header}\ntheme = "arc"\nnotifications = true\n\n[other]\ntheme = "keep"\n`);
+    const parsed = Bun.TOML.parse(edit.text) as { tui: { theme: string }; other: { theme: string } };
+    expect(parsed.tui.theme).toBe("arc");
+    expect(parsed.other.theme).toBe("keep");
+    expect(removeInserted(edit.text, edit.inserted as string, edit.at)).toBe(original);
+    const present = original.replace("notifications = true", `theme   =\t'dark'  # mine\nnotifications = true`);
+    expect(getConfigValue("toml", present, ["tui", "theme"])).toBe("dark");
+    expect(setConfigValue("toml", present, ["tui", "theme"], "arc").text).toBe(present.replace("'dark'", '"arc"'));
+    expect(() => assertOnlyChanged("toml", original, edit.text, [["tui", "theme"]])).not.toThrow();
+  });
+
+  test.each([
+    ['theme = "auto"\n'],
+    ['"theme" = "auto"\n'],
+    ["'theme' = 'auto'  # x\n"],
+    ['theme="auto"# x\n'],
+    ['  theme\t=\t"auto"\n'],
+  ])("toml top-level key written as %p is replaced in place", (line) => {
+    const original = `# head\n${line}other = 1\n\n["editor" ]\ncommand = ""\n`;
+    expect(getConfigValue("toml", original, ["theme"])).toBe("auto");
+    const edit = setConfigValue("toml", original, ["theme"], "arc");
+    expect((Bun.TOML.parse(edit.text) as { theme: string }).theme).toBe("arc");
+    expect(edit.text.replace(/theme\W*=\W*"arc"/, "").length).toBe(original.replace(/theme\W*=\W*(["'])auto\1/, "").length);
+    expect(assertOnlyChanged("toml", original, edit.text, [["theme"]])).toBeUndefined();
+  });
+
+  test("toml inserts a missing top-level key before a quoted-key first table", () => {
+    const original = 'other = 1\n\n["editor" ]\ncommand = ""\n';
+    const edit = setConfigValue("toml", original, ["theme"], "arc");
+    expect(edit.text).toBe('other = 1\n\ntheme = "arc"\n["editor" ]\ncommand = ""\n');
+    expect(removeInserted(edit.text, edit.inserted as string, edit.at)).toBe(original);
+  });
+
+  test("the change check accepts JSONC and a theme-only difference and rejects anything else", () => {
+    const original = '{\n  // keep\n  "a": [1, 2,],\n  "s": "x, }",\n}\n';
+    const edited = setConfigValue("json", original, ["theme"], "arc").text;
+    expect(() => assertOnlyChanged("json", original, edited, [["theme"]])).not.toThrow();
+    expect(() => assertOnlyChanged("json", original, edited.replace('"x, }"', '"y"'), [["theme"]])).toThrow(/more than the theme key/);
+    expect(() => assertOnlyChanged("json", original, '{"a": 1,, "theme": "arc"}', [["theme"]])).toThrow(/not be valid JSON/);
+    expect(() => assertOnlyChanged("json", "{not json", edited, [["theme"]])).toThrow(/current config is not valid JSON/);
+    expect(() => assertOnlyChanged("toml", 'a = 1\n', 'a = 1\n[tui]\n[tui]\n', [["tui", "theme"]])).toThrow(/not be valid TOML/);
+    expect(() => assertOnlyChanged("toml", 'a = 1\n', 'a = 2\n[tui]\ntheme = "arc"\n', [["tui", "theme"]])).toThrow(/more than the theme key/);
+    expect(() => assertOnlyChanged("toml", 'a = 1\n', 'a = 1\n[tui]\ntheme = "arc"\n', [["tui", "theme"]])).not.toThrow();
+  });
+
   test("toml refuses layouts it cannot edit safely", () => {
     expect(() => setConfigValue("toml", 'tui.theme = "x"\n', ["tui", "theme"], "arc")).toThrow();
     expect(() => setConfigValue("toml", "tui = { theme = \"x\" }\n", ["tui", "theme"], "arc")).toThrow();
@@ -582,6 +639,73 @@ describe("theme installer", () => {
     });
   });
 
+  test("a Codex config with a quoted table header, other keys and a secret is activated and undone byte for byte", () => {
+    withFixture((fx) => {
+      const original = `model = "gpt-5"\napi_key = "${SECRET}"\n\n["tui" ]\nnotifications = true\n\n[mcp_servers.x]\ncommand = "echo"\n`;
+      writeFileSync(fx.configs.codex, original);
+      const first = installThemes(opts(fx, { activate: true, targets: ["codex"] }));
+      expect(first.find((action) => action.subject === realpathSync(fx.configs.codex))?.status).toBe("activated");
+      const text = readFileSync(fx.configs.codex, "utf8");
+      expect(text).toBe(original.replace('["tui" ]\n', '["tui" ]\ntheme = "arc"\n'));
+      const parsed = Bun.TOML.parse(text) as { api_key: string; tui: { theme: string; notifications: boolean } };
+      expect(parsed.tui).toEqual({ theme: "arc", notifications: true });
+      expect(parsed.api_key).toBe(SECRET);
+      expect(JSON.stringify(first)).not.toContain(SECRET);
+      const light = installThemes(opts(fx, { activate: true, targets: ["codex"], mode: "light" }));
+      expect(light.find((action) => action.subject === realpathSync(fx.configs.codex))?.status).toBe("activated");
+      expect(readFileSync(fx.configs.codex, "utf8")).toBe(original.replace('["tui" ]\n', '["tui" ]\ntheme = "arc-light"\n'));
+      const removed = uninstallThemes(opts(fx));
+      expect(removed.find((action) => action.subject === realpathSync(fx.configs.codex))?.status).toBe("restored");
+      expect(readFileSync(fx.configs.codex, "utf8")).toBe(original);
+    });
+  });
+
+  test("a Kimi tui.toml with a quoted theme key is activated and undone byte for byte", () => {
+    withFixture((fx) => {
+      const original = `# prefs\n"theme" = "auto" # pick\ntoken = "${SECRET}"\n\n["editor" ]\ncommand = ""\n`;
+      writeFileSync(fx.configs.kimi, original);
+      installThemes(opts(fx, { activate: true, targets: ["kimi"] }));
+      expect(readFileSync(fx.configs.kimi, "utf8")).toBe(original.replace('"auto"', '"arc"'));
+      uninstallThemes(opts(fx));
+      expect(readFileSync(fx.configs.kimi, "utf8")).toBe(original);
+    });
+  });
+
+  test("when the edited result would change more than the theme key nothing is written and the other clients continue", () => {
+    withFixture((fx) => {
+      const tricky = `description = """\n[tui]\nnote\n"""\napi_key = "${SECRET}"\n`;
+      writeFileSync(fx.configs.codex, tricky);
+      const before = sha(fx.configs.codex);
+      const actions = installThemes(opts(fx, { activate: true }));
+      const codex = actions.find((action) => action.subject === realpathSync(fx.configs.codex));
+      expect(codex?.status).toBe("failed");
+      expect(codex?.note).toContain("activation failed");
+      expect(codex?.note).toContain("more than the theme key");
+      expect(JSON.stringify(actions)).not.toContain(SECRET);
+      expect(sha(fx.configs.codex)).toBe(before);
+      expect(existsSync(`${fx.configs.codex}.jev-theme.bak`)).toBe(false);
+      expect(actions.filter((action) => action.status === "activated")).toHaveLength(3);
+      const registry = JSON.parse(readFileSync(fx.registryPath, "utf8"));
+      expect(Object.keys(registry.activations)).toHaveLength(3);
+      expect(installThemes(opts(fx, { activate: true, dryRun: true, targets: ["codex"] })).find((action) => action.status === "failed")).toBeDefined();
+    });
+  });
+
+  test("uninstall writes nothing and keeps the record when the current config no longer parses", () => {
+    withFixture((fx) => {
+      installThemes(opts(fx, { activate: true, targets: ["codex"] }));
+      writeFileSync(fx.configs.codex, `${readFileSync(fx.configs.codex, "utf8")}= = =\n`);
+      const before = sha(fx.configs.codex);
+      const removed = uninstallThemes(opts(fx));
+      const config = removed.find((action) => action.subject === realpathSync(fx.configs.codex));
+      expect(config?.status).toBe("failed");
+      expect(config?.note).toContain("restore failed");
+      expect(sha(fx.configs.codex)).toBe(before);
+      expect(existsSync(join(fx.home, ".codex/themes/arc.tmTheme"))).toBe(true);
+      expect(Object.keys(JSON.parse(readFileSync(fx.registryPath, "utf8")).activations)).toHaveLength(1);
+    });
+  });
+
   test("a registered theme path that is no longer a regular file is kept, not reported as removed", () => {
     withFixture((fx) => {
       installThemes(opts(fx, { targets: ["kimi"] }));
@@ -726,6 +850,19 @@ describe("herdr-jev theme CLI", () => {
       expect(removed.status).toBe(0);
       expect(removed.stdout.match(/restored/g)).toHaveLength(4);
       for (const target of THEME_TARGETS) expect(readFileSync(fx.configs[target], "utf8")).toBe(ORIGINALS[target]);
+    });
+  });
+
+  test("a failed activation exits with status 1 and names the reason without printing the config", () => {
+    withFixture((fx) => {
+      writeFileSync(fx.configs.codex, `description = """\n[tui]\nnote\n"""\napi_key = "${SECRET}"\n`);
+      const before = sha(fx.configs.codex);
+      const run = runTheme(fx, ["install", "--target", "codex", "--activate"]);
+      expect(run.status).toBe(1);
+      expect(run.stdout).toContain("[codex] failed");
+      expect(run.stdout).toContain("activation failed");
+      expect(`${run.stdout}${run.stderr}`).not.toContain(SECRET);
+      expect(sha(fx.configs.codex)).toBe(before);
     });
   });
 

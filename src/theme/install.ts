@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { resolveInstallLockPath, withSyncFileLock } from "../adapters/install.js";
 import { resolveStateDir } from "../herdr/state-dir.js";
 import { activeThemeName, type ArcPaletteMode, renderThemeFiles, THEME_TARGETS, type ThemeTarget, themeName } from "./arc-map.js";
-import { type ConfigFormat, getConfigValue, removeInserted, setConfigValue } from "./config-edit.js";
+import { assertOnlyChanged, type ConfigFormat, getConfigValue, removeInserted, setConfigValue } from "./config-edit.js";
 
 export const UNSUPPORTED_THEME_CLIENTS = ["kiro", "antigravity"] as const;
 
@@ -289,6 +289,11 @@ function activate(
     return { status: "skipped", note: `unsupported config layout (${(err as Error).message})` };
   }
   if (text === original) return { status: "unchanged", note: "theme already active" };
+  try {
+    assertOnlyChanged(layout.format, original, text, [...layout.wanted(mode), ...(existing?.edits ?? [])].map((entry) => entry.path));
+  } catch (err) {
+    return { status: "failed", note: `activation failed: ${(err as Error).message}; config left unchanged` };
+  }
   if (dryRun) return { status: "would-activate" };
   const backup = `${config}.jev-theme.bak`;
   let ownedBackup = existing?.backup;
@@ -362,6 +367,13 @@ function restore(config: string, format: ConfigFormat, activation: Activation, d
     return { status: "skipped", note: `unsupported config layout (${(err as Error).message})` };
   }
   if (reverted.stuck) return { status: "skipped", note: STUCK_NOTE };
+  if (reverted.text !== source) {
+    try {
+      assertOnlyChanged(format, source, reverted.text, activation.edits.map((edit) => edit.path));
+    } catch (err) {
+      return { status: "failed", note: `restore failed: ${(err as Error).message}; config left unchanged` };
+    }
+  }
   if (!dryRun && reverted.text !== source) writeAtomic(config, reverted.text, statSync(config).mode & 0o777);
   if (reverted.skipped.length > 0) {
     const changed = reverted.skipped.map((edit) => edit.path.join(".")).join(", ");
@@ -382,7 +394,7 @@ export function uninstallThemes(options: ThemeOptions = {}): ThemeAction[] {
       if (!targets.has(activation.target)) continue;
       const result = restore(config, layoutFor(activation.target, env).format, activation, dryRun);
       actions.push({ target: activation.target, subject: config, ...result });
-      if (result.status === "skipped") unrestored.add(activation.target);
+      if (result.status === "skipped" || result.status === "failed") unrestored.add(activation.target);
       else if (!dryRun) delete registry.activations[config];
     }
     for (const [path, entry] of Object.entries(registry.files)) {

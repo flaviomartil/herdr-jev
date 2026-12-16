@@ -2347,6 +2347,7 @@ function parseThemeOptions(options: { target?: string; mode?: string }): {
 function printThemeActions(actions: import("./theme/install.js").ThemeAction[]): void {
   for (const action of actions) {
     console.log(`[${action.target}] ${action.status} ${action.subject}${action.note ? ` (${action.note})` : ""}`);
+    if (action.status === "failed") process.exitCode = 1;
   }
 }
 
