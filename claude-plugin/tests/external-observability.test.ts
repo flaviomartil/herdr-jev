@@ -12,7 +12,6 @@ import {
 } from '../hooks/activity'
 import {
   discoverExternalRuns,
-  isWorkspaceRelatedCwd,
   resetDelegation,
   resolveHerdrStateDir,
 } from '../hooks/delegation'
@@ -116,6 +115,22 @@ function fakeEngine(init: {
       set: async () => ({ isSet: true, version: 1 }),
     },
   } as unknown as EngineInterface
+}
+
+function mountFakeFs(on: Parameters<typeof wire>[0], files: Map<string, FakeFsFile>, dirs: Map<string, FakeDirEntry[]>): void {
+  on('fs.list', (_$, e) => {
+    const entries = dirs.get(e.path)
+    if (entries === undefined) throw new Error('ENOENT')
+    return { value: entries } as never
+  })
+  on('fs.stat', (_$, e) => {
+    const f = files.get(e.path)
+    if (f !== undefined) {
+      return { value: { kind: 'file', size: new TextEncoder().encode(f.content).length, mtimeMs: f.mtimeMs, isLink: false } }
+    }
+    throw new Error('ENOENT')
+  })
+  on('fs.read', (_$, e) => ({ value: files.get(e.path)?.content ?? '' }))
 }
 
 test('identity & art: opencode is first-class with distinct color, theme, label and sprite; antigravity normalizes to agy', () => {
@@ -296,31 +311,31 @@ test('discovery: finds opencode/codex/agy runs, filters stale runs, keeps recent
   const now = 10_000_000
   await seen.clock.advance(now - 1_000_000)
   const stateDir = '/state-test'
-  mock.env(on, { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir })
+  mock.env(on, { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir, HERDR_PANE_ID: 'pane-current' })
 
   const ocLog = [
-    JSON.stringify({ t: now - 30_000, type: 'start', cli: 'opencode', sessionId: 'oc1', model: 'opencode-go/muse-ember-1.1-free', cwd: CWD, pid: 101 }),
+    JSON.stringify({ t: now - 30_000, type: 'start', cli: 'opencode', sessionId: 'oc1', model: 'opencode-go/muse-ember-1.1-free', cwd: CWD, paneId: 'pane-current', pid: 101 }),
     JSON.stringify({ t: now - 10_000, type: 'tool', phase: 'start', callId: 'c1', tool: 'Bash', summary: 'bun test' }),
     JSON.stringify({ t: now - 5_000, type: 'usage', inputTokens: 8000, outputTokens: 2000, costUsd: 0.04 }),
   ].join('\n') + '\n'
 
   const agyDoneLog = [
-    JSON.stringify({ t: now - 15 * 60_000, type: 'start', cli: 'agy', sessionId: 'ag1', model: 'gemini-4-neon', cwd: CWD }),
+    JSON.stringify({ t: now - 15 * 60_000, type: 'start', cli: 'agy', sessionId: 'ag1', model: 'gemini-4-neon', cwd: CWD, paneId: 'pane-current' }),
     JSON.stringify({ t: now - 10 * 60_000, type: 'exit', code: 0, outcome: 'done', result: 'reviewed diff' }),
   ].join('\n') + '\n'
 
   const codexLivePidLog = [
-    JSON.stringify({ t: now - 20 * 60_000, type: 'start', cli: 'codex', sessionId: 'cx1', model: 'gpt-6.1-terra', cwd: CWD, pid: 5555 }),
+    JSON.stringify({ t: now - 20 * 60_000, type: 'start', cli: 'codex', sessionId: 'cx1', model: 'gpt-6.1-terra', cwd: CWD, paneId: 'pane-current', pid: 5555 }),
     JSON.stringify({ t: now - 20 * 60_000, type: 'status', status: 'blocked', reason: 'approval' }),
   ].join('\n') + '\n'
 
   const staleDoneLog = [
-    JSON.stringify({ t: now - 45 * 60_000, type: 'start', cli: 'codex', model: 'gpt-6-luna' }),
+    JSON.stringify({ t: now - 45 * 60_000, type: 'start', cli: 'codex', model: 'gpt-6-luna', paneId: 'pane-current' }),
     JSON.stringify({ t: now - 45 * 60_000, type: 'exit', code: 1, outcome: 'failed', tail: 'old quota' }),
   ].join('\n') + '\n'
 
   const staleDeadLog = [
-    JSON.stringify({ t: now - 25 * 60_000, type: 'start', cli: 'codex', model: 'gpt-6-luna', pid: 9999 }),
+    JSON.stringify({ t: now - 25 * 60_000, type: 'start', cli: 'codex', model: 'gpt-6-luna', paneId: 'pane-current', pid: 9999 }),
   ].join('\n') + '\n'
 
   const files = new Map<string, FakeFsFile>([
@@ -341,7 +356,7 @@ test('discovery: finds opencode/codex/agy runs, filters stale runs, keeps recent
   ])
   let listCalls = 0
   const fake = fakeEngine({
-    env: { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir },
+    env: { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir, HERDR_PANE_ID: 'pane-current' },
     files,
     dirs,
     now: () => now,
@@ -366,19 +381,7 @@ test('discovery: finds opencode/codex/agy runs, filters stale runs, keeps recent
   expect(listCalls).toBe(1)
 
   // /jev pane renders discovered runs live (no extra fs.list needed because throttle holds the fresh discovery)
-  on('fs.list', (_$, e) => {
-    const entries = dirs.get(e.path)
-    if (entries === undefined) throw new Error('ENOENT')
-    return { value: entries } as never
-  })
-  on('fs.stat', (_$, e) => {
-    const f = files.get(e.path)
-    if (f !== undefined) {
-      return { value: { kind: 'file', size: new TextEncoder().encode(f.content).length, mtimeMs: f.mtimeMs, isLink: false } }
-    }
-    throw new Error('ENOENT')
-  })
-  on('fs.read', (_$, e) => ({ value: files.get(e.path)?.content ?? '' }))
+  mountFakeFs(on, files, dirs)
   seen.runHook = async (argv) => {
     if (argv[0] === 'ps' && argv.includes('5555')) return { exitCode: 0, stdout: 'S+\n', stderr: '' }
     if (argv[0] === 'ps' && argv.includes('9999')) return { exitCode: 1, stdout: '', stderr: '' }
@@ -536,7 +539,7 @@ test('discovery: >256KB events.jsonl preserves start metadata from head chunk wh
   expect(fullBytes.length).toBeGreaterThan(262_144)
 
   const fake = fakeEngine({
-    env: { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir },
+    env: { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir, HERDR_PANE_ID: 'w2:p1' },
     files: new Map([[bigFile, { content: full, mtimeMs: now - 1_000 }]]),
     dirs: new Map([[`${stateDir}/runs`, [{ name: bigId, kind: 'dir', size: 0, mtimeMs: now - 1_000, isLink: false }]]]),
     now: () => now,
@@ -629,8 +632,8 @@ test('usage accumulation, legacy status.state/tool.status fallbacks, and dead-PI
   const deadFile = `${stateDir}/runs/codex-dead/events.jsonl`
   let probes = 0
   const fake = fakeEngine({
-    env: { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir },
-    files: new Map([[deadFile, { content: `${JSON.stringify({ t: now - 25 * 60_000, type: 'start', cli: 'codex', model: 'gpt-6-luna', pid: 8888 })}\n`, mtimeMs: now - 25 * 60_000 }]]),
+    env: { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir, HERDR_PANE_ID: 'pane-current' },
+    files: new Map([[deadFile, { content: `${JSON.stringify({ t: now - 25 * 60_000, type: 'start', cli: 'codex', model: 'gpt-6-luna', paneId: 'pane-current', pid: 8888 })}\n`, mtimeMs: now - 25 * 60_000 }]]),
     dirs: new Map([[`${stateDir}/runs`, [{ name: 'codex-dead', kind: 'dir', size: 0, mtimeMs: now - 25 * 60_000, isLink: false }]]]),
     now: () => now,
     onRun: async (argv) => {
@@ -791,7 +794,7 @@ test('G3/Q2 log rotation: tailDiscoveredRun and tailExternal reset cursor when f
   const discFile = `${stateDir}/runs/${discId}/events.jsonl`
 
   const initialLog = [
-    JSON.stringify({ t: now - 5000, type: 'start', cli: 'opencode', model: 'opencode-go/muse-ember-1.1-free' }),
+    JSON.stringify({ t: now - 5000, type: 'start', cli: 'opencode', model: 'opencode-go/muse-ember-1.1-free', paneId: 'pane-current' }),
     JSON.stringify({ t: now - 4000, type: 'out', line: 'a'.repeat(400) }),
     JSON.stringify({ t: now - 3000, type: 'tool', phase: 'done', callId: 'c1', tool: 'Read', summary: 'before.ts' }),
   ].join('\n') + '\n'
@@ -802,7 +805,7 @@ test('G3/Q2 log rotation: tailDiscoveredRun and tailExternal reset cursor when f
   ])
   let fakeNow = now
   const fake = fakeEngine({
-    env: { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir },
+    env: { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir, HERDR_PANE_ID: 'pane-current' },
     files,
     dirs,
     now: () => fakeNow,
@@ -813,7 +816,7 @@ test('G3/Q2 log rotation: tailDiscoveredRun and tailExternal reset cursor when f
 
   // Simulate 2MB -> 1MB rotation where file shrinks strictly below previous cursor
   const rotatedLog = [
-    JSON.stringify({ t: now - 5000, type: 'start', cli: 'opencode', model: 'opencode-go/muse-ember-1.1-free' }),
+    JSON.stringify({ t: now - 5000, type: 'start', cli: 'opencode', model: 'opencode-go/muse-ember-1.1-free', paneId: 'pane-current' }),
     JSON.stringify({ t: now + 1000, type: 'tool', phase: 'done', callId: 'c2', tool: 'Edit', summary: 'after-rotate.ts' }),
   ].join('\n') + '\n'
   expect(new TextEncoder().encode(rotatedLog).length).toBeLessThan(new TextEncoder().encode(initialLog).length)
@@ -1003,19 +1006,7 @@ test('G6 dedupe: adapter child run linked via parentRunId enriches parent delega
       { name: 'opencode-ses99', kind: 'dir', size: 0, mtimeMs: now, isLink: false },
     ]],
   ])
-  on('fs.list', (_$, e) => {
-    const entries = dirs.get(e.path)
-    if (entries === undefined) throw new Error('ENOENT')
-    return { value: entries } as never
-  })
-  on('fs.stat', (_$, e) => {
-    const f = files.get(e.path)
-    if (f !== undefined) {
-      return { value: { kind: 'file', size: new TextEncoder().encode(f.content).length, mtimeMs: f.mtimeMs, isLink: false } }
-    }
-    throw new Error('ENOENT')
-  })
-  on('fs.read', (_$, e) => ({ value: files.get(e.path)?.content ?? '' }))
+  mountFakeFs(on, files, dirs)
   seen.runHook = async (argv) => {
     if (argv.includes('panes')) {
       return { exitCode: 0, stdout: JSON.stringify({ status: 'started', eventsFile: wrapperFile, host: 'background' }), stderr: '' }
@@ -1117,7 +1108,7 @@ test('G10 portability: Windows env uses USERPROFILE, $.fs.read for >256KB logs, 
   const bigFile = `${stateDir}\\runs\\${bigId}\\events.jsonl`
   const deadFile = `${stateDir}\\runs\\${deadId}\\events.jsonl`
 
-  const head = `${JSON.stringify({ t: now - 20 * 60_000, type: 'start', cli: 'codex', sessionId: 'win-s1', model: 'gpt-6.1-terra', pid: 4141 })}\n`
+  const head = `${JSON.stringify({ t: now - 20 * 60_000, type: 'start', cli: 'codex', sessionId: 'win-s1', model: 'gpt-6.1-terra', paneId: 'pane-current', pid: 4141 })}\n`
   const filler = `${JSON.stringify({ t: now - 15 * 60_000, type: 'out', line: 'w'.repeat(200) })}\n`.repeat(1400)
   const tail = `${JSON.stringify({ t: now - 12 * 60_000, type: 'tool', phase: 'done', tool: 'Edit', summary: 'src\\win.ts' })}\n`
   const full = head + filler + tail
@@ -1125,10 +1116,10 @@ test('G10 portability: Windows env uses USERPROFILE, $.fs.read for >256KB logs, 
 
   const seenCommands: string[] = []
   const fake = fakeEngine({
-    env: { OS: 'Windows_NT', USERPROFILE: 'C:\\Users\\dev' },
+    env: { OS: 'Windows_NT', USERPROFILE: 'C:\\Users\\dev', HERDR_PANE_ID: 'pane-current' },
     files: new Map([
       [bigFile, { content: full, mtimeMs: now - 12 * 60_000 }],
-      [deadFile, { content: `${JSON.stringify({ t: now - 20 * 60_000, type: 'start', cli: 'codex', model: 'gpt-6-luna', pid: 9090 })}\n`, mtimeMs: now - 20 * 60_000 }],
+      [deadFile, { content: `${JSON.stringify({ t: now - 20 * 60_000, type: 'start', cli: 'codex', model: 'gpt-6-luna', paneId: 'pane-current', pid: 9090 })}\n`, mtimeMs: now - 20 * 60_000 }],
     ]),
     dirs: new Map([
       [`${stateDir}\\runs`, [
@@ -1170,10 +1161,10 @@ test('Q13 non-blocking render: /jev serves cached snapshot immediately while thr
   await seen.clock.advance(now - 1_000_000)
   const stateDir = '/state-q13'
   const runFile = `${stateDir}/runs/opencode-async/events.jsonl`
-  mock.env(on, { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir })
+  mock.env(on, { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir, HERDR_PANE_ID: 'pane-current' })
 
   const ocLog = [
-    JSON.stringify({ t: now - 1000, type: 'start', cli: 'opencode', sessionId: 's-async', model: 'opencode-go/muse-ember-1.1-free', cwd: CWD }),
+    JSON.stringify({ t: now - 1000, type: 'start', cli: 'opencode', sessionId: 's-async', model: 'opencode-go/muse-ember-1.1-free', cwd: CWD, paneId: 'pane-current' }),
     JSON.stringify({ t: now - 500, type: 'tool', phase: 'start', callId: 'a1', tool: 'Bash', summary: 'bun test' }),
   ].join('\n') + '\n'
 
@@ -1226,18 +1217,8 @@ test('Q13 non-blocking render: /jev serves cached snapshot immediately while thr
   await ui.unmount()
 })
 
-test('#45-1 workspace scoping, zombie pruning and 12 active / 6 done discovery caps', async () => {
+test('#45-1 pane scoping, zombie pruning and 12 active / 6 done discovery caps', async () => {
   resetAll()
-  expect(isWorkspaceRelatedCwd('/work/repo', '/work/repo')).toBe(true)
-  expect(isWorkspaceRelatedCwd('/work/repo/', '/work/repo')).toBe(true)
-  expect(isWorkspaceRelatedCwd('/work/repo/sub/dir', '/work/repo')).toBe(false)
-  expect(isWorkspaceRelatedCwd('/work', '/work/repo')).toBe(false)
-  expect(isWorkspaceRelatedCwd('/work/repo-other', '/work/repo')).toBe(false)
-  expect(isWorkspaceRelatedCwd('/tmp/daemon-xyz', '/work/repo')).toBe(false)
-  expect(isWorkspaceRelatedCwd('/', '/work/repo')).toBe(false)
-  expect(isWorkspaceRelatedCwd(undefined, '/work/repo')).toBe(false)
-  expect(isWorkspaceRelatedCwd(undefined, undefined)).toBe(true)
-
   const now = 12_000_000
   const stateDir = '/state-scope'
   const sessionCwd = '/work/herdr-jev'
@@ -1264,14 +1245,14 @@ test('#45-1 workspace scoping, zombie pruning and 12 active / 6 done discovery c
   for (let i = 0; i < 15; i += 1) {
     const ts = now - (20 - i) * 1000
     addRun(`opencode-act-${i}`, [
-      { t: ts, type: 'start', cli: 'opencode', model: 'opencode-go/muse-ember-1.1-free', cwd: sessionCwd, pid: 2000 + i },
+      { t: ts, type: 'start', cli: 'opencode', model: 'opencode-go/muse-ember-1.1-free', cwd: sessionCwd, paneId: 'pane-current', pid: 2000 + i },
     ], ts)
   }
   // 9 recently finished / idle in-workspace runs -> capped at 6 newest done
   for (let i = 0; i < 9; i += 1) {
     const ts = now - (30 - i) * 1000
     addRun(`agy-idle-${i}`, [
-      { t: ts - 1000, type: 'start', cli: 'agy', model: 'gemini-4-neon', cwd: sessionCwd, pid: 3000 + i },
+      { t: ts - 1000, type: 'start', cli: 'agy', model: 'gemini-4-neon', cwd: sessionCwd, paneId: 'pane-current', pid: 3000 + i },
       { t: ts, type: 'status', status: 'idle' },
     ], ts)
   }
@@ -1306,6 +1287,115 @@ test('#45-1 workspace scoping, zombie pruning and 12 active / 6 done discovery c
   expect(doneOrIdleIds).toHaveLength(6)
 })
 
+const SCOPE_NOW = 14_000_000
+const SCOPE_STATE = '/state-pane-scope'
+const SCOPE_CWD = '/work/herdr-jev'
+
+function scopeEngine(startEvent: Record<string, unknown>, env: Record<string, string | undefined>): EngineInterface {
+  resetAll()
+  const content = `${JSON.stringify({ t: SCOPE_NOW - 1000, type: 'start', cli: 'codex', model: 'gpt-6.1-terra', pid: 4001, ...startEvent })}\n`
+  return fakeEngine({
+    env,
+    files: new Map([[`${SCOPE_STATE}/runs/ext-1/events.jsonl`, { content, mtimeMs: SCOPE_NOW - 1000 }]]),
+    dirs: new Map([[`${SCOPE_STATE}/runs`, [{ name: 'ext-1', kind: 'dir', size: 0, mtimeMs: SCOPE_NOW - 1000, isLink: false }]]]),
+    now: () => SCOPE_NOW,
+    onRun: async argv => (argv[0] === 'ps' ? { exitCode: 0, stdout: 'S+\n', stderr: '' } : { exitCode: 0, stdout: '/bin/x', stderr: '' }),
+  })
+}
+
+const scopeEnv = (extra: Record<string, string | undefined> = {}): Record<string, string | undefined> => ({
+  HOME: '/home/user',
+  HERDR_JEV_STATE_DIR: SCOPE_STATE,
+  HERDR_PANE_ID: 'pane-current',
+  PWD: SCOPE_CWD,
+  ...extra,
+})
+
+const foreign = { sessionId: 'other-session' }
+const owned = { cwd: '/elsewhere', sessionId: 'owned-session' }
+const SCOPE_CASES: [string, Record<string, unknown>, Record<string, string | undefined>, string[]][] = [
+  ['an independent run in the same cwd is not discovered', { ...foreign, cwd: SCOPE_CWD }, {}, []],
+  ['an independent run in a child cwd is not discovered', { ...foreign, cwd: `${SCOPE_CWD}/pkg/deep` }, {}, []],
+  ['an independent run in an ancestor cwd is not discovered', { ...foreign, cwd: '/work' }, {}, []],
+  ['an independent run in another pane is not discovered even in the same cwd', { ...foreign, cwd: SCOPE_CWD, paneId: 'pane-other', parent: 'pane-other' }, {}, []],
+  ['an unresolved session cwd and pane never admit unowned runs', { ...foreign, cwd: SCOPE_CWD }, { PWD: undefined, HERDR_PANE_ID: undefined }, []],
+  ['a run owned through paneId is discovered whatever its cwd', { ...owned, paneId: 'pane-current' }, {}, ['ext-1']],
+  ['a run owned through parent is discovered whatever its cwd', { ...owned, parent: 'pane-current' }, {}, ['ext-1']],
+]
+
+for (const [name, startEvent, env, expected] of SCOPE_CASES) {
+  test(`pane scope: ${name}`, async () => {
+    const found = await discoverExternalRuns(scopeEngine(startEvent, scopeEnv(env)), { force: true })
+    expect(Object.keys(found)).toEqual(expected)
+  })
+}
+
+test('pane scope: an admitted run is dropped once its ownership link no longer matches the session', async () => {
+  const env = scopeEnv()
+  const fake = scopeEngine({ cwd: SCOPE_CWD, paneId: 'pane-current' }, env)
+  expect(Object.keys(await discoverExternalRuns(fake, { force: true }))).toEqual(['ext-1'])
+  env.HERDR_PANE_ID = 'pane-other'
+  expect(Object.keys(await discoverExternalRuns(fake, { force: true }))).toEqual([])
+  expect(snapshotActivity()['ext-1']).toBeUndefined()
+})
+
+test('pane scope: a child linked by parentRunId still enriches its delegation while an unlinked run in the same cwd stays out', live, async ($, on) => {
+  resetAll()
+  const seen = wire(on)
+  const now = 13_000_000
+  await seen.clock.advance(now - 1_000_000)
+  const stateDir = '/state-pane-scope-live'
+  const wrapperFile = `${stateDir}/runs/wrap-1/events.jsonl`
+  const childFile = `${stateDir}/runs/opencode-owned/events.jsonl`
+  const foreignFile = `${stateDir}/runs/codex-foreign/events.jsonl`
+  mock.env(on, { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir })
+
+  const wrapperBody = `${JSON.stringify({ t: now - 1000, type: 'start', cli: 'opencode', model: 'opencode-go/muse-ember-1.1-free' })}\n`
+  const foreignBody = `${JSON.stringify({ t: now - 500, type: 'start', cli: 'codex', sessionId: 'other-session', model: 'gpt-6.1-terra', cwd: CWD, pid: 7001 })}\n`
+  const files = new Map<string, FakeFsFile>([
+    [wrapperFile, { content: wrapperBody, mtimeMs: now - 1000 }],
+    [foreignFile, { content: foreignBody, mtimeMs: now - 500 }],
+  ])
+  const dirs = new Map<string, FakeDirEntry[]>([
+    [`${stateDir}/runs`, [
+      { name: 'wrap-1', kind: 'dir', size: 0, mtimeMs: now - 1000, isLink: false },
+      { name: 'opencode-owned', kind: 'dir', size: 0, mtimeMs: now, isLink: false },
+      { name: 'codex-foreign', kind: 'dir', size: 0, mtimeMs: now - 500, isLink: false },
+    ]],
+  ])
+  mountFakeFs(on, files, dirs)
+  seen.runHook = async (argv) => {
+    if (argv.includes('panes')) {
+      return { exitCode: 0, stdout: JSON.stringify({ status: 'started', eventsFile: wrapperFile, host: 'background' }), stderr: '' }
+    }
+    if (argv[0] === 'ps') return { exitCode: 0, stdout: 'S+\n', stderr: '' }
+    return { exitCode: 0, stdout: '/bin/x', stderr: '' }
+  }
+
+  await start($)
+  const delOut = await $.tool.call({ tool: 'mcp__herdr-jev__harness_delegate', tool_use_id: 'd-scope', tasks: [{ task: 'Fix scoped card', prefer: 'opencode' }] } as never)
+  const extRunId = (JSON.parse(String(delOut.result)) as { runs: { extRunId: string }[] }).runs[0]!.extRunId
+
+  const childBody = [
+    JSON.stringify({ t: now, type: 'start', cli: 'opencode', sessionId: 'ses-owned', parentRunId: extRunId, model: 'opencode-go/muse-ember-1.1-free', cwd: CWD }),
+    JSON.stringify({ t: now + 100, type: 'tool', phase: 'done', callId: 't1', tool: 'Edit', summary: 'src/router.ts', durationMs: 80 }),
+  ].join('\n') + '\n'
+  files.set(childFile, { content: childBody, mtimeMs: now + 100 })
+
+  const ui = await jevUi($)
+  await settle()
+  await seen.clock.advance(400)
+  await settle()
+
+  const raw = seen.state.get('herdr-jev.activity') as { shape?: string; value?: Record<string, { toolCount: number }> } | Record<string, { toolCount: number }> | undefined
+  const acts = (raw && 'shape' in raw && raw.shape !== undefined ? raw.value : raw) ?? {}
+  expect(acts[extRunId]?.toolCount).toBe(1)
+  expect(acts['opencode-owned']).toBeUndefined()
+  expect(acts['codex-foreign']).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /codex/ })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('#45-2 idle status and dead PID are never counted as working, and external runs never trigger Stop missing', live, async ($, on) => {
   resetAll()
   const now = 13_000_000
@@ -1315,7 +1405,7 @@ test('#45-2 idle status and dead PID are never counted as working, and external 
       `${stateDir}/runs/agy-stopped-idle/events.jsonl`,
       {
         content: [
-          JSON.stringify({ t: now - 5000, type: 'start', cli: 'agy', model: 'gemini-4-neon', effort: 'xhigh', cwd: CWD, pid: 5151 }),
+          JSON.stringify({ t: now - 5000, type: 'start', cli: 'agy', model: 'gemini-4-neon', effort: 'xhigh', cwd: CWD, paneId: 'pane-current', pid: 5151 }),
           JSON.stringify({ t: now - 3000, type: 'tool', phase: 'done', callId: 't1', tool: 'edit_file', summary: 'delegation.ts' }),
           JSON.stringify({ t: now - 1000, type: 'status', status: 'idle' }),
         ].join('\n') + '\n',
@@ -1326,7 +1416,7 @@ test('#45-2 idle status and dead PID are never counted as working, and external 
       `${stateDir}/runs/agy-fresh-dead-pid/events.jsonl`,
       {
         content: [
-          JSON.stringify({ t: now - 2000, type: 'start', cli: 'agy', model: 'gemini-4-neon', cwd: CWD, pid: 6262 }),
+          JSON.stringify({ t: now - 2000, type: 'start', cli: 'agy', model: 'gemini-4-neon', cwd: CWD, paneId: 'pane-current', pid: 6262 }),
           JSON.stringify({ t: now - 1000, type: 'status', status: 'working' }),
         ].join('\n') + '\n',
         mtimeMs: now - 1000,
@@ -1336,7 +1426,7 @@ test('#45-2 idle status and dead PID are never counted as working, and external 
       `${stateDir}/runs/codex-live-work/events.jsonl`,
       {
         content: [
-          JSON.stringify({ t: now - 4000, type: 'start', cli: 'codex', model: 'gpt-6.1-terra', cwd: CWD, pid: 7373 }),
+          JSON.stringify({ t: now - 4000, type: 'start', cli: 'codex', model: 'gpt-6.1-terra', cwd: CWD, paneId: 'pane-current', pid: 7373 }),
           JSON.stringify({ t: now - 2000, type: 'tool', phase: 'start', callId: 't2', tool: 'run_command', summary: 'bun test' }),
         ].join('\n') + '\n',
         mtimeMs: now - 2000,
@@ -1352,7 +1442,7 @@ test('#45-2 idle status and dead PID are never counted as working, and external 
   ])
 
   const fake = fakeEngine({
-    env: { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir, PWD: CWD },
+    env: { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir, HERDR_PANE_ID: 'pane-current' },
     files,
     dirs,
     now: () => now,
@@ -1397,20 +1487,8 @@ test('#45-2 idle status and dead PID are never counted as working, and external 
   // Live /jev pane: only 1 active (codex-live-work), 1 done (agy-stopped-idle), and ZERO Stop missing even if crew.gone marks external id
   const seen = wire(on)
   await seen.clock.advance(now - 1_000_000)
-  mock.env(on, { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir })
-  on('fs.list', (_$, e) => {
-    const list = dirs.get(e.path)
-    if (list === undefined) throw new Error('ENOENT')
-    return { value: list } as never
-  })
-  on('fs.stat', (_$, e) => {
-    const f = files.get(e.path)
-    if (f !== undefined) {
-      return { value: { kind: 'file', size: new TextEncoder().encode(f.content).length, mtimeMs: f.mtimeMs, isLink: false } }
-    }
-    throw new Error('ENOENT')
-  })
-  on('fs.read', (_$, e) => ({ value: files.get(e.path)?.content ?? '' }))
+  mock.env(on, { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir, HERDR_PANE_ID: 'pane-current' })
+  mountFakeFs(on, files, dirs)
   seen.runHook = async (argv) => {
     if (argv[0] === 'ps' && argv.includes('5151')) return { exitCode: 0, stdout: 'S+\n', stderr: '' }
     if (argv[0] === 'ps' && argv.includes('6262')) return { exitCode: 1, stdout: '', stderr: '' }
@@ -1491,7 +1569,7 @@ test('#45-3 Needs you ignores passive failed external runs and #45-4 shows model
   for (let i = 0; i < 7; i += 1) {
     const id = `agy-w-${i}`
     const content = [
-      JSON.stringify({ t: now - 5000, type: 'start', cli: 'agy', model: 'gemini-4-neon', effort: 'xhigh', cwd: CWD, pid: 8100 + i }),
+      JSON.stringify({ t: now - 5000, type: 'start', cli: 'agy', model: 'gemini-4-neon', effort: 'xhigh', cwd: CWD, paneId: 'pane-current', pid: 8100 + i }),
       JSON.stringify({ t: now - 2000, type: 'tool', phase: 'start', callId: `c${i}`, tool: 'edit_file', summary: `mod-${i}.ts` }),
       JSON.stringify({ t: now - 1000, type: 'status', status: 'working' }),
     ].join('\n') + '\n'
@@ -1500,7 +1578,7 @@ test('#45-3 Needs you ignores passive failed external runs and #45-4 shows model
   }
   const seen = wire(on)
   await seen.clock.advance(now - 1_000_000)
-  mock.env(on, { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir })
+  mock.env(on, { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir, HERDR_PANE_ID: 'pane-current' })
   on('fs.list', (_$, e) => {
     if (e.path === `${stateDir}/runs`) return { value: entries } as never
     throw new Error('ENOENT')
@@ -1553,25 +1631,25 @@ test('#53-1 status: error with live PID and no exit is inactive, caps at 6 done,
   for (let i = 0; i < 8; i += 1) {
     const ts = now - (10 - i) * 1000
     addRun(`agy-err-${i}`, [
-      { t: ts - 1000, type: 'start', cli: 'agy', model: 'gemini-4-neon', cwd: CWD, pid: 9100 + i },
+      { t: ts - 1000, type: 'start', cli: 'agy', model: 'gemini-4-neon', cwd: CWD, paneId: 'pane-current', pid: 9100 + i },
       { t: ts, type: 'status', status: 'error', message: 'provider timeout' },
     ], ts)
   }
   // 1 older (45m ago) status: 'error' run with STILL-LIVE host PID -> must expire at EXT_RECENT_DONE_MS (30m)
   const oldTs = now - 45 * 60_000
   addRun('agy-err-old-live-pid', [
-    { t: oldTs - 1000, type: 'start', cli: 'agy', model: 'gemini-4-neon', cwd: CWD, pid: 9299 },
+    { t: oldTs - 1000, type: 'start', cli: 'agy', model: 'gemini-4-neon', cwd: CWD, paneId: 'pane-current', pid: 9299 },
     { t: oldTs, type: 'status', status: 'error', message: 'stale error' },
   ], oldTs)
   // 1 fresh crashed working run with dead PID -> still dropped immediately
   addRun('agy-crashed-dead-pid', [
-    { t: now - 2000, type: 'start', cli: 'agy', model: 'gemini-4-neon', cwd: CWD, pid: 9399 },
+    { t: now - 2000, type: 'start', cli: 'agy', model: 'gemini-4-neon', cwd: CWD, paneId: 'pane-current', pid: 9399 },
     { t: now - 1000, type: 'status', status: 'working' },
   ], now - 1000)
 
   let everyCalls = 0
   const fake = fakeEngine({
-    env: { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir, PWD: CWD },
+    env: { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir, HERDR_PANE_ID: 'pane-current' },
     files,
     dirs: new Map([[`${stateDir}/runs`, entries]]),
     now: () => now,
@@ -1644,7 +1722,7 @@ test('#53-3 ensureTail cancels cleanly when agy goes idle or error (no exit) and
       runFile,
       {
         content: [
-          JSON.stringify({ t: now - 2000, type: 'start', cli: 'agy', model: 'gemini-4-neon', cwd: CWD, pid: 9501 }),
+          JSON.stringify({ t: now - 2000, type: 'start', cli: 'agy', model: 'gemini-4-neon', cwd: CWD, paneId: 'pane-current', pid: 9501 }),
           JSON.stringify({ t: now - 1000, type: 'tool', phase: 'start', callId: 't1', tool: 'read_file', summary: 'delegation.ts' }),
         ].join('\n') + '\n',
         mtimeMs: now - 1000,
@@ -1658,7 +1736,7 @@ test('#53-3 ensureTail cancels cleanly when agy goes idle or error (no exit) and
   const timers: Array<{ cb: () => void; cancelled: boolean }> = []
   let statCalls = 0
   const fake = fakeEngine({
-    env: { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir, PWD: CWD },
+    env: { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir, HERDR_PANE_ID: 'pane-current' },
     files,
     dirs,
     now: () => now,
@@ -1736,14 +1814,14 @@ test('#53-bonus classic/pixelCrew active row renders externalActionSummary for e
   const stateDir = '/state-pixel-ext'
   const runFile = `${stateDir}/runs/agy-pixel-1/events.jsonl`
   const log = [
-    JSON.stringify({ t: now - 4000, type: 'start', cli: 'agy', model: 'gemini-4-neon', effort: 'xhigh', cwd: CWD, pid: 9601 }),
+    JSON.stringify({ t: now - 4000, type: 'start', cli: 'agy', model: 'gemini-4-neon', effort: 'xhigh', cwd: CWD, paneId: 'pane-current', pid: 9601 }),
     JSON.stringify({ t: now - 2000, type: 'tool', phase: 'start', callId: 'p1', tool: 'edit_file', summary: 'mod-pane.tsx' }),
     JSON.stringify({ t: now - 1000, type: 'status', status: 'working' }),
   ].join('\n') + '\n'
 
   const seen = wire(on)
   await seen.clock.advance(now - 1_000_000)
-  mock.env(on, { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir })
+  mock.env(on, { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir, HERDR_PANE_ID: 'pane-current' })
   on('fs.list', (_$, e) => {
     if (e.path === `${stateDir}/runs`) {
       return { value: [{ name: 'agy-pixel-1', kind: 'dir', size: 0, mtimeMs: now - 1000, isLink: false }] } as never

@@ -723,40 +723,6 @@ const joinPath = (base: string, ...parts: string[]): string => {
 const normalizeFilePath = (path: string): string =>
   trimSlash(path.trim().replaceAll('\\', '/').replace(/\/+/g, '/'))
 
-const isRootPath = (norm: string): boolean =>
-  norm === '/' || (norm.length === 3 && norm[1] === ':' && norm[2] === '/') || (norm.length === 2 && norm[1] === ':')
-
-export function isWorkspaceRelatedCwd(runCwd: string | undefined, sessionCwd: string | undefined): boolean {
-  if (sessionCwd === undefined || sessionCwd.trim() === '') return true
-  if (runCwd === undefined || runCwd.trim() === '') return false
-  let a = normalizeFilePath(runCwd)
-  let b = normalizeFilePath(sessionCwd)
-  if (isRootPath(a) || isRootPath(b)) return a === b
-  if (/^[A-Za-z]:/.test(a) && /^[A-Za-z]:/.test(b)) {
-    a = a.toLowerCase()
-    b = b.toLowerCase()
-  }
-  return a === b
-}
-
-async function resolveSessionCwd($: EngineInterface): Promise<string | undefined> {
-  try {
-    const fromRoot = await $.session.root()
-    if (typeof fromRoot === 'string' && fromRoot.trim() !== '') return fromRoot.trim()
-  } catch {
-    // Session root may be unavailable in standalone unit tests.
-  }
-  try {
-    const fromCwd = await $.session.cwd()
-    if (typeof fromCwd === 'string' && fromCwd.trim() !== '') return fromCwd.trim()
-  } catch {
-    // Session cwd may be unavailable in standalone unit tests.
-  }
-  const fromPwd = (await $.env.get('PWD').catch(() => undefined))?.trim()
-  if (fromPwd) return fromPwd
-  return undefined
-}
-
 const expandHomePath = (path: string, home: string | undefined): string => {
   const trimmed = path.trim()
   if (home !== undefined && home !== '') {
@@ -1300,7 +1266,7 @@ export function scheduleExternalDiscovery($: EngineInterface, options?: PluginOp
 
 export function discoverExternalRuns(
   $: EngineInterface,
-  opts: { force?: boolean; publish?: boolean; options?: PluginOptions; sessionCwd?: string | null } = {},
+  opts: { force?: boolean; publish?: boolean; options?: PluginOptions } = {},
 ): Promise<Record<string, RichActivity>> {
   if (discoverInflight !== null) return discoverInflight
   const epoch = discoverEpoch
@@ -1320,8 +1286,6 @@ export function discoverExternalRuns(
     if (epoch !== discoverEpoch) return {}
     if (!Array.isArray(entries)) return discoveredExternalActivities()
 
-    const sessionCwd =
-      opts.sessionCwd !== undefined ? (opts.sessionCwd ?? undefined) : await resolveSessionCwd($)
     const sessionPaneId =
       (await $.env.get('HERDR_PANE_ID').catch(() => undefined))?.trim() ||
       (await $.env.get('TMUX_PANE').catch(() => undefined))?.trim() ||
@@ -1375,12 +1339,11 @@ export function discoverExternalRuns(
       if (run.ext?.file != null) knownFiles.add(normalizeFilePath(run.ext.file))
     }
 
-    const isRunInScope = (meta: { cwd?: string; paneId?: string; parent?: string; parentRunId?: string }): boolean => {
-      if (sessionCwd === undefined) return true
+    const isRunInScope = (meta: { paneId?: string; parent?: string; parentRunId?: string }): boolean => {
       if (meta.parentRunId !== undefined && parentRunTargets.has(meta.parentRunId)) return true
       if (meta.paneId !== undefined && knownPaneIds.has(meta.paneId)) return true
       if (meta.parent !== undefined && knownParents.has(meta.parent)) return true
-      return isWorkspaceRelatedCwd(meta.cwd, sessionCwd)
+      return false
     }
 
     type Candidate = { id: string; file: string; refTs: number; ended: boolean; pidAlive?: boolean; changed: boolean }

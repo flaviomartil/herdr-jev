@@ -114,7 +114,8 @@ export function buildLine(ctx: Ctx, entry: Entry, interactive: boolean): string 
   const inactivitySec = entry.inactivitySec !== null && entry.inactivitySec !== undefined ? safeNonNegInt(entry.inactivitySec, "inactivitySec") : null;
   const attemptsLeft = entry.attemptsLeft !== undefined ? safeNonNegInt(entry.attemptsLeft, "attemptsLeft") : undefined;
   const bin = shq(workerBin(ctx));
-  const worker = [bin, "worker-run", "--cli", shq(entry.cli), "--model", shq(entry.model),
+  const worker = [...(entry.session ? [`HERDR_JEV_PARENT=${shq(entry.session)}`] : []),
+    bin, "worker-run", "--cli", shq(entry.cli), "--model", shq(entry.model),
     ...(entry.effort ? ["--effort", shq(entry.effort)] : []),
     ...(entry.role ? ["--role", shq(entry.role)] : []),
     "--prompt-file", shq(entry.promptFile), "--run-id", shq(entry.runId), "--cwd", shq(entry.cwd),
