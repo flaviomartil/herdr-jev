@@ -206,7 +206,11 @@ describe("statusline git context from real repositories", () => {
       mkdirSync(join(generated, "inner"));
       const alias = join(root, "alias");
       symlinkSync(repo, alias);
-      const sha = git(repo, "rev-parse", "--short", "HEAD");
+      const sha = git(repo, "rev-parse", "HEAD").slice(0, 7);
+      const bare = join(root, "herdr-jev-bare.git");
+      git(root, "clone", "-q", "--bare", repo, bare);
+      const fromBare = join(root, "from-bare");
+      git(bare, "worktree", "add", "-q", fromBare, "main");
 
       const scenarios: Array<[string, string, { branch: string; detachedAt: string | null; worktree: { repo: string; name: string } | null }]> = [
         ["main checkout", repo, { branch: "main", detachedAt: null, worktree: null }],
@@ -215,6 +219,7 @@ describe("statusline git context from real repositories", () => {
         ["linked worktree", generated, { branch: "feat/x", detachedAt: null, worktree: { repo: "herdr-jev", name: GENERATED } }],
         ["linked worktree subdirectory", join(generated, "inner"), { branch: "feat/x", detachedAt: null, worktree: { repo: "herdr-jev", name: GENERATED } }],
         ["detached linked worktree", detached, { branch: "HEAD", detachedAt: sha, worktree: { repo: "herdr-jev", name: "detached-wt" } }],
+        ["worktree of a bare repository", fromBare, { branch: "main", detachedAt: null, worktree: { repo: "herdr-jev-bare", name: "from-bare" } }],
       ];
 
       const statuses = readStatuses(scenarios.map(([, cwd]) => cwd));

@@ -1,6 +1,6 @@
 import { clipTerminalLine } from "../hud/terminal-width.js";
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { healthFile, type HealthData } from "../failover/health.js";
@@ -211,6 +211,8 @@ const MAX_STDIN_BYTES = 64 * 1024;
 const STDIN_TIMEOUT_MS = 2000;
 const NO_UNTIL_TTL_MS = 86_400_000;
 const GENERATED_ID_LENGTH = 6;
+const SHORT_COMMIT_LENGTH = 7;
+const GIT_POINTER_MAX_BYTES = 4096;
 const CLAUDE_USAGE_FRESH_MS = 15 * 60_000;
 const BIDI_INVISIBLE_RE = /[\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
 const RESET = "\x1b[0m";
@@ -1945,28 +1947,46 @@ export function parseStatusLineInput(raw: string): StatusLineInput {
 
 const CONFLICT_CODES = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
 
-function readGitLines(cwd: string, args: string[]): string[] | null {
-  const res = spawnSync("git", ["-C", cwd, "--no-optional-locks", ...args], {
-    encoding: "utf8",
-    timeout: 350,
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  if (res.status !== 0 || typeof res.stdout !== "string") return null;
-  return res.stdout.split(/\r?\n/).filter((l) => l.length > 0);
+interface GitCheckout {
+  topLevel: string;
+  gitDir: string;
 }
 
-function readShortHead(cwd: string): string | null {
-  return readGitLines(cwd, ["rev-parse", "--short", "HEAD"])?.[0] ?? null;
+function locateGitCheckout(cwd: string): GitCheckout | null {
+  let dir: string;
+  try {
+    dir = realpathSync(cwd);
+  } catch {
+    return null;
+  }
+  for (;;) {
+    const dotGit = join(dir, ".git");
+    try {
+      if (statSync(dotGit).isDirectory()) return { topLevel: dir, gitDir: dotGit };
+      const pointer = readBoundedHead(dotGit, GIT_POINTER_MAX_BYTES)?.match(/^gitdir:\s*(.+?)\s*$/m);
+      return pointer?.[1] ? { topLevel: dir, gitDir: resolve(dir, pointer[1]) } : null;
+    } catch {
+      const parent = dirname(dir);
+      if (parent === dir) return null;
+      dir = parent;
+    }
+  }
 }
 
-function readLinkedWorktree(cwd: string): StatusLineWorktreeInfo | null {
-  const lines = readGitLines(cwd, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel"]);
-  if (!lines || lines.length !== 3) return null;
-  const [gitDir, commonDir] = lines as [string, string, string];
-  if (gitDir === commonDir) return null;
+function readDetachedCommit(checkout: GitCheckout | null): string | null {
+  if (!checkout) return null;
+  const head = readBoundedHead(join(checkout.gitDir, "HEAD"), GIT_POINTER_MAX_BYTES)?.trim();
+  return head && /^[0-9a-f]{40,64}$/i.test(head) ? head.slice(0, SHORT_COMMIT_LENGTH) : null;
+}
+
+function readLinkedWorktree(checkout: GitCheckout | null): StatusLineWorktreeInfo | null {
+  if (!checkout) return null;
+  const commonRef = readBoundedHead(join(checkout.gitDir, "commondir"), GIT_POINTER_MAX_BYTES)?.trim();
+  if (!commonRef) return null;
+  const commonDir = resolve(checkout.gitDir, commonRef);
   const commonName = basename(commonDir);
   const repo = commonName === ".git" ? basename(dirname(commonDir)) : commonName.replace(/\.git$/, "");
-  return { repo, name: basename(lines[2]!) };
+  return { repo, name: basename(checkout.topLevel) };
 }
 
 export function readGitStatus(cwd?: string): StatusLineGitInfo | null {
@@ -2024,10 +2044,11 @@ export function readGitStatus(cwd?: string): StatusLineGitInfo | null {
       if (x !== " ") staged += 1;
       if (y !== " ") unstaged += 1;
     }
+    const checkout = locateGitCheckout(cwd);
     return {
       branch,
-      detachedAt: branch === "HEAD" ? readShortHead(cwd) : null,
-      worktree: readLinkedWorktree(cwd),
+      detachedAt: branch === "HEAD" ? readDetachedCommit(checkout) : null,
+      worktree: readLinkedWorktree(checkout),
       dirty,
       staged,
       unstaged,
