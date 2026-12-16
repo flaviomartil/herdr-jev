@@ -253,6 +253,7 @@ function revertEdits(format: ConfigFormat, source: string, edits: EditRecord[]):
       stuck = true;
     } else text = reverted;
   }
+  if (edits.length > 0) getConfigValue(format, text, edits[0].path);
   return { text, skipped, stuck };
 }
 

@@ -65,8 +65,10 @@ function tree(root: string): string[] {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name);
       if (entry.name === ".bun") continue;
-      if (entry.isDirectory()) walk(full);
-      else out.push(`${full}:${sha(full)}`);
+      if (entry.isDirectory()) {
+        out.push(`${full}/`);
+        walk(full);
+      } else out.push(`${full}:${sha(full)}`);
     }
   };
   walk(root);
@@ -536,6 +538,18 @@ describe("theme installer", () => {
       expect(Object.keys(JSON.parse(readFileSync(fx.registryPath, "utf8")).activations)).toHaveLength(1);
       installThemes(opts(fx, { activate: true, targets: ["codex"], mode: "light" }));
       expect(readFileSync(fx.configs.codex, "utf8")).toBe(before);
+    });
+  });
+
+  test("removing a key inserted into an empty JSON object leaves valid JSON when the client added keys after it", () => {
+    withFixture((fx) => {
+      writeFileSync(fx.configs.pi, "{}");
+      installThemes(opts(fx, { activate: true, targets: ["pi"] }));
+      expect(readFileSync(fx.configs.pi, "utf8")).toBe('{"theme": "arc"}');
+      writeFileSync(fx.configs.pi, '{\n  "theme": "arc",\n  "foo": 1\n}\n');
+      const removed = uninstallThemes(opts(fx));
+      expect(removed.find((action) => action.subject === realpathSync(fx.configs.pi))?.status).toBe("restored");
+      expect(JSON.parse(readFileSync(fx.configs.pi, "utf8"))).toEqual({ foo: 1 });
     });
   });
 

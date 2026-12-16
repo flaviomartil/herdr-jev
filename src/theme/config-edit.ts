@@ -202,8 +202,13 @@ export function setConfigValue(format: ConfigFormat, text: string, path: string[
 
 export function removeInserted(text: string, inserted: string, at?: number): string | undefined {
   const table = /^(\r?\n)*\[/.test(inserted);
-  const splice = (index: number) =>
-    table && text.length > index + inserted.length ? undefined : `${text.slice(0, index)}${text.slice(index + inserted.length)}`;
+  const member = inserted.startsWith('"');
+  const splice = (index: number) => {
+    const end = index + inserted.length;
+    if (table && text.length > end) return undefined;
+    const comma = member ? /^\s*,/.exec(text.slice(end)) : null;
+    return `${text.slice(0, index)}${text.slice(end + (comma ? comma[0].length : 0))}`;
+  };
   if (at !== undefined && text.startsWith(inserted, at)) return splice(at);
   const first = text.indexOf(inserted);
   if (first === -1 || first !== text.lastIndexOf(inserted)) return undefined;
