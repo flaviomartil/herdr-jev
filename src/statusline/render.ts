@@ -210,7 +210,9 @@ export interface RenderStatusLineOptions {
 const MAX_STDIN_BYTES = 64 * 1024;
 const STDIN_TIMEOUT_MS = 2000;
 const NO_UNTIL_TTL_MS = 86_400_000;
+const GENERATED_ID_MIN_LENGTH = 12;
 const GENERATED_ID_LENGTH = 6;
+const GIT_LOCATION_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"] as const;
 const SHORT_COMMIT_LENGTH = 7;
 const GIT_POINTER_MAX_BYTES = 4096;
 const CLAUDE_USAGE_FRESH_MS = 15 * 60_000;
@@ -773,10 +775,17 @@ interface ResolvedGit {
   conflicts: number;
 }
 
+function isHexCode(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+}
+
 function readableWorktreeName(name: string): string {
-  const match = name.match(/^((?:.*[-_.])?)([0-9a-f]{8,})$/i);
-  if (!match || !/\d/.test(match[2]!) || !/[a-f]/i.test(match[2]!)) return name;
-  return `${match[1]}${match[2]!.slice(0, GENERATED_ID_LENGTH)}`;
+  let start = name.length;
+  while (start > 0 && isHexCode(name.charCodeAt(start - 1))) start -= 1;
+  const id = name.slice(start);
+  const separated = start === 0 || "-_.".includes(name.charAt(start - 1));
+  if (id.length < GENERATED_ID_MIN_LENGTH || !separated || !/\d/.test(id) || !/[a-f]/i.test(id)) return name;
+  return `${name.slice(0, start)}${id.slice(0, GENERATED_ID_LENGTH)}…`;
 }
 
 function resolveWorktree(
@@ -1597,8 +1606,8 @@ function renderArcLines(
   const git = resolveGitInfo(state.git, input.vcs, env);
   const repo = git?.worktree?.repo ?? repoBasename(input, env);
   const markers = gitMarkers(ascii);
-  let workspaceSeg = "";
-  if (git) {
+  const buildWorkspaceSeg = (withWorktree: boolean): string => {
+    if (!git) return repo ? paintFg(repo, theme.text, color, ansi256) : "";
     const gitPieces = [paintFg(`${markers.branch}${git.branch}`, theme.accent, color, ansi256)];
     if (git.conflicts > 0) gitPieces.push(paintFg(`!${git.conflicts}`, theme.error, color, ansi256, true));
     if (git.dirtyFlag) {
@@ -1606,22 +1615,23 @@ function renderArcLines(
     }
     if (git.ahead > 0) gitPieces.push(paintFg(ascii ? `+${git.ahead}` : `↑${git.ahead}`, theme.success, color, ansi256));
     if (git.behind > 0) gitPieces.push(paintFg(ascii ? `-${git.behind}` : `↓${git.behind}`, theme.error, color, ansi256));
-    if (git.worktree) gitPieces.push(paintFg(`${markers.worktree}${git.worktree.name}`, theme.muted, color, ansi256));
+    if (withWorktree && git.worktree) {
+      gitPieces.push(paintFg(`${markers.worktree}${git.worktree.name}`, theme.muted, color, ansi256));
+    }
     const branchSeg = gitPieces.join(" ");
-    workspaceSeg = repo
+    return repo
       ? `${paintFg(repo, theme.text, color, ansi256)} ${paintFg("(", theme.faint, color, ansi256)}${branchSeg}${paintFg(")", theme.faint, color, ansi256)}`
       : branchSeg;
-  } else if (repo) {
-    workspaceSeg = paintFg(repo, theme.text, color, ansi256);
-  }
-
-  const row1Groups = [
-    identityParts.join(innerSep),
-    ...(activeSeg ? [activeSeg] : []),
-    ...(inlineAlert ? [inlineAlert] : []),
-    ...(workspaceSeg ? [workspaceSeg] : []),
-  ];
-  const line1 = row1Groups.join(groupSep);
+  };
+  const buildRow1 = (workspaceSeg: string): string =>
+    [
+      identityParts.join(innerSep),
+      ...(activeSeg ? [activeSeg] : []),
+      ...(inlineAlert ? [inlineAlert] : []),
+      ...(workspaceSeg ? [workspaceSeg] : []),
+    ].join(groupSep);
+  let line1 = buildRow1(buildWorkspaceSeg(true));
+  if (git?.worktree && Bun.stringWidth(line1) > safeWidth) line1 = buildRow1(buildWorkspaceSeg(false));
 
   const pct = contextPercentage(input.context_window);
   const barWidth = compact ? 8 : 10;
@@ -1952,7 +1962,22 @@ interface GitCheckout {
   gitDir: string;
 }
 
-function locateGitCheckout(cwd: string): GitCheckout | null {
+function checkoutAt(dir: string): GitCheckout | null {
+  const dotGit = join(dir, ".git");
+  try {
+    if (statSync(dotGit).isDirectory()) {
+      return statSync(join(dotGit, "HEAD")).isFile() ? { topLevel: dir, gitDir: dotGit } : null;
+    }
+    const pointerLine = readBoundedHead(dotGit, GIT_POINTER_MAX_BYTES)?.split(/\r?\n/).find((line) => line.startsWith("gitdir:"));
+    const target = pointerLine?.slice("gitdir:".length).trim();
+    return target ? { topLevel: dir, gitDir: resolve(dir, target) } : null;
+  } catch {
+    return null;
+  }
+}
+
+function locateGitCheckout(cwd: string, env: NodeJS.ProcessEnv): GitCheckout | null {
+  if (GIT_LOCATION_ENV.some((key) => env[key] !== undefined)) return null;
   let dir: string;
   try {
     dir = realpathSync(cwd);
@@ -1960,17 +1985,11 @@ function locateGitCheckout(cwd: string): GitCheckout | null {
     return null;
   }
   for (;;) {
-    const dotGit = join(dir, ".git");
-    try {
-      if (statSync(dotGit).isDirectory()) return { topLevel: dir, gitDir: dotGit };
-      const pointerLine = readBoundedHead(dotGit, GIT_POINTER_MAX_BYTES)?.split(/\r?\n/).find((line) => line.startsWith("gitdir:"));
-      const target = pointerLine?.slice("gitdir:".length).trim();
-      return target ? { topLevel: dir, gitDir: resolve(dir, target) } : null;
-    } catch {
-      const parent = dirname(dir);
-      if (parent === dir) return null;
-      dir = parent;
-    }
+    const found = checkoutAt(dir);
+    if (found) return found;
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
   }
 }
 
@@ -2045,7 +2064,7 @@ export function readGitStatus(cwd?: string): StatusLineGitInfo | null {
       if (x !== " ") staged += 1;
       if (y !== " ") unstaged += 1;
     }
-    const checkout = locateGitCheckout(cwd);
+    const checkout = locateGitCheckout(cwd, process.env);
     return {
       branch,
       detachedAt: branch === "HEAD" ? readDetachedCommit(checkout) : null,

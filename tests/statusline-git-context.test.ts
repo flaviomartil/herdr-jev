@@ -1,6 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -34,9 +34,9 @@ const CASES: readonly RenderCase[] = [
     dir: GENERATED_DIR,
     git: { branch: "fix/pane-scope-owned-runs", dirty: 0, worktree: linked(GENERATED) },
     expected: {
-      powerline: "herdr-jev  ⎇ fix/pane-scope-owned-runs  ⌂ agent-aedcd9",
-      arc: "herdr-jev (⎇ fix/pane-scope-owned-runs ⌂ agent-aedcd9)",
-      minimal: "herdr-jev ⎇ fix/pane-scope-owned-runs · ⌂ agent-aedcd9",
+      powerline: "herdr-jev  ⎇ fix/pane-scope-owned-runs  ⌂ agent-aedcd9…",
+      arc: "herdr-jev (⎇ fix/pane-scope-owned-runs ⌂ agent-aedcd9…)",
+      minimal: "herdr-jev ⎇ fix/pane-scope-owned-runs · ⌂ agent-aedcd9…",
     },
     absent: ["aedcd90e5bbc76e37"],
   },
@@ -126,11 +126,18 @@ describe("statusline git context", () => {
   }
 
   const NAME_CASES: ReadonlyArray<readonly [string, string]> = [
-    [GENERATED, "agent-aedcd9"],
-    ["aedcd90e5bbc76e37", "aedcd9"],
-    ["wt_1a2b3c4d5e", "wt_1a2b3c"],
-    ["20261216", "20261216"],
+    [GENERATED, "agent-aedcd9…"],
+    ["aedcd90e5bbc76e37", "aedcd9…"],
+    ["wt_1a2b3c4d5e6f", "wt_1a2b3c…"],
+    ["release-20261216", "release-20261216"],
+    ["job-20261216a", "job-20261216a"],
+    ["job-20261216b", "job-20261216b"],
+    ["v1-abcdef12", "v1-abcdef12"],
+    ["pr-1234abcd", "pr-1234abcd"],
+    ["deadbeef", "deadbeef"],
     ["deadbeefcafe", "deadbeefcafe"],
+    ["build-202612161530", "build-202612161530"],
+    ["20261216", "20261216"],
     ["statusline-git", "statusline-git"],
     ["fix-1a2b3c4d-final", "fix-1a2b3c4d-final"],
   ];
@@ -148,7 +155,7 @@ describe("statusline git context", () => {
       const out = render(item.dir, item.git, style, 200, { ascii: true });
       expect(out).toMatch(PRINTABLE_ASCII_RE);
       expect(out).toContain("br:fix/pane-scope-owned-runs");
-      expect(out).toContain("wt:agent-aedcd9");
+      expect(out).toContain("wt:agent-aedcd9.");
     }
   });
 
@@ -170,9 +177,12 @@ describe("statusline git context", () => {
     }
     expect(render(item.dir, item.git, "powerline", 200)).toContain("⌂ agent-aedcd9");
     for (const style of STYLES) {
-      const narrow = render(item.dir, item.git, style, 60);
-      expect(narrow).not.toContain("⌂ agent-aedcd9");
-      expect(narrow).toContain("⎇ fix/pane-scope-owned-runs");
+      for (const ascii of [false, true]) {
+        const narrow = render(item.dir, item.git, style, 60, { ascii });
+        expect(narrow).not.toContain(ascii ? "wt:" : "⌂");
+        expect(narrow).toContain(ascii ? "br:fix/pane-scope-owned-runs" : "⎇ fix/pane-scope-owned-runs");
+        expect(narrow.split("(").length).toBe(narrow.split(")").length);
+      }
     }
   });
 });
@@ -184,50 +194,79 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", [...identity, ...args], { cwd, env: CLEAN_ENV, encoding: "utf8" }).trim();
 }
 
-function readStatuses(cwds: string[]): Array<StatusLineGitInfo | null> {
+function readStatuses(cwds: string[], env: NodeJS.ProcessEnv = CLEAN_ENV): Array<StatusLineGitInfo | null> {
   const render = new URL("../src/statusline/render.ts", import.meta.url).href;
   const script = `import { readGitStatus } from ${JSON.stringify(render)}; console.log(JSON.stringify(JSON.parse(process.argv[1]).map(readGitStatus)));`;
-  const out = execFileSync(process.execPath, ["-e", script, JSON.stringify(cwds)], { env: CLEAN_ENV, encoding: "utf8" });
+  const out = execFileSync(process.execPath, ["-e", script, JSON.stringify(cwds)], { env, encoding: "utf8" });
   return JSON.parse(out);
 }
 
+interface ExpectedStatus {
+  branch: string;
+  worktree: { repo: string; name: string } | null;
+  detached?: true;
+}
+
+const MAIN_STATUS: ExpectedStatus = { branch: "main", worktree: null };
+const GENERATED_STATUS: ExpectedStatus = { branch: "feat/x", worktree: { repo: "herdr-jev", name: GENERATED } };
+const INNER = `${GENERATED}/inner`;
+
+const SCENARIOS: ReadonlyArray<readonly [string, string, ExpectedStatus]> = [
+  ["main checkout", "herdr-jev", MAIN_STATUS],
+  ["main subdirectory", "herdr-jev/src/deep", MAIN_STATUS],
+  ["main subdirectory through a symlink", "alias/src/deep", MAIN_STATUS],
+  ["linked worktree", GENERATED, GENERATED_STATUS],
+  ["linked worktree subdirectory", INNER, GENERATED_STATUS],
+  ["linked worktree below an empty nested .git directory", `${INNER}/empty/deep`, GENERATED_STATUS],
+  ["linked worktree below an unreadable nested .git directory", `${INNER}/locked/deep`, GENERATED_STATUS],
+  ["detached linked worktree", "detached-wt", { branch: "HEAD", worktree: { repo: "herdr-jev", name: "detached-wt" }, detached: true }],
+  ["worktree of a bare repository", "from-bare", { branch: "main", worktree: { repo: "herdr-jev-bare", name: "from-bare" } }],
+];
+
 describe("statusline git context from real repositories", () => {
-  test("readGitStatus separates linked worktrees from the main checkout and reports detached commits", () => {
-    const root = mkdtempSync(join(tmpdir(), "statusline-worktree-"));
-    try {
-      const repo = join(root, "herdr-jev");
-      mkdirSync(join(repo, "src", "deep"), { recursive: true });
-      git(repo, "init", "-q", "-b", "main");
-      git(repo, "commit", "-q", "--allow-empty", "-m", "init");
-      const generated = join(root, GENERATED);
-      const detached = join(root, "detached-wt");
-      git(repo, "worktree", "add", "-q", "-b", "feat/x", generated);
-      git(repo, "worktree", "add", "-q", "--detach", detached);
-      mkdirSync(join(generated, "inner"));
-      const alias = join(root, "alias");
-      symlinkSync(repo, alias);
-      const sha = git(repo, "rev-parse", "HEAD").slice(0, 7);
-      const bare = join(root, "herdr-jev-bare.git");
-      git(root, "clone", "-q", "--bare", repo, bare);
-      const fromBare = join(root, "from-bare");
-      git(bare, "worktree", "add", "-q", fromBare, "main");
+  let root = "";
+  let sha = "";
+  let statuses: Array<StatusLineGitInfo | null> = [];
+  const at = (relative: string) => join(root, relative);
 
-      const scenarios: Array<[string, string, { branch: string; detachedAt: string | null; worktree: { repo: string; name: string } | null }]> = [
-        ["main checkout", repo, { branch: "main", detachedAt: null, worktree: null }],
-        ["main subdirectory", join(repo, "src", "deep"), { branch: "main", detachedAt: null, worktree: null }],
-        ["main subdirectory through a symlink", join(alias, "src", "deep"), { branch: "main", detachedAt: null, worktree: null }],
-        ["linked worktree", generated, { branch: "feat/x", detachedAt: null, worktree: { repo: "herdr-jev", name: GENERATED } }],
-        ["linked worktree subdirectory", join(generated, "inner"), { branch: "feat/x", detachedAt: null, worktree: { repo: "herdr-jev", name: GENERATED } }],
-        ["detached linked worktree", detached, { branch: "HEAD", detachedAt: sha, worktree: { repo: "herdr-jev", name: "detached-wt" } }],
-        ["worktree of a bare repository", fromBare, { branch: "main", detachedAt: null, worktree: { repo: "herdr-jev-bare", name: "from-bare" } }],
-      ];
-
-      const statuses = readStatuses(scenarios.map(([, cwd]) => cwd));
-      scenarios.forEach(([label, , expected], index) => {
-        expect({ label, status: statuses[index] }).toMatchObject({ label, status: expected });
-      });
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), "statusline-worktree-"));
+    const repo = at("herdr-jev");
+    mkdirSync(join(repo, "src", "deep"), { recursive: true });
+    git(repo, "init", "-q", "-b", "main");
+    git(repo, "commit", "-q", "--allow-empty", "-m", "init");
+    git(repo, "worktree", "add", "-q", "-b", "feat/x", at(GENERATED));
+    git(repo, "worktree", "add", "-q", "--detach", at("detached-wt"));
+    mkdirSync(at(`${INNER}/empty/.git`), { recursive: true });
+    mkdirSync(at(`${INNER}/empty/deep`));
+    mkdirSync(at(`${INNER}/locked/.git`), { recursive: true });
+    mkdirSync(at(`${INNER}/locked/deep`));
+    chmodSync(at(`${INNER}/locked/.git`), 0);
+    symlinkSync(repo, at("alias"));
+    sha = git(repo, "rev-parse", "HEAD").slice(0, 7);
+    git(root, "clone", "-q", "--bare", repo, at("herdr-jev-bare.git"));
+    git(at("herdr-jev-bare.git"), "worktree", "add", "-q", at("from-bare"), "main");
+    statuses = readStatuses(SCENARIOS.map(([, relative]) => at(relative)));
   });
+
+  afterAll(() => {
+    chmodSync(at(`${INNER}/locked/.git`), 0o700);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  SCENARIOS.forEach(([label, , expected], index) => {
+    test(`readGitStatus reports ${label}`, () => {
+      const { detached, ...status } = expected;
+      expect(statuses[index]).toMatchObject({ ...status, detachedAt: detached ? sha : null });
+    });
+  });
+
+  for (const [variable, value] of [["GIT_DIR", "herdr-jev/.git"], ["GIT_WORK_TREE", GENERATED], ["GIT_COMMON_DIR", "herdr-jev/.git"]] as const) {
+    test(`readGitStatus skips the checkout files when ${variable} points git elsewhere`, () => {
+      const [status] = readStatuses([at(GENERATED)], { ...CLEAN_ENV, [variable]: at(value) });
+      expect(status).not.toBeNull();
+      expect(status!.worktree ?? null).toBeNull();
+      expect(status!.detachedAt ?? null).toBeNull();
+    });
+  }
 });
