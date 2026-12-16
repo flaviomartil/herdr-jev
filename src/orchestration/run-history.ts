@@ -63,7 +63,10 @@ function text(value: unknown, fallback: string): string {
 }
 
 export function runStateSummary(projection: Record<string, any>): string {
-  const summary = stages(projection).map((stage) => `${text(stage.id, "stage")}:${text(stage.state, "unknown")}${typeof stage.blocked_reason === "string" && stage.blocked_reason ? `(${stage.blocked_reason})` : ""}`);
+  const summary = stages(projection).map((stage) => {
+    const reason = text(stage.blocked_reason, "").replaceAll("(", "（").replaceAll(")", "）");
+    return `${text(stage.id, "stage")}:${text(stage.state, "unknown")}${reason ? `(${reason})` : ""}`;
+  });
   return summary.length ? summary.join(",") : "no-stages";
 }
 

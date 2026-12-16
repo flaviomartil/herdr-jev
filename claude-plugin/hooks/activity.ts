@@ -712,12 +712,14 @@ export function applyTail(id: string, now: number, events: TailEvent[]): void {
             : 'error',
         LINE,
       )
-      act.status = 'error'
-      if (act.end === null) act.phase = 'error'
-      blockedOwner.delete(id)
-      act.statusMessage = msg
-      push(act, msg)
-      act.snippet = clip(msg, SNIPPET)
+      if (act.end === null) {
+        act.status = 'error'
+        act.phase = 'error'
+        blockedOwner.delete(id)
+        act.statusMessage = msg
+        push(act, msg)
+        act.snippet = clip(msg, SNIPPET)
+      }
       pushTimeline(act, {
         id: `${id}-err-${++stepSeq}`,
         label: msg,

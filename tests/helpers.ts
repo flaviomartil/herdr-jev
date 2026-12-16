@@ -59,6 +59,17 @@ export function tempHomeEnv(): { HOME: string; USERPROFILE: string } {
   return homeEnv(createTempHome());
 }
 
+export function isolateTestEnv(...keys: string[]): () => void {
+  const saved = keys.map(key => [key, process.env[key]] as const);
+  for (const [key] of saved) delete process.env[key];
+  return () => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  };
+}
+
 export function createTestStateDir(): { stateDir: string; cleanup: () => void } {
   const stateDir = mkdtempSync(join(tmpdir(), "herdr-jev-test-state-"));
   const prev = process.env.HERDR_JEV_STATE_DIR;

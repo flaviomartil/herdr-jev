@@ -129,3 +129,8 @@ describe("council relativePath", () => {
     expect(relativePath("C:\\Windows\\x", roots)).toBe("");
   });
 });
+
+it("preserves an envelope error even when findings is empty", () => {
+  const response = { findings: [], error: "quota exceeded" };
+  expect(parseMemberOutput("antigravity", run(JSON.stringify(response)), roots)).toEqual({ error: "antigravity: quota exceeded" });
+});

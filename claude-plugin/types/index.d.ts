@@ -286,7 +286,7 @@ export type DoctorCheck = {
 }
 declare module 'claude-code' {
   interface PluginState {
-    harness: {
+    'herdr-jev': {
       automatic: Automatic | null
       automaticPrompts: { text: string; eligible: boolean }[]
       permissionMode: string

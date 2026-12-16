@@ -3,6 +3,11 @@ import { ANSI_PATTERN, lastMeaningfulLine, redactSecrets } from "../src/herdr/pa
 import { normalizePaneText } from "../src/herdr/client.ts";
 import { formatDailyMarkdown, formatDailyText } from "../src/herdr/daily.ts";
 
+test("private key flags stay hidden in pane output", () => {
+  expect(redactSecrets("invalid --private_key 'sample value'")).not.toContain("sample value");
+  expect(redactSecrets("invalid --private-key=sample")).not.toContain("sample");
+});
+
 const BASE64_SECRET = "QWxhZGRpbjpvcGVu" + "IHNlc2FtZQ9x8y7z6w5v4u3t2s1r";
 const AWS_KEY = "AKIA" + "IOSFODNN7EXAMPLE";
 const GITLAB_TOKEN = "glpat-" + "abcdefghij0123456789";

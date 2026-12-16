@@ -10,7 +10,7 @@ import {
   readCodexUsageHealth,
   resolveTierTarget,
 } from "../src/config/quota-health.js";
-import { availableDelegationClients, parseCrossHarnessConfig } from "../src/delegation/cross-harness.js";
+import { availableDelegationClients, parseCrossHarnessConfig, resolveDelegatedClient } from "../src/delegation/cross-harness.js";
 import { Health } from "../src/failover/health.js";
 import { parseChain } from "../src/failover/failover.js";
 import { classify } from "../src/failover/outcome/index.js";
@@ -318,4 +318,37 @@ describe("unified quota-health & equivalent-tier cross-harness failover", () => 
     expect(classify("opencode", { code: 0, output: "ok", now: 1000 }).kind).toBe("Success");
     expect(clientTierHealthDetail("kimi", "implementer", { configDir, stateDir }).status).toBe("healthy");
   });
+});
+
+it("uses the same mapped peers for implicit and explicit routes from an alias", () => {
+  setEnv("HERDR_JEV_ALLOW_ALIASES", "1");
+  setEnv("HERDR_JEV_ALIASES", JSON.stringify({ studio: "claude" }));
+  const config = parseCrossHarnessConfig("claude:kimi");
+  expect(resolveDelegatedClient("studio", "implementer", { config, configDir }).client).toBe("kimi");
+  expect(resolveDelegatedClient("studio", "implementer", { config, configDir, explicitTarget: "kimi" }).client).toBe("kimi");
+  expect(availableDelegationClients("studio", config)).toEqual(["kimi"]);
+  const override = parseCrossHarnessConfig("claude:kimi;studio:codex");
+  expect(availableDelegationClients("studio", override)).toEqual(["codex"]);
+});
+
+for (const mapping of ["claude:kimi;codex:studio", '{"claude":["kimi"],"codex":["studio"]}']) {
+  it(`inherits peers when an alias is only a destination in ${mapping}`, () => {
+    setEnv("HERDR_JEV_ALLOW_ALIASES", "1");
+    setEnv("HERDR_JEV_ALIASES", JSON.stringify({ studio: "claude" }));
+    const config = parseCrossHarnessConfig(mapping);
+    expect(availableDelegationClients("studio", config)).toEqual(["kimi"]);
+    expect(resolveDelegatedClient("studio", "implementer", { config, configDir }).client).toBe("kimi");
+    expect(resolveDelegatedClient("studio", "implementer", { config, configDir, explicitTarget: "kimi" }).client).toBe("kimi");
+    expect(resolveDelegatedClient("codex", "implementer", { config, configDir, explicitTarget: "studio" }).client).toBe("studio");
+  });
+}
+
+it("honors explicit self-only alias mappings", () => {
+  setEnv("HERDR_JEV_ALLOW_ALIASES", "1");
+  setEnv("HERDR_JEV_ALIASES", JSON.stringify({ studio: "claude" }));
+  for (const mapping of ["claude:kimi;codex:studio;studio:studio", '{"claude":["kimi"],"codex":["studio"],"studio":[]}']) {
+    const config = parseCrossHarnessConfig(mapping);
+    expect(availableDelegationClients("studio", config)).toEqual([]);
+    expect(resolveDelegatedClient("studio", "implementer", { config, configDir, explicitTarget: "kimi" }).client).toBe("studio");
+  }
 });

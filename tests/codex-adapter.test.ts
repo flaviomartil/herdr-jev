@@ -20,11 +20,13 @@ import {
   acquireFileLock,
   appendNormalizedEvents,
   classifyVerificationCommand,
+  normalizeCodexHookEvent,
   processCodexHookInput,
   redactSecrets,
   resolveStateRoot,
   sanitizeRunId,
 } from "../adapters/codex/herdr-jev-hook.js";
+import { buildReceiptEvent } from "../adapters/shared/events-runtime.js";
 import { loadHudState } from "../src/hud/state.js";
 import { loadStatusLineState } from "../src/statusline/render.js";
 
@@ -116,6 +118,34 @@ function readEvents(eventsPath: string) {
 }
 
 describe("codex headless hook emitter", () => {
+  test("keeps receipt status, fallback summary and exit code consistent on conflicting failure signals", () => {
+    const base = { t: 1, cli: "codex", sessionId: "checks", kind: "test", tool: "Bash", command: "bun test" };
+    expect(buildReceiptEvent({ ...base, failed: false, exitCode: 7 })).toMatchObject({
+      ok: false, status: "fail", exitCode: 7, summary: "test failed",
+    });
+    const failure = normalizeCodexHookEvent({
+      hook_event_name: "PostToolUseFailure", tool_name: base.tool, tool_input: { command: base.command },
+      tool_response: { exit_code: 0 },
+    });
+    expect(failure?.events[0]).toMatchObject({ type: "tool", phase: "error", exitCode: 0 });
+    expect(failure?.events[1]).toMatchObject({
+      type: "receipt", ok: false, status: "fail", exitCode: 1, summary: "test failed",
+    });
+  });
+
+  test("keeps the failure cause when tool output is empty or contains only progress", () => {
+    const base = { hook_event_name: "PostToolUseFailure", tool_name: "Bash", tool_input: { command: "bun test" } };
+    const empty = normalizeCodexHookEvent({ ...base, tool_response: "", error: { message: "bad config" } });
+    const progress = normalizeCodexHookEvent({ ...base, tool_response: { stdout: "starting", stderr: "boom" } });
+    expect(empty?.events[1]).toMatchObject({ type: "receipt", status: "fail", summary: "bad config" });
+    expect(progress?.events[1]).toMatchObject({ type: "receipt", status: "fail", summary: "boom" });
+    for (const flag of ["--private_key", "--private-key", "--privateKey"]) {
+      const hidden = normalizeCodexHookEvent({ ...base, tool_response: { stdout: "starting", stderr: `invalid ${flag} sample-value` } });
+      expect(hidden?.events[1]?.summary).toContain("invalid");
+      expect(JSON.stringify(hidden?.events)).not.toContain("sample-value");
+    }
+  });
+
   test("parses Codex hook lifecycle stdin, writes normalized events with 0600/0700 perms, and feeds HUD/StatusLine", () => {
     const stateDir = mkdtempSync(join(tmpdir(), "codex-hook-state-"));
     try {

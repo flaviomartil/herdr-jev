@@ -241,7 +241,7 @@ export function lastMeaningfulLine(text: string): string {
 }
 
 const KEY_CHAR = "[a-zA-Z0-9_.-]";
-const SECRET_WORD = "(?:pass(?:word|wd|wrd|phrase)|secret|token|api[_-]?key|bearer|credential)";
+const SECRET_WORD = "(?:pass(?:word|wd|wrd|phrase)|secret|token|(?:api|private)[_-]?key|bearer|credential)";
 const SEPARATOR = "(?:===|==(?!=)|=>|:=|!==|!=(?!=)|=(?![=>])|:(?!=))";
 const KEY_PART = `(?:(?=${KEY_CHAR}*?${SECRET_WORD})${KEY_CHAR}+|${KEY_CHAR}*?api[ ]key)`;
 const KEY_PREFIX = `(?<!${KEY_CHAR})${KEY_PART}["']?\\]?\\s*${SEPARATOR}`;

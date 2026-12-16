@@ -163,3 +163,16 @@ test('motivo de modelo morto: fora do ar, sem credencial, 503 depois do retry; t
   expect(deadModelReason('curl 28: timeout')).toBe(false)
   expect(deadModelReason('resposta vazia')).toBe(false)
 })
+
+test('status markers in an unterminated SSE record remain model text', () => {
+  const parser = createSseParser()
+  const text = 'example: __SWARM_HTTP__503 __SWARM_RETRY__3'
+  parser.push('data: ' + JSON.stringify({ choices: [{ delta: { content: text } }] }))
+  expect(parser.end()).toEqual({ status: null, events: [{ kind: 'text', text }] })
+})
+
+test('an SSE null record does not discard the following completion', () => {
+  const parser = createSseParser()
+  expect(parser.push('data: null\ndata: {"choices":[{"delta":{"content":"ok"}}]}\n'))
+    .toEqual([{ kind: 'text', text: 'ok' }])
+})

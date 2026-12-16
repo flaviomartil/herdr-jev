@@ -206,11 +206,11 @@ function envelopeResult(member: CouncilMemberName, stdout: string, roots: readon
   const parsed = tryJson(trimmed);
   if (!parsed.ok) return { error: `${member}: malformed JSON output` };
   const value = parsed.value;
-  const direct = findingsArray(value);
-  if (direct) return listFindings(member, direct, roots);
   if (value && typeof value === "object") {
     const failure = envelopeError(value as Record<string, unknown>);
     if (failure) return { error: `${member}: ${failure}`.slice(0, 400) };
+    const direct = findingsArray(value);
+    if (direct) return listFindings(member, direct, roots);
     const structured = findingsArray((value as Record<string, unknown>).structured_output);
     if (structured) return listFindings(member, structured, roots);
     for (const key of ENVELOPE_TEXT_KEYS) {

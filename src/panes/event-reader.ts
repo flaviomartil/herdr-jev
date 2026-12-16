@@ -82,7 +82,7 @@ export function readBoundedEvents(
       }
 
       const tailStart = Math.max(0, stat.size - tailBytes);
-      const rawTail = readRangeUtf8(fd, tailStart, stat.size - tailStart);
+      const rawTail = readRangeUtf8(fd, tailStart - 1, stat.size - tailStart + 1);
       const firstNewline = rawTail.indexOf("\n");
       const tailChunk = firstNewline === -1 ? "" : rawTail.slice(firstNewline + 1);
 

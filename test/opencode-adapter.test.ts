@@ -101,6 +101,42 @@ describe("opencode v2 adapter plugin", () => {
     }
   });
 
+  test("keeps redacted failure details in receipts and toasts from both tool completion paths", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "opencode-details-"));
+    const prev = process.env.HERDR_JEV_STATE_DIR;
+    process.env.HERDR_JEV_STATE_DIR = stateDir;
+    try {
+      const messages: string[] = [];
+      const hooks = await HerdrJevPlugin({
+        client: { tui: { showToast: ({ body }: { body: { message: string } }) => messages.push(body.message) } },
+        toastDebounceMs: 0,
+      });
+      const input = { sessionID: "details", tool: "bash", args: { command: "bun test" } };
+      await hooks["tool.execute.after"](input, { output: "", stderr: "boom", metadata: { exit: 1 } });
+      await hooks["tool.execute.after"](input, { output: "starting", error: { message: "bad config" } });
+      await hooks.event({
+        event: {
+          type: "message.part.updated",
+          properties: {
+            part: {
+              type: "tool", sessionID: input.sessionID, tool: input.tool,
+              state: { status: "error", input: input.args, stdout: "starting", stderr: "broken TOKEN=verysecret999" },
+            },
+          },
+        },
+      });
+      await hooks["tool.execute.after"](input, { output: "  ", stdout: "1 pass", stderr: "warning", exitCode: 0 });
+      const receipts = readFileSync(join(stateDir, "runs", "opencode-details", "events.jsonl"), "utf8")
+        .trim().split("\n").map(line => JSON.parse(line)).filter(event => event.type === "receipt");
+      expect(receipts.map(event => event.summary)).toEqual(["boom", "bad config", "broken TOKEN=[REDACTED]", "1 pass"]);
+      expect(messages).toEqual(["Jev: test failed: boom", "Jev: test failed: bad config", "Jev: test failed: broken TOKEN=[REDACTED]"]);
+    } finally {
+      if (prev === undefined) delete process.env.HERDR_JEV_STATE_DIR;
+      else process.env.HERDR_JEV_STATE_DIR = prev;
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
   test("fails open when state path is unwritable", async () => {
     const dir = mkdtempSync(join(tmpdir(), "opencode-failopen-"));
     const blockingFile = join(dir, "not-a-dir");
@@ -242,6 +278,20 @@ describe("opencode v2 adapter plugin", () => {
       expect(toasts).toHaveLength(4);
       expect(toasts[3]!.variant).toBe("warning");
       expect(toasts[3]!.message).toContain("failover");
+
+      await hooks["tool.execute.after"](
+        { sessionID: "ses_error", tool: "bash", args: { command: "bun test" } },
+        { output: "1 pass", exitCode: 0 },
+      );
+      await hooks.event({
+        event: { type: "session.status", properties: { sessionID: "ses_error", status: { type: "error", blocked: true } } },
+      });
+      const lastEvent = readFileSync(join(stateDir, "runs", "opencode-ses_error", "events.jsonl"), "utf8")
+        .trim().split("\n").at(-1)!;
+      expect(JSON.parse(lastEvent)).toMatchObject({ type: "status", state: "error", status: "error" });
+      await hooks.event({ event: { type: "session.idle", properties: { sessionID: "ses_error" } } });
+      await hooks.event({ event: { type: "session.deleted", properties: { sessionID: "ses_error" } } });
+      expect(toasts.filter(toast => toast.variant === "success")).toHaveLength(1);
     } finally {
       if (prevStateDir === undefined) delete process.env.HERDR_JEV_STATE_DIR;
       else process.env.HERDR_JEV_STATE_DIR = prevStateDir;

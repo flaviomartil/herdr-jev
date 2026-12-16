@@ -11,6 +11,8 @@ test("Claude plugin manifest and marketplace entry agree on name, version and ow
   const entry = market.plugins.find((p: { source: string }) => p.source === "./claude-plugin");
   expect(plugin.name).toBe("herdr-jev");
   expect(entry.name).toBe(plugin.name);
+  const types = readFileSync(join(root, "claude-plugin", plugin.types), "utf8");
+  expect(types.match(/interface PluginState\s*\{\s*['"]([^'"]+)['"]\s*:/)?.[1]).toBe(plugin.name);
   expect(entry.version).toBe(plugin.version);
   expect(plugin.author.email).toBe("flaviomartil5@gmail.com");
   expect(market.owner.email).toBe("flaviomartil5@gmail.com");

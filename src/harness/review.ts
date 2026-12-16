@@ -162,19 +162,19 @@ export function listChangedFiles(cwd: string, baseRef?: string): ChangedFiles {
   let rangeBase: string;
   let mergeBaseSha: string | null;
   let tracked: string[];
-  const working = nulList(gitStrict(root, ["diff", "--name-only", "-z", "HEAD", "--"]));
+  const working = nulList(gitStrict(root, ["diff", "--no-renames", "--name-only", "-z", "HEAD", "--"]));
   if (baseRef !== undefined) {
     const ref = baseRef.trim();
     if (!ref || ref.startsWith("-") || !git(root, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).ok) throw new Error(`invalid_base: "${singleLine(baseRef).slice(0, 200)}" is not a commit in this repository`);
     mergeBaseSha = mergeBaseOf(root, ref);
     rangeBase = mergeBaseSha;
-    tracked = [...nulList(gitStrict(root, ["diff", "--name-only", "-z", `${mergeBaseSha}...HEAD`, "--"])), ...working];
+    tracked = [...nulList(gitStrict(root, ["diff", "--no-renames", "--name-only", "-z", `${mergeBaseSha}...HEAD`, "--"])), ...working];
     label = ref;
   } else {
     const defaultBranch = resolveDefaultBranch(root);
     mergeBaseSha = defaultBranch ? mergeBaseOf(root, defaultBranch) : null;
     rangeBase = mergeBaseSha ?? "HEAD";
-    tracked = nulList(gitStrict(root, ["diff", "--name-only", "-z", rangeBase, "--"]));
+    tracked = nulList(gitStrict(root, ["diff", "--no-renames", "--name-only", "-z", rangeBase, "--"]));
     label = defaultBranch;
   }
   const untrackedFiles = nulList(gitStrict(root, ["ls-files", "-z", "--others", "--exclude-standard", "--full-name", "--", ":/"]));

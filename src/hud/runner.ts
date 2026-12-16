@@ -93,13 +93,14 @@ export async function runHud(options: HudRunnerOptions = {}): Promise<number> {
     return 0;
   }
 
+  const ansi = !(options.env?.NO_COLOR ?? process.env.NO_COLOR);
   if (options.once) {
     const state = load(stateOpts);
     const frame = renderHudFrame(state, {
       tab,
       width: stdout.columns ?? 100,
       height: stdout.rows ?? 24,
-      ansi: options.env?.NO_COLOR ? false : undefined,
+      ansi,
     });
     stdout.write(`${frame}\n`);
     return 0;
@@ -107,7 +108,6 @@ export async function runHud(options: HudRunnerOptions = {}): Promise<number> {
 
   let activeTab: HudTab = tab;
   const isTty = Boolean(stdout.isTTY);
-  const ansi = options.env?.NO_COLOR ? false : true;
 
   const draw = () => {
     const state = load({ ...stateOpts, now: options.now });
@@ -117,7 +117,7 @@ export async function runHud(options: HudRunnerOptions = {}): Promise<number> {
       height: stdout.rows ?? 24,
       ansi,
     });
-    stdout.write(`\x1b[H\x1b[2J${frame}\n`);
+    stdout.write(`\x1b[H\x1b[2J${frame}${isTty ? "" : "\n"}`);
   };
 
   return new Promise<number>((resolve, reject) => {

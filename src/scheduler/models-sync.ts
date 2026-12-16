@@ -130,7 +130,7 @@ export function defaultSchedulerDeps(env: NodeJS.ProcessEnv = process.env): Sche
       return {
         ok: res.status === 0,
         stdout: res.stdout ?? "",
-        stderr: res.stderr ?? String(res.error ?? ""),
+        stderr: res.stderr || String(res.error ?? ""),
       };
     },
     which: (binary) => Bun.which(binary, { PATH: env.PATH ?? "" }),
@@ -272,6 +272,7 @@ export function stripCrontabBlock(existing: string): { cleaned: string; found: b
   let found = false;
   for (const line of lines) {
     if (line.trim() === CRONTAB_BEGIN) {
+      if (inside) return { cleaned: existing, found, unterminated: true };
       inside = true;
       found = true;
       continue;
@@ -316,8 +317,8 @@ export function installModelsSyncSchedule(
     deps.write(timerPath, timerText, 0o600);
 
     const reload = deps.run("systemctl", ["--user", "daemon-reload"]);
-    const enable = deps.run("systemctl", ["--user", "enable", "--now", SYSTEMD_TIMER_NAME]);
-    const ok = reload.ok && enable.ok;
+    const result = reload.ok ? deps.run("systemctl", ["--user", "enable", "--now", SYSTEMD_TIMER_NAME]) : reload;
+    const ok = result.ok;
     return {
       ok,
       backend,
@@ -327,7 +328,7 @@ export function installModelsSyncSchedule(
       command,
       message: ok
         ? `Installed daily systemd user timer (${SYSTEMD_TIMER_NAME}).`
-        : `Wrote systemd units, but systemctl failed: ${(enable.stderr || reload.stderr || "unknown error").trim()}`,
+        : `Wrote systemd units, but systemctl failed: ${result.stderr.trim() || "unknown error"}`,
     };
   }
 
@@ -490,10 +491,22 @@ export function removeModelsSyncSchedule(
     const servicePath = join(dir, SYSTEMD_SERVICE_NAME);
     const timerPath = join(dir, SYSTEMD_TIMER_NAME);
     const hadFiles = deps.exists(servicePath) || deps.exists(timerPath);
-    deps.run("systemctl", ["--user", "disable", "--now", SYSTEMD_TIMER_NAME]);
+    const disable = deps.run("systemctl", ["--user", "disable", "--now", SYSTEMD_TIMER_NAME]);
+    if (!disable.ok && deps.exists(timerPath)) {
+      return {
+        ok: false, backend, installed: true, changed: false, paths: [servicePath, timerPath], command: "",
+        message: `Failed to disable systemd timer: ${disable.stderr.trim() || "unknown error"}`,
+      };
+    }
     deps.remove(servicePath);
     deps.remove(timerPath);
-    deps.run("systemctl", ["--user", "daemon-reload"]);
+    const reload = deps.run("systemctl", ["--user", "daemon-reload"]);
+    if (!reload.ok) {
+      return {
+        ok: false, backend, installed: false, changed: hadFiles, paths: [servicePath, timerPath], command: "",
+        message: `${hadFiles ? "Removed systemd units, but " : ""}daemon-reload failed: ${reload.stderr.trim() || "unknown error"}`,
+      };
+    }
     return {
       ok: true,
       backend,
@@ -526,6 +539,12 @@ export function removeModelsSyncSchedule(
   }
 
   const current = deps.run("crontab", ["-l"]);
+  if (!current.ok && !/no crontab/i.test(current.stderr)) {
+    return {
+      ok: false, backend, installed: false, changed: false, paths: [], command: "",
+      message: `Failed to read crontab: ${(current.stderr || "crontab command failed").trim()}`,
+    };
+  }
   const existingText = current.ok ? current.stdout : "";
   const { cleaned, found, unterminated } = stripCrontabBlock(existingText);
   if (unterminated) {

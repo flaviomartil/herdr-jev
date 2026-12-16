@@ -439,6 +439,126 @@ test('arc-diff-card: parseUnifiedDiffFiles and buildDiffFromStructuredPatch hand
   expect(buildDiffFromStructuredPatch('src/a.ts', [])).toBeNull()
 })
 
+test('arc-diff-card: resolves Git paths without text hunks, including ambiguous spaces and quoted bytes', () => {
+  const files = parseUnifiedDiffFiles([
+    'diff --git a/a/x b/y b/a/x b/y',
+    'index 988b224..747d7fc 100644',
+    'Binary files a/a/x b/y and b/a/x b/y differ',
+    'diff --git "a/x b/y" "b/x b/y"',
+    'old mode 100644',
+    'new mode 100755',
+    'diff --git "a/caf\\303\\251.txt" "b/caf\\303\\251.txt"',
+    'index 91149e0..9bc613d 100644',
+    'Binary files "a/caf\\303\\251.txt" and "b/caf\\303\\251.txt" differ',
+    'diff --git a/old b/dir b/new b/name',
+    'similarity index 100%',
+    'rename from old b/dir',
+    'rename to new b/name',
+    'diff --git c/b/empty i/b/empty',
+    'new file mode 100644',
+  ].join('\n'))
+  expect(files.map(file => file.path)).toEqual(['a/x b/y', 'x b/y', 'café.txt', 'new b/name', 'b/empty'])
+})
+
+test('arc-diff-card: keeps quoted file headers separate from hunk content in Git and plain unified patches', () => {
+  const git = 'diff --git "a/b/caf\\303\\251  1 \\"a\\"\\\\.txt" "b/b/caf\\303\\251  1 \\"a\\"\\\\.txt"'
+  const patch = [
+    '--- "a/b/caf\\303\\251  1 \\"a\\"\\\\.txt"\t',
+    '+++ "b/b/caf\\303\\251  1 \\"a\\"\\\\.txt"\t',
+    '@@ -1,2 +1,2 @@',
+    '--- a/fake',
+    '---foo',
+    '+++ b/fake',
+    '+++foo',
+  ].join('\n')
+  const expected = { path: 'b/café  1 "a"\\.txt', added: 2, removed: 2 }
+  expect(parseUnifiedDiffFiles([git, patch].join('\n'))[0]).toMatchObject(expected)
+  const plain = [
+    '--- a/real name.txt\t2026-12-15 10:30:00',
+    '+++ b/real name.txt\t2026-12-15 10:31:00',
+    '@@ -1 +1 @@',
+    '--- a/fake',
+    '+++ b/fake',
+    patch,
+  ].join('\n')
+  const files = parseUnifiedDiffFiles(plain)
+  expect(files.length).toBe(2)
+  expect(files[0]).toMatchObject({ path: 'real name.txt', added: 1, removed: 1 })
+  expect(files[1]).toMatchObject(expected)
+})
+
+test('arc-diff-card: counts original hunk lines and keeps the next file after multiline redaction', () => {
+  const marker = (side: 'BEGIN' | 'END') => `+-----${side} PRIVATE KEY-----`
+  const first = [
+    '--- /dev/null',
+    '+++ b/key.pem',
+    '@@ -0,0 +1,3 @@',
+    marker('BEGIN'),
+    '+dummyKeyMaterial',
+    marker('END'),
+  ].join('\n')
+  const second = '--- a/readme\n+++ b/readme\n@@ -1 +1 @@\n-old\n+new'
+  expect(parseUnifiedDiffFiles([first, second].join('\n'))).toEqual([
+    { path: 'key.pem', added: 3, removed: 0, diff: '--- /dev/null\n+++ b/key.pem\n@@ -0,0 +1,3 @@\n+[REDACTED]' },
+    { path: 'readme', added: 1, removed: 1, diff: second },
+  ])
+})
+
+test('arc-diff-card: keeps a plain unified patch before the first Git section', () => {
+  const plain = '--- a/first\n+++ b/first\n@@ -1 +0,0 @@\n-old'
+  const git = 'diff --git a/second b/second\n--- a/second\n+++ b/second\n@@ -0,0 +1 @@\n+new'
+  expect(parseUnifiedDiffFiles([plain, git].join('\n'))).toEqual([
+    { path: 'first', added: 0, removed: 1, diff: plain },
+    { path: 'second', added: 1, removed: 0, diff: git },
+  ])
+})
+
+test('arc-diff-card: preserves Git creation and deletion paths, zero ranges and trailing spaces', () => {
+  const files = parseUnifiedDiffFiles([
+    'diff --git a/e/a  b/hello  b/e/a  b/hello ',
+    'index e69de29..b9bca01 100644',
+    '--- a/e/a  b/hello \t',
+    '+++ b/e/a  b/hello \t',
+    '@@ -0,0 +1 @@',
+    '+plain',
+    'diff --git c/b/gone i/b/gone',
+    'deleted file mode 100644',
+    '--- c/b/gone',
+    '+++ /dev/null',
+    '@@ -1 +0,0 @@',
+    '--- content',
+    'diff --git b/new b/new',
+    'new file mode 100644',
+    '--- /dev/null',
+    '+++ b/new',
+    '@@ -0,0 +1 @@',
+    '+   ',
+    '',
+  ].join('\n'))
+  expect(files[0]).toMatchObject({ path: 'e/a  b/hello ', added: 1, removed: 0 })
+  expect(files[1]).toMatchObject({ path: 'b/gone', added: 0, removed: 1 })
+  expect(files[2]).toMatchObject({ path: 'b/new', added: 1, removed: 0 })
+  expect(files[2]!.diff.endsWith('+   ')).toBe(true)
+  expect(buildDiffFromStructuredPatch('empty', { type: 'create', content: '' })).toEqual({
+    path: 'empty', added: 0, removed: 0, diff: '--- /dev/null\n+++ b/empty',
+  })
+  const created = buildDiffFromStructuredPatch('b/new', { type: 'create', content: '   \n' })
+  expect(created).toMatchObject({ path: 'b/new', added: 1, removed: 0 })
+  expect(created?.diff).toBe('--- /dev/null\n+++ b/b/new\n@@ -0,0 +1,1 @@\n+   ')
+})
+
+test('arc-diff-card: retains real a/ and b/ directories and colors header-like changes in fallback', () => {
+  const { Box, Text, Button } = makeMockSurface().surface.elements
+  const file = buildDiffFromStructuredPatch('a/dir/note.txt', [{ lines: ['--- a/fake', '+++ b/fake'] }])!
+  expect(file.path).toBe('a/dir/note.txt')
+  const files = parseUnifiedDiffFiles(file.diff)
+  const spans = collectTexts(ArcDiffCard({ ui: { Box, Text, Button }, files }))
+  expect(spans.some(s => s.text === 'a/dir/note.txt')).toBe(true)
+  expect(spans.some(s => s.text === '--- a/fake' && s.color === '#f87171')).toBe(true)
+  expect(spans.some(s => s.text === '+++ b/fake' && s.color === '#34d399')).toBe(true)
+  expect(spans.some(s => s.text === '+++ b/a/dir/note.txt' && s.color === '#34d399')).toBe(false)
+})
+
 test('arc-diff-card: mounts and switches file tabs + triggers Approve/Reject on terminal and desktop', async ($, on) => {
   const files: ArcDiffFile[] = [
     {

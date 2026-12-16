@@ -124,6 +124,45 @@ describe("daily models sync scheduler", () => {
     }
   });
 
+  test("systemd stops at the failed step and keeps a timer that could not be disabled", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jev-sched-errors-"));
+    try {
+      const steps: string[] = [];
+      const { deps } = createFakeDeps(dir, {
+        run: (_, args) => {
+          steps.push(args[1]);
+          return { ok: false, stdout: "", stderr: args[1] + " failed" };
+        },
+      });
+      const install = installModelsSyncSchedule({ backend: "systemd" }, deps);
+      expect(install.ok).toBe(false);
+      expect(install.message).toContain("daemon-reload failed");
+      expect(steps).toEqual(["daemon-reload"]);
+      const remove = removeModelsSyncSchedule({ backend: "systemd" }, deps);
+      expect(remove.ok).toBe(false);
+      expect(remove.message).toContain("disable failed");
+      expect(remove.changed).toBe(false);
+      expect(install.paths.every(p => existsSync(p))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("systemd removal keeps reporting daemon-reload failure on retry", () => {
+    const units = new Set([SYSTEMD_SERVICE_NAME, SYSTEMD_TIMER_NAME].map(name => join("/fake", ".config", "systemd", "user", name)));
+    const { deps } = createFakeDeps("/fake", {
+      exists: path => units.has(path),
+      remove: path => { units.delete(path); },
+      run: (_, args) => ({ ok: args[1] !== "daemon-reload", stdout: "", stderr: "offline" }),
+    });
+    for (const changed of [true, false]) {
+      const result = removeModelsSyncSchedule({ backend: "systemd" }, deps);
+      expect(result).toMatchObject({ ok: false, installed: false, changed });
+      expect(units.size).toBe(0);
+      expect(result.message).toContain("daemon-reload failed: offline");
+    }
+  });
+
   test("installs, checks status, and removes launchd plist on macOS", () => {
     const dir = mkdtempSync(join(tmpdir(), "jev-sched-launchd-"));
     try {
@@ -311,5 +350,23 @@ describe("daily models sync scheduler", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+test("refuses nested crontab markers before removing an unrelated job", () => {
+  const original = [CRONTAB_BEGIN, "0 6 * * * /other-job", CRONTAB_BEGIN, "17 9 * * * /sync", CRONTAB_END, ""].join("\n");
+  const { deps, read } = createCrontabDeps("/unused", original);
+  for (const action of [installModelsSyncSchedule, removeModelsSyncSchedule]) {
+    expect(action({ backend: "crontab" }, deps).ok).toBe(false);
+    expect(read()).toBe(original);
+  }
+});
+
+test("reports a read error when removing a crontab entry", () => {
+  const { deps } = createFakeDeps("/unused", {
+    run: () => ({ ok: false, stdout: "", stderr: "permission denied" }),
+  });
+  expect(removeModelsSyncSchedule({ backend: "crontab" }, deps)).toMatchObject({
+    ok: false, changed: false, message: expect.stringContaining("permission denied"),
   });
 });

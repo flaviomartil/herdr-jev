@@ -63,6 +63,11 @@ export function findExactMessage(query: string, opts: SearchOptions = {}, stateD
   const re = new RegExp(`${word}${escaped}${word}`, flags);
 
   const hits: SearchHit[] = [];
+  const limit = opts.limit ? Math.max(1, Math.ceil(opts.limit)) : Infinity;
+  const keepEarliest = () => {
+    hits.sort((a, b) => (a.ms ?? 0) - (b.ms ?? 0));
+    if (hits.length > limit) hits.length = limit;
+  };
   for (const file of collectJsonl(dir)) {
     let text: string;
     try {
@@ -84,27 +89,28 @@ export function findExactMessage(query: string, opts: SearchOptions = {}, stateD
       if (!rec) continue;
       const message = rec.message ?? "";
       const raw = typeof message === "string" ? message : message.text ?? "";
-      if (opts.scope && opts.scope !== "all" && rec.scope !== opts.scope) continue;
+      const scope = (rec.scope as SearchHit["scope"]) ?? "turn";
+      if (opts.scope && opts.scope !== "all" && scope !== opts.scope) continue;
       if (typeof raw !== "string") continue;
       const idx = raw.search(re);
       if (idx < 0) continue;
       const start = Math.max(0, idx - 40);
-      const snippet =
-        (start > 0 ? "…" : "") + raw.slice(start, Math.min(raw.length, idx + (opts.wholeWord ? idx - start + query.length : 60))) +
-        (Math.min(raw.length, idx + 60) < raw.length ? "…" : "");
+      const end = Math.min(raw.length, idx + query.length + 40);
+      const snippet = (start > 0 ? "…" : "") + raw.slice(start, end) + (end < raw.length ? "…" : "");
       hits.push({
         path: file,
         file: file.split("/").pop() ?? file,
         messageId: rec.id ?? "",
-        scope: (rec.scope as SearchHit["scope"]) ?? "turn",
+        scope,
         text: raw.trim().slice(0, 240),
         snippet,
         ms: rec.ms,
       });
-      if (opts.limit && hits.length >= opts.limit) return hits;
+      if (hits.length >= 2 * limit) keepEarliest();
     }
   }
-  return hits.sort((a, b) => (a.ms ?? 0) - (b.ms ?? 0));
+  keepEarliest();
+  return hits;
 }
 
 export function searchHistory(query: string, options: { session?: string; project?: string; limit?: number; path?: string } = {}): SearchHit[] {

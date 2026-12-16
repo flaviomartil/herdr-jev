@@ -631,10 +631,11 @@ function renderStepDetailDrawer(
   tool: string,
   input: unknown,
   output: unknown,
+  showDiff = true,
 ): RenderElement {
   const { Box, Text, Code } = ui
   const inputLines = summarizeInputLines(tool, input)
-  const diffFile = extractDiffFromToolCall(tool, input, output)
+  const diffFile = showDiff ? extractDiffFromToolCall(tool, input, output) : null
   const outputLines = diffFile === null ? summarizeOutputLines(output) : []
   const shownOutput = outputLines.slice(0, MAX_DETAIL_LINES)
   const extraOutput = Math.max(0, outputLines.length - shownOutput.length)
@@ -813,7 +814,7 @@ function renderArcStepRow(params: {
         </Box>
       </Box>
       {isOpen &&
-        renderStepDetailDrawer(ui, palette, `arc-step-${stepKey}`, tool, input, output ?? timing?.output)}
+        renderStepDetailDrawer(ui, palette, `arc-step-${stepKey}`, tool, input, output ?? timing?.output, !isErrored && !isInterrupted && !isRunning && !timing?.isError)}
     </Box>
   )
 }
@@ -1238,7 +1239,7 @@ export function registerArcTranscript(on: On, options: PluginOptions): void {
               />
             )}
           </Box>
-          {isOpen && renderStepDetailDrawer(table, palette, `arc-res-${callId}`, e.props.tool, undefined, e.props.output)}
+          {isOpen && renderStepDetailDrawer(table, palette, `arc-res-${callId}`, e.props.tool, undefined, e.props.output, false)}
         </Box>
       )
     }

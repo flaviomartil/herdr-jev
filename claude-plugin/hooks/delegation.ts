@@ -481,9 +481,15 @@ async function startExternal($: EngineInterface, run: Run, options: PluginOption
   ]
   try {
     const out = await $.process.run(argv, { stdin: withPasso0(run.task), timeoutMs: 30_000, ...(cwd === undefined ? {} : { cwd }) })
-    const body = JSON.parse(out.stdout.trim().split('\n').pop() ?? '') as { status?: string; eventsFile?: string; host?: string; paneId?: string | null; reason?: string; error?: string }
-    if (out.exitCode !== 0 || body.status === 'failed' || body.status === undefined) {
-      return settleAndRecord($, run, 'failed', `worker-run not started: ${body.reason ?? body.error ?? (out.stderr.slice(0, 160) || 'unknown error')}`)
+    let body: { status?: string; eventsFile?: string; host?: string; paneId?: string | null; reason?: unknown; error?: unknown }
+    try {
+      body = JSON.parse(out.stdout.trim().split('\n').pop() || '{}') ?? {}
+    } catch {
+      body = {}
+    }
+    if (out.exitCode !== 0 || (body.status !== 'started' && body.status !== 'queued')) {
+      const reason = [body.reason, body.error, out.stderr].map(value => typeof value === 'string' ? value.trim() : '').find(Boolean) || 'unknown error'
+      return settleAndRecord($, run, 'failed', `worker-run not started: ${redactSecrets(reason).slice(0, 160)}`)
     }
     run.ext = { id, file: body.eventsFile ?? null, name, host: body.host, paneId: body.paneId }
     ensureTail($, options)

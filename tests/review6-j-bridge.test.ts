@@ -132,6 +132,33 @@ describe("stopping harness processes signals the group even when the leader is g
 });
 
 describe("probes on the default scope do not outlive an interrupted process", () => {
+  it.skipIf(!POSIX_SIGNALS)("SIGINT wins over a probe callback when the child exits promptly on TERM", async () => {
+    install({ FAKE_IDLE_PROBE: "review-judge" });
+    const script = `import { harnessProbeAsync } from ${JSON.stringify(BRIDGE)};
+harnessProbeAsync(["review-judge"], { timeout: 120000 }).then(() => process.exit(9));`;
+    const child = spawn(process.execPath, ["-e", script], { cwd: repo, env: cliEnv(), stdio: "ignore" });
+    const closed = new Promise((done) => child.on("close", (code, signal) => done({ code, signal })));
+    const pidFile = join(harness!.dir, "probe.pid");
+    try {
+      await until(() => existsSync(pidFile) && Number(readFileSync(pidFile, "utf8")) > 1, "the probe to start");
+      const group = Number(readFileSync(pidFile, "utf8"));
+      expect(group).toBeGreaterThan(1);
+      expect(alive(-group)).toBe(true);
+      child.kill("SIGINT");
+      await until(() => child.exitCode !== null || child.signalCode !== null, "the probe host to exit", 15_000);
+      expect(await closed).toEqual({ code: null, signal: "SIGINT" });
+      await until(() => !alive(-group), "the probe group to exit", 15_000);
+    } finally {
+      child.kill("SIGKILL");
+      await closed;
+      const group = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : 0;
+      if (Number.isInteger(group) && group > 1 && alive(-group)) {
+        try { process.kill(-group, "SIGKILL"); } catch {}
+        await until(() => !alive(-group), "the probe group to be cleaned up", 15_000);
+      }
+    }
+  }, 120_000);
+
   it.skipIf(!POSIX_SIGNALS)("SIGINT stops a detached probe group and the process still dies by the signal", async () => {
     install({ FAKE_STUBBORN_CHILD: "review-judge" });
     const script = `import { harnessProbeAsync } from ${JSON.stringify(BRIDGE)};

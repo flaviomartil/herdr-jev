@@ -5,6 +5,7 @@ import {
   buildReceiptEvent,
   classifyVerificationCommand,
   extractEnvContext,
+  extractOutputText,
   extractShellCommand,
   extractToolSummary,
   finiteNonNegative,
@@ -160,17 +161,6 @@ function extractExitCode(output) {
   if (typeof output.exitCode === "number") return output.exitCode;
   if (typeof output.code === "number") return output.code;
   return null;
-}
-
-function extractRawOutput(output) {
-  if (typeof output === "string") return output;
-  if (!output || typeof output !== "object") return "";
-  const raw = output.output ?? output.stdout ?? output.stderr ?? output.error ?? "";
-  return typeof raw === "string" ? raw : "";
-}
-
-function redactOutputTail(output, tailChars = 500) {
-  return redactTailWindow(extractRawOutput(output), tailChars, true);
 }
 
 function trimSet(set) {
@@ -533,7 +523,7 @@ export const HerdrJevPlugin = async ({
 
     const receiptKind = command ? classifyVerificationCommand(command) : null;
     if (receiptKind) {
-      const summary = redactOutputTail(output, 500).trim().slice(0, 240);
+      const summary = redactTailWindow(extractOutputText(output, failed), 500).trim().slice(0, 240);
       await enqueueWrite(
         rootId,
         buildReceiptEvent({
@@ -747,6 +737,7 @@ export const HerdrJevPlugin = async ({
             const isRetryOrFailover = lowerKind === "retry" || lowerKind === "retrying" || lowerKind === "failover";
             const isBlocked = lowerKind === "blocked" || lowerKind === "waiting" || lowerKind === "approval" || lowerKind === "permission";
             const isError = lowerKind === "error" || lowerKind === "failed";
+            if (isError) getSessionStats(rootId).failCount += 1;
             const normalizedState = lowerKind === "idle"
               ? "idle"
               : (isBlocked ? "blocked" : (isError ? "error" : "working"));
@@ -849,14 +840,8 @@ export const HerdrJevPlugin = async ({
               part.callID,
               part.tool,
               part.state?.input,
-              {
-                output: part.state?.output,
-                error: part.state?.error,
-                metadata: part.state?.metadata,
-                time: part.state?.time,
-                isError: part.state?.status === "error" || part.state?.isError === true,
-              },
-              part.state?.status === "error" || part.state?.isError === true,
+              part.state,
+              part.state.status === "error",
             );
           }
           return;

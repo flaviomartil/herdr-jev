@@ -1,6 +1,6 @@
 import type { BaseClientKind, ClientKind, RoleKind, TriageDecision } from "../types/index.js";
 import { isClientExhausted } from "../config/catalog.js";
-import { BASE_CLIENTS, resolveBaseClientKind, areAliasesEnabled } from "../config/aliases.js";
+import { BASE_CLIENTS, resolveBaseClientKind, loadClientAliases, areAliasesEnabled } from "../config/aliases.js";
 import { getPinFor, loadRoutingConfig } from "../config/pins.js";
 import { clientTierHealth } from "../config/quota-health.js";
 
@@ -13,6 +13,14 @@ export interface CrossHarnessConfig {
 }
 
 const ALL_CLIENTS: ClientKind[] = [...BASE_CLIENTS];
+
+export function configuredPeers(source: ClientKind, config: CrossHarnessConfig): ClientKind[] {
+  if (Object.hasOwn(config.allowedPeers, source)) return config.allowedPeers[source];
+  const aliases = loadClientAliases();
+  if (!Object.hasOwn(aliases, source)) return [];
+  const base = aliases[source];
+  return (config.allowedPeers[base] ?? []).filter(peer => peer !== base);
+}
 
 /**
  * Creates a default peer dictionary with self-only delegation.
@@ -125,10 +133,7 @@ export function parseCrossHarnessConfig(
   if (val.startsWith("{")) {
     try {
       const parsed = JSON.parse(val) as Record<string, string[]>;
-      const keys = Object.keys(parsed).map(sanitizeClient).filter(Boolean) as ClientKind[];
-      const allTargets = Object.values(parsed).flat().map((v) => sanitizeClient(String(v))).filter(Boolean) as ClientKind[];
-      const extra = Array.from(new Set([...keys, ...allTargets]));
-      const allowedPeers = createSelfOnlyPeers(extra);
+      const allowedPeers = createSelfOnlyPeers();
       for (const [k, v] of Object.entries(parsed)) {
         const clientKey = sanitizeClient(k);
         if (clientKey && Array.isArray(v)) {
@@ -163,17 +168,7 @@ export function parseCrossHarnessConfig(
   // Comma/semicolon pair parsing: "claude:codex,antigravity;codex:claude"
   if (val.includes(":")) {
     const segments = val.split(";");
-    const mentioned: ClientKind[] = [];
-    for (const seg of segments) {
-      const parts = seg.split(":");
-      if (parts.length === 2) {
-        const s = sanitizeClient(parts[0]);
-        if (s) mentioned.push(s);
-        const tgts = parts[1].split(",").map(sanitizeClient).filter(Boolean) as ClientKind[];
-        mentioned.push(...tgts);
-      }
-    }
-    const allowedPeers = createSelfOnlyPeers(mentioned);
+    const allowedPeers = createSelfOnlyPeers();
     for (const seg of segments) {
       const parts = seg.split(":");
       if (parts.length === 2) {
@@ -305,7 +300,7 @@ export function resolveDelegatedClient(
         reason: `Explicit self-target: ${sourceClient}`,
       };
     }
-    const allowed = config.allowedPeers[sourceClient] ?? [sourceClient];
+    const allowed = configuredPeers(sourceClient, config);
     if (config.mode !== "auto" && !allowed.includes(target)) {
       return {
         client: sourceClient,
@@ -382,7 +377,7 @@ export function resolveDelegatedClient(
 
   // Mode 3: Mapped
   const baseSource = resolveBaseClientKind(sourceClient);
-  const allowed = config.allowedPeers[sourceClient] ?? config.allowedPeers[baseSource] ?? [sourceClient];
+  const allowed = configuredPeers(sourceClient, config);
   const externalPeers = allowed.filter((p) => p !== sourceClient && p !== baseSource);
 
   if (externalPeers.length === 0) {
@@ -443,7 +438,7 @@ export function availableDelegationClients(
   if (config.mode === "auto" && config.rawEnv !== undefined && !["1", "true", "on", "auto"].includes(config.rawEnv.trim().toLowerCase())) return [];
   const excluded = (process.env.HERDR_JEV_EXCLUDE_CLIENTS ?? "").toLowerCase().split(",").map((entry) => entry.trim()).filter(Boolean);
   const checkRole: RoleKind = role ?? "implementer";
-  return (config.allowedPeers[sourceClient] ?? [])
+  return configuredPeers(sourceClient, config)
     .filter((peer) => peer !== sourceClient && HARNESS_ROUTE_CLIENTS.includes(peer) && !excluded.includes(peer))
     .filter((peer) => peer !== "opencode" || process.env.HERDR_JEV_ENABLE_OPENCODE === "1")
     .filter((peer) => {

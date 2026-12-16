@@ -1,3 +1,4 @@
+import { clipTerminalLine } from "./terminal-width.js";
 import { basename } from "node:path";
 import { renderSwarmGridLines, SWARM_GRID_THRESHOLD, type SwarmAgentState, type SwarmGridAgent } from "../herdr/swarm-grid.js";
 import { groupRuns, ladderCells, runLadder } from "./pipeline.js";
@@ -27,8 +28,6 @@ export interface RenderHudOptions {
   now?: number;
 }
 
-const ANSI_RE = /\x1b\[[0-9;]*m/g;
-
 const TONE = {
   accent: "1;38;5;80",
   attention: "1;38;5;221",
@@ -42,14 +41,6 @@ const TONE = {
   rule: "38;5;243",
   selected: "1;38;5;231;48;5;24",
 } as const;
-
-function stripAnsi(text: string): string {
-  return text.replace(ANSI_RE, "");
-}
-
-function visibleLength(text: string): number {
-  return stripAnsi(text).length;
-}
 
 function colorize(text: string, code: string, enabled: boolean): string {
   return enabled ? `\x1b[${code}m${text}\x1b[0m` : text;
@@ -65,30 +56,7 @@ function renderProgressBar(ratio: number, barWidth: number, fillTone: string, an
 }
 
 function truncateLine(text: string, maxWidth: number): string {
-  if (maxWidth <= 0) return "";
-  if (visibleLength(text) <= maxWidth) return text;
-  const target = maxWidth > 1 ? maxWidth - 1 : maxWidth;
-  let out = "";
-  let vis = 0;
-  let i = 0;
-  let hasAnsi = false;
-  while (i < text.length && vis < target) {
-    if (text[i] === "\x1b" && text[i + 1] === "[") {
-      const end = text.indexOf("m", i);
-      if (end !== -1) {
-        out += text.slice(i, end + 1);
-        hasAnsi = true;
-        i = end + 1;
-        continue;
-      }
-    }
-    out += text[i];
-    vis += 1;
-    i += 1;
-  }
-  if (maxWidth > 1) out += "…";
-  if (hasAnsi) out += "\x1b[0m";
-  return out;
+  return clipTerminalLine(text.replace(/[\r\n\t]+/g, " "), maxWidth);
 }
 
 function formatAge(timestampMs: number | null, now: number): string {
@@ -410,8 +378,8 @@ function renderHealthTab(state: HudState, width: number, maxRows: number, ansi: 
 
 export function renderHudFrame(state: HudState, options: RenderHudOptions = {}): string {
   const tab: HudTab = options.tab ?? "agents";
-  const width = options.width && options.width > 20 ? Math.floor(options.width) : 100;
-  const height = options.height && options.height > 8 ? Math.floor(options.height) : 24;
+  const width = options.width && Number.isFinite(options.width) && options.width >= 1 ? Math.floor(options.width) : 100;
+  const height = options.height && Number.isFinite(options.height) && options.height >= 1 ? Math.floor(options.height) : 24;
   const ansi = options.ansi !== undefined ? options.ansi : !process.env.NO_COLOR;
   const now = options.now ?? (Date.parse(state.generatedAt) || Date.now());
 
@@ -424,12 +392,12 @@ export function renderHudFrame(state: HudState, options: RenderHudOptions = {}):
     ),
   ];
 
-  const bodyBudget = Math.max(4, height - header.length - footer.length);
+  const bodyBudget = Math.max(0, height - header.length - footer.length);
   const body = tab === "evidence"
     ? renderEvidenceTab(state, width, bodyBudget, ansi, now)
     : tab === "health"
       ? renderHealthTab(state, width, bodyBudget, ansi)
       : renderAgentsTab(state, width, bodyBudget, ansi, now);
 
-  return [...header, ...body, ...footer].join("\n");
+  return [...header, ...body.slice(0, bodyBudget), ...footer].slice(0, height).map(line => truncateLine(line, width)).join("\n");
 }

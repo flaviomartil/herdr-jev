@@ -218,6 +218,7 @@ test('the detector is linear on large quoted strings, heredoc markers and deep n
 test('arithmetic, wrapper names from Object.prototype and curl attached data do not hide a PR command', () => {
   const hits: [string, string][] = [
     ['(( x = 1 << n ))\ngh pr create --fill', 'github:create:cli'],
+    [`(( 1 ))\n((${' x = 1 << n '.padEnd(510)}))\ngh pr create`, 'github:create:cli'],
     ['echo $((1<<2))\ngh pr create --fill', 'github:create:cli'],
     ['n=$(( 1 << 3 )); gh pr create', 'github:create:cli'],
     ['constructor -x; gh pr create', 'github:create:cli'],
@@ -327,8 +328,8 @@ test('a review is recorded only when every other command in the call is a leadin
 
 test('a lone parenthesis scan and function markers stay linear', () => {
   const started = Date.now()
-  void kind(`${'(('.repeat(150_000)}\ngh pr create`)
-  void kind(`${'f() '.repeat(100_000)}\ngh pr create`)
+  expect(kind(`${'(('.repeat(150_000)}\ngh pr create`)).toBe('github:create:cli')
+  expect(kind(`${'f() '.repeat(100_000)}\ngh pr create`)).toBe('github:create:cli')
   expect(kind(`${'x=( '.repeat(30_000)}`)).toBeNull()
   expect(Date.now() - started).toBeLessThan(3000)
 })

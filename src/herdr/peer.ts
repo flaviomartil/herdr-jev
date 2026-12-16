@@ -1,11 +1,11 @@
 import { triageTaskWithJev } from "../triage/client.js";
 import { resolveStageSpec } from "../pipelines/matrix.js";
-import { resolveDelegatedClient, parseCrossHarnessConfig } from "../delegation/cross-harness.js";
+import { configuredPeers, resolveDelegatedClient, parseCrossHarnessConfig } from "../delegation/cross-harness.js";
 import { resolveBaseClientKind, BASE_CLIENTS, loadClientAliases } from "../config/aliases.js";
 import { classifyPaneBlock, createHerdrClient, readHerdrObservedState, type HerdrClient } from "./client.js";
 import { classifyHerdrError } from "./errors.js";
 import { inspectPromptBoxAnsi } from "./prompt-box.js";
-import type { ClientKind, RoleKind, ReasoningEffort } from "../types/index.js";
+import type { ClientKind, HerdrCommandResult, RoleKind, ReasoningEffort } from "../types/index.js";
 import { reserveHerdrHandle } from "./reservation.js";
 import { hasExhaustedUsageQuota } from "../harness/bridge.js";
 import { readGridWorkerRecords } from "./launcher.js";
@@ -17,7 +17,7 @@ export async function resolvePeerStage(input: { prompt: string; source: ClientKi
   if (!["researcher", "implementer", "reviewer", "advisor", "reader"].includes(role)) throw new Error("Invalid peer role");
   if (input.effort && !["standard", "high", "xhigh"].includes(input.effort)) throw new Error("Invalid effort: standard, high or xhigh required");
   const config = parseCrossHarnessConfig(input.crossHarness ?? process.env.HERDR_JEV_CROSS_HARNESS ?? "auto");
-  const allowed = config.allowedPeers[input.source] ?? config.allowedPeers[resolveBaseClientKind(input.source)] ?? [input.source];
+  const allowed = configuredPeers(input.source, config);
   if (input.target && input.target !== input.source &&
     (config.mode === "disabled" || (config.mode === "mapped" && !allowed.includes(input.target)))) {
     throw new Error(`Peer target ${input.target} is disallowed by cross-harness configuration for ${input.source}`);
@@ -29,16 +29,17 @@ export async function resolvePeerStage(input: { prompt: string; source: ClientKi
     throw new Error(`All configured peer and source harnesses are quota exhausted for role ${role}`);
   }
   if (!BASE_CLIENTS.includes(client as any) && !loadClientAliases()[client]) throw new Error(`Unknown peer harness: ${client}`);
-  if (resolveBaseClientKind(client) === "codex" && hasExhaustedUsageQuota("codex")) throw new Error("Codex account quota is exhausted in a fresh usage observation; select another permitted peer");
-  if (client === "kiro" && !input.model?.trim()) throw new Error("Kiro peer requires a verified model from kiro-cli chat --list-models --format json");
-  const isDifferentClient = resolveBaseClientKind(client) !== resolveBaseClientKind(input.source);
+  const base = resolveBaseClientKind(client);
+  if (base === "codex" && hasExhaustedUsageQuota("codex")) throw new Error("Codex account quota is exhausted in a fresh usage observation; select another permitted peer");
+  if (base === "kiro" && !input.model?.trim()) throw new Error("Kiro peer requires a verified model from kiro-cli chat --list-models --format json");
+  const isDifferentClient = base !== resolveBaseClientKind(input.source);
   const stageEffort = input.effort ?? (isDifferentClient || role === "reader" ? undefined : triage.effort);
-  const stage = client === "kiro"
+  const stage = base === "kiro"
     ? { role, client, model: input.model!.trim(), effort: (input.effort ?? triage.effort) as ReasoningEffort, extraFlags: [] as string[], description: "Kiro peer with explicit model; native scalar effort unavailable" }
     : resolveStageSpec(client, role, stageEffort as ReasoningEffort | undefined);
   if (input.model) stage.model = input.model;
   stage.client = client;
-  if (input.effort && !["codex", "claude", "antigravity"].includes(resolveBaseClientKind(client))) throw new Error(`Explicit effort is unsupported by ${client}`);
+  if (input.effort && !["codex", "claude", "antigravity"].includes(base)) throw new Error(`Explicit effort is unsupported by ${client}`);
   return { client, stage, triage };
 }
 
@@ -261,9 +262,28 @@ export async function broadcastPeerMessage(
   return results;
 }
 
+function peerIdentity(stdout: string) {
+  try {
+    const parsed = JSON.parse(stdout);
+    const agent = parsed?.result?.agent ?? parsed?.agent;
+    const kind = typeof agent?.agent === "string" && agent.agent ? agent.agent : undefined;
+    return {
+      pane: agent?.pane_id,
+      terminal: agent?.terminal_id,
+      session: agent?.agent_session?.value,
+      name: agent?.name,
+      handle: agent?.tokens?.jev_handle,
+      clientKind: kind === "agy" ? "antigravity" : kind,
+    };
+  } catch {
+    return {};
+  }
+}
+
 export async function converseWithPeer(
   input: {
     target?: string;
+    expectedPaneId?: string;
     all?: boolean;
     exclude?: string | string[];
     callerPaneId?: string;
@@ -289,25 +309,21 @@ export async function converseWithPeer(
     );
     return JSON.stringify(results);
   }
-  const target = input.target;
-  if (!target?.trim()) throw new Error("Peer agent handle is required");
+  const handle = input.target;
+  if (!handle?.trim()) throw new Error("Peer agent handle is required");
+  if (input.text !== undefined && !input.text.trim()) throw new Error("A nonempty message is required");
   const timeoutMs = input.timeoutMs ?? 900000;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000) throw new Error("Timeout must be from 1 to 3600000 ms");
   const lines = input.lines ?? 2000;
   if (!Number.isInteger(lines) || lines < 1 || lines > 100000) throw new Error("Line limit must be an integer from 1 to 100000");
-  const identity = await herdr.getAgent?.(target);
+  const identity = await herdr.getAgent?.(handle);
   if (!identity?.ok) throw new Error("Cannot resolve the existing peer");
-  let pane: string | undefined;
-  let clientKind: string | undefined;
-  try {
-    const parsedIdentity = JSON.parse(identity.stdout);
-    const identityAgent = parsedIdentity?.result?.agent ?? parsedIdentity?.agent;
-    pane = identityAgent?.pane_id;
-    if (typeof identityAgent?.agent === "string" && identityAgent.agent) {
-      clientKind = identityAgent.agent === "agy" ? "antigravity" : identityAgent.agent;
-    }
-  } catch {}
+  const resolved = peerIdentity(identity.stdout);
+  const { pane } = resolved;
+  let { clientKind } = resolved;
   if (!pane) throw new Error("Peer pane identity unavailable");
+  if (input.expectedPaneId !== undefined && pane !== input.expectedPaneId) throw new Error("Peer pane identity changed");
+  const target = input.expectedPaneId ?? handle;
   const snapshot = async (state: ReturnType<typeof readHerdrObservedState>) => {
     const screen = await herdr.readAgent!(target, lines, state === "idle" || state === "done" ? "recent" : "visible");
     if (!screen.ok) throw new Error(screen.stderr || screen.stdout);
@@ -326,19 +342,21 @@ export async function converseWithPeer(
   }
   const release = await reserveHerdrHandle(`pane:${pane}`);
   try {
-    if (!input.text.trim()) throw new Error("A nonempty message is required");
-    const status = await herdr.getAgent?.(target);
-    const state = status?.ok ? readHerdrObservedState(status) : null;
-    if (status?.ok) {
-      try {
-        const parsedStatus = JSON.parse(status.stdout);
-        const statusAgent = parsedStatus?.result?.agent ?? parsedStatus?.agent;
-        if (typeof statusAgent?.agent === "string" && statusAgent.agent) {
-          clientKind = statusAgent.agent === "agy" ? "antigravity" : statusAgent.agent;
-        }
-      } catch {}
-    }
-    if (state !== "idle" && state !== "done") throw new Error(`Peer is ${state ?? "unknown"}; read or wait before sending another turn`);
+    let expected = resolved;
+    const checkTarget = (status: HerdrCommandResult | undefined) => {
+      const state = status?.ok ? readHerdrObservedState(status) : null;
+      if (status?.ok) {
+        const current = peerIdentity(status.stdout);
+        if (input.expectedPaneId !== undefined && Object.entries(expected).some(
+          ([key, value]) => value != null && value !== current[key as keyof typeof current],
+        )) throw new Error("Peer pane identity changed");
+        expected = current;
+        clientKind = current.clientKind ?? clientKind;
+      }
+      if (state !== "idle" && state !== "done") throw new Error(`Peer is ${state ?? "unknown"}; read or wait before sending another turn`);
+      return state;
+    };
+    const state = checkTarget(await herdr.getAgent?.(target));
     let before = await herdr.readAgent?.(target, undefined, undefined, "ansi");
     if (before && !before.ok && !/agent_not_found|pane_not_found/i.test(`${before.stdout}\n${before.stderr}`)) {
       const plainFallback = await herdr.readAgent?.(target);
@@ -356,6 +374,7 @@ export async function converseWithPeer(
         throw new Error("Human draft present in peer prompt box (draft_hold); clear or submit it before messaging");
       }
     }
+    if (input.expectedPaneId !== undefined) checkTarget(await herdr.getAgent?.(target));
     const sent = await herdr.prompt({ target, text: input.text, wait: true, waitForStart: !input.wait, waitForReply: input.wait, timeoutMs });
     if (!sent.ok) {
       const classified = classifyHerdrError(sent);

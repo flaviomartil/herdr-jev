@@ -239,6 +239,17 @@ test('arc-transcript: ToolUse / ToolGroup / ToolResult timeline rows show 0.9s â
   expect(await errUi.find({ type: 'Text', text: 'âœ—' })).toBeDefined()
   await errUi.unmount()
 
+  const failedWrite = await $.ui.mount({
+    plugin: 'herdr-jev', surface: 'terminal', component: 'ToolUse', requestId: 'failed-write',
+    props: {
+      tool_use_id: 'failed-write', tool: 'Write', input: { file_path: 'empty', content: '' },
+      output: 'EACCES: permission denied', isRunning: false, isErrored: true, isInterrupted: false,
+    },
+  })
+  await failedWrite.press({ key: 'arc-disc-failed-write' })
+  expect(await failedWrite.find({ type: 'Text', text: /EACCES: permission denied/ })).toBeDefined()
+  await failedWrite.unmount()
+
   // isExpanded passes through so ctrl+o shows native full view
   const expandedUi = await $.ui.mount({
     plugin: 'herdr-jev',

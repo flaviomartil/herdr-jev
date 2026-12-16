@@ -126,3 +126,36 @@ describe("exact-message search", () => {
     }
   });
 });
+
+test("explicit turn scope includes messages with the default scope", () => {
+  const dir = mkdtempSync(join(tmpdir(), "search-"));
+  try {
+    writeMsgs(dir, [{ id: "legacy", message: "matched" }]);
+    expect(findExactMessage("matched", { scope: "turn" }, dir)).toMatchObject([{ messageId: "legacy", scope: "turn" }]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a limit returns the chronological prefix across files", () => {
+  const dir = mkdtempSync(join(tmpdir(), "search-"));
+  try {
+    writeMsgs(dir, [{ id: "new", message: "matched", ms: 20 }]);
+    writeFileSync(join(dir, "messages", "z.jsonl"), JSON.stringify({ id: "old", message: "matched", ms: 10 }));
+    expect(findExactMessage("matched", { limit: 1 }, dir).map(hit => hit.messageId)).toEqual(["old"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("keeps a long match in the snippet and marks only omitted text", () => {
+  const dir = mkdtempSync(join(tmpdir(), "search-"));
+  try {
+    const query = "word".repeat(20);
+    writeMsgs(dir, [{ message: query }, { message: "match and its context" }]);
+    expect(findExactMessage(query, {}, dir)[0]?.snippet).toBe(query);
+    expect(findExactMessage("match", { wholeWord: true }, dir)[0]?.snippet).toBe("match and its context");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

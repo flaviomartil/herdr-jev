@@ -374,13 +374,35 @@ function formatQuotaGauge(pct, width = 4) {
   return s;
 }
 
-function resolveRunBadge(person, frame) {
+const RUN_STATUS_PATTERNS = [
+  /\((\w+)\)$/,
+  /(?:^|:\s*)(\w+)$/,
+  /^(\w+)\s*[:·]\s*/,
+  /\s+(verified|passed|done|failed|broke|working|running)$/i,
+];
+
+function failedStageLabel(summary) {
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i <= summary.length; i++) {
+    if (summary[i] === '(') depth++;
+    else if (summary[i] === ')' && depth) depth--;
+    if (i !== summary.length && (depth || summary[i] !== ',')) continue;
+    const stage = summary.slice(start, i).split('(', 1)[0].trim();
+    if (/^[^:,]+:\s*(?:failed|broke|error)$/i.test(stage)) return stage;
+    start = i + 1;
+  }
+  return null;
+}
+
+export function resolveRunBadge(person, frame) {
   const run = person.jevRun;
   const role = person.role;
   if (!run && !role) return null;
 
   let state = 'working';
   let label = role || '';
+  let age = '';
 
   if (typeof run === 'object' && run !== null) {
     if (run.state === 'verified') state = 'verified';
@@ -389,11 +411,19 @@ function resolveRunBadge(person, frame) {
     if (run.stage) label = String(run.stage);
     else if (run.summary) label = String(run.summary);
   } else if (typeof run === 'string' && run.trim()) {
-    const lower = run.toLowerCase();
-    if (lower.includes('verified') || lower.includes('passed') || lower.includes('done')) state = 'verified';
-    else if (lower.includes('failed') || lower.includes('broke') || lower.includes('error')) state = 'failed';
-    else if (lower.includes('working') || lower.includes('running') || lower.includes('stage')) state = 'working';
-    label = run.replace(/\s*\(?(verified|failed|working|done)\)?\s*/gi, '').trim() || run;
+    label = run.trim();
+    const full = label.replace(/ \d+[smhd] ago$/, '');
+    const summary = failedStageLabel(full) ?? full;
+    for (const pattern of RUN_STATUS_PATTERNS) {
+      const token = summary.match(pattern)?.[1].toLowerCase();
+      if (!token) continue;
+      if (['verified', 'passed', 'done'].includes(token)) state = 'verified';
+      else if (['failed', 'broke', 'error'].includes(token)) state = 'failed';
+      else if (token !== 'working' && token !== 'running') continue;
+      age = label.slice(full.length);
+      label = summary.replace(pattern, '').trim() || role || state;
+      break;
+    }
   }
 
   if (person.status === 'done' && state === 'working') state = 'verified';
@@ -403,8 +433,8 @@ function resolveRunBadge(person, frame) {
   if (!label) label = 'stage';
 
   label = label.replace(/:+$/, '').trim();
-  let text = `${label}: ${state}`;
-  if (label.toLowerCase().includes(state)) text = label;
+  const hasState = label.toLowerCase().split(/:\s*/).at(-1) === state;
+  const text = (hasState ? label : `${label}: ${state}`) + age;
 
   if (state === 'working') {
     const isLit = (Math.floor(frame / 2) % 2) === 0;
@@ -810,6 +840,7 @@ function keyHints(view) {
   // more than one agent, and it says so in as many words.
   if (view.compose) {
     if (view.compose.sending) return [['', 'sending']];
+    if (view.compose.to?.length === 0) return [['esc', 'close draft']];
     if (view.compose.confirm) {
       const n = (view.compose.to || []).length;
       return [['enter', `send it to ${n} ${n === 1 ? 'person' : 'people'}`], ['esc', 'back to the text']];
@@ -1539,7 +1570,7 @@ function composePanel(view, panelRows) {
   const row = (inner, spans = []) => framed(padEnd(inner, TEXT), spans, { ...chrome, rowBg: P.cubicle });
   const body = [];
 
-  const who = compose.scope === 'all'
+  const who = !to.length ? 'draft · delivery unconfirmed' : compose.scope === 'all'
     ? `standup · ${to.length} ${to.length === 1 ? 'person' : 'people'}`
     : `${compose.scope === 'reply' ? 'answer' : 'assign'} · ${compose.name || compose.id}`;
   const head = cells();
@@ -1572,7 +1603,7 @@ function composePanel(view, panelRows) {
     b.add(' ');
     b.add(text, { fg: P.ink });
     // The cursor lives on the last row, and only while the field has the keyboard.
-    if (i === lines.length - 1 && !compose.sending && !compose.confirm) b.add('▏', { fg: P.accent });
+    if (i === lines.length - 1 && to.length && !compose.sending && !compose.confirm) b.add('▏', { fg: P.accent });
     body.push(row(b.out().text, b.out().spans));
   });
 
@@ -1598,7 +1629,7 @@ function composePanel(view, panelRows) {
   }
 
   if (body.length < panelRows - 1) {
-    const hint = compose.sending
+    const hint = !to.length ? 'esc to close draft · check delivery before sending again' : compose.sending
       ? 'sending'
       : compose.confirm
         ? `enter to send this to ${to.length} ${to.length === 1 ? 'person' : 'people'} · esc to go back`
@@ -1832,8 +1863,8 @@ function swarmPanel(view, floorRows, hitboxes, startRow) {
   head.add(` (${subCount} subagent${subCount === 1 ? '' : 's'})`, { fg: P.dim });
   head.add(' ');
   head.add('─'.repeat(Math.max(0, PW - head.w - 1)), { fg: chrome.borderFg });
-  head.add('╮', { fg: chrome.borderFg });
-  body.push(paint(head.out().text, head.out().spans, { bg: P.cubicle, fg: chrome.borderFg }));
+  const headLine = head.fit(PW - 1);
+  body.push(paint(headLine.text + '╮', headLine.spans, { bg: P.cubicle, fg: chrome.borderFg }));
 
   if (swarm?.closeConfirm) {
     body.push(row(''));
@@ -1872,11 +1903,11 @@ function swarmPanel(view, floorRows, hitboxes, startRow) {
         line.add(stText, { fg: stFg });
       }
       line.add(' ');
-      const handle = truncate(sub.handle || '-', 14).padEnd(15);
+      const handle = padEnd(truncate(sub.handle || '-', 14), 15);
       line.add(handle, { fg: P.ink });
-      const cm = truncate(formatSwarmModel(sub), cmW).padEnd(cmW + 1);
+      const cm = padEnd(truncate(formatSwarmModel(sub), cmW), cmW + 1);
       line.add(cm, { fg: P.soft });
-      const branch = truncate(sub.branch || '-', 16).padEnd(17);
+      const branch = padEnd(truncate(sub.branch || '-', 16), 17);
       line.add(branch, { fg: P.dim });
       const changes = `+${sub.commitsAhead ?? 0} ~${sub.uncommitted ?? 0}`.padEnd(8);
       line.add(changes, { fg: P.dim });
@@ -1899,8 +1930,8 @@ function swarmPanel(view, floorRows, hitboxes, startRow) {
   foot.add(' esc/w ', { bg: P.accent, fg: P.cubicle });
   foot.add(' close ');
   foot.add('─'.repeat(Math.max(0, PW - foot.w - 1)), { fg: chrome.borderFg });
-  foot.add('╯', { fg: chrome.borderFg });
-  body.push(paint(foot.out().text, foot.out().spans, { bg: P.cubicle, fg: chrome.borderFg }));
+  const footLine = foot.fit(PW - 1);
+  body.push(paint(footLine.text + '╯', footLine.spans, { bg: P.cubicle, fg: chrome.borderFg }));
 
   const lines = [];
   for (let i = 0; i < floorRows; i += 1) {
@@ -1952,12 +1983,12 @@ function endedPanel(view, floorRows) {
       if (body.length > floorRows - 5) break;
       const line = cells();
       line.add(' ');
-      line.add(truncate(entry.name || '-', 12).padEnd(13), { fg: P.ink });
-      line.add(truncate(entry.kind || '-', 10).padEnd(11), { fg: P.soft });
-      line.add(truncate(entry.project || '-', 12).padEnd(13), { fg: P.soft });
-      line.add(truncate(entry.branch || '-', 16).padEnd(17), { fg: P.dim });
-      line.add(truncate(entry.task || '-', 20).padEnd(21), { fg: P.ink });
-      line.add(truncate(entry.state || '-', 9).padEnd(10), { fg: status(entry.state).fg });
+      line.add(padEnd(truncate(entry.name || '-', 12), 13), { fg: P.ink });
+      line.add(padEnd(truncate(entry.kind || '-', 10), 11), { fg: P.soft });
+      line.add(padEnd(truncate(entry.project || '-', 12), 13), { fg: P.soft });
+      line.add(padEnd(truncate(entry.branch || '-', 16), 17), { fg: P.dim });
+      line.add(padEnd(truncate(entry.task || '-', 20), 21), { fg: P.ink });
+      line.add(padEnd(truncate(entry.state || '-', 9), 10), { fg: status(entry.state).fg });
       
       const timeStr = `${formatDuration(entry.worked || 0, view.reducedMotion)} trab / ${formatDuration(entry.waiting || 0, view.reducedMotion)} esp`;
       line.add(timeStr, { fg: P.dim });
@@ -2173,9 +2204,9 @@ export function renderFrame(view) {
 function zeroAgentsFloor(view, height) {
   const { cols } = view.size;
   const lines = [];
-  const text1 = 'Nenhum agente neste escopo';
-  const text2 = 'w amplia o escopo';
-  const text3 = '+ contrata';
+  const text1 = truncate('Nenhum agente neste escopo', cols);
+  const text2 = truncate('w amplia o escopo', cols);
+  const text3 = truncate('+ contrata', cols);
   const l1 = Math.max(0, Math.floor((cols - width(text1)) / 2));
   const l2 = Math.max(0, Math.floor((cols - width(text2)) / 2));
   const l3 = Math.max(0, Math.floor((cols - width(text3)) / 2));

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { renderFrame } from "../herdr-plugin/office/src/render.mjs";
 import {
   broadcastTargets,
   cleanPrompt,
@@ -7,6 +9,74 @@ import {
   typePromptChunk,
   wrapField,
 } from "../herdr-plugin/office/src/compose.mjs";
+
+it("keeps the draft and retries only peers known not to have received it", () => {
+  const probe = spawnSync("node", ["--input-type=module", "-e", `
+    import { EventEmitter } from "node:events";
+    import { writeSync } from "node:fs";
+    import { _testHooks } from "./office.mjs";
+    const attempts = [];
+    function launch(bin, args) {
+      const handle = args.at(-2);
+      const retry = attempts.some(attempt => attempt.at(-2) === handle);
+      attempts.push(args);
+      const child = new EventEmitter();
+      child.stderr = new EventEmitter();
+      queueMicrotask(() => {
+        if (handle === "missing" && !retry) {
+          child.emit("error", Object.assign(new Error("spawn failed"), { code: "ENOENT" }));
+          child.emit("close", -2);
+          return;
+        }
+        child.pid = 123;
+        if (handle === "busy" && !retry) {
+          child.stderr.emit("data", JSON.stringify({ error: "Peer is working; read or wait before sending another turn" }));
+          child.emit("close", 1);
+        } else if (handle === "reserved" && !retry) {
+          child.stderr.emit("data", JSON.stringify({ error: "Peer turn already reserved; inspect the existing peer before retrying" }));
+          child.emit("close", 1);
+        } else if (handle === "changed" && !retry) {
+          child.stderr.emit("data", JSON.stringify({ error: "Peer pane identity changed" }));
+          child.emit("close", 1);
+        } else if (handle === "uncertain") {
+          child.stderr.emit("data", JSON.stringify({ error: "Message acknowledgement uncertain (timeout)" }));
+          child.emit("close", 1);
+        } else child.emit("close", handle === "crashed" ? null : 0);
+      });
+      return child;
+    }
+    const to = ["ok", "missing", "busy", "uncertain", "crashed"].map(id => ({ id }));
+    to.push({ id: "w1:p1", handle: "reserved" }, { id: "w1:p2", handle: "changed" });
+    to.push({ id: "alias", handle: "ok" }, { id: "ok", handle: "renamed" });
+    const draft = { scope: "all", to, text: "  check this  ", sending: true, confirm: true };
+    const first = await _testHooks.deliverCompose(draft, "check this", launch);
+    const second = await _testHooks.deliverCompose(first, "check this", launch);
+    const success = await _testHooks.deliverCompose({ ...draft, to: [{ id: "single" }] }, "check this", launch);
+    writeSync(1, JSON.stringify({ first, second, attempts, success }));
+  `], {
+    cwd: new URL("../herdr-plugin/office/", import.meta.url),
+    env: { ...process.env, HERDR_OFFICE_TEST_UNIT: "1", HERDR_OFFICE_TEST_POLL: "0" },
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  expect(probe.status, probe.stderr).toBe(0);
+  const { first, second, attempts, success } = JSON.parse(probe.stdout);
+  expect(first).toMatchObject({ text: "  check this  ", sending: false, confirm: false });
+  expect(first.to).toEqual([{ id: "missing" }, { id: "busy" }, { id: "w1:p1", handle: "reserved" }, { id: "w1:p2", handle: "changed" }]);
+  expect(first.error).toContain("uncertain");
+  expect(second.to).toEqual([]);
+  expect(second.error).toContain("crashed");
+  expect(success).toBeNull();
+  const panes: Record<string, string> = { reserved: "w1:p1", changed: "w1:p2" };
+  expect(attempts).toEqual(["ok", "missing", "busy", "uncertain", "crashed", "reserved", "changed", "alias", "missing", "busy", "reserved", "changed", "single"]
+    .map(id => ["peer-message", "--expected-pane-id", panes[id] ?? id, "--", id === "alias" ? "ok" : id, "check this"]));
+  const { lines } = renderFrame({ size: { cols: 100, rows: 32 }, counts: {}, people: [], now: 1, compose: second });
+  const frame = Bun.stripANSI(lines.join("\n"));
+  expect(frame).toContain("check this");
+  expect(frame).toContain("check delivery: uncertain, crashed");
+  expect(frame).not.toContain("enter to send");
+  expect(frame).not.toContain("enter to review");
+});
 
 describe("typePromptChunk", () => {
   it("ignores an empty chunk", () => {

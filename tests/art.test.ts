@@ -24,8 +24,8 @@ test("art: unpainted cells use the terminal default and the packed raster has 35
 });
 
 test("art: each CLI keeps its own hue", () => {
-  const bodies = (["claude", "codex", "agy", "haiku"] as const).map((k) => paletteFor(k).b);
-  expect(new Set(bodies).size).toBe(4);
+  const bodies = (["claude", "codex", "agy", "opencode", "haiku"] as const).map((k) => paletteFor(k).b);
+  expect(new Set(bodies).size).toBe(bodies.length);
   const source = readFileSync("src/identity/art.ts", "utf8").toLowerCase();
   for (const banned of ["d97757", "10a37f"]) expect(source).not.toContain(banned);
 });

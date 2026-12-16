@@ -6,18 +6,21 @@ import { converseWithPeer, resolvePeerStage } from "../src/herdr/peer.js";
 import type { HerdrClient } from "../src/herdr/client.js";
 import { readHerdrObservedState, createHerdrClient, createProcessCommandAdapter, requiresTrustConfirmation, classifyHerdrCommandFailure } from "../src/herdr/client.js";
 import { buildAgentCommand, buildInlineCommand, formatHerdrAgentName, nativeStageEffort, writeGridWorkers } from "../src/herdr/launcher.js";
-import { createTestStateDir, assertNoRealHomeStateLeaks, createTempHome, prependPath, windowsShim, tempHomeEnv } from "./helpers.js";
+import { createTestStateDir, isolateTestEnv, assertNoRealHomeStateLeaks, createTempHome, prependPath, windowsShim, tempHomeEnv } from "./helpers.js";
 
 // Peer reservations run flock(1), which only Linux ships by default.
 const flockOnly = test.skipIf(process.platform !== "linux");
 
+let restoreEnv: () => void;
 let testEnv: { stateDir: string; cleanup: () => void };
 
 beforeEach(() => {
+  restoreEnv = isolateTestEnv("TYPESAFE_API_KEY", "TYPESAFE_VAULT_ENTRY");
   testEnv = createTestStateDir();
 });
 
 afterEach(() => {
+  restoreEnv();
   testEnv?.cleanup();
   assertNoRealHomeStateLeaks();
 });
@@ -30,6 +33,26 @@ test("Kiro peers use an explicit native model and never invent scalar effort fla
   expect(nativeStageEffort("kiro", "high")).toBeUndefined();
   await expect(resolvePeerStage({ ...input, model: undefined })).rejects.toThrow("requires a verified model");
   await expect(resolvePeerStage({ ...input, effort: "high" })).rejects.toThrow("Explicit effort is unsupported");
+});
+
+test("Kiro aliases use the explicit peer model without a catalog entry", async () => {
+  const enabled = process.env.HERDR_JEV_ALLOW_ALIASES;
+  const alias = process.env.HERDR_JEV_ALIAS_PEER_WRAPPER;
+  process.env.HERDR_JEV_ALLOW_ALIASES = "1";
+  process.env.HERDR_JEV_ALIAS_PEER_WRAPPER = "kiro";
+  try {
+    const input = { source: "codex", target: "peer-wrapper", prompt: "Review a bounded task", crossHarness: "auto" };
+    const peer = await resolvePeerStage({ ...input, model: "verified-kiro-model" });
+    expect(peer.triage.rawAnswers).toMatchObject({ fallback: true, reason: "missing-api-key" });
+    expect(peer.stage.client).toBe(input.target);
+    expect(buildAgentCommand(peer.client, peer.stage)).toEqual(["peer-wrapper", "chat", "--trust-all-tools", "--agent", "ai-harness", "--model", "verified-kiro-model"]);
+    await expect(resolvePeerStage({ ...input, model: " " })).rejects.toThrow("requires a verified model");
+  } finally {
+    if (enabled === undefined) delete process.env.HERDR_JEV_ALLOW_ALIASES;
+    else process.env.HERDR_JEV_ALLOW_ALIASES = enabled;
+    if (alias === undefined) delete process.env.HERDR_JEV_ALIAS_PEER_WRAPPER;
+    else process.env.HERDR_JEV_ALIAS_PEER_WRAPPER = alias;
+  }
 });
 
 test("AntiGravity preserves supported model and effort and long handles retain their unique suffix", async () => {
@@ -115,6 +138,20 @@ test("explicit targets honor configured restrictions without substitution", asyn
   expect((await resolvePeerStage({ source: "codex", target: "claude", prompt: "Review", crossHarness: "codex:claude" })).client).toBe("claude");
 });
 
+test("peer aliases inherit external routes but need an explicit route to their base", async () => {
+  const restore = isolateTestEnv("HERDR_JEV_ALLOW_ALIASES", "HERDR_JEV_ALIAS_STUDIO");
+  process.env.HERDR_JEV_ALLOW_ALIASES = "1";
+  process.env.HERDR_JEV_ALIAS_STUDIO = "claude";
+  try {
+    const input = { source: "studio", target: "claude", prompt: "Review", crossHarness: "claude:kimi;codex:studio" };
+    await expect(resolvePeerStage(input)).rejects.toThrow("disallowed");
+    expect((await resolvePeerStage({ ...input, target: "kimi" })).client).toBe("kimi");
+    expect((await resolvePeerStage({ ...input, crossHarness: "studio:claude" })).client).toBe("claude");
+  } finally {
+    restore();
+  }
+});
+
 test("peer names cannot override the actual observed state", () => {
   expect(readHerdrObservedState({ ok: true, code: 0, stderr: "", stdout: JSON.stringify({ result: { agent: { name: "timeout-worker", agent_status: "done" } } }) })).toBe("done");
 });
@@ -193,6 +230,51 @@ flockOnly("conversation reuses the peer handle and rejects overlapping turns", a
   expect(messages.length).toBe(1);
 });
 
+flockOnly("an expected pane rejects a replacement agent on the same pane before reading or sending", async () => {
+  const original = { pane_id: "w1:p1", agent_status: "idle", name: "worker", tokens: { jev_handle: "worker" },
+    agent: "claude", terminal_id: "t1", agent_session: { kind: "id", value: "s1" } };
+  const calls: string[] = [];
+  const ok = (stdout: string) => ({ ok: true, code: 0, stdout, stderr: "" });
+  for (const change of [{ name: "other" }, { tokens: { jev_handle: "other" } }, { agent: "kimi" },
+    { terminal_id: "t2" }, { agent_session: { kind: "id", value: "s2" } }]) {
+    const herdr = {
+      getAgent: async (target: string) => ok(JSON.stringify({ agent: target === "worker" ? original : { ...original, ...change } })),
+      readAgent: async () => { calls.push("read"); return ok(""); },
+      prompt: async () => { calls.push("prompt"); return ok(""); },
+    } as unknown as HerdrClient;
+    await expect(converseWithPeer({ target: "worker", expectedPaneId: "w1:p1", text: "hello" }, herdr))
+      .rejects.toThrow("Peer pane identity changed");
+  }
+  expect(calls).toEqual([]);
+});
+
+flockOnly("the first pane lookup pins a session absent from the handle lookup", async () => {
+  let session = "s1";
+  const ok = (stdout: string) => ({ ok: true, code: 0, stdout, stderr: "" });
+  const herdr = {
+    getAgent: async (target: string) => ok(JSON.stringify({ agent: {
+      pane_id: "w1:p1", agent_status: "idle", name: "worker",
+      agent_session: target === "worker" ? undefined : { kind: "id", value: session },
+    } })),
+    readAgent: async () => { session = "s2"; return ok(""); },
+    prompt: async () => { throw new Error("unexpected delivery"); },
+  } as unknown as HerdrClient;
+  await expect(converseWithPeer({ target: "worker", expectedPaneId: "w1:p1", text: "hello" }, herdr))
+    .rejects.toThrow("Peer pane identity changed");
+});
+
+flockOnly("a replacement during the screen read cannot receive the previous agent's message", async () => {
+  let name = "worker";
+  const ok = (stdout: string) => ({ ok: true, code: 0, stdout, stderr: "" });
+  const herdr = {
+    getAgent: async () => ok(JSON.stringify({ agent: { name, pane_id: "w1:p1", agent_status: "idle" } })),
+    readAgent: async () => { name = "replacement"; return ok(""); },
+    prompt: async () => { throw new Error("unexpected delivery"); },
+  } as unknown as HerdrClient;
+  await expect(converseWithPeer({ target: "worker", expectedPaneId: "w1:p1", text: "hello" }, herdr))
+    .rejects.toThrow("Peer pane identity changed");
+});
+
 flockOnly("simultaneous turns through different handles reserve the same pane", async () => {
   let finish!: () => void;
   let started!: () => void;
@@ -208,6 +290,7 @@ flockOnly("simultaneous turns through different handles reserve the same pane", 
   await start;
   try {
     expect(JSON.parse(await converseWithPeer({ target: "test-concurrent-peer" }, herdr)).output).toBe("response");
+    await expect(converseWithPeer({ target: "test-concurrent-peer", text: " ", wait: true }, herdr)).rejects.toThrow("A nonempty message is required");
     await expect(converseWithPeer({ target: "test-concurrent-peer", text: "two" }, herdr)).rejects.toThrow("reserved");
   }
   finally { finish(); await first; }

@@ -140,7 +140,7 @@ export const ANSI_PATTERN = new RegExp(
 );
 
 const KEY_CHAR = "[a-zA-Z0-9_.-]";
-const SECRET_WORD = "(?:pass(?:word|wd|wrd|phrase)|secret|token|api[_-]?key|bearer|credential)";
+const SECRET_WORD = "(?:pass(?:word|wd|wrd|phrase)|secret|token|(?:api|private)[_-]?key|bearer|credential)";
 const SEPARATOR = "(?:===|==(?!=)|=>|:=|!==|!=(?!=)|=(?![=>])|:(?!=))";
 const KEY_PART = `(?:(?=${KEY_CHAR}*?${SECRET_WORD})${KEY_CHAR}+|${KEY_CHAR}*?api[ ]key)`;
 const KEY_PREFIX = `(?<!${KEY_CHAR})${KEY_PART}["']?\\]?\\s*${SEPARATOR}`;
@@ -540,6 +540,17 @@ export function parseApplyPatchTargets(rawPatch, cwd) {
   return targets.length > 0 ? targets.join(", ") : null;
 }
 
+export function extractOutputText(response, failed, payload) {
+  const output = [typeof response === "string" ? response : response?.output, response?.stdout];
+  const errors = [response?.stderr, response?.error, payload?.error];
+  const candidates = failed ? [...errors, ...output] : [...output, ...errors];
+  for (const item of [...candidates, response?.text, payload?.message]) {
+    const text = nonEmptyString(item) ?? nonEmptyString(item?.message);
+    if (text) return text;
+  }
+  return "";
+}
+
 export function redactTailWindow(raw, tailChars = 500, alignWhitespace = true) {
   if (!raw) return "";
   const clean = String(raw).replace(ANSI_PATTERN, "");
@@ -679,6 +690,8 @@ export function buildReceiptEvent({
   summary,
   cwd,
 }) {
+  const code = exitCode || (failed ? 1 : 0);
+  const ok = code === 0;
   return {
     t,
     type: "receipt",
@@ -686,12 +699,12 @@ export function buildReceiptEvent({
     sessionId,
     ...(subSessionId ? { subSessionId } : {}),
     kind,
-    ok: !failed,
-    status: failed ? "fail" : "pass",
+    ok,
+    status: ok ? "pass" : "fail",
     tool: tool || "unknown",
-    exitCode: exitCode ?? (failed ? 1 : 0),
+    exitCode: code,
     command,
-    summary: summary || `${kind} ${failed ? "failed" : "passed"}`,
+    summary: summary || `${kind} ${ok ? "passed" : "failed"}`,
     ...(cwd ? { cwd } : {}),
   };
 }
