@@ -522,6 +522,23 @@ describe("theme installer", () => {
     });
   });
 
+  test("an inserted table the user added keys to is never removed, and the record and theme files stay", () => {
+    withFixture((fx) => {
+      installThemes(opts(fx, { activate: true, targets: ["codex"] }));
+      writeFileSync(fx.configs.codex, `${readFileSync(fx.configs.codex, "utf8")}notifications = true\n`);
+      const before = readFileSync(fx.configs.codex, "utf8");
+      const removed = uninstallThemes(opts(fx));
+      const config = removed.find((action) => action.subject === realpathSync(fx.configs.codex));
+      expect(config?.status).toBe("skipped");
+      expect(config?.note).toContain("cannot be undone automatically");
+      expect(readFileSync(fx.configs.codex, "utf8")).toBe(before);
+      expect(existsSync(join(fx.home, ".codex/themes/arc.tmTheme"))).toBe(true);
+      expect(Object.keys(JSON.parse(readFileSync(fx.registryPath, "utf8")).activations)).toHaveLength(1);
+      installThemes(opts(fx, { activate: true, targets: ["codex"], mode: "light" }));
+      expect(readFileSync(fx.configs.codex, "utf8")).toBe(before);
+    });
+  });
+
   test("a registered theme path that is no longer a regular file is kept, not reported as removed", () => {
     withFixture((fx) => {
       installThemes(opts(fx, { targets: ["kimi"] }));

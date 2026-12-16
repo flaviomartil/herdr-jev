@@ -201,7 +201,9 @@ export function setConfigValue(format: ConfigFormat, text: string, path: string[
 }
 
 export function removeInserted(text: string, inserted: string, at?: number): string | undefined {
-  const splice = (index: number) => `${text.slice(0, index)}${text.slice(index + inserted.length)}`;
+  const table = /^(\r?\n)*\[/.test(inserted);
+  const splice = (index: number) =>
+    table && text.length > index + inserted.length ? undefined : `${text.slice(0, index)}${text.slice(index + inserted.length)}`;
   if (at !== undefined && text.startsWith(inserted, at)) return splice(at);
   const first = text.indexOf(inserted);
   if (first === -1 || first !== text.lastIndexOf(inserted)) return undefined;

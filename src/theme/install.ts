@@ -227,6 +227,8 @@ function installFile(
   return { status: state === "file" ? "updated" : "created" };
 }
 
+const STUCK_NOTE = "the inserted theme key cannot be undone automatically; remove it by hand and run uninstall again";
+
 function ours(value: unknown): boolean {
   return value === themeName("dark") || value === themeName("light");
 }
@@ -248,7 +250,7 @@ function revertEdits(format: ConfigFormat, source: string, edits: EditRecord[]):
     const reverted = removeInserted(text, edit.inserted, edit.at);
     if (reverted === undefined) {
       skipped.push(edit);
-      stuck = stuck || !same(current, edit.applied);
+      stuck = true;
     } else text = reverted;
   }
   return { text, skipped, stuck };
@@ -271,6 +273,7 @@ function activate(
   try {
     if (existing) {
       const reverted = revertEdits(layout.format, original, existing.edits);
+      if (reverted.stuck) return { status: "skipped", note: STUCK_NOTE };
       text = reverted.text;
       stale = reverted.skipped;
     }
@@ -346,7 +349,7 @@ function restore(config: string, format: ConfigFormat, activation: Activation, d
   } catch (err) {
     return { status: "skipped", note: `unsupported config layout (${(err as Error).message})` };
   }
-  if (reverted.stuck) return { status: "skipped", note: "active theme was switched to another Arc theme and cannot be undone automatically" };
+  if (reverted.stuck) return { status: "skipped", note: STUCK_NOTE };
   if (!dryRun && reverted.text !== source) writeAtomic(config, reverted.text, statSync(config).mode & 0o777);
   if (reverted.skipped.length > 0) {
     const changed = reverted.skipped.map((edit) => edit.path.join(".")).join(", ");
