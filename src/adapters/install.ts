@@ -175,7 +175,7 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function resolveInstallLockPath(destPath: string): string {
+export function resolveInstallLockPath(destPath: string): string {
   const base = basename(destPath);
   const lockName = base.length > 200
     ? `.herdr-jev-${createHash("sha256").update(base).digest("hex").slice(0, 12)}.lock`
@@ -183,7 +183,7 @@ function resolveInstallLockPath(destPath: string): string {
   return join(dirname(destPath), lockName);
 }
 
-function withSyncFileLock<T>(lockPath: string, fn: () => T, timeoutMs = LOCK_TIMEOUT_MS): T {
+export function withSyncFileLock<T>(lockPath: string, fn: () => T, timeoutMs = LOCK_TIMEOUT_MS): T {
   assertSafeAncestorDirs(lockPath, "lock");
   assertSafeTargetFile(lockPath, "lock");
   const deadline = Date.now() + timeoutMs;

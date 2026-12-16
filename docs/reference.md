@@ -295,6 +295,8 @@ A child opened with `subagent --tab|--split` (or MCP `herdr_spawn_subagent` with
 | `statusline [--width <cols>]` | Renders the Arc-calm 1–2 line status line for Claude Code and Antigravity (`agy`) from stdin JSON and local Jev state. |
 | `statusline install [--target claude\|agy\|all] [--dry-run] [--uninstall]` | Installs or restores `statusLine.command` in Claude Code and/or Antigravity `settings.json` with backup. |
 | `adapter install <target> [--dry-run]` | Installs native harness adapters (e.g. `opencode` plugin to `~/.config/opencode/plugins/herdr-jev.js`). |
+| `theme install [--target pi,opencode,kimi,codex] [--mode dark\|light] [--activate] [--dry-run]` | Adds the Arc palette as `arc` and `arc-light` themes (Pi, OpenCode, Kimi, Codex syntax). Only new files unless `--activate`, which sets just the client's active-theme key. Kiro and Antigravity have no custom theme support. See [themes.md](themes.md). |
+| `theme status [--json]` / `theme uninstall [--target <list>] [--dry-run]` | Shows theme files and active-theme state; uninstall restores the previous value (if unchanged) and removes only the files install created. |
 | `daily [--json] [--md] [--plain] [--project <name>] [--since <iso>] [--write]` | Deterministic end-of-day summary per agent (`<stateDir>/daily/YYYY-MM-DD.md`, mode `0600`). See [daily.md](daily.md). |
 
 #### HUD Agents tab: project groups, run ladder, and keys
@@ -601,6 +603,7 @@ bun run smoke
 - [Jev Office Architecture](jev-office.md)
 - [Observability](observability.md)
 - [Smoke Suite](smoke.md)
+- [Arc Themes for Other CLIs](themes.md)
 - [Claude Code Mod Reference](../claude-plugin/README.md)
 - [OpenCode v2 Adapter](../adapters/opencode/README.md)
 - [Codex CLI Headless Hook Emitter](../adapters/codex/README.md)

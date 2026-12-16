@@ -75,6 +75,7 @@ describe("simplified human CLI surface and herdr-plugin.toml", () => {
         "statusline",
         "hud",
         "adapter",
+        "theme",
         "filter-capabilities",
         "diff-gate",
       ]) {
