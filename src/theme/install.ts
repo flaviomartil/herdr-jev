@@ -185,15 +185,20 @@ function withRegistry<T>(options: ThemeOptions, run: (registry: Registry) => T):
   return withSyncFileLock(resolveInstallLockPath(location), () => {
     const fresh = loadRegistry(location);
     const before = JSON.stringify(fresh);
-    const result = run(fresh);
-    if (JSON.stringify(fresh) !== before) {
-      if (Object.keys(fresh.files).length === 0 && Object.keys(fresh.activations).length === 0) {
-        if (existsSync(location)) unlinkSync(location);
-      } else {
-        writeAtomic(location, `${JSON.stringify(fresh, null, 2)}\n`, 0o600);
+    try {
+      return run(fresh);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      throw new Error((err as Error).message, { cause: err });
+    } finally {
+      if (JSON.stringify(fresh) !== before) {
+        if (Object.keys(fresh.files).length === 0 && Object.keys(fresh.activations).length === 0) {
+          if (existsSync(location)) unlinkSync(location);
+        } else {
+          writeAtomic(location, `${JSON.stringify(fresh, null, 2)}\n`, 0o600);
+        }
       }
     }
-    return result;
   });
 }
 

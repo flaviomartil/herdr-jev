@@ -452,6 +452,40 @@ describe("theme installer", () => {
     });
   });
 
+  test("a failure in a later client keeps the earlier changes registered so uninstall can undo them", () => {
+    withFixture((fx) => {
+      const codexDir = dirname(fx.configs.codex);
+      chmodSync(codexDir, 0o500);
+      try {
+        expect(() => installThemes(opts(fx, { activate: true }))).toThrow();
+      } finally {
+        chmodSync(codexDir, 0o700);
+      }
+      const registry = JSON.parse(readFileSync(fx.registryPath, "utf8"));
+      expect(Object.keys(registry.files)).toHaveLength(5);
+      expect(Object.keys(registry.activations)).toHaveLength(3);
+      const removed = uninstallThemes(opts(fx));
+      expect(removed.filter((action) => action.status === "restored")).toHaveLength(3);
+      for (const target of THEME_TARGETS) expect(readFileSync(fx.configs[target], "utf8")).toBe(ORIGINALS[target]);
+      expect(existsSync(fx.registryPath)).toBe(false);
+    });
+  });
+
+  test("an EEXIST raised while installing is reported as is, not as a lock timeout", () => {
+    withFixture((fx) => {
+      rmSync(join(fx.home, ".pi/agent/themes"), { recursive: true, force: true });
+      symlinkSync(join(fx.root, "missing-dir"), join(fx.home, ".pi/agent/themes"));
+      let message = "";
+      try {
+        installThemes(opts(fx, { targets: ["pi"] }));
+      } catch (err) {
+        message = (err as Error).message;
+      }
+      expect(message).not.toBe("");
+      expect(message).not.toContain("Timed out waiting for installer lock");
+    });
+  });
+
   test("a registered theme path that is no longer a regular file is kept, not reported as removed", () => {
     withFixture((fx) => {
       installThemes(opts(fx, { targets: ["kimi"] }));
