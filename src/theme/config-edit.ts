@@ -200,12 +200,30 @@ export function setConfigValue(format: ConfigFormat, text: string, path: string[
   return format === "json" ? jsonSet(text, path, value) : tomlSet(text, path, value);
 }
 
+function removeTableInsert(text: string, inserted: string): string | undefined {
+  const parsed = /^((?:\r?\n)*)(\[[^\]\r\n]+\])\r?\n([^\r\n]+)\r?\n$/.exec(inserted);
+  if (!parsed) return undefined;
+  const [, prefix, header, entry] = parsed;
+  const bare = (line: string) => line.replace(/\r?\n$/, "");
+  const lines = text.split(/(?<=\n)/);
+  const headers = lines.flatMap((line, index) => (bare(line).trim() === header ? [index] : []));
+  if (headers.length !== 1) return undefined;
+  const start = headers[0];
+  let end = start + 1;
+  while (end < lines.length && !/^\s*\[/.test(lines[end])) end += 1;
+  const matches = lines.slice(start + 1, end).flatMap((line, index) => (bare(line) === entry ? [start + 1 + index] : []));
+  if (matches.length !== 1) return undefined;
+  const kept = lines.filter((_, index) => index !== matches[0]);
+  if (kept.slice(start + 1, end - 1).some((line) => /\S/.test(line))) return kept.join("");
+  const head = kept.slice(0, start).join("");
+  return `${head.endsWith(prefix) ? head.slice(0, head.length - prefix.length) : head}${kept.slice(start + 1).join("")}`;
+}
+
 export function removeInserted(text: string, inserted: string, at?: number): string | undefined {
-  const table = /^(\r?\n)*\[/.test(inserted);
+  if (/^(\r?\n)*\[/.test(inserted)) return removeTableInsert(text, inserted);
   const member = inserted.startsWith('"');
   const splice = (index: number) => {
     const end = index + inserted.length;
-    if (table && text.length > end) return undefined;
     const comma = member ? /^\s*,/.exec(text.slice(end)) : null;
     return `${text.slice(0, index)}${text.slice(end + (comma ? comma[0].length : 0))}`;
   };

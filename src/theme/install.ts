@@ -310,6 +310,7 @@ export function installThemes(options: ThemeOptions = {}): ThemeAction[] {
   const targets = options.targets ?? [...THEME_TARGETS];
   const actions: ThemeAction[] = [];
   const seen = new Set<string>();
+  const owned = new Map<string, boolean>();
   const record = (target: ThemeTarget, subject: string, result: { status: string; note?: string }) =>
     actions.push({ target, subject, ...result });
   return withRegistry({ ...options, dryRun }, (registry) => {
@@ -319,19 +320,29 @@ export function installThemes(options: ThemeOptions = {}): ThemeAction[] {
         record(target, layout.dir, { status: "skipped", note: "client directory not found" });
         continue;
       }
+      let activeFile: { dest: string; note?: string } | undefined;
       for (const file of renderThemeFiles(target)) {
         const dest = join(resolveReal(layout.themesDir), file.fileName);
+        if (file.name === activeThemeName(target, mode)) activeFile = { dest };
         if (seen.has(dest)) {
           record(target, dest, { status: "unchanged", note: "shared with another target" });
           continue;
         }
         seen.add(dest);
-        record(target, dest, installFile(target, dest, file.content, registry, dryRun));
+        const result = installFile(target, dest, file.content, registry, dryRun);
+        owned.set(dest, result.status !== "skipped");
+        if (activeFile?.dest === dest) activeFile.note = result.note;
+        record(target, dest, result);
       }
       if (options.activate) {
         const config = resolveReal(layout.config);
         if (seen.has(config)) record(target, config, { status: "unchanged", note: "shared with another target" });
-        else {
+        else if (activeFile && owned.get(activeFile.dest) === false) {
+          record(target, config, {
+            status: "skipped",
+            note: `activation skipped, active theme left unchanged: ${basename(activeFile.dest)} ${activeFile.note ?? "was not installed by herdr-jev"}`,
+          });
+        } else {
           seen.add(config);
           record(target, config, activate(target, layout, config, mode, registry, dryRun));
         }

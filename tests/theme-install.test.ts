@@ -330,6 +330,16 @@ describe("config editor", () => {
     expect(removeInserted(original, edit.inserted as string)).toBeUndefined();
   });
 
+  test("an inserted table is removed with its header only when nothing else is left in it", () => {
+    const original = 'model = "x"\n\n[mcp]\na = 1\n';
+    const edit = setConfigValue("toml", original, ["tui", "theme"], "arc");
+    const projects = '\n[projects."/x"]\ntrust_level = "trusted"\n';
+    expect(removeInserted(`${edit.text}${projects}`, edit.inserted as string, edit.at)).toBe(`${original}${projects}`);
+    const keyed = edit.text.replace('theme = "arc"\n', 'theme = "arc"\nnotifications = true\n');
+    expect(removeInserted(keyed, edit.inserted as string, edit.at)).toBe(`${original}\n[tui]\nnotifications = true\n`);
+    expect(removeInserted(edit.text, edit.inserted as string, edit.at)).toBe(original);
+  });
+
   test("toml refuses layouts it cannot edit safely", () => {
     expect(() => setConfigValue("toml", 'tui.theme = "x"\n', ["tui", "theme"], "arc")).toThrow();
     expect(() => setConfigValue("toml", "tui = { theme = \"x\" }\n", ["tui", "theme"], "arc")).toThrow();
@@ -524,32 +534,51 @@ describe("theme installer", () => {
     });
   });
 
-  test("an inserted table the user added keys to is never removed, and the record and theme files stay", () => {
+  test("undoing an inserted [tui] table keeps tables the client appended after it", () => {
     withFixture((fx) => {
       installThemes(opts(fx, { activate: true, targets: ["codex"] }));
-      writeFileSync(fx.configs.codex, `${readFileSync(fx.configs.codex, "utf8")}notifications = true\n`);
-      const before = readFileSync(fx.configs.codex, "utf8");
-      const removed = uninstallThemes(opts(fx));
-      const config = removed.find((action) => action.subject === realpathSync(fx.configs.codex));
-      expect(config?.status).toBe("skipped");
-      expect(config?.note).toContain("cannot be undone automatically");
-      expect(readFileSync(fx.configs.codex, "utf8")).toBe(before);
-      expect(existsSync(join(fx.home, ".codex/themes/arc.tmTheme"))).toBe(true);
-      expect(Object.keys(JSON.parse(readFileSync(fx.registryPath, "utf8")).activations)).toHaveLength(1);
+      const appended = '\n[projects."/x"]\ntrust_level = "trusted"\n';
+      writeFileSync(fx.configs.codex, `${readFileSync(fx.configs.codex, "utf8")}${appended}`);
       installThemes(opts(fx, { activate: true, targets: ["codex"], mode: "light" }));
-      expect(readFileSync(fx.configs.codex, "utf8")).toBe(before);
+      expect(readFileSync(fx.configs.codex, "utf8")).toContain('theme = "arc-light"');
+      const removed = uninstallThemes(opts(fx));
+      expect(removed.find((action) => action.subject === realpathSync(fx.configs.codex))?.status).toBe("restored");
+      expect(readFileSync(fx.configs.codex, "utf8")).toBe(`${ORIGINALS.codex}${appended}`);
+      expect(existsSync(fx.registryPath)).toBe(false);
     });
   });
 
-  test("removing a key inserted into an empty JSON object leaves valid JSON when the client added keys after it", () => {
+  test("undoing an inserted [tui] table removes only the theme line when the user added keys to it", () => {
     withFixture((fx) => {
-      writeFileSync(fx.configs.pi, "{}");
-      installThemes(opts(fx, { activate: true, targets: ["pi"] }));
-      expect(readFileSync(fx.configs.pi, "utf8")).toBe('{"theme": "arc"}');
-      writeFileSync(fx.configs.pi, '{\n  "theme": "arc",\n  "foo": 1\n}\n');
+      installThemes(opts(fx, { activate: true, targets: ["codex"] }));
+      writeFileSync(fx.configs.codex, `${readFileSync(fx.configs.codex, "utf8")}notifications = true\n`);
       const removed = uninstallThemes(opts(fx));
-      expect(removed.find((action) => action.subject === realpathSync(fx.configs.pi))?.status).toBe("restored");
-      expect(JSON.parse(readFileSync(fx.configs.pi, "utf8"))).toEqual({ foo: 1 });
+      expect(removed.find((action) => action.subject === realpathSync(fx.configs.codex))?.status).toBe("restored");
+      expect(readFileSync(fx.configs.codex, "utf8")).toBe(`${ORIGINALS.codex}\n[tui]\nnotifications = true\n`);
+      expect(existsSync(join(fx.home, ".codex/themes/arc.tmTheme"))).toBe(false);
+    });
+  });
+
+  test("activation is skipped and the active theme left alone when the theme file belongs to someone else", () => {
+    withFixture((fx) => {
+      const foreign = join(fx.home, ".pi/agent/themes/arc.json");
+      mkdirSync(dirname(foreign), { recursive: true });
+      writeFileSync(foreign, '{"name":"mine"}\n');
+      const before = sha(fx.configs.pi);
+      const dry = installThemes(opts(fx, { activate: true, dryRun: true, targets: ["pi"] }));
+      expect(dry.find((action) => action.subject === realpathSync(fx.configs.pi))?.status).toBe("skipped");
+      const first = installThemes(opts(fx, { activate: true, targets: ["pi"] }));
+      const config = first.find((action) => action.subject === realpathSync(fx.configs.pi));
+      expect(config?.status).toBe("skipped");
+      expect(config?.note).toContain("activation skipped, active theme left unchanged");
+      expect(config?.note).toContain("arc.json");
+      expect(sha(fx.configs.pi)).toBe(before);
+      expect(existsSync(`${fx.configs.pi}.jev-theme.bak`)).toBe(false);
+      expect(Object.keys(JSON.parse(readFileSync(fx.registryPath, "utf8")).activations)).toHaveLength(0);
+      expect(readFileSync(foreign, "utf8")).toBe('{"name":"mine"}\n');
+      const light = installThemes(opts(fx, { activate: true, targets: ["pi"], mode: "light" }));
+      expect(light.find((action) => action.subject === realpathSync(fx.configs.pi))?.status).toBe("activated");
+      expect(JSON.parse(readFileSync(fx.configs.pi, "utf8")).theme).toBe("arc-light");
     });
   });
 
@@ -689,8 +718,8 @@ describe("herdr-jev theme CLI", () => {
       const status = runTheme(fx, ["status"]);
       expect(status.status).toBe(0);
       expect(status.stdout).toContain("[pi] client present, theme active (current: arc-light)");
-      expect(status.stdout).toContain("[kiro] sem suporte a tema customizado");
-      expect(status.stdout).toContain("[antigravity] sem suporte a tema customizado");
+      expect(status.stdout).toContain("[kiro] no custom theme support");
+      expect(status.stdout).toContain("[antigravity] no custom theme support");
       expect(JSON.parse(runTheme(fx, ["status", "--json"]).stdout).unsupported).toEqual(["kiro", "antigravity"]);
 
       const removed = runTheme(fx, ["uninstall"]);

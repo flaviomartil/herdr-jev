@@ -2383,7 +2383,7 @@ themeCommand
         console.log(`[${status.target}] client ${status.client}, theme ${status.activation}${status.current === undefined ? "" : ` (current: ${String(status.current)})`}`);
         for (const file of status.files) console.log(`  ${file.state} ${file.path}`);
       }
-      for (const client of UNSUPPORTED_THEME_CLIENTS) console.log(`[${client}] sem suporte a tema customizado`);
+      for (const client of UNSUPPORTED_THEME_CLIENTS) console.log(`[${client}] no custom theme support`);
     } catch (error) {
       console.error(`theme: ${error instanceof Error ? error.message : String(error)}`);
       process.exitCode = 1;
