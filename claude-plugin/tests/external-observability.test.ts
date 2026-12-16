@@ -117,6 +117,22 @@ function fakeEngine(init: {
   } as unknown as EngineInterface
 }
 
+function mountFakeFs(on: Parameters<typeof wire>[0], files: Map<string, FakeFsFile>, dirs: Map<string, FakeDirEntry[]>): void {
+  on('fs.list', (_$, e) => {
+    const entries = dirs.get(e.path)
+    if (entries === undefined) throw new Error('ENOENT')
+    return { value: entries } as never
+  })
+  on('fs.stat', (_$, e) => {
+    const f = files.get(e.path)
+    if (f !== undefined) {
+      return { value: { kind: 'file', size: new TextEncoder().encode(f.content).length, mtimeMs: f.mtimeMs, isLink: false } }
+    }
+    throw new Error('ENOENT')
+  })
+  on('fs.read', (_$, e) => ({ value: files.get(e.path)?.content ?? '' }))
+}
+
 test('identity & art: opencode is first-class with distinct color, theme, label and sprite; antigravity normalizes to agy', () => {
   expect(normalizeCliName('antigravity')).toBe('agy')
   expect(normalizeCliName('AGY')).toBe('agy')
@@ -365,19 +381,7 @@ test('discovery: finds opencode/codex/agy runs, filters stale runs, keeps recent
   expect(listCalls).toBe(1)
 
   // /jev pane renders discovered runs live (no extra fs.list needed because throttle holds the fresh discovery)
-  on('fs.list', (_$, e) => {
-    const entries = dirs.get(e.path)
-    if (entries === undefined) throw new Error('ENOENT')
-    return { value: entries } as never
-  })
-  on('fs.stat', (_$, e) => {
-    const f = files.get(e.path)
-    if (f !== undefined) {
-      return { value: { kind: 'file', size: new TextEncoder().encode(f.content).length, mtimeMs: f.mtimeMs, isLink: false } }
-    }
-    throw new Error('ENOENT')
-  })
-  on('fs.read', (_$, e) => ({ value: files.get(e.path)?.content ?? '' }))
+  mountFakeFs(on, files, dirs)
   seen.runHook = async (argv) => {
     if (argv[0] === 'ps' && argv.includes('5555')) return { exitCode: 0, stdout: 'S+\n', stderr: '' }
     if (argv[0] === 'ps' && argv.includes('9999')) return { exitCode: 1, stdout: '', stderr: '' }
@@ -1002,19 +1006,7 @@ test('G6 dedupe: adapter child run linked via parentRunId enriches parent delega
       { name: 'opencode-ses99', kind: 'dir', size: 0, mtimeMs: now, isLink: false },
     ]],
   ])
-  on('fs.list', (_$, e) => {
-    const entries = dirs.get(e.path)
-    if (entries === undefined) throw new Error('ENOENT')
-    return { value: entries } as never
-  })
-  on('fs.stat', (_$, e) => {
-    const f = files.get(e.path)
-    if (f !== undefined) {
-      return { value: { kind: 'file', size: new TextEncoder().encode(f.content).length, mtimeMs: f.mtimeMs, isLink: false } }
-    }
-    throw new Error('ENOENT')
-  })
-  on('fs.read', (_$, e) => ({ value: files.get(e.path)?.content ?? '' }))
+  mountFakeFs(on, files, dirs)
   seen.runHook = async (argv) => {
     if (argv.includes('panes')) {
       return { exitCode: 0, stdout: JSON.stringify({ status: 'started', eventsFile: wrapperFile, host: 'background' }), stderr: '' }
@@ -1347,22 +1339,6 @@ test('pane scope: an admitted run is dropped once its ownership link no longer m
   expect(snapshotActivity()['ext-1']).toBeUndefined()
 })
 
-function mountFakeFs(on: Parameters<typeof wire>[0], files: Map<string, FakeFsFile>, dirs: Map<string, FakeDirEntry[]>): void {
-  on('fs.list', (_$, e) => {
-    const entries = dirs.get(e.path)
-    if (entries === undefined) throw new Error('ENOENT')
-    return { value: entries } as never
-  })
-  on('fs.stat', (_$, e) => {
-    const f = files.get(e.path)
-    if (f !== undefined) {
-      return { value: { kind: 'file', size: new TextEncoder().encode(f.content).length, mtimeMs: f.mtimeMs, isLink: false } }
-    }
-    throw new Error('ENOENT')
-  })
-  on('fs.read', (_$, e) => ({ value: files.get(e.path)?.content ?? '' }))
-}
-
 test('pane scope: a child linked by parentRunId still enriches its delegation while an unlinked run in the same cwd stays out', live, async ($, on) => {
   resetAll()
   const seen = wire(on)
@@ -1512,19 +1488,7 @@ test('#45-2 idle status and dead PID are never counted as working, and external 
   const seen = wire(on)
   await seen.clock.advance(now - 1_000_000)
   mock.env(on, { HOME: '/home/user', HERDR_JEV_STATE_DIR: stateDir, HERDR_PANE_ID: 'pane-current' })
-  on('fs.list', (_$, e) => {
-    const list = dirs.get(e.path)
-    if (list === undefined) throw new Error('ENOENT')
-    return { value: list } as never
-  })
-  on('fs.stat', (_$, e) => {
-    const f = files.get(e.path)
-    if (f !== undefined) {
-      return { value: { kind: 'file', size: new TextEncoder().encode(f.content).length, mtimeMs: f.mtimeMs, isLink: false } }
-    }
-    throw new Error('ENOENT')
-  })
-  on('fs.read', (_$, e) => ({ value: files.get(e.path)?.content ?? '' }))
+  mountFakeFs(on, files, dirs)
   seen.runHook = async (argv) => {
     if (argv[0] === 'ps' && argv.includes('5151')) return { exitCode: 0, stdout: 'S+\n', stderr: '' }
     if (argv[0] === 'ps' && argv.includes('6262')) return { exitCode: 1, stdout: '', stderr: '' }
