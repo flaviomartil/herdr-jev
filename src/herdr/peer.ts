@@ -5,7 +5,7 @@ import { resolveBaseClientKind, BASE_CLIENTS, loadClientAliases } from "../confi
 import { classifyPaneBlock, createHerdrClient, readHerdrObservedState, type HerdrClient } from "./client.js";
 import { classifyHerdrError } from "./errors.js";
 import { inspectPromptBoxAnsi } from "./prompt-box.js";
-import type { ClientKind, RoleKind, ReasoningEffort } from "../types/index.js";
+import type { ClientKind, HerdrCommandResult, RoleKind, ReasoningEffort } from "../types/index.js";
 import { reserveHerdrHandle } from "./reservation.js";
 import { hasExhaustedUsageQuota } from "../harness/bridge.js";
 import { readGridWorkerRecords } from "./launcher.js";
@@ -342,20 +342,21 @@ export async function converseWithPeer(
   }
   const release = await reserveHerdrHandle(`pane:${pane}`);
   try {
-    const checkTarget = async () => {
-      const status = await herdr.getAgent?.(target);
+    let expected = resolved;
+    const checkTarget = (status: HerdrCommandResult | undefined) => {
       const state = status?.ok ? readHerdrObservedState(status) : null;
       if (status?.ok) {
         const current = peerIdentity(status.stdout);
-        if (input.expectedPaneId !== undefined && Object.entries(resolved).some(
+        if (input.expectedPaneId !== undefined && Object.entries(expected).some(
           ([key, value]) => value != null && value !== current[key as keyof typeof current],
         )) throw new Error("Peer pane identity changed");
+        expected = current;
         clientKind = current.clientKind ?? clientKind;
       }
       if (state !== "idle" && state !== "done") throw new Error(`Peer is ${state ?? "unknown"}; read or wait before sending another turn`);
       return state;
     };
-    const state = await checkTarget();
+    const state = checkTarget(await herdr.getAgent?.(target));
     let before = await herdr.readAgent?.(target, undefined, undefined, "ansi");
     if (before && !before.ok && !/agent_not_found|pane_not_found/i.test(`${before.stdout}\n${before.stderr}`)) {
       const plainFallback = await herdr.readAgent?.(target);
@@ -373,7 +374,7 @@ export async function converseWithPeer(
         throw new Error("Human draft present in peer prompt box (draft_hold); clear or submit it before messaging");
       }
     }
-    if (input.expectedPaneId !== undefined) await checkTarget();
+    if (input.expectedPaneId !== undefined) checkTarget(await herdr.getAgent?.(target));
     const sent = await herdr.prompt({ target, text: input.text, wait: true, waitForStart: !input.wait, waitForReply: input.wait, timeoutMs });
     if (!sent.ok) {
       const classified = classifyHerdrError(sent);

@@ -1,3 +1,4 @@
+import { runStateSummary } from '../src/orchestration/run-history.js';
 import { expect, test } from 'bun:test';
 import { eventFromMatch } from '../herdr-plugin/office/src/events.mjs';
 import { timeChart } from '../herdr-plugin/office/src/charts.mjs';
@@ -34,6 +35,14 @@ test.each([
   ['reworking the parser (failed)', 'reworking the parser: failed'],
 ])('run badge recognizes the status in "%s"', (jevRun, expected) => {
   expect(resolveRunBadge({ jevRun, status: 'working' }, 0)?.text).toBe(expected);
+});
+
+test('unbalanced punctuation in a reason cannot hide a failed stage', () => {
+  const jevRun = runStateSummary({ stages: [
+    { id: 'build', state: 'blocked', blocked_reason: 'unexpected EOF while parsing (' },
+    { id: 'lint', state: 'failed' }, { id: 'review', state: 'done' },
+  ] });
+  expect(resolveRunBadge({ jevRun }, 0)?.text).toBe('lint: failed');
 });
 
 test('a status inside the reason for a blocked stage is not a separate failure', () => {

@@ -18,25 +18,27 @@ export function clipTerminalLine(text: string, width: number, ellipsis = "…"):
     remaining -= cells;
     keep += segment.length;
   }
-  let result = "";
-  let styled = false;
-  for (const [index, part] of parts.entries()) {
-    if (index % 2 === 1) {
-      result += part;
-      styled = true;
-      continue;
+  const prefix = (length: number) => {
+    let result = "";
+    let styled = false;
+    for (const [index, part] of parts.entries()) {
+      if (length === 0) break;
+      if (index % 2 === 1) {
+        result += part;
+        styled = true;
+        continue;
+      }
+      result += part.slice(0, length);
+      length -= Math.min(length, part.length);
     }
-    result += part.slice(0, keep);
-    if (part.length > keep) break;
-    keep -= part.length;
-  }
-  const clipped = result + marker + (styled ? "\x1b[0m" : "");
+    return result + marker + (styled ? "\x1b[0m" : "");
+  };
+  let clipped = prefix(keep);
   if (Bun.stringWidth(clipped) <= width) return clipped;
-  const visible = Bun.stripANSI(result);
-  const segments = graphemes.segment(visible);
-  let end = visible.length;
-  while (end > 0 && Bun.stringWidth(visible.slice(0, end) + marker) > width) {
-    end = segments.containing(end - 1)?.index ?? 0;
+  const segments = graphemes.segment(plain);
+  while (keep > 0 && Bun.stringWidth(clipped) > width) {
+    keep = segments.containing(keep - 1)?.index ?? 0;
+    clipped = prefix(keep);
   }
-  return visible.slice(0, end) + marker;
+  return clipped;
 }
