@@ -185,7 +185,9 @@ function readRunsAndEvidence(stateDir: string | null): {
     const allMeta = headEvents.length > 0 ? [...headEvents, ...tailEvents] : tailEvents;
 
     const sum = summarize(runId, events);
-    const startEv = [...events].reverse().find((e) => e.type === "start");
+    const newestFirst = [...events].reverse();
+    const startEv = newestFirst.find((e) => e.type === "start");
+    const lastExit = newestFirst.find((e) => e.type === "exit");
     const harness = inferHarnessFromRunId(runId, startEv ? [startEv, ...allMeta] : allMeta);
     const lastEv = tailEvents[tailEvents.length - 1] ?? headEvents[headEvents.length - 1];
     const effectiveStatus = resolveEffectiveStatusEvent(events);
@@ -277,7 +279,7 @@ function readRunsAndEvidence(stateDir: string | null): {
         });
       } else if (ev.type === "exit") {
         const exitCode = typeof ev.code === "number" ? ev.code : null;
-        const outcome = exitOutcome(ev);
+        const outcome = ev === lastExit ? sum.state : exitOutcome(ev);
         const tail = typeof ev.tail === "string" ? redactSecrets(ev.tail).slice(0, 240) : "";
         evidence.push({
           runId,

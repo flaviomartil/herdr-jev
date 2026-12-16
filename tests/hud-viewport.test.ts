@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { runHud } from "../src/hud/runner.js";
 import { renderHudFrame } from "../src/hud/render.js";
+import { clipTerminalLine } from "../src/hud/terminal-width.js";
 import type { HudState } from "../src/hud/state.js";
 
 const state: HudState = {
@@ -13,6 +14,12 @@ const state: HudState = {
   }],
   health: { lockouts: [], breakers: [], activeLockouts: 0, openBreakers: 0 },
 };
+
+test("HUD clips whole emoji across ANSI color changes", () => {
+  const emoji = "👩‍\x1b[31m💻";
+  expect(clipTerminalLine(emoji + "abc", 3)).toBe(emoji + "…\x1b[0m");
+  expect(clipTerminalLine(emoji + "abc", 2)).toBe("…");
+});
 
 test("HUD keeps multiline output on one receipt row and fits small panes", () => {
   for (const ansi of [true, false]) {

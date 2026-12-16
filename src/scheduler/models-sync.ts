@@ -501,10 +501,10 @@ export function removeModelsSyncSchedule(
     deps.remove(servicePath);
     deps.remove(timerPath);
     const reload = deps.run("systemctl", ["--user", "daemon-reload"]);
-    if (hadFiles && !reload.ok) {
+    if (!reload.ok) {
       return {
-        ok: false, backend, installed: false, changed: true, paths: [servicePath, timerPath], command: "",
-        message: `Removed systemd units, but daemon-reload failed: ${reload.stderr.trim() || "unknown error"}`,
+        ok: false, backend, installed: false, changed: hadFiles, paths: [servicePath, timerPath], command: "",
+        message: `${hadFiles ? "Removed systemd units, but " : ""}daemon-reload failed: ${reload.stderr.trim() || "unknown error"}`,
       };
     }
     return {

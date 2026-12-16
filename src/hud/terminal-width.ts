@@ -9,6 +9,13 @@ export function clipTerminalLine(text: string, width: number, ellipsis = "…"):
   const clean = parts.join("");
   if (Bun.stringWidth(clean) <= width) return clean;
   let remaining = width - 1;
+  let keep = 0;
+  for (const { segment } of graphemes.segment(Bun.stripANSI(clean))) {
+    const cells = Bun.stringWidth(segment);
+    if (cells > remaining) break;
+    remaining -= cells;
+    keep += segment.length;
+  }
   let result = "";
   let styled = false;
   for (const [index, part] of parts.entries()) {
@@ -17,12 +24,9 @@ export function clipTerminalLine(text: string, width: number, ellipsis = "…"):
       styled = true;
       continue;
     }
-    for (const { segment } of graphemes.segment(part)) {
-      const cells = Bun.stringWidth(segment);
-      if (cells > remaining) return result + ellipsis + (styled ? "\x1b[0m" : "");
-      result += segment;
-      remaining -= cells;
-    }
+    result += part.slice(0, keep);
+    if (part.length > keep) break;
+    keep -= part.length;
   }
-  return result;
+  return result + ellipsis + (styled ? "\x1b[0m" : "");
 }

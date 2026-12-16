@@ -306,7 +306,7 @@ export function summarize(runId: string, events: RunEvent[]): RunSummary {
   let state: RunOutcome = events.length === 0 || (!start && !exit && !hasActivity) ? "queued" : "running";
   if (exit) state = exitOutcome(exit);
   if (interrupted) state = "interrupted";
-  else if (timedOut && state === "failed") state = "timeout";
+  else if (timedOut && exit && (exit.outcome == null || state === "failed")) state = "timeout";
 
   const lastLiveStatus = resolveEffectiveStatusEvent(events)?.status ?? null;
   let status: RunLiveStatus | null;

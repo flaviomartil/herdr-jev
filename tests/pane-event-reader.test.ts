@@ -28,16 +28,21 @@ test("a bounded tail starting exactly on the exit record keeps it with or withou
 test("run state and HUD evidence agree on code-only and explicit exit outcomes", () => {
   const dir = mkdtempSync(join(tmpdir(), "jev-outcome-"));
   try {
-    for (const [run, outcome] of [["legacy", undefined], ["stopped", "interrupted"]] as const) {
+    for (const [run, outcome] of [["legacy", undefined], ["stopped", "interrupted"], ["timed", undefined], ["done", "done"]] as const) {
       const runDir = join(dir, "runs", run);
       mkdirSync(runDir, { recursive: true });
-      writeFileSync(join(runDir, "events.jsonl"), JSON.stringify({ t: 1, type: "exit", code: 0, outcome }));
+      const prefix = run === "timed" || run === "done" ? '{"t":1,"type":"timeout"}\n' : "";
+      writeFileSync(join(runDir, "events.jsonl"), prefix + JSON.stringify({ t: 2, type: "exit", code: 0, outcome }));
     }
     const state = loadHudState({ stateDir: dir, sessionsDbPath: join(dir, "absent"), env: { HERDR_JEV_TEST_GUARD: "1" } });
     expect(state.agents.runs.find(r => r.runId === "legacy")?.state).toBe("done");
     expect(state.evidence.find(e => e.runId === "legacy")?.status).toBe("pass");
     expect(state.agents.runs.find(r => r.runId === "stopped")?.state).toBe("interrupted");
     expect(state.evidence.find(e => e.runId === "stopped")?.status).toBe("fail");
+    expect(state.agents.runs.find(r => r.runId === "timed")?.state).toBe("timeout");
+    expect(state.evidence.find(e => e.runId === "timed")).toMatchObject({ status: "fail", summary: "timed: timeout" });
+    expect(state.agents.runs.find(r => r.runId === "done")?.state).toBe("done");
+    expect(state.evidence.find(e => e.runId === "done")?.status).toBe("pass");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
