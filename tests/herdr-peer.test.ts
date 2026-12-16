@@ -248,6 +248,18 @@ flockOnly("an expected pane rejects a replacement agent on the same pane before 
   expect(calls).toEqual([]);
 });
 
+flockOnly("a replacement during the screen read cannot receive the previous agent's message", async () => {
+  let name = "worker";
+  const ok = (stdout: string) => ({ ok: true, code: 0, stdout, stderr: "" });
+  const herdr = {
+    getAgent: async () => ok(JSON.stringify({ agent: { name, pane_id: "w1:p1", agent_status: "idle" } })),
+    readAgent: async () => { name = "replacement"; return ok(""); },
+    prompt: async () => { throw new Error("unexpected delivery"); },
+  } as unknown as HerdrClient;
+  await expect(converseWithPeer({ target: "worker", expectedPaneId: "w1:p1", text: "hello" }, herdr))
+    .rejects.toThrow("Peer pane identity changed");
+});
+
 flockOnly("simultaneous turns through different handles reserve the same pane", async () => {
   let finish!: () => void;
   let started!: () => void;

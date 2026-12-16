@@ -47,7 +47,7 @@ it("keeps the draft and retries only peers known not to have received it", () =>
     }
     const to = ["ok", "missing", "busy", "uncertain", "crashed"].map(id => ({ id }));
     to.push({ id: "w1:p1", handle: "reserved" }, { id: "w1:p2", handle: "changed" });
-    to.push({ id: "alias", handle: "ok" }, { id: "ok" });
+    to.push({ id: "alias", handle: "ok" }, { id: "ok", handle: "renamed" });
     const draft = { scope: "all", to, text: "  check this  ", sending: true, confirm: true };
     const first = await _testHooks.deliverCompose(draft, "check this", launch);
     const second = await _testHooks.deliverCompose(first, "check this", launch);

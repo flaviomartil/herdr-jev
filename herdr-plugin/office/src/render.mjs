@@ -381,6 +381,20 @@ const RUN_STATUS_PATTERNS = [
   /\s+(verified|passed|done|failed|broke|working|running)$/i,
 ];
 
+function failedStageLabel(summary) {
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i <= summary.length; i++) {
+    if (summary[i] === '(') depth++;
+    else if (summary[i] === ')' && depth) depth--;
+    if (i !== summary.length && (depth || summary[i] !== ',')) continue;
+    const stage = summary.slice(start, i).split('(', 1)[0].trim();
+    if (/^[^:,]+:\s*(?:failed|broke|error)$/i.test(stage)) return stage;
+    start = i + 1;
+  }
+  return null;
+}
+
 export function resolveRunBadge(person, frame) {
   const run = person.jevRun;
   const role = person.role;
@@ -399,8 +413,7 @@ export function resolveRunBadge(person, frame) {
   } else if (typeof run === 'string' && run.trim()) {
     label = run.trim();
     const full = label.replace(/ \d+[smhd] ago$/, '');
-    const failedStage = full.match(/(?:^|,)([^:,]+:\s*(?:failed|broke|error))\s*(?:\(.*\))?(?:,|$)/i);
-    const summary = failedStage?.[1].trim() ?? full;
+    const summary = failedStageLabel(full) ?? full;
     for (const pattern of RUN_STATUS_PATTERNS) {
       const token = summary.match(pattern)?.[1].toLowerCase();
       if (!token) continue;

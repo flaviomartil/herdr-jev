@@ -342,16 +342,20 @@ export async function converseWithPeer(
   }
   const release = await reserveHerdrHandle(`pane:${pane}`);
   try {
-    const status = await herdr.getAgent?.(target);
-    const state = status?.ok ? readHerdrObservedState(status) : null;
-    if (status?.ok) {
-      const current = peerIdentity(status.stdout);
-      if (input.expectedPaneId !== undefined && Object.entries(resolved).some(
-        ([key, value]) => value != null && value !== current[key as keyof typeof current],
-      )) throw new Error("Peer pane identity changed");
-      clientKind = current.clientKind ?? clientKind;
-    }
-    if (state !== "idle" && state !== "done") throw new Error(`Peer is ${state ?? "unknown"}; read or wait before sending another turn`);
+    const checkTarget = async () => {
+      const status = await herdr.getAgent?.(target);
+      const state = status?.ok ? readHerdrObservedState(status) : null;
+      if (status?.ok) {
+        const current = peerIdentity(status.stdout);
+        if (input.expectedPaneId !== undefined && Object.entries(resolved).some(
+          ([key, value]) => value != null && value !== current[key as keyof typeof current],
+        )) throw new Error("Peer pane identity changed");
+        clientKind = current.clientKind ?? clientKind;
+      }
+      if (state !== "idle" && state !== "done") throw new Error(`Peer is ${state ?? "unknown"}; read or wait before sending another turn`);
+      return state;
+    };
+    const state = await checkTarget();
     let before = await herdr.readAgent?.(target, undefined, undefined, "ansi");
     if (before && !before.ok && !/agent_not_found|pane_not_found/i.test(`${before.stdout}\n${before.stderr}`)) {
       const plainFallback = await herdr.readAgent?.(target);
@@ -369,6 +373,7 @@ export async function converseWithPeer(
         throw new Error("Human draft present in peer prompt box (draft_hold); clear or submit it before messaging");
       }
     }
+    if (input.expectedPaneId !== undefined) await checkTarget();
     const sent = await herdr.prompt({ target, text: input.text, wait: true, waitForStart: !input.wait, waitForReply: input.wait, timeoutMs });
     if (!sent.ok) {
       const classified = classifyHerdrError(sent);

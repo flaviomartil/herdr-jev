@@ -19,6 +19,9 @@ test("HUD clips whole emoji across ANSI color changes", () => {
   const emoji = "👩‍\x1b[31m💻";
   expect(clipTerminalLine(emoji + "abc", 3)).toBe(emoji + "…\x1b[0m");
   expect(clipTerminalLine(emoji + "abc", 2)).toBe("…");
+  const narrow = clipTerminalLine("x".repeat(37) + emoji + "\u200b\ufe0fx", 40);
+  expect(Bun.stringWidth(narrow)).toBeLessThanOrEqual(40);
+  expect(narrow.startsWith("x".repeat(37))).toBe(true);
 });
 
 test("HUD keeps multiline output on one receipt row and fits small panes", () => {

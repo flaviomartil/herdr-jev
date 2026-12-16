@@ -39,5 +39,5 @@ it.skipIf(!Bun.which("flock"))("rejects a reassigned peer before sending, includ
 it.skipIf(!Bun.which("flock"))("uses the original pane for status, draft checks and delivery", () => {
   const result = send("w1:p1", "w1:p1");
   expect(result.status, result.stderr).toBe(0);
-  expect(result.calls).toEqual(["get worker", "get w1:p1", "read w1:p1", "prompt w1:p1"]);
+  expect(result.calls).toEqual(["get worker", "get w1:p1", "read w1:p1", "get w1:p1", "prompt w1:p1"]);
 });

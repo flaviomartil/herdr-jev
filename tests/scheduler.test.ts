@@ -149,15 +149,16 @@ describe("daily models sync scheduler", () => {
   });
 
   test("systemd removal keeps reporting daemon-reload failure on retry", () => {
-    let installed = true;
+    const units = new Set([SYSTEMD_SERVICE_NAME, SYSTEMD_TIMER_NAME].map(name => join("/fake", ".config", "systemd", "user", name)));
     const { deps } = createFakeDeps("/fake", {
-      exists: () => installed,
-      remove: () => { installed = false; },
+      exists: path => units.has(path),
+      remove: path => { units.delete(path); },
       run: (_, args) => ({ ok: args[1] !== "daemon-reload", stdout: "", stderr: "offline" }),
     });
     for (const changed of [true, false]) {
       const result = removeModelsSyncSchedule({ backend: "systemd" }, deps);
       expect(result).toMatchObject({ ok: false, installed: false, changed });
+      expect(units.size).toBe(0);
       expect(result.message).toContain("daemon-reload failed: offline");
     }
   });

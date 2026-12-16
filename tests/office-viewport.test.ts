@@ -36,6 +36,11 @@ test.each([
   expect(resolveRunBadge({ jevRun, status: 'working' }, 0)?.text).toBe(expected);
 });
 
+test('a status inside the reason for a blocked stage is not a separate failure', () => {
+  const jevRun = 'implementer:blocked(dependency unavailable, lint:error (2 retries), exhausted),reviewer:done 2m ago';
+  expect(resolveRunBadge({ jevRun }, 0)?.text).toContain('reviewer: verified 2m ago');
+});
+
 test('an earlier failed stage wins over the last stage and the finished pane', () => {
   for (const last of ['queued', 'done', 'running']) {
     const jevRun = `implementer:failed,reviewer:${last} 2m ago`;
