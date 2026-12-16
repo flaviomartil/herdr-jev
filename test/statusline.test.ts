@@ -87,7 +87,7 @@ describe("statusline powerline renderer (default)", () => {
 
     const plain = stripAnsi(lines[0]!);
     expect(plain).toContain("◆ Opus 5.5 high");
-    expect(plain).toContain("herdr-jev  main *3 ↑1");
+    expect(plain).toContain("herdr-jev  ⎇ main *3 ↑1");
     expect(plain).toContain("━━───── 33% 133k");
     expect(plain).toContain("5h 15% · 7d 16%");
     expect(plain).toContain("$1.72 · 4m06s · +42/-8");
@@ -184,7 +184,7 @@ describe("statusline powerline renderer (default)", () => {
 
     expect(out.split("\n")).toHaveLength(1);
     expect(out).toContain("Gemini 3.8 Pro high");
-    expect(out).toContain("demo-app  main");
+    expect(out).toContain("demo-app  ⎇ main");
     expect(out).toContain("25%");
     expect(out).not.toContain("5h");
     expect(out).not.toContain("7d");
@@ -265,7 +265,7 @@ describe("statusline styles (arc, minimal) and NO_COLOR / ASCII fallbacks", () =
     expect(lines[0]).toContain("high");
     expect(lines[0]).toContain("@implementer");
     expect(lines[0]).toContain("2 active");
-    expect(lines[0]).toContain("my-repo (feat/demo *3 ↑1)");
+    expect(lines[0]).toContain("my-repo (⎇ feat/demo *3 ↑1)");
     expect(lines[1]).toContain("━━━━━───── 50%");
     expect(lines[1]).toContain("15k tok");
     expect(lines[1]).toContain("2m05s");
@@ -291,7 +291,7 @@ describe("statusline styles (arc, minimal) and NO_COLOR / ASCII fallbacks", () =
     const lines = out.split("\n");
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("Gemini 3.8 Pro");
-    expect(lines[0]).toContain("demo-app (main)");
+    expect(lines[0]).toContain("demo-app (⎇ main)");
     expect(lines[0]).toContain("25%");
   });
 

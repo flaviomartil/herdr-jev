@@ -147,8 +147,15 @@ export interface StatusLineLockout {
   until?: number;
 }
 
+export interface StatusLineWorktreeInfo {
+  repo: string;
+  name: string;
+}
+
 export interface StatusLineGitInfo {
   branch: string | null;
+  detachedAt?: string | null;
+  worktree?: StatusLineWorktreeInfo | null;
   dirty: number;
   staged?: number;
   unstaged?: number;
@@ -203,6 +210,7 @@ export interface RenderStatusLineOptions {
 const MAX_STDIN_BYTES = 64 * 1024;
 const STDIN_TIMEOUT_MS = 2000;
 const NO_UNTIL_TTL_MS = 86_400_000;
+const GENERATED_ID_LENGTH = 6;
 const CLAUDE_USAGE_FRESH_MS = 15 * 60_000;
 const BIDI_INVISIBLE_RE = /[\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
 const RESET = "\x1b[0m";
@@ -755,11 +763,42 @@ function repoBasename(input: StatusLineInput, env?: NodeJS.ProcessEnv): string {
 
 interface ResolvedGit {
   branch: string;
+  worktree: StatusLineWorktreeInfo | null;
   dirtyCount: number | null;
   dirtyFlag: boolean;
   ahead: number;
   behind: number;
   conflicts: number;
+}
+
+function readableWorktreeName(name: string): string {
+  const match = name.match(/^((?:.*[-_.])?)([0-9a-f]{8,})$/i);
+  if (!match || !/\d/.test(match[2]!) || !/[a-f]/i.test(match[2]!)) return name;
+  return `${match[1]}${match[2]!.slice(0, GENERATED_ID_LENGTH)}`;
+}
+
+function resolveWorktree(
+  worktree: StatusLineWorktreeInfo | null | undefined,
+  env?: NodeJS.ProcessEnv,
+): StatusLineWorktreeInfo | null {
+  if (!worktree) return null;
+  const repo = sanitizeStatusLineText(worktree.repo, 36, { env });
+  const name = sanitizeStatusLineText(readableWorktreeName(worktree.name), 28, { env });
+  return repo && name ? { repo, name } : null;
+}
+
+function resolveBranchLabel(
+  branch: string,
+  detachedAt: string | null | undefined,
+  env?: NodeJS.ProcessEnv,
+): string {
+  const label = sanitizeStatusLineText(branch, 48, { env });
+  const sha = branch === "HEAD" ? sanitizeStatusLineText(detachedAt, 12, { env }) : "";
+  return sha ? `${label}@${sha}` : label;
+}
+
+function gitMarkers(ascii: boolean): { branch: string; worktree: string } {
+  return ascii ? { branch: "br:", worktree: "wt:" } : { branch: "⎇ ", worktree: "⌂ " };
 }
 
 function resolveGitInfo(
@@ -768,10 +807,11 @@ function resolveGitInfo(
   env?: NodeJS.ProcessEnv,
 ): ResolvedGit | null {
   if (git && git.branch) {
-    const branch = sanitizeStatusLineText(git.branch, 48, { env });
+    const branch = resolveBranchLabel(git.branch, git.detachedAt, env);
     if (!branch) return null;
     return {
       branch,
+      worktree: resolveWorktree(git.worktree, env),
       dirtyCount: git.dirty > 0 ? git.dirty : 0,
       dirtyFlag: git.dirty > 0,
       ahead: typeof git.ahead === "number" && git.ahead > 0 ? Math.floor(git.ahead) : 0,
@@ -786,6 +826,7 @@ function resolveGitInfo(
     const dirtyFlag = dirtyCount !== null ? dirtyCount > 0 : Boolean(vcs.dirty);
     return {
       branch,
+      worktree: null,
       dirtyCount,
       dirtyFlag,
       ahead: typeof vcs.ahead === "number" && vcs.ahead > 0 ? Math.floor(vcs.ahead) : 0,
@@ -1095,6 +1136,7 @@ interface PowerlineLayoutLevel {
   showCache: boolean;
   showAgent: boolean;
   showRepo: boolean;
+  showWorktree: boolean;
   compactEffort: boolean;
   compactAlerts: boolean;
 }
@@ -1139,10 +1181,12 @@ function buildPowerlineSegments(
 
   // 2. Project dir + Git branch + dirty/ahead/behind/conflicts
   {
-    const repo = level.showRepo ? repoBasename(input, env) : "";
     const git = resolveGitInfo(state.git, input.vcs, env);
+    const repo = level.showRepo ? (git?.worktree?.repo ?? repoBasename(input, env)) : "";
     if (repo || git) {
       const pal = theme.workspace;
+      const markers = gitMarkers(ascii);
+      const gap = ascii ? " " : "  ";
       const plainParts: string[] = [];
       const styledParts: string[] = [];
       if (repo) {
@@ -1150,10 +1194,10 @@ function buildPowerlineSegments(
         styledParts.push(color ? `${fgCode(pal.fg, ansi256)}${repo}` : repo);
       }
       if (git) {
-        const branchSpacer = repo ? (ascii ? " " : "  ") : "";
-        const branchPlain = `${branchSpacer}${git.branch}`;
+        const branchSpacer = repo ? gap : "";
+        const branchPlain = `${branchSpacer}${markers.branch}${git.branch}`;
         plainParts.push(branchPlain);
-        styledParts.push(color ? `${branchSpacer}${fgCode(pal.accent, ansi256)}${git.branch}` : branchPlain);
+        styledParts.push(color ? `${branchSpacer}${fgCode(pal.accent, ansi256)}${markers.branch}${git.branch}` : branchPlain);
         if (git.conflicts > 0) {
           const cf = `!${git.conflicts}`;
           plainParts.push(` ${cf}`);
@@ -1173,6 +1217,11 @@ function buildPowerlineSegments(
           const down = ascii ? `-${git.behind}` : `↓${git.behind}`;
           plainParts.push(` ${down}`);
           styledParts.push(color ? ` ${fgCode(theme.error, ansi256)}${down}` : ` ${down}`);
+        }
+        if (git.worktree && level.showWorktree) {
+          const wtPlain = `${gap}${markers.worktree}${git.worktree.name}`;
+          plainParts.push(wtPlain);
+          styledParts.push(color ? `${gap}${fgCode(pal.fg, ansi256)}${markers.worktree}${git.worktree.name}` : wtPlain);
         }
       }
       segments.push({
@@ -1404,6 +1453,7 @@ function renderPowerlineLine1(
       showCache: safeWidth >= 140,
       showAgent: true,
       showRepo: true,
+      showWorktree: true,
       compactEffort: safeWidth < 84,
       compactAlerts: safeWidth < 90,
     },
@@ -1417,6 +1467,7 @@ function renderPowerlineLine1(
       showCache: false,
       showAgent: true,
       showRepo: true,
+      showWorktree: true,
       compactEffort: true,
       compactAlerts: true,
     },
@@ -1430,6 +1481,7 @@ function renderPowerlineLine1(
       showCache: false,
       showAgent: false,
       showRepo: true,
+      showWorktree: true,
       compactEffort: true,
       compactAlerts: true,
     },
@@ -1443,6 +1495,7 @@ function renderPowerlineLine1(
       showCache: false,
       showAgent: false,
       showRepo: true,
+      showWorktree: false,
       compactEffort: true,
       compactAlerts: true,
     },
@@ -1456,6 +1509,7 @@ function renderPowerlineLine1(
       showCache: false,
       showAgent: false,
       showRepo: true,
+      showWorktree: false,
       compactEffort: true,
       compactAlerts: true,
     },
@@ -1469,6 +1523,7 @@ function renderPowerlineLine1(
       showCache: false,
       showAgent: false,
       showRepo: true,
+      showWorktree: false,
       compactEffort: true,
       compactAlerts: true,
     },
@@ -1482,6 +1537,7 @@ function renderPowerlineLine1(
       showCache: false,
       showAgent: false,
       showRepo: false,
+      showWorktree: false,
       compactEffort: true,
       compactAlerts: true,
     },
@@ -1536,17 +1592,19 @@ function renderArcLines(
       ? paintFg("! error", theme.error, color, ansi256, true)
       : "";
 
-  const repo = repoBasename(input, env);
   const git = resolveGitInfo(state.git, input.vcs, env);
+  const repo = git?.worktree?.repo ?? repoBasename(input, env);
+  const markers = gitMarkers(ascii);
   let workspaceSeg = "";
   if (git) {
-    const gitPieces = [paintFg(git.branch, theme.accent, color, ansi256)];
+    const gitPieces = [paintFg(`${markers.branch}${git.branch}`, theme.accent, color, ansi256)];
     if (git.conflicts > 0) gitPieces.push(paintFg(`!${git.conflicts}`, theme.error, color, ansi256, true));
     if (git.dirtyFlag) {
       gitPieces.push(paintFg(git.dirtyCount !== null ? `*${git.dirtyCount}` : "*", theme.warn, color, ansi256, true));
     }
     if (git.ahead > 0) gitPieces.push(paintFg(ascii ? `+${git.ahead}` : `↑${git.ahead}`, theme.success, color, ansi256));
     if (git.behind > 0) gitPieces.push(paintFg(ascii ? `-${git.behind}` : `↓${git.behind}`, theme.error, color, ansi256));
+    if (git.worktree) gitPieces.push(paintFg(`${markers.worktree}${git.worktree.name}`, theme.muted, color, ansi256));
     const branchSeg = gitPieces.join(" ");
     workspaceSeg = repo
       ? `${paintFg(repo, theme.text, color, ansi256)} ${paintFg("(", theme.faint, color, ansi256)}${branchSeg}${paintFg(")", theme.faint, color, ansi256)}`
@@ -1666,12 +1724,13 @@ function renderMinimalLine(
     : paintFg(model, theme.primary, color, ansi256, true);
 
   const git = resolveGitInfo(state.git, input.vcs, env);
-  const repo = repoBasename(input, env);
+  const repo = git?.worktree?.repo ?? repoBasename(input, env);
+  const markers = gitMarkers(ascii);
   let wsSeg = "";
   if (git) {
     const pieces = [
       ...(repo ? [paintFg(repo, theme.text, color, ansi256)] : []),
-      paintFg(git.branch, theme.accent, color, ansi256),
+      paintFg(`${markers.branch}${git.branch}`, theme.accent, color, ansi256),
       ...(git.dirtyFlag ? [paintFg(git.dirtyCount !== null ? `*${git.dirtyCount}` : "*", theme.warn, color, ansi256)] : []),
       ...(git.ahead > 0 ? [paintFg(ascii ? `+${git.ahead}` : `↑${git.ahead}`, theme.success, color, ansi256)] : []),
       ...(git.behind > 0 ? [paintFg(ascii ? `-${git.behind}` : `↓${git.behind}`, theme.error, color, ansi256)] : []),
@@ -1717,6 +1776,7 @@ function renderMinimalLine(
   const candidates: Array<{ priority: number; text: string }> = [
     { priority: 100, text: modelSeg },
     ...(wsSeg ? [{ priority: 70, text: wsSeg }] : []),
+    ...(git?.worktree ? [{ priority: 30, text: paintFg(`${markers.worktree}${git.worktree.name}`, theme.muted, color, ansi256) }] : []),
     { priority: 90, text: ctxSeg },
     ...(quotaSeg ? [{ priority: 50, text: quotaSeg }] : []),
     ...(costSeg ? [{ priority: 40, text: costSeg }] : []),
@@ -1885,6 +1945,30 @@ export function parseStatusLineInput(raw: string): StatusLineInput {
 
 const CONFLICT_CODES = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
 
+function readGitLines(cwd: string, args: string[]): string[] | null {
+  const res = spawnSync("git", ["-C", cwd, "--no-optional-locks", ...args], {
+    encoding: "utf8",
+    timeout: 350,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (res.status !== 0 || typeof res.stdout !== "string") return null;
+  return res.stdout.split(/\r?\n/).filter((l) => l.length > 0);
+}
+
+function readShortHead(cwd: string): string | null {
+  return readGitLines(cwd, ["rev-parse", "--short", "HEAD"])?.[0] ?? null;
+}
+
+function readLinkedWorktree(cwd: string): StatusLineWorktreeInfo | null {
+  const lines = readGitLines(cwd, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel"]);
+  if (!lines || lines.length !== 3) return null;
+  const [gitDir, commonDir] = lines as [string, string, string];
+  if (gitDir === commonDir) return null;
+  const commonName = basename(commonDir);
+  const repo = commonName === ".git" ? basename(dirname(commonDir)) : commonName.replace(/\.git$/, "");
+  return { repo, name: basename(lines[2]!) };
+}
+
 export function readGitStatus(cwd?: string): StatusLineGitInfo | null {
   if (!cwd || !existsSync(cwd)) return null;
   try {
@@ -1942,6 +2026,8 @@ export function readGitStatus(cwd?: string): StatusLineGitInfo | null {
     }
     return {
       branch,
+      detachedAt: branch === "HEAD" ? readShortHead(cwd) : null,
+      worktree: readLinkedWorktree(cwd),
       dirty,
       staged,
       unstaged,
