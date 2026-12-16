@@ -1,6 +1,6 @@
 import { triageTaskWithJev } from "../triage/client.js";
 import { resolveStageSpec } from "../pipelines/matrix.js";
-import { resolveDelegatedClient, parseCrossHarnessConfig } from "../delegation/cross-harness.js";
+import { configuredPeers, resolveDelegatedClient, parseCrossHarnessConfig } from "../delegation/cross-harness.js";
 import { resolveBaseClientKind, BASE_CLIENTS, loadClientAliases } from "../config/aliases.js";
 import { classifyPaneBlock, createHerdrClient, readHerdrObservedState, type HerdrClient } from "./client.js";
 import { classifyHerdrError } from "./errors.js";
@@ -17,7 +17,7 @@ export async function resolvePeerStage(input: { prompt: string; source: ClientKi
   if (!["researcher", "implementer", "reviewer", "advisor", "reader"].includes(role)) throw new Error("Invalid peer role");
   if (input.effort && !["standard", "high", "xhigh"].includes(input.effort)) throw new Error("Invalid effort: standard, high or xhigh required");
   const config = parseCrossHarnessConfig(input.crossHarness ?? process.env.HERDR_JEV_CROSS_HARNESS ?? "auto");
-  const allowed = config.allowedPeers[input.source] ?? config.allowedPeers[resolveBaseClientKind(input.source)] ?? [input.source];
+  const allowed = configuredPeers(input.source, config);
   if (input.target && input.target !== input.source &&
     (config.mode === "disabled" || (config.mode === "mapped" && !allowed.includes(input.target)))) {
     throw new Error(`Peer target ${input.target} is disallowed by cross-harness configuration for ${input.source}`);
@@ -262,6 +262,24 @@ export async function broadcastPeerMessage(
   return results;
 }
 
+function peerIdentity(stdout: string) {
+  try {
+    const parsed = JSON.parse(stdout);
+    const agent = parsed?.result?.agent ?? parsed?.agent;
+    const kind = typeof agent?.agent === "string" && agent.agent ? agent.agent : undefined;
+    return {
+      pane: agent?.pane_id,
+      terminal: agent?.terminal_id,
+      session: agent?.agent_session?.value,
+      name: agent?.name,
+      handle: agent?.tokens?.jev_handle,
+      clientKind: kind === "agy" ? "antigravity" : kind,
+    };
+  } catch {
+    return {};
+  }
+}
+
 export async function converseWithPeer(
   input: {
     target?: string;
@@ -300,16 +318,9 @@ export async function converseWithPeer(
   if (!Number.isInteger(lines) || lines < 1 || lines > 100000) throw new Error("Line limit must be an integer from 1 to 100000");
   const identity = await herdr.getAgent?.(handle);
   if (!identity?.ok) throw new Error("Cannot resolve the existing peer");
-  let pane: string | undefined;
-  let clientKind: string | undefined;
-  try {
-    const parsedIdentity = JSON.parse(identity.stdout);
-    const identityAgent = parsedIdentity?.result?.agent ?? parsedIdentity?.agent;
-    pane = identityAgent?.pane_id;
-    if (typeof identityAgent?.agent === "string" && identityAgent.agent) {
-      clientKind = identityAgent.agent === "agy" ? "antigravity" : identityAgent.agent;
-    }
-  } catch {}
+  const resolved = peerIdentity(identity.stdout);
+  const { pane } = resolved;
+  let { clientKind } = resolved;
   if (!pane) throw new Error("Peer pane identity unavailable");
   if (input.expectedPaneId !== undefined && pane !== input.expectedPaneId) throw new Error("Peer pane identity changed");
   const target = input.expectedPaneId ?? handle;
@@ -334,16 +345,11 @@ export async function converseWithPeer(
     const status = await herdr.getAgent?.(target);
     const state = status?.ok ? readHerdrObservedState(status) : null;
     if (status?.ok) {
-      let statusPane: string | undefined;
-      try {
-        const parsedStatus = JSON.parse(status.stdout);
-        const statusAgent = parsedStatus?.result?.agent ?? parsedStatus?.agent;
-        statusPane = statusAgent?.pane_id;
-        if (typeof statusAgent?.agent === "string" && statusAgent.agent) {
-          clientKind = statusAgent.agent === "agy" ? "antigravity" : statusAgent.agent;
-        }
-      } catch {}
-      if (input.expectedPaneId !== undefined && statusPane !== pane) throw new Error("Peer pane identity changed");
+      const current = peerIdentity(status.stdout);
+      if (input.expectedPaneId !== undefined && Object.entries(resolved).some(
+        ([key, value]) => value != null && value !== current[key as keyof typeof current],
+      )) throw new Error("Peer pane identity changed");
+      clientKind = current.clientKind ?? clientKind;
     }
     if (state !== "idle" && state !== "done") throw new Error(`Peer is ${state ?? "unknown"}; read or wait before sending another turn`);
     let before = await herdr.readAgent?.(target, undefined, undefined, "ansi");

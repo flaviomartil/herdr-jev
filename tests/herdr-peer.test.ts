@@ -138,6 +138,20 @@ test("explicit targets honor configured restrictions without substitution", asyn
   expect((await resolvePeerStage({ source: "codex", target: "claude", prompt: "Review", crossHarness: "codex:claude" })).client).toBe("claude");
 });
 
+test("peer aliases inherit external routes but need an explicit route to their base", async () => {
+  const restore = isolateTestEnv("HERDR_JEV_ALLOW_ALIASES", "HERDR_JEV_ALIAS_STUDIO");
+  process.env.HERDR_JEV_ALLOW_ALIASES = "1";
+  process.env.HERDR_JEV_ALIAS_STUDIO = "claude";
+  try {
+    const input = { source: "studio", target: "claude", prompt: "Review", crossHarness: "claude:kimi;codex:studio" };
+    await expect(resolvePeerStage(input)).rejects.toThrow("disallowed");
+    expect((await resolvePeerStage({ ...input, target: "kimi" })).client).toBe("kimi");
+    expect((await resolvePeerStage({ ...input, crossHarness: "studio:claude" })).client).toBe("claude");
+  } finally {
+    restore();
+  }
+});
+
 test("peer names cannot override the actual observed state", () => {
   expect(readHerdrObservedState({ ok: true, code: 0, stderr: "", stdout: JSON.stringify({ result: { agent: { name: "timeout-worker", agent_status: "done" } } }) })).toBe("done");
 });
@@ -214,6 +228,24 @@ flockOnly("conversation reuses the peer handle and rejects overlapping turns", a
   state = "working";
   await expect(converseWithPeer({ target: "peer-existing", text: "overlap" }, herdr)).rejects.toThrow("working");
   expect(messages.length).toBe(1);
+});
+
+flockOnly("an expected pane rejects a replacement agent on the same pane before reading or sending", async () => {
+  const original = { pane_id: "w1:p1", agent_status: "idle", name: "worker", tokens: { jev_handle: "worker" },
+    agent: "claude", terminal_id: "t1", agent_session: { kind: "id", value: "s1" } };
+  const calls: string[] = [];
+  const ok = (stdout: string) => ({ ok: true, code: 0, stdout, stderr: "" });
+  for (const change of [{ name: "other" }, { tokens: { jev_handle: "other" } }, { agent: "kimi" },
+    { terminal_id: "t2" }, { agent_session: { kind: "id", value: "s2" } }]) {
+    const herdr = {
+      getAgent: async (target: string) => ok(JSON.stringify({ agent: target === "worker" ? original : { ...original, ...change } })),
+      readAgent: async () => { calls.push("read"); return ok(""); },
+      prompt: async () => { calls.push("prompt"); return ok(""); },
+    } as unknown as HerdrClient;
+    await expect(converseWithPeer({ target: "worker", expectedPaneId: "w1:p1", text: "hello" }, herdr))
+      .rejects.toThrow("Peer pane identity changed");
+  }
+  expect(calls).toEqual([]);
 });
 
 flockOnly("simultaneous turns through different handles reserve the same pane", async () => {

@@ -14,7 +14,7 @@ export interface CrossHarnessConfig {
 
 const ALL_CLIENTS: ClientKind[] = [...BASE_CLIENTS];
 
-function configuredPeers(source: ClientKind, config: CrossHarnessConfig): ClientKind[] {
+export function configuredPeers(source: ClientKind, config: CrossHarnessConfig): ClientKind[] {
   if (Object.hasOwn(config.allowedPeers, source)) return config.allowedPeers[source];
   const aliases = loadClientAliases();
   if (!Object.hasOwn(aliases, source)) return [];
