@@ -1229,8 +1229,9 @@ test('Q13 non-blocking render: /jev serves cached snapshot immediately while thr
 test('#45-1 workspace scoping, zombie pruning and 12 active / 6 done discovery caps', async () => {
   resetAll()
   expect(isWorkspaceRelatedCwd('/work/repo', '/work/repo')).toBe(true)
-  expect(isWorkspaceRelatedCwd('/work/repo/sub/dir', '/work/repo')).toBe(true)
-  expect(isWorkspaceRelatedCwd('/work', '/work/repo')).toBe(true)
+  expect(isWorkspaceRelatedCwd('/work/repo/', '/work/repo')).toBe(true)
+  expect(isWorkspaceRelatedCwd('/work/repo/sub/dir', '/work/repo')).toBe(false)
+  expect(isWorkspaceRelatedCwd('/work', '/work/repo')).toBe(false)
   expect(isWorkspaceRelatedCwd('/work/repo-other', '/work/repo')).toBe(false)
   expect(isWorkspaceRelatedCwd('/tmp/daemon-xyz', '/work/repo')).toBe(false)
   expect(isWorkspaceRelatedCwd('/', '/work/repo')).toBe(false)
@@ -1253,6 +1254,8 @@ test('#45-1 workspace scoping, zombie pruning and 12 active / 6 done discovery c
   addRun('agy-tmp-1', [{ t: now - 1000, type: 'start', cli: 'agy', model: 'gemini-4-neon', cwd: '/tmp/unrelated-daemon-1', pid: 1001 }], now - 1000)
   addRun('agy-other-proj', [{ t: now - 1000, type: 'start', cli: 'agy', model: 'gemini-4-neon', cwd: '/work/other-app', pid: 1002 }], now - 1000)
   addRun('agy-no-cwd', [{ t: now - 1000, type: 'start', cli: 'agy', model: 'gemini-4-neon', pid: 1003 }], now - 1000)
+  addRun('codex-nested-repo', [{ t: now - 1000, type: 'start', cli: 'codex', model: 'gpt-6.1-terra', cwd: `${sessionCwd}/nested-repo`, pid: 1005 }], now - 1000)
+  addRun('codex-parent-dir', [{ t: now - 1000, type: 'start', cli: 'codex', model: 'gpt-6.1-terra', cwd: '/work', pid: 1006 }], now - 1000)
 
   // Pane-linked run in another cwd is still included via HERDR_PANE_ID
   addRun('codex-linked-pane', [{ t: now - 500, type: 'start', cli: 'codex', model: 'gpt-6.1-terra', cwd: '/elsewhere', paneId: 'pane-current', pid: 1004 }], now - 500)
@@ -1261,7 +1264,7 @@ test('#45-1 workspace scoping, zombie pruning and 12 active / 6 done discovery c
   for (let i = 0; i < 15; i += 1) {
     const ts = now - (20 - i) * 1000
     addRun(`opencode-act-${i}`, [
-      { t: ts, type: 'start', cli: 'opencode', model: 'opencode-go/muse-ember-1.1-free', cwd: `${sessionCwd}/pkg-${i}`, pid: 2000 + i },
+      { t: ts, type: 'start', cli: 'opencode', model: 'opencode-go/muse-ember-1.1-free', cwd: sessionCwd, pid: 2000 + i },
     ], ts)
   }
   // 9 recently finished / idle in-workspace runs -> capped at 6 newest done
@@ -1292,6 +1295,8 @@ test('#45-1 workspace scoping, zombie pruning and 12 active / 6 done discovery c
   expect(found['agy-tmp-1']).toBeUndefined()
   expect(found['agy-other-proj']).toBeUndefined()
   expect(found['agy-no-cwd']).toBeUndefined()
+  expect(found['codex-nested-repo']).toBeUndefined()
+  expect(found['codex-parent-dir']).toBeUndefined()
   expect(found['codex-linked-pane']).toBeDefined()
   expect(snapshotActivity()['agy-stale-zombie']).toBeUndefined()
 

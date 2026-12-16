@@ -736,10 +736,7 @@ export function isWorkspaceRelatedCwd(runCwd: string | undefined, sessionCwd: st
     a = a.toLowerCase()
     b = b.toLowerCase()
   }
-  if (a === b) return true
-  if (a.startsWith(`${b}/`)) return true
-  if (b.startsWith(`${a}/`)) return true
-  return false
+  return a === b
 }
 
 async function resolveSessionCwd($: EngineInterface): Promise<string | undefined> {
