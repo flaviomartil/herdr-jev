@@ -3,6 +3,7 @@ export type ConfigFormat = "json" | "toml";
 export interface ConfigEdit {
   text: string;
   inserted?: string;
+  at?: number;
 }
 
 interface JsonMember {
@@ -118,7 +119,7 @@ function jsonSet(text: string, path: string[], value: unknown): ConfigEdit {
   const last = object.members[object.members.length - 1];
   const inserted = last ? `,${multiline ? `\n${indent}` : " "}${entry}` : entry;
   const at = last ? last.valueEnd : object.open + 1;
-  return { text: `${text.slice(0, at)}${inserted}${text.slice(at)}`, inserted };
+  return { text: `${text.slice(0, at)}${inserted}${text.slice(at)}`, inserted, at };
 }
 
 interface TomlLine {
@@ -183,12 +184,12 @@ function tomlSet(text: string, path: string[], value: unknown): ConfigEdit {
     const base = text === "" || text.endsWith("\n") ? "" : eol;
     const gap = text === "" || `${text}${base}`.endsWith(`${eol}${eol}`) ? "" : eol;
     const inserted = `${base}${gap}[${table}]${eol}${entry}`;
-    return { text: `${text}${inserted}`, inserted };
+    return { text: `${text}${inserted}`, inserted, at: text.length };
   }
   const offset = lines.slice(0, insertLine).reduce((n, l) => n + l.length + 1, 0);
   const inserted = `${offset > text.length ? eol : ""}${entry}`;
   const at = Math.min(offset, text.length);
-  return { text: `${text.slice(0, at)}${inserted}${text.slice(at)}`, inserted };
+  return { text: `${text.slice(0, at)}${inserted}${text.slice(at)}`, inserted, at };
 }
 
 export function getConfigValue(format: ConfigFormat, text: string, path: string[]): unknown {
@@ -199,7 +200,11 @@ export function setConfigValue(format: ConfigFormat, text: string, path: string[
   return format === "json" ? jsonSet(text, path, value) : tomlSet(text, path, value);
 }
 
-export function removeInserted(text: string, inserted: string): string | undefined {
-  const at = text.lastIndexOf(inserted);
-  return at === -1 ? undefined : `${text.slice(0, at)}${text.slice(at + inserted.length)}`;
+export function removeInserted(text: string, inserted: string, at?: number): string | undefined {
+  const splice = (index: number) => `${text.slice(0, index)}${text.slice(index + inserted.length)}`;
+  if (at !== undefined && text.startsWith(inserted, at)) return splice(at);
+  const first = text.indexOf(inserted);
+  if (first === -1 || first !== text.lastIndexOf(inserted)) return undefined;
+  const glued = /^[\w"'-]/.test(inserted) && /[\w"'-]/.test(text[first - 1] ?? "");
+  return glued ? undefined : splice(first);
 }

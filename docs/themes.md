@@ -14,10 +14,10 @@ Without `--target`, install covers every client whose config directory exists.
 
 | Client | Theme files | Active-theme key (set only with `--activate`) | Confirmed against |
 |---|---|---|---|
-| Pi 1.7.0 | `<agent-dir>/themes/arc.json`, `arc-light.json` (strict schema: `vars`, 51 `colors`, `export`) | `theme` in `<agent-dir>/settings.json` | `docs/themes.md` and `theme-schema.js` of the installed package |
+| Pi 1.7.0 | `<agent-dir>/themes/arc.json`, `arc-light.json` (strict schema: `vars`, 51 `colors`, `export`) | `theme` in `<agent-dir>/settings.json` (`<agent-dir>` is `PI_CODING_AGENT_DIR`, default `~/.pi/agent`) | `docs/themes.md` and `theme-schema.js` of the installed package |
 | OpenCode 2.2.5 | `$XDG_CONFIG_HOME/opencode/themes/arc.json` (default `~/.config/opencode`) (V1 `defs` + `theme`, dark and light variants in one file) | `theme.name` and `theme.mode` in `cli.json` of the same directory | built-in V1 theme extracted from the binary, OpenCode CLI theme docs |
-| Kimi Code 2.10.1 | `<KIMI_CODE_HOME>/themes/arc.json`, `arc-light.json` (`name`, `displayName`, `base`, 19 `colors`) | `theme` in `<KIMI_CODE_HOME>/tui.toml` | built-in palette and `custom-theme` skill embedded in the binary |
-| Codex 0.178.0 | `<CODEX_HOME>/themes/arc.tmTheme`, `arc-light.tmTheme` (syntax highlighting only) | `[tui] theme` in `<CODEX_HOME>/config.toml` | Codex TUI source (`highlight.rs`) and binary strings |
+| Kimi Code 2.10.1 | `<KIMI_CODE_HOME>/themes/arc.json`, `arc-light.json` (`name`, `displayName`, `base`, 19 `colors`) | `theme` in `<KIMI_CODE_HOME>/tui.toml` (`KIMI_CODE_HOME`, default `~/.kimi-code`) | built-in palette and `custom-theme` skill embedded in the binary |
+| Codex 0.178.0 | `<CODEX_HOME>/themes/arc.tmTheme`, `arc-light.tmTheme` (syntax highlighting only) | `[tui] theme` in `<CODEX_HOME>/config.toml` (`CODEX_HOME`, default `~/.codex`) | Codex TUI source (`highlight.rs`) and binary strings |
 | Kiro, Antigravity | none | none | `theme status` lists them as having no custom theme support |
 
 `--mode` selects the variant that `--activate` selects. OpenCode keeps both variants in one `arc` theme, so `--mode` sets `theme.mode`.
@@ -25,13 +25,13 @@ Without `--target`, install covers every client whose config directory exists.
 ## Safety
 
 - Without `--activate` it only adds theme files, never overwrites a file it did not create, and never touches a client config.
-- With `--activate` it changes only the active-theme key, keeps the previous value, and edits the single line or member in place so every other byte (keys, comments, credentials, indentation, file mode) is unchanged.
-- Created files, previous values and a `<config>.jev-theme.bak` copy are recorded in `<stateDir>/themes.json`. `uninstall` restores the key only if the user has not changed it since, and removes only files whose content still matches what install wrote. If a config cannot be restored (missing or unsupported layout) it keeps the record and that client's theme files so the command can be run again.
+- With `--activate` it changes only the active-theme key (and skips a client whose config file does not exist yet), keeps the previous value, and edits the single line or member in place so every other byte (keys, comments, credentials, indentation, file mode) is unchanged.
+- Created files, previous values and a `<config>.jev-theme.bak` copy are recorded in `<stateDir>/themes.json`. `uninstall` restores the key when it still holds the value install set or the other Arc variant, and removes only files whose content still matches what install wrote. If the user switched to a different theme, the key is left alone, the files are removed and the `.jev-theme.bak` copy is kept (the result names it). If a config cannot be restored (missing, unsupported layout, or an inserted key now naming the other Arc variant) it keeps the record and that client's theme files so the command can be run again.
 - Install is idempotent, `--dry-run` writes nothing (not even the registry), writes are atomic, and symlinked themes directories or configs (for example shared account directories) resolve to one real target that is written once.
 
 ## Mapping
 
-Arc tokens map to client roles as below. Roles that the client has but Arc has no token for (syntax and Markdown) reuse the nearest token by purpose: keywords and links take `accent`, strings and inserted text `diffAddText`, numbers, types and inline code `warning`, comments and punctuation `textMuted`, variables and operators `textSecondary`, functions `textPrimary`. Border and faint tokens are used only for decoration, never for text. Kimi has no background roles and Codex themes only color syntax, so those tokens are skipped there.
+Arc tokens map to client roles as below. Roles that the client has but Arc has no token for (syntax and Markdown) reuse the nearest token by purpose: keywords and links take `accent`, strings and inserted text `diffAddText`, numbers, types and inline code `warning`, comments and punctuation `textMuted`, variables and operators `textSecondary`, functions `textPrimary`. Border and faint tokens are used only for decoration, never for text. Tokens with no role in a client are skipped there: Kimi has no background roles, and Codex themes color syntax plus the `@background`, `@foreground`, `@caret`, `@selection` and `@lineHighlight` globals only.
 
 | Arc token | Pi | OpenCode | Kimi | Codex |
 |---|---|---|---|---|

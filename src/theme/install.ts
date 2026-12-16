@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { resolveInstallLockPath, withSyncFileLock } from "../adapters/install.js";
 import { resolveStateDir } from "../herdr/state-dir.js";
-import { activeThemeName, type ArcPaletteMode, renderThemeFiles, THEME_TARGETS, type ThemeTarget } from "./arc-map.js";
+import { activeThemeName, type ArcPaletteMode, renderThemeFiles, THEME_TARGETS, type ThemeTarget, themeName } from "./arc-map.js";
 import { type ConfigFormat, getConfigValue, removeInserted, setConfigValue } from "./config-edit.js";
 
 export const UNSUPPORTED_THEME_CLIENTS = ["kiro", "antigravity"] as const;
@@ -38,6 +38,7 @@ interface EditRecord {
   applied: unknown;
   previous?: unknown;
   inserted?: string;
+  at?: number;
 }
 
 interface Activation {
@@ -226,11 +227,17 @@ function installFile(
   return { status: state === "file" ? "updated" : "created" };
 }
 
-function revertEdits(format: ConfigFormat, source: string, edits: EditRecord[]): { text: string; skipped: EditRecord[] } {
+function ours(value: unknown): boolean {
+  return value === themeName("dark") || value === themeName("light");
+}
+
+function revertEdits(format: ConfigFormat, source: string, edits: EditRecord[]): { text: string; skipped: EditRecord[]; stuck: boolean } {
   let text = source;
+  let stuck = false;
   const skipped: EditRecord[] = [];
   for (const edit of [...edits].reverse()) {
-    if (!same(getConfigValue(format, text, edit.path), edit.applied)) {
+    const current = getConfigValue(format, text, edit.path);
+    if (!same(current, edit.applied) && !ours(current)) {
       skipped.push(edit);
       continue;
     }
@@ -238,11 +245,13 @@ function revertEdits(format: ConfigFormat, source: string, edits: EditRecord[]):
       text = setConfigValue(format, text, edit.path, edit.previous).text;
       continue;
     }
-    const reverted = removeInserted(text, edit.inserted);
-    if (reverted === undefined) skipped.push(edit);
-    else text = reverted;
+    const reverted = removeInserted(text, edit.inserted, edit.at);
+    if (reverted === undefined) {
+      skipped.push(edit);
+      stuck = stuck || !same(current, edit.applied);
+    } else text = reverted;
   }
-  return { text, skipped };
+  return { text, skipped, stuck };
 }
 
 function activate(
@@ -269,7 +278,7 @@ function activate(
       const current = getConfigValue(layout.format, text, path);
       if (same(current, value)) continue;
       const result = setConfigValue(layout.format, text, path, value);
-      edits.push({ path, applied: value, ...(result.inserted === undefined ? { previous: current } : { inserted: result.inserted }) });
+      edits.push({ path, applied: value, ...(result.inserted === undefined ? { previous: current } : { inserted: result.inserted, at: result.at }) });
       text = result.text;
     }
   } catch (err) {
@@ -337,9 +346,11 @@ function restore(config: string, format: ConfigFormat, activation: Activation, d
   } catch (err) {
     return { status: "skipped", note: `unsupported config layout (${(err as Error).message})` };
   }
+  if (reverted.stuck) return { status: "skipped", note: "active theme was switched to another Arc theme and cannot be undone automatically" };
   if (!dryRun && reverted.text !== source) writeAtomic(config, reverted.text, statSync(config).mode & 0o777);
   if (reverted.skipped.length > 0) {
-    return { status: "kept", note: `changed since activation: ${reverted.skipped.map((edit) => edit.path.join(".")).join(", ")}` };
+    const changed = reverted.skipped.map((edit) => edit.path.join(".")).join(", ");
+    return { status: "kept", note: `changed since activation: ${changed}${activation.backup ? `; backup kept at ${activation.backup}` : ""}` };
   }
   if (!dryRun && activation.backup && fileState(activation.backup) === "file") unlinkSync(activation.backup);
   return { status: dryRun ? "would-restore" : "restored" };

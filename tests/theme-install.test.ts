@@ -319,6 +319,15 @@ describe("config editor", () => {
     expect(getConfigValue("toml", edit.text, ["other", "theme"])).toBe("keep");
   });
 
+  test("removing an inserted line is anchored to where it was inserted", () => {
+    const original = '[editor]\nsyntax_theme = "arc"\n';
+    const edit = setConfigValue("toml", original, ["theme"], "arc");
+    expect(edit.text).toBe('theme = "arc"\n[editor]\nsyntax_theme = "arc"\n');
+    expect(removeInserted(edit.text, edit.inserted as string, edit.at)).toBe(original);
+    expect(removeInserted(edit.text, edit.inserted as string)).toBeUndefined();
+    expect(removeInserted(original, edit.inserted as string)).toBeUndefined();
+  });
+
   test("toml refuses layouts it cannot edit safely", () => {
     expect(() => setConfigValue("toml", 'tui.theme = "x"\n', ["tui", "theme"], "arc")).toThrow();
     expect(() => setConfigValue("toml", "tui = { theme = \"x\" }\n", ["tui", "theme"], "arc")).toThrow();
@@ -452,7 +461,7 @@ describe("theme installer", () => {
     });
   });
 
-  test("a failure in a later client keeps the earlier changes registered so uninstall can undo them", () => {
+  test.skipIf(process.getuid?.() === 0)("a failure in a later client keeps the earlier changes registered so uninstall can undo them", () => {
     withFixture((fx) => {
       const codexDir = dirname(fx.configs.codex);
       chmodSync(codexDir, 0o500);
@@ -483,6 +492,33 @@ describe("theme installer", () => {
       }
       expect(message).not.toBe("");
       expect(message).not.toContain("Timed out waiting for installer lock");
+    });
+  });
+
+  test("uninstall restores the original when the user switched to the other Arc variant", () => {
+    withFixture((fx) => {
+      installThemes(opts(fx, { activate: true, targets: ["pi", "kimi"] }));
+      writeFileSync(fx.configs.pi, readFileSync(fx.configs.pi, "utf8").replace('"arc"', '"arc-light"'));
+      writeFileSync(fx.configs.kimi, readFileSync(fx.configs.kimi, "utf8").replace('"arc"', '"arc-light"'));
+      const removed = uninstallThemes(opts(fx));
+      expect(removed.filter((action) => action.status === "restored")).toHaveLength(2);
+      expect(readFileSync(fx.configs.pi, "utf8")).toBe(ORIGINALS.pi);
+      expect(readFileSync(fx.configs.kimi, "utf8")).toBe(ORIGINALS.kimi);
+      expect(existsSync(join(fx.home, ".pi/agent/themes/arc-light.json"))).toBe(false);
+    });
+  });
+
+  test("uninstall keeps the record and theme files when an inserted theme key now names the other Arc variant", () => {
+    withFixture((fx) => {
+      installThemes(opts(fx, { activate: true, targets: ["codex"] }));
+      writeFileSync(fx.configs.codex, readFileSync(fx.configs.codex, "utf8").replace('theme = "arc"', 'theme = "arc-light"'));
+      const before = readFileSync(fx.configs.codex, "utf8");
+      const removed = uninstallThemes(opts(fx));
+      expect(removed.find((action) => action.subject === realpathSync(fx.configs.codex))?.status).toBe("skipped");
+      expect(removed.filter((action) => action.status === "kept")).toHaveLength(2);
+      expect(readFileSync(fx.configs.codex, "utf8")).toBe(before);
+      expect(existsSync(join(fx.home, ".codex/themes/arc-light.tmTheme"))).toBe(true);
+      expect(existsSync(fx.registryPath)).toBe(true);
     });
   });
 
