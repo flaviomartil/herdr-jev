@@ -126,6 +126,22 @@ describe("local worker runs", () => {
     expect(localBackend.list({ limit: 10, kind: "worker" })).toHaveLength(1);
   });
 
+  it("opens one new state from four processes at once five times over", async () => {
+    for (let round = 0; round < 5; round++) {
+      const roundState = createTestStateDir();
+      try {
+        const gate = join(fixture.dir, `go-${round}`);
+        const children = Array.from({ length: 4 }, (_, index) => child("createWorker", request(`pane-${index}`), gate));
+        await Bun.sleep(300);
+        writeFileSync(gate, "go");
+        const runs = await Promise.all(children.map(output));
+        expect(runs.every((run) => run?.id)).toBe(true);
+      } finally {
+        roundState.cleanup();
+      }
+    }
+  });
+
   it("keeps the first terminal state when two processes settle at once and settles after a crash", async () => {
     const run = localBackend.createWorker(request())!;
     const gate = join(fixture.dir, "go");

@@ -42,10 +42,13 @@ export function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
+function sqliteBusy(error: unknown): boolean {
+  return error instanceof Error && error.name === "SQLiteError" && /^SQLITE_(?:BUSY|LOCKED)/.test((error as { code?: string }).code ?? "");
+}
+
 function sqliteFailure(error: unknown): Error {
   if (error instanceof Error && error.name === "SQLiteError") {
-    const code = (error as { code?: string }).code ?? "";
-    return new Error(/^SQLITE_(?:BUSY|LOCKED)/.test(code) ? "local_state_locked" : "local_state_invalid");
+    return new Error(sqliteBusy(error) ? "local_state_locked" : "local_state_invalid");
   }
   return error instanceof Error ? error : new Error("local_state_invalid");
 }
@@ -56,12 +59,23 @@ function openDatabase(name: DatabaseName): Database {
   const fresh = !existsSync(path);
   let db: Database | undefined;
   try {
-    db = new Database(path, { create: true });
+    const opened = new Database(path, { create: true });
+    db = opened;
     if (fresh) try { chmodSync(path, 0o600); } catch {}
-    db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
-    db.exec("PRAGMA journal_mode = WAL");
-    db.exec(SCHEMA[name]);
-    return db;
+    opened.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    const deadline = Date.now() + BUSY_TIMEOUT_MS;
+    let delay = 10;
+    for (;;) {
+      try {
+        opened.exec("PRAGMA journal_mode = WAL");
+        opened.exec(SCHEMA[name]);
+        return opened;
+      } catch (error) {
+        if (!sqliteBusy(error) || Date.now() >= deadline) throw error;
+        Bun.sleepSync(delay);
+        delay = Math.min(delay * 2, 250);
+      }
+    }
   } catch (error) {
     db?.close();
     throw sqliteFailure(error);
