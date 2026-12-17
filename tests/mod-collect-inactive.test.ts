@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
+import { setPin, unsetPin } from "../src/config/pins.js";
 import { resetHarnessCaches } from "../src/harness/bridge.js";
 import { recordLocalMod } from "../src/harness/backend/local/mod.js";
 import { createFakeHarness, type FakeHarness } from "./fake-harness.js";
@@ -66,6 +67,20 @@ describe("mod-status without ai-harness", () => {
     expect(observation.decision.mode).toBe("delegate");
     const result = status("delegated-session", "delegated-turn");
     expect({ status: result.status, stderr: result.stderr.includes("harness_unavailable") }).toEqual({ status: 0, stderr: false });
-    expect(JSON.parse(result.stdout)).toEqual({ id: observation.id, mode: "unknown", recorded: true, runMissing: true });
+    expect(JSON.parse(result.stdout)).toEqual({ id: observation.id, mode: "unknown", recorded: true, runMissing: true, targets: observation.targets });
+    expect(observation.targets).toHaveLength(2);
+  });
+
+  it("shows the pinned stage that will run, not the unpinned profile target", () => {
+    const configDir = process.env.HERDR_JEV_CONFIG_DIR!;
+    setPin("claude.reviewer", { client: "codex", model: "gpt-6.2-sol", effort: "high" }, configDir);
+    try {
+      const observation = recordLocalMod({ ...request("pinned-session", "pinned-turn", "substantive"), availableClients: ["claude", "codex"] });
+      const profile = (observation.decision as any).profile;
+      expect(profile.reviewer.model).not.toBe("gpt-6.2-sol");
+      const shown = JSON.parse(status("pinned-session", "pinned-turn").stdout);
+      expect(shown.targets[1]).toEqual({ role: "reviewer", client: "codex", model: "gpt-6.2-sol", cliModel: "gpt-6.2-sol", effort: "high" });
+      expect(shown.targets[0]).toMatchObject({ role: "implementer", model: profile.executor.model });
+    } finally { unsetPin("claude.reviewer", configDir); }
   });
 });

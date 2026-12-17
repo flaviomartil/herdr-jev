@@ -1184,11 +1184,12 @@ program.command("mod-status", { hidden: true })
     }
     if (!run && !options.consultReviewed && observation.decision.mode === "delegate" && observation.decision.consult) {
       const target = observation.decision.consult;
-      console.log(JSON.stringify({ id: observation.id, mode: "consult", target: { ...target, client: target.client ?? "claude", cliModel: target.cliModel ?? target.model } }));
+      console.log(JSON.stringify({ id: observation.id, mode: "consult", target: { ...target, client: target.client ?? "claude", cliModel: target.cliModel ?? target.model },
+        ...(observation.targets ? { targets: observation.targets } : {}) }));
       return;
     }
     if (!run && observation.decision.mode === "delegate") {
-      console.log(JSON.stringify({ id: observation.id, mode: "unknown", recorded: true, runMissing: true }));
+      console.log(JSON.stringify({ id: observation.id, mode: "unknown", recorded: true, runMissing: true, ...(observation.targets ? { targets: observation.targets } : {}) }));
       return;
     }
     console.log(JSON.stringify({ id: observation.id, ...(run ? { run } : observation.decision) }));

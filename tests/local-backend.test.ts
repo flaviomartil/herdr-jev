@@ -4,9 +4,10 @@ import { createHash } from "node:crypto";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { setPin, unsetPin } from "../src/config/pins.js";
 import { localBackend } from "../src/harness/backend/local/index.js";
 import { modDispatchId, recordLocalMod } from "../src/harness/backend/local/mod.js";
-import { databasePath, localRoot } from "../src/harness/backend/local/store.js";
+import { canonicalJson, databasePath, localRoot } from "../src/harness/backend/local/store.js";
 import type { PlannedStage } from "../src/harness/backend/types.js";
 import { installFakeClients, type FakeClients } from "./fake-clients.js";
 import { createLocalFixture, type LocalFixture } from "./local-fixture.js";
@@ -520,33 +521,70 @@ describe("local backend delegation records", () => {
     expect(() => localBackend.create({ ...dispatch, turn: "t4" }, matching)).toThrow("external_dispatch_unbound");
   });
 
-  it("binds a dispatched run to the targets recorded with the decision when the caller pinned them", () => {
-    const { dispatch, matching } = bound("s8", "t8");
-    const pinned: PlannedStage[] = [{ ...matching[0]!, model: "gpt-6.2-sol", effort: "high" }, matching[1]!];
+  const configDir = () => process.env.HERDR_JEV_CONFIG_DIR!;
+  const stagesWith = (matching: PlannedStage[], pinned: Partial<Record<"implementer" | "reviewer", PlannedStage>>): PlannedStage[] => [pinned.implementer ?? matching[0]!, pinned.reviewer ?? matching[1]!];
+  const recordedWith = (session: string, stages?: unknown) => recordLocalMod({ ...request(session, "t"), availableClients: ["claude", "codex"], repositoryDigest: digest(realpathSync(fixture.repo)), stages });
+  const dispatchOf = (session: string) => ({ client: "claude", role: "advisor", work: "substantive", complexity: "moderate", cwd: fixture.repo, objectiveDigest: digest("objective"), dispatchId: modDispatchId(session, "t"), session, turn: "t" });
+
+  afterEach(() => {
+    for (const key of ["claude.implementer", "claude.reviewer"]) unsetPin(key, configDir());
+  });
+
+  it("binds a dispatched run to the pinned targets the backend recomputed from the configured pins", () => {
+    const { matching } = bound("s8", "t8");
+    setPin("claude.implementer", { client: "codex", model: "gpt-6.2-sol", effort: "high" }, configDir());
+    const pinned = stagesWith(matching, { implementer: { role: "implementer", client: "codex", model: "gpt-6.2-sol", cliModel: "gpt-6.2-sol", effort: "high" } });
     expect(matching[0]!.model).not.toBe("gpt-6.2-sol");
-    const pinnedDispatch = { ...dispatch, dispatchId: modDispatchId("s9", "t9"), session: "s9", turn: "t9" };
-    const recorded = recordLocalMod({ ...request("s9", "t9"), availableClients: ["claude", "codex"], repositoryDigest: digest(realpathSync(fixture.repo)), stages: pinned });
-    expect(recorded.targets).toEqual(pinned);
-    expect(() => localBackend.create(pinnedDispatch, matching)).toThrow("external_dispatch_conflict");
-    expect(() => localBackend.create(pinnedDispatch, [pinned[0]!, { ...pinned[1]!, model: "other-model" }])).toThrow("external_dispatch_conflict");
-    const run = localBackend.create(pinnedDispatch, pinned);
-    expect(run.stages.map((stage: any) => [stage.model, stage.effort])).toEqual([["gpt-6.2-sol", "high"], [pinned[1]!.model, pinned[1]!.effort]]);
+    const recorded = recordedWith("s9", pinned);
+    expect(recorded.targets).toEqual([pinned[0]!, { ...matching[1]!, effort: matching[1]!.effort ?? "standard" }]);
+    expect(() => localBackend.create(dispatchOf("s9"), matching)).toThrow("external_dispatch_conflict");
+    expect(() => localBackend.create(dispatchOf("s9"), [pinned[0]!, { ...pinned[1]!, model: "other-model" }])).toThrow("external_dispatch_conflict");
+    const run = localBackend.create(dispatchOf("s9"), recorded.targets!);
+    expect(run.stages.map((stage: any) => [stage.model, stage.effort])).toEqual([["gpt-6.2-sol", "high"], [matching[1]!.model, matching[1]!.effort ?? "standard"]]);
     expect(localBackend.run("claim", { id: run.id, stage: "implementer", timeoutMs: 60_000 }).model).toBe("gpt-6.2-sol");
+  });
+
+  it("accepts a configured reviewer pin and records the unpinned targets when no pin is set", () => {
+    const { matching } = bound("s13", "t13");
+    const plain = recordedWith("s14", matching);
+    expect(plain.targets!.map((stage) => [stage.role, stage.client, stage.model])).toEqual(matching.map((stage) => [stage.role, stage.client, stage.model]));
+    setPin("claude.reviewer", { client: "codex", model: "gpt-6.2-sol", effort: "xhigh" }, configDir());
+    const pinned = stagesWith(matching, { reviewer: { role: "reviewer", client: "codex", model: "gpt-6.2-sol", cliModel: "gpt-6.2-sol", effort: "xhigh" } });
+    expect(recordedWith("s15", pinned).targets![1]).toEqual(pinned[1]!);
+    expect(recordedWith("s16", undefined).targets![1]).toEqual(pinned[1]!);
+  });
+
+  it("refuses stage targets sent by the caller that the backend does not derive from the decision and the pins", () => {
+    const { matching } = bound("s17", "t17");
+    const arbitrary: PlannedStage[] = [{ ...matching[0]!, model: "gpt-6.2-sol", effort: "high" }, matching[1]!];
+    expect(() => recordedWith("s18", arbitrary)).toThrow("mod_delegation_targets_mismatch");
+    expect(localBackend.modDelegation({ session: "s18", turn: "t" }, "status")).toBeNull();
+    expect(() => recordedWith("s19", [matching[0]!, { ...matching[1]!, client: "codex" }])).toThrow("mod_delegation_targets_mismatch");
+    expect(() => recordedWith("s20", [matching[0]!, { ...matching[1]!, cliModel: "another-cli-model" }])).toThrow("mod_delegation_targets_mismatch");
+    setPin("claude.implementer", { client: "codex", model: "gpt-6.2-sol", effort: "high" }, configDir());
+    expect(() => recordedWith("s21", matching)).toThrow("mod_delegation_targets_mismatch");
+    expect(() => recordedWith("s22", [{ ...matching[0]!, model: "gpt-6.2-sol", effort: "xhigh" }, matching[1]!])).toThrow("mod_delegation_targets_mismatch");
+  });
+
+  it("covers the recorded targets with the decision digest", () => {
+    const recorded = recordedWith("s23");
+    expect(recorded.targets).toHaveLength(2);
+    expect(recorded.decisionDigest).toBe(digest(canonicalJson({ decision: recorded.decision, targets: recorded.targets })));
+    expect(recorded.decisionDigest).not.toBe(digest(canonicalJson(recorded.decision)));
+    expect(localBackend.modDelegation({ session: "s23", turn: "t" }, "status")?.decisionDigest).toBe(recorded.decisionDigest);
   });
 
   it("refuses pinned targets that cannot run the stage and malformed recorded targets", () => {
     clients.restore();
     clients = installFakeClients(["claude", "codex", "antigravity"]);
     const { matching } = bound("s10", "t10");
-    const recordedWith = (session: string, stages: unknown) => recordLocalMod({ ...request(session, "t"), availableClients: ["claude", "codex"], repositoryDigest: digest(realpathSync(fixture.repo)), stages });
-    const dispatchOf = (session: string) => ({ client: "claude", role: "advisor", work: "substantive", complexity: "moderate", cwd: fixture.repo, objectiveDigest: digest("objective"), dispatchId: modDispatchId(session, "t"), session, turn: "t" });
-    const noReviewer: PlannedStage[] = [matching[0]!, { role: "reviewer", client: "antigravity", model: "gemini-3-pro" }];
-    recordedWith("s11", noReviewer);
+    setPin("claude.reviewer", { client: "antigravity", model: "gemini-3-pro" }, configDir());
+    const noReviewer = recordedWith("s11", undefined).targets!;
+    expect(noReviewer[1]).toMatchObject({ role: "reviewer", client: "antigravity" });
     expect(() => localBackend.create(dispatchOf("s11"), noReviewer)).toThrow("external_run_direct:no_reviewer");
     for (const [index, stages] of [[matching[0]], [matching[1], matching[0]], [{ ...matching[0], client: "Bad Client" }, matching[1]], [matching[0], { ...matching[1], effort: "max" }], "stages"].entries()) {
       expect(() => recordedWith(`bad-${index}`, stages)).toThrow("invalid_mod_delegation");
     }
-    expect(recordedWith("s12", undefined).targets).toBeUndefined();
   });
 
   it("refuses a dispatch whose request differs from the one recorded with the decision", () => {

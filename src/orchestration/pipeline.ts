@@ -10,6 +10,7 @@ import { createHerdrClient, readHerdrObservedState, requiresTrustConfirmation } 
 import { resolveStateDir } from "../herdr/state-dir.js";
 import { availableDelegationClients, type CrossHarnessConfig } from "../delegation/cross-harness.js";
 import { localPeerConfig } from "../delegation/presets.js";
+import { plannedEffort } from "../delegation/pinned-targets.js";
 import { isModelExhausted } from "../config/catalog.js";
 import type { ClientKind, PipelinePlan, StageSpec } from "../types/index.js";
 import { maskSecrets } from "../harness/backend/local/redaction.js";
@@ -58,7 +59,7 @@ export function councilHandoffSection(text: string): string {
 
 export function plannedStages(plan: PipelinePlan): PlannedStage[] {
   return (plan.executionStages ?? []).map((stage) => ({ role: stage.role as "implementer" | "reviewer", client: stage.client ?? plan.client, model: stage.model,
-    ...(stage.cliModel ? { cliModel: stage.cliModel } : {}), effort: stage.effort === "high" ? "high" : stage.effort === "xhigh" || stage.effort === "max" ? "xhigh" : "standard" }));
+    ...(stage.cliModel ? { cliModel: stage.cliModel } : {}), effort: plannedEffort(stage.effort) }));
 }
 
 export function projectRun(id: string): string {

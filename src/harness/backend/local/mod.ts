@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
+import { expectedStageTargets, plannedEffort } from "../../../delegation/pinned-targets.js";
 import { DELEGATION_PRESETS, IMPLEMENTER_ORDER, resolveLocalDelegation } from "../../../delegation/presets.js";
 import type { HarnessDecision } from "../../decision.js";
 import type { PlannedStage } from "../types.js";
@@ -59,9 +60,18 @@ export function localPolicyDigest(profileId: string): string {
   return sha256(canonicalJson({ profile: profileId, presets: DELEGATION_PRESETS, orders: IMPLEMENTER_ORDER }));
 }
 
+function observationDigest(decision: HarnessDecision, targets: PlannedStage[] | undefined): string {
+  return sha256(canonicalJson(targets ? { decision, targets } : decision));
+}
+
+function canonicalTargets(targets: readonly PlannedStage[]): string {
+  return canonicalJson(targets.map((target) => ({ role: target.role, client: target.client, model: target.model,
+    ...(target.cliModel ? { cliModel: target.cliModel } : {}), effort: plannedEffort(target.effort) })));
+}
+
 export function readModObservation(db: Database, id: string): ModObservation | null {
   const observation = loadBody<ModObservation>(db, "mods", id);
-  if (observation && (observation.id !== id || observation.decisionDigest !== sha256(canonicalJson(observation.decision)))) throw new Error("invalid_mod_delegation_record");
+  if (observation && (observation.id !== id || observation.decisionDigest !== observationDigest(observation.decision, observation.targets))) throw new Error("invalid_mod_delegation_record");
   return observation;
 }
 
@@ -76,7 +86,7 @@ export function recordLocalMod(input: Record<string, any>): ModObservation {
     || (input.availableClients !== undefined && (!Array.isArray(input.availableClients) || input.availableClients.some((client: unknown) => typeof client !== "string")))) {
     throw new Error("invalid_mod_delegation");
   }
-  const targets = input.stages === undefined ? undefined : parseTargets(input.stages);
+  const received = input.stages === undefined ? undefined : parseTargets(input.stages);
   const id = modDispatchId(input.session, input.turn);
   const binding = modBinding(input.model, input.objectiveDigest, input.repositoryDigest);
   const requestDigest = modRequestDigest(input);
@@ -89,11 +99,13 @@ export function recordLocalMod(input: Record<string, any>): ModObservation {
     }
     const decision = resolveLocalDelegation("claude", input.work === "substantive", { model: input.model, availableModels, role: "advisor",
       complexity: input.complexity, effort: input.effort, availableClients: input.availableClients });
+    const targets = decision.mode === "delegate" ? expectedStageTargets("claude", decision.profile) : undefined;
+    if (targets && received && canonicalTargets(received) !== canonicalTargets(targets)) throw new Error("mod_delegation_targets_mismatch");
     const observation: ModObservation = { schemaVersion: 1, id, binding, requestDigest,
       policyDigest: localPolicyDigest(decision.mode === "delegate" ? decision.profile.id : "direct"), objectiveDigest: input.objectiveDigest, repositoryDigest: input.repositoryDigest,
       createdAt: new Date().toISOString(), complexity: input.complexity, activation: input.shadow ? "shadow" : "active",
-      advisorModel: typeof input.model === "string" ? input.model : null, decision, decisionDigest: sha256(canonicalJson(decision)),
-      ...(targets && decision.mode === "delegate" ? { targets } : {}) };
+      advisorModel: typeof input.model === "string" ? input.model : null, decision, decisionDigest: observationDigest(decision, targets),
+      ...(targets ? { targets } : {}) };
     insertBody(db, "mods", id, observation);
     return observation;
   });
