@@ -7,7 +7,7 @@ import { evidenceDirectory } from "../src/harness/backend/local/store.js";
 import type { PlannedStage } from "../src/harness/backend/types.js";
 import { installFakeClients, type FakeClients } from "./fake-clients.js";
 import { createTestStateDir } from "./helpers.js";
-import { createLocalFixture, type LocalFixture } from "./local-fixture.js";
+import { createLocalFixture, reviewReportSource, type LocalFixture } from "./local-fixture.js";
 
 const planned: PlannedStage[] = [
   { role: "implementer", client: "codex", model: "gpt-6.1-terra", effort: "xhigh" },
@@ -114,6 +114,22 @@ describe("local review gate", () => {
       reviewerCannotClose(run.id);
       fixture.commit("a.txt", `one\n${name}\n`);
     }
+  }, 60_000);
+
+  it("verifies a zero match search against the whole repository whatever search limit the reviewer declares", async () => {
+    fixture.commit("b.txt", "needle-in-the-second-file\n");
+    const declare = (name: string, query: string) => fixture.script(name, `console.log("looks good");\n${reviewReportSource("[]")
+      .replace("searchFileLimit: 2000", "searchFileLimit: 1").replace('query: "no-such-dependent-anywhere"', `query: ${JSON.stringify(query)}`)}\nconsole.log("REVIEW_GATE_VERDICT: APPROVE");`);
+    declare("reviewer-limit-hides-hit", "needle-in-the-second-file");
+    declare("reviewer-limit-honest", "no-such-dependent-anywhere");
+    const hidden = newRun();
+    await verified(hidden.id);
+    expect(await localBackend.reviewJudge({ ...identity(hidden.id), commandJson: fixture.command("reviewer-limit-hides-hit"), scope: "default" }))
+      .toMatchObject({ ok: true, value: { status: "pending_review", reason: "invalid_findings" } });
+    const honest = newRun();
+    await verified(honest.id);
+    expect(await localBackend.reviewJudge({ ...identity(honest.id), commandJson: fixture.command("reviewer-limit-honest"), scope: "default" }))
+      .toMatchObject({ ok: true, value: { status: "ready" } });
   }, 60_000);
 
   it("refuses a judge started against a different review base than the one verified", async () => {
