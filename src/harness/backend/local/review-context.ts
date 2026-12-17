@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { resolve } from "node:path";
 import { resolveStateDir } from "../../../herdr/state-dir.js";
 import { canonicalJson, sha256 } from "./store.js";
@@ -8,6 +8,7 @@ const MAX_OUTPUT = 1024 * 1024;
 const SNAPSHOT_MAX_OUTPUT = 256 * 1024 * 1024;
 const SNAPSHOT_BUDGET_MS = 120_000;
 const MAX_FILES = 5000;
+const MAX_SUBMODULE_DEPTH = 8;
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 export function gitExecutable(platform: NodeJS.Platform = process.platform, probe: { exists: (path: string) => boolean; which: (name: string) => string | null } = { exists: existsSync, which: (name) => Bun.which(name) }): string {
@@ -152,7 +153,7 @@ function changedFiles(output: Buffer): ReviewChangedFile[] {
 }
 
 function diff(cwd: string, mergeBase: string, head?: string): ReviewChangedFile[] {
-  return changedFiles(git(cwd, ["diff", "--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=none", "-O/dev/null",
+  return changedFiles(git(cwd, ["diff", "--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=dirty", "-O/dev/null",
     "--name-status", "-z", "--find-renames", "-l1000", mergeBase, ...(head ? [head] : []), "--"]));
 }
 
@@ -189,16 +190,33 @@ export function reviewSourcePaths(cwd: string): string[] {
   return decode(git(cwd, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])).sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
 }
 
+function assertSubmodulesClean(dir: string, run: (dir: string, args: string[]) => string, depth = 0): void {
+  if (depth > MAX_SUBMODULE_DEPTH) throw new Error("review_git_snapshot_failed");
+  const entries = run(dir, ["ls-files", "--stage", "-z"]).split("\0");
+  for (const entry of entries) {
+    if (!entry.startsWith("160000 ")) continue;
+    const path = entry.slice(entry.indexOf("\t") + 1);
+    const submodule = resolve(dir, path);
+    let stat;
+    try { stat = lstatSync(submodule); } catch { continue; }
+    if (!stat.isDirectory() || !existsSync(resolve(submodule, ".git"))) continue;
+    if (run(submodule, ["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=all"]).length > 0) throw new Error("review_submodule_dirty");
+    assertSubmodulesClean(submodule, run, depth + 1);
+  }
+}
+
 export function repositorySnapshot(cwd: string, budgetMs = SNAPSHOT_BUDGET_MS): string {
   const deadline = Date.now() + budgetMs;
-  const run = (args: string[]): string => {
+  const runIn = (dir: string, args: string[]): string => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new Error("review_git_snapshot_failed");
-    try { return git(cwd, args, { maxBuffer: SNAPSHOT_MAX_OUTPUT, timeout: remaining, ...(args[0] === "hash-object" ? { filters: "unused" as const } : {}) }).toString("utf8"); }
+    try { return git(dir, args, { maxBuffer: SNAPSHOT_MAX_OUTPUT, timeout: remaining, ...(args[0] === "hash-object" ? { filters: "unused" as const } : {}) }).toString("utf8"); }
     catch { throw new Error("review_git_snapshot_failed"); }
   };
+  const run = (args: string[]): string => runIn(cwd, args);
   const head = run(["rev-parse", "HEAD"]);
-  const patch = run(["diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD"]);
+  assertSubmodulesClean(cwd, runIn);
+  const patch = run(["diff", "--no-ext-diff", "--no-textconv", "--binary", "--ignore-submodules=dirty", "HEAD"]);
   const root = resolve(cwd);
   const state = resolveStateDir();
   const untracked = run(["ls-files", "-z", "--others", "--exclude-standard"]).split("\0").filter(Boolean)

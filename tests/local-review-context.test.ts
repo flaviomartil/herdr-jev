@@ -280,6 +280,97 @@ describe("required repository filters", () => {
   }, 60_000);
 });
 
+describe("submodules", () => {
+  function plainRepository(name: string): string {
+    const path = join(fixture.dir, name);
+    mkdirSync(path);
+    git(path, "init", "-q", "-b", "main");
+    writeFileSync(join(path, "a.txt"), "1\n");
+    git(path, "add", "-A");
+    git(path, "commit", "-q", "-m", "x");
+    return path;
+  }
+
+  function withSubmodule(): { repo: string; sub: string; base: string } {
+    const source = plainRepository("sub-source");
+    const repo = fixture.repo;
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "sm");
+    git(repo, "commit", "-q", "-m", "add submodule");
+    return { repo, sub: join(repo, "sm"), base: headCommit(repo) };
+  }
+
+  function filterInSubmodule(sub: string): string {
+    const marker = join(fixture.dir, "submodule-filter-ran");
+    const filter = fixture.script("submodule-filter", `const { readFileSync, writeFileSync } = require("node:fs"); writeFileSync(${JSON.stringify(marker)}, "ran"); process.stdout.write(readFileSync(0));`);
+    writeFileSync(join(sub, ".gitattributes"), "* filter=s\n");
+    git(sub, "config", "filter.s.clean", filter);
+    return marker;
+  }
+
+  it("is a real hazard: the plain diff runs a filter configured inside the submodule", () => {
+    const { repo, sub } = withSubmodule();
+    const marker = filterInSubmodule(sub);
+    writeFileSync(join(sub, "a.txt"), "9\n");
+    git(repo, "diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD");
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  it("never runs a filter configured inside a submodule and refuses the review while the submodule has uncommitted work", () => {
+    const { repo, sub, base } = withSubmodule();
+    const marker = filterInSubmodule(sub);
+    writeFileSync(join(sub, "a.txt"), "9\n");
+    const checks: Array<[string, () => unknown]> = [
+      ["snapshot", () => repositorySnapshot(repo)],
+      ["workspace context", () => workspaceReviewContext(repo, base)],
+      ["bound context", () => bindWorkspaceReviewContext(repo, base)],
+      ["source paths", () => reviewSourcePaths(repo)],
+    ];
+    const outcome: Record<string, [boolean, string]> = {};
+    for (const [name, check] of checks) {
+      rmSync(marker, { force: true });
+      let error = "";
+      try { check(); } catch (caught) { error = (caught as Error).message; }
+      outcome[name] = [existsSync(marker), error];
+    }
+    expect(outcome).toEqual({ snapshot: [false, "review_submodule_dirty"], "workspace context": [false, ""], "bound context": [false, "review_submodule_dirty"], "source paths": [false, ""] });
+  });
+
+  it("refuses an untracked file inside a submodule and a dirty nested submodule", () => {
+    const { repo, sub } = withSubmodule();
+    expect(repositorySnapshot(repo)).toMatch(/^[0-9a-f]{64}$/);
+    writeFileSync(join(sub, "new.txt"), "fresh\n");
+    expect(() => repositorySnapshot(repo)).toThrow("review_submodule_dirty");
+    rmSync(join(sub, "new.txt"));
+    const inner = plainRepository("inner-source");
+    git(sub, "-c", "protocol.file.allow=always", "submodule", "add", "-q", inner, "inner");
+    git(sub, "commit", "-q", "-m", "add inner");
+    expect(repositorySnapshot(repo)).toMatch(/^[0-9a-f]{64}$/);
+    writeFileSync(join(sub, "inner", "a.txt"), "changed\n");
+    expect(() => repositorySnapshot(repo)).toThrow("review_submodule_dirty");
+  });
+
+  it("keeps a repository with a clean submodule reviewable and still shows a moved submodule pointer", () => {
+    const { repo, sub, base } = withSubmodule();
+    const clean = repositorySnapshot(repo);
+    writeFileSync(join(repo, "a.txt"), "two\n");
+    const edited = repositorySnapshot(repo);
+    expect(edited).not.toBe(clean);
+    expect(workspaceReviewContext(repo, base).files).toEqual([{ status: "M", path: "a.txt" }]);
+    expect(bindWorkspaceReviewContext(repo, base).snapshot).toBe(edited);
+    writeFileSync(join(sub, "a.txt"), "moved\n");
+    git(sub, "commit", "-q", "-am", "move");
+    expect(workspaceReviewContext(repo, base).files).toEqual([{ status: "M", path: "a.txt" }, { status: "M", path: "sm" }]);
+    expect(repositorySnapshot(repo)).not.toBe(edited);
+  });
+
+  it("does not look for a submodule that was never initialized", () => {
+    const { repo, sub } = withSubmodule();
+    rmSync(sub, { recursive: true, force: true });
+    mkdirSync(sub);
+    expect(repositorySnapshot(repo)).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
 describe("repository snapshot", () => {
   it("never runs a filesystem monitor configured in the repository", () => {
     const marker = join(fixture.dir, "fsmonitor-ran");
