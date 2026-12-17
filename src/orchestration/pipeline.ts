@@ -68,7 +68,7 @@ export function projectRun(id: string): string {
   return path;
 }
 
-function refusedRun(run: { id: string; client?: string; cwd?: string; stages?: unknown[] }, backend: BackendId) {
+export function refusedRun(run: { id: string; client?: string; cwd?: string; stages?: unknown[] }, backend: BackendId) {
   return { run: { id: run.id, kind: "pipeline", backend, ...(run.client ? { client: run.client } : {}), ...(run.cwd ? { cwd: run.cwd } : {}),
     state: "blocked", reason: DELEGATION_INACTIVE, stages: run.stages ?? [] }, error: DELEGATION_INACTIVE };
 }
@@ -105,7 +105,11 @@ export async function runPipeline(plan: PipelinePlan, options: RunOptions) {
     ...(options.dispatchId ? { dispatchId: options.dispatchId, session: options.dispatchSession, turn: options.dispatchTurn } : {}) }, plannedStages(plan));
   recordRunBackend(run.id, backend.id);
   const dir = join(resolveStateDir(), run.id);
-  projectRun(run.id);
+  try { projectRun(run.id); }
+  catch (error) {
+    if (backend.id === "ai-harness" && isDelegationInactive(error)) return refusedRun(run, backend.id);
+    throw error;
+  }
   writeFileSync(join(dir, "objective.md"), plan.task, { mode: 0o600 });
   if (options.consultReport !== undefined) {
     const path = join(dir, "consult.md");

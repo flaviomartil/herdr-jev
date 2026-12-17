@@ -36,7 +36,7 @@ import { detectVerifyCommand, formatReviewReport, runReview } from "./harness/re
 import { DEFAULT_PROVE_TIMEOUT_MS, formatProveReport, readCommandJson, runProve } from "./harness/prove.js";
 import { exitAfterFlush, parsePipelineCouncilMode, parseReviewCouncilMode, renderReview, runCouncilCommand, startAutoCouncilAlongside, startCouncilAlongside, trackShutdownSignals, type CouncilAlongside, type ShutdownTracker } from "./council/command.js";
 import { readRunObjective } from "./council/auto.js";
-import { describeRun, runPipeline, resumePipeline, projectRun } from "./orchestration/pipeline.js";
+import { describeRun, refusedRun, runPipeline, resumePipeline, projectRun } from "./orchestration/pipeline.js";
 import { closeVerifiedModWorker, dispatchModTask, modVerifyCommand, probeModStage } from "./orchestration/mod.js";
 import { resolveHerdrContext } from "./herdr/context.js";
 import { resolvePeerStage, converseWithPeer } from "./herdr/peer.js";
@@ -1110,34 +1110,50 @@ program.command("mod-collect <id>", { hidden: true })
   .option("--cwd <path>", "Original repository", process.cwd())
   .option("--wait", "Run checks and independent review after collection")
   .action(async (id: string, options: { cwd: string; wait?: boolean }) => {
-    const run = backendForRun(id).run("status", { id });
+    const collecting = backendForRun(id);
+    let run: any;
+    try { run = collecting.run("status", { id }); }
+    catch (error) {
+      if (collecting.id === "ai-harness" && isDelegationInactive(error)) { console.log(JSON.stringify(refusedRun({ id }, collecting.id))); return; }
+      throw error;
+    }
     if (realpathSync(resolve(options.cwd)) !== realpathSync(resolve(run.cwd))) throw new Error("resume_repository_mismatch");
-    const crossHarness = parseCrossHarnessConfig(process.env.HERDR_JEV_CROSS_HARNESS ?? "auto");
-    const pending = run.stages[0]?.state === "queued" ? run.stages : run.stages.filter((stage: any, index: number) => stage.state === "queued"
-      && run.stages.slice(0, index).every((previous: any) => ["reported", "verified"].includes(previous.state)));
-    const probed = new Set<string>();
-    const ready = !options.wait || (await Promise.all(pending.map(async (stage: any) => {
-      const target = stage.client ?? run.client;
-      if (target !== run.client && !availableDelegationClients(run.client, crossHarness).includes(target)) return true;
-      const available = !isModelExhausted(target, stage.model) && !isModelExhausted(target, stage.cliModel ?? stage.model)
-        && await probeModStage({ ...stage, client: target, effort: stage.effort ?? "standard", extraFlags: [], description: "Recovery preflight" });
-      if (available) probed.add(stage.role);
-      return available;
-    }))).every(Boolean);
-    const result = !ready ? { run, projection: projectRun(id), error: "models_unavailable" }
-      : run.stages.every((stage: any) => stage.state === "verified") || !options.wait && run.stages[0]?.state === "queued"
-      || !options.wait && ["unknown", "blocked", "failed"].includes(run.stages[0]?.state)
-      ? { run, projection: projectRun(id) }
-      : await resumePipeline(id, { delegation: {}, wait: options.wait,
-        stagePreflight: stage => probed.has(stage.role) ? Promise.resolve(true) : probeModStage(stage),
-        crossHarness,
-        poll: !options.wait || !["reported", "verified"].includes(run.stages[0]?.state), timeoutMs: 900_000, cwd: options.cwd,
-        verifyTimeoutMs: 540000,
-        verifyCommandJson: options.wait ? modVerifyCommand(options.cwd, id) : undefined });
-    const implementation = result.run.stages.find((stage: any) => stage.role === "implementer");
-    const report = implementation?.handoffPath ? backendForRun(result.run.id).run("handoff", { path: implementation.handoffPath }) : null;
-    if (report && report.digest === implementation?.handoffDigest) await closeVerifiedModWorker(result.run);
-    console.log(JSON.stringify({ ...result, ...(report && report.digest === implementation?.handoffDigest ? { handoff: report.text } : {}) }));
+    try {
+      const crossHarness = parseCrossHarnessConfig(process.env.HERDR_JEV_CROSS_HARNESS ?? "auto");
+      const pending = run.stages[0]?.state === "queued" ? run.stages : run.stages.filter((stage: any, index: number) => stage.state === "queued"
+        && run.stages.slice(0, index).every((previous: any) => ["reported", "verified"].includes(previous.state)));
+      const probed = new Set<string>();
+      const ready = !options.wait || (await Promise.all(pending.map(async (stage: any) => {
+        const target = stage.client ?? run.client;
+        if (target !== run.client && !availableDelegationClients(run.client, crossHarness).includes(target)) return true;
+        const available = !isModelExhausted(target, stage.model) && !isModelExhausted(target, stage.cliModel ?? stage.model)
+          && await probeModStage({ ...stage, client: target, effort: stage.effort ?? "standard", extraFlags: [], description: "Recovery preflight" });
+        if (available) probed.add(stage.role);
+        return available;
+      }))).every(Boolean);
+      const result = !ready ? { run, projection: projectRun(id), error: "models_unavailable" }
+        : run.stages.every((stage: any) => stage.state === "verified") || !options.wait && run.stages[0]?.state === "queued"
+        || !options.wait && ["unknown", "blocked", "failed"].includes(run.stages[0]?.state)
+        ? { run, projection: projectRun(id) }
+        : await resumePipeline(id, { delegation: {}, wait: options.wait,
+          stagePreflight: stage => probed.has(stage.role) ? Promise.resolve(true) : probeModStage(stage),
+          crossHarness,
+          poll: !options.wait || !["reported", "verified"].includes(run.stages[0]?.state), timeoutMs: 900_000, cwd: options.cwd,
+          verifyTimeoutMs: 540000,
+          verifyCommandJson: options.wait ? modVerifyCommand(options.cwd, id) : undefined });
+      const implementation = result.run.stages.find((stage: any) => stage.role === "implementer");
+      let report: { text: string; digest: string } | null = null;
+      if (implementation?.handoffPath) {
+        const reporting = backendForRun(result.run.id);
+        try { report = reporting.run("handoff", { path: implementation.handoffPath }); }
+        catch (error) { if (!(reporting.id === "ai-harness" && isDelegationInactive(error))) throw error; }
+      }
+      if (report && report.digest === implementation?.handoffDigest) await closeVerifiedModWorker(result.run);
+      console.log(JSON.stringify({ ...result, ...(report && report.digest === implementation?.handoffDigest ? { handoff: report.text } : {}) }));
+    } catch (error) {
+      if (collecting.id === "ai-harness" && isDelegationInactive(error)) { console.log(JSON.stringify(refusedRun({ id }, collecting.id))); return; }
+      throw error;
+    }
   });
 
 program.command("mod-status", { hidden: true })
