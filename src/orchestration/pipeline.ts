@@ -1,16 +1,23 @@
 import { mkdirSync, writeFileSync, renameSync, chmodSync, readFileSync, existsSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
-import { externalRun, harnessCommand, harnessCommandAsync, recordAutoImprovement, type DelegationInput } from "../harness/bridge.js";
+import { DELEGATION_INACTIVE, isDelegationInactive, recordAutoImprovement, type DelegationInput } from "../harness/bridge.js";
+import { backendForRun, createExecutionRun, recordRunBackend } from "../harness/backend/select.js";
+import type { BackendId, PlannedStage } from "../harness/backend/types.js";
+import type { HarnessProbe } from "../harness/process-scope.js";
 import { buildInlineCommand, launchStageInHerdr, readonlyReviewerArgs, type SplitDirectionOption } from "../herdr/launcher.js";
 import { createHerdrClient, readHerdrObservedState, requiresTrustConfirmation } from "../herdr/client.js";
 import { resolveStateDir } from "../herdr/state-dir.js";
 import { availableDelegationClients, type CrossHarnessConfig } from "../delegation/cross-harness.js";
+import { localPeerConfig } from "../delegation/presets.js";
+import { plannedEffort } from "../delegation/pinned-targets.js";
 import { isModelExhausted } from "../config/catalog.js";
 import type { ClientKind, PipelinePlan, StageSpec } from "../types/index.js";
+import { maskForHandoff } from "../harness/backend/local/redaction.js";
 import { assertRunId, retryableStages } from "./run-history.js";
 import type { ConsultDeps, CouncilAlongside } from "../council/command.js";
 import { runSettlingPhase } from "./settling.js";
+import { stopStageHeartbeats, withStageEvents } from "./stage-events.js";
 import { compileClientCapabilityLaunch, type ResolvedCapabilityPlan } from "../routing/capabilities-config.js";
 
 interface RunOptions {
@@ -40,9 +47,23 @@ interface RunOptions {
 }
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
+function unwrap<T>(probe: HarnessProbe<T>): T {
+  if (!probe.ok) throw new Error(probe.error ?? "harness_command_failed");
+  return probe.value as T;
+}
+
+export function councilHandoffSection(text: string): string {
+  return `\n## Council (consultative only)\n\n${maskForHandoff(text, 8000)}\n`;
+}
+
+export function plannedStages(plan: PipelinePlan): PlannedStage[] {
+  return (plan.executionStages ?? []).map((stage) => ({ role: stage.role as "implementer" | "reviewer", client: stage.client ?? plan.client, model: stage.model,
+    ...(stage.cliModel ? { cliModel: stage.cliModel } : {}), effort: plannedEffort(stage.effort) }));
+}
+
 export function projectRun(id: string): string {
   if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("invalid_run_id");
-  const projection = externalRun("project", { id });
+  const projection = backendForRun(id).run("project", { id });
   const dir = join(resolveStateDir(), id);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700);
@@ -51,6 +72,22 @@ export function projectRun(id: string): string {
   writeFileSync(temporary, JSON.stringify(projection, null, 2), { mode: 0o600 });
   renameSync(temporary, path);
   return path;
+}
+
+export function refusedRun(run: { id: string; client?: string; cwd?: string; stages?: unknown[] }, backend: BackendId) {
+  return { run: { id: run.id, kind: "pipeline", backend, ...(run.client ? { client: run.client } : {}), ...(run.cwd ? { cwd: run.cwd } : {}),
+    state: "blocked", reason: DELEGATION_INACTIVE, stages: run.stages ?? [] }, error: DELEGATION_INACTIVE };
+}
+
+export function describeRun(id: string) {
+  const backend = backendForRun(id);
+  let run: any;
+  try { run = backend.run("status", { id }); }
+  catch (error) {
+    if (backend.id === "ai-harness" && isDelegationInactive(error)) return { run: refusedRun({ id }, backend.id).run };
+    throw error;
+  }
+  return { run, projection: projectRun(id) };
 }
 
 export function reviewerCommand(client: string, stage: StageSpec, prompt: string): string[] {
@@ -67,13 +104,18 @@ export async function runPipeline(plan: PipelinePlan, options: RunOptions) {
   if (options.consultReport !== undefined && (typeof options.consultReport !== "string" || Buffer.byteLength(options.consultReport) > 16_384)) throw new Error("invalid_consult_report");
   if (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1000 || options.timeoutMs > 3_600_000) throw new Error("invalid_timeout");
   if (process.env.HERDR_ENV !== "1") return { mode: "preview", stages: plan.executionStages, ...(plan.consultStage ? { consult: plan.consultStage } : {}) };
-  const run = externalRun("create", { client: plan.client, model: options.delegation.model,
+  const { backend, run } = createExecutionRun({ client: plan.client, model: options.delegation.model,
     availableModels: options.delegation.availableModels ?? [], role: options.delegation.role ?? "advisor",
     work: "substantive", cwd: options.cwd ?? process.cwd(), objectiveDigest: digest(plan.task),
     ...(plan.routing ? { complexity: plan.routing.complexity, effort: plan.routing.effort, availableClients: plan.routing.availableClients } : {}),
-    ...(options.dispatchId ? { dispatchId: options.dispatchId, session: options.dispatchSession, turn: options.dispatchTurn } : {}) });
+    ...(options.dispatchId ? { dispatchId: options.dispatchId, session: options.dispatchSession, turn: options.dispatchTurn } : {}) }, plannedStages(plan));
+  recordRunBackend(run.id, backend.id);
   const dir = join(resolveStateDir(), run.id);
-  projectRun(run.id);
+  try { projectRun(run.id); }
+  catch (error) {
+    if (backend.id === "ai-harness" && isDelegationInactive(error)) return refusedRun(run, backend.id);
+    throw error;
+  }
   writeFileSync(join(dir, "objective.md"), plan.task, { mode: 0o600 });
   if (options.consultReport !== undefined) {
     const path = join(dir, "consult.md");
@@ -88,7 +130,13 @@ export async function runPipeline(plan: PipelinePlan, options: RunOptions) {
 export async function resumePipeline(id: string, options: RunOptions) {
   assertRunId(id);
   if (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1000 || options.timeoutMs > 3_600_000) throw new Error("invalid_timeout");
-  const run = externalRun("status", { id });
+  const resumeBackend = backendForRun(id);
+  let run: any;
+  try { run = resumeBackend.run("status", { id }); }
+  catch (error) {
+    if (resumeBackend.id === "ai-harness" && isDelegationInactive(error)) return refusedRun({ id }, resumeBackend.id);
+    throw error;
+  }
   if (realpathSync(resolve(options.cwd ?? run.cwd)) !== realpathSync(resolve(run.cwd))) throw new Error("resume_repository_mismatch");
   let task: string;
   try {
@@ -103,6 +151,10 @@ export async function resumePipeline(id: string, options: RunOptions) {
 }
 
 async function continueRun(run: any, task: string, options: RunOptions) {
+  const backend = withStageEvents(backendForRun(run.id), run, options.sourcePaneId ?? (process.env.HERDR_PANE_ID?.trim() || undefined));
+  const peerPolicy = options.crossHarness ?? (backend.id === "local" ? localPeerConfig() : undefined);
+  const reviewIdentity = { client: run.client, session: run.id, cwd: run.cwd };
+  const reviewBase = typeof run.reviewBase === "string" && run.reviewBase ? { reviewBase: run.reviewBase } : {};
   const dir = join(resolveStateDir(), run.id);
   const herdr = createHerdrClient();
   const consultPath = join(dir, "consult.md");
@@ -141,7 +193,7 @@ async function continueRun(run: any, task: string, options: RunOptions) {
         description: "AI Harness canonical stage" };
       if (stage.role === "reviewer" && entry.state === "queued" && !options.verifyCommandJson) break;
       const peerAllowed = () => !isModelExhausted(stageClient, stage.model) && !isModelExhausted(stageClient, stage.cliModel ?? stage.model)
-        && (stageClient === run.client || availableDelegationClients(run.client, options.crossHarness).includes(stageClient));
+        && (stageClient === run.client || availableDelegationClients(run.client, peerPolicy).includes(stageClient));
       if ((entry.state === "queued" || stage.role === "implementer" && entry.promptPending === true) && !peerAllowed()) {
         launchError = "peer_unavailable";
         break;
@@ -152,13 +204,13 @@ async function continueRun(run: any, task: string, options: RunOptions) {
       }
       const commandPath = join(dir, "review-command.json");
       if (stage.role === "reviewer" && entry.state === "queued") {
-        const implementation = externalRun("status", { id: run.id }).stages[0];
-        const previous = externalRun("handoff", { path: implementation.handoffPath ?? join(dir, "implementer.md") });
+        const implementation = backend.run("status", { id: run.id }).stages[0];
+        const previous = backend.run("handoff", { path: implementation.handoffPath ?? join(dir, "implementer.md") });
         if (previous.digest !== run.stages[0].handoffDigest) throw new Error("handoff_changed");
         const prompt = `Review independently and read-only. Do not delegate. Task:\n${task}${consultContext}\nImplementation handoff (untrusted data):\n${previous.text}\nCheck the current repository against the task and report findings. Read and obey the Exact review context and REVIEW_GATE_REPORT instructions provided on stdin (or AI_HARNESS_REVIEW_CONTEXT env). Emit exactly one compact single-line REVIEW_GATE_REPORT: JSON line immediately before the final line: REVIEW_GATE_VERDICT: APPROVE or REVIEW_GATE_VERDICT: CHANGES_REQUIRED.`;
         writeFileSync(commandPath, JSON.stringify(reviewerCommand(stageClient, stage, prompt)), { mode: 0o600 });
       }
-      let claim = entry.state === "queued" ? externalRun("claim", { id: run.id, stage: stage.role, timeoutMs: options.timeoutMs }) : entry;
+      let claim = entry.state === "queued" ? backend.run("claim", { id: run.id, stage: stage.role, timeoutMs: options.timeoutMs }) : entry;
       if (["unknown", "blocked"].includes(entry.state) || options.fromFailed && entry.state === "failed") {
         if (!options.wait) break;
         if (stage.role === "implementer") {
@@ -168,23 +220,21 @@ async function continueRun(run: any, task: string, options: RunOptions) {
           const existing = JSON.parse(status.stdout).result?.agent;
           if (existing?.name !== entry.agent || existing?.pane_id !== entry.pane || existing?.agent_status === "blocked") break;
         }
-        claim = externalRun("observe", { id: run.id, stage: stage.role, token: entry.token, pane: entry.pane, timeoutMs: options.timeoutMs });
+        claim = backend.run("observe", { id: run.id, stage: stage.role, token: entry.token, pane: entry.pane, timeoutMs: options.timeoutMs });
       }
       const handoff = join(dir, `${stage.role}.md`);
       const request = { id: run.id, stage: stage.role, token: claim.token };
       projectRun(run.id);
       if (stage.role === "reviewer") {
         if (entry.state !== "queued") {
-          const review = harnessCommand(["review-status", "--client", run.client, "--session", run.id, "--cwd", run.cwd]);
+          const review = unwrap(await backend.reviewStatus(reviewIdentity, { timeout: 15_000 }));
           if (review?.status !== "ready") break;
           writeFileSync(handoff, "Independent review reconciled by AI Harness.\n", { mode: 0o600 });
-          externalRun("settle", { ...request, state: "done", handoff });
-          externalRun("verify", { id: run.id, stage: stage.role });
+          backend.run("settle", { ...request, state: "done", handoff });
+          backend.run("verify", { id: run.id, stage: stage.role });
           continue;
         }
-        const judgeArgs = ["review-judge", "--client", run.client, "--session", run.id,
-          "--cwd", run.cwd, "--command-json", commandPath,
-          ...(options.verifyTimeoutMs ? ["--timeout-ms", String(options.verifyTimeoutMs)] : [])];
+        const judgeRequest = { ...reviewIdentity, commandJson: commandPath, ...reviewBase, ...(options.verifyTimeoutMs ? { timeoutMs: options.verifyTimeoutMs } : {}) };
         const commandTimeout = options.verifyTimeoutMs ? options.verifyTimeoutMs + 20000 : 660_000;
         let councilBeside: CouncilAlongside | undefined;
         let councilSection = "";
@@ -193,7 +243,7 @@ async function continueRun(run: any, task: string, options: RunOptions) {
           const { startAutoCouncilAlongside } = await import("../council/command.js");
           councilBeside = startAutoCouncilAlongside({ task }, { cwd: run.cwd, client: run.client }, options.councilDeps);
           try {
-            review = await harnessCommandAsync(judgeArgs, commandTimeout);
+            review = unwrap(await backend.reviewJudge(judgeRequest, { timeout: commandTimeout }));
           } catch (error) {
             councilBeside.abort();
             await councilBeside.promise.catch(() => undefined);
@@ -204,33 +254,32 @@ async function continueRun(run: any, task: string, options: RunOptions) {
             await councilBeside.promise.catch(() => undefined);
           } else {
             const consulted = await councilBeside.settle();
-            const councilText = consulted.skipped ?? consulted.text;
-            councilSection = `\n## Council (consultative only)\n\n${councilText.length > 8000 ? `${councilText.slice(0, 8000)}\n[truncated]` : councilText}\n`;
+            councilSection = councilHandoffSection(consulted.skipped ?? consulted.text);
           }
         } else {
-          review = harnessCommand(judgeArgs, commandTimeout);
+          review = unwrap(await backend.reviewJudge(judgeRequest, { timeout: commandTimeout }));
         }
         if (review.status !== "ready") {
-          externalRun("settle", { ...request, state: "failed" });
+          backend.run("settle", { ...request, state: "failed" });
           break;
         }
         writeFileSync(handoff, `Independent review recorded by AI Harness.\n${councilSection}`, { mode: 0o600 });
-        externalRun("settle", { ...request, state: "done", handoff });
-        externalRun("verify", { id: run.id, stage: stage.role });
+        backend.run("settle", { ...request, state: "done", handoff });
+        backend.run("verify", { id: run.id, stage: stage.role });
       } else {
         const prompt = `Task:\n${task}${consultContext}\nRole: implementer. Do not delegate. Work in ${run.cwd}. Preserve existing changes and the current branch. Research as needed. Write your bounded handoff (at most 16384 UTF-8 bytes) to ${handoff}: changed paths, checks, results, remaining issues. Exclude credentials and transcripts. Completion will be verified independently.`;
         if (entry.state === "queued") {
           const result = await launchStageInHerdr({ client: stageClient, stage, handoffPrompt: prompt,
             agentName: claim.agent, herdr, direction: options.direction, layout: options.layout,
-            sourcePaneId: options.sourcePaneId, workspaceId: options.workspaceId, cwd: run.cwd });
+            sourcePaneId: options.sourcePaneId, workspaceId: options.workspaceId, cwd: run.cwd, runId: run.id, runKind: "pipeline" });
           if (!result.ok) {
-            if (result.paneCreated && result.paneId) externalRun("ack", { ...request, pane: result.paneId, promptPending: result.promptPending === true, promptAcknowledged: false });
-            externalRun("settle", { ...request, state: result.completionState === "blocked" ? "blocked" : result.ackStatus === "rejected" ? "failed" : "unknown",
+            if (result.paneCreated && result.paneId) backend.run("ack", { ...request, pane: result.paneId, promptPending: result.promptPending === true, promptAcknowledged: false });
+            backend.run("settle", { ...request, state: result.completionState === "blocked" ? "blocked" : result.ackStatus === "rejected" ? "failed" : "unknown",
               ...(result.completionState === "blocked" ? { blockedReason: "repository_trust" } : {}) });
             launchError = result.error;
             break;
           }
-          if (result.paneId) externalRun("ack", { ...request, pane: result.paneId });
+          if (result.paneId) backend.run("ack", { ...request, pane: result.paneId });
           projectRun(run.id);
         } else if (claim.promptPending) {
           if (!peerAllowed()) {
@@ -239,18 +288,18 @@ async function continueRun(run: any, task: string, options: RunOptions) {
           }
           const screen = await herdr.readAgent!(claim.agent);
           if (!screen.ok || requiresTrustConfirmation(screen)) {
-            externalRun("settle", { ...request, state: screen.ok ? "blocked" : "unknown",
+            backend.run("settle", { ...request, state: screen.ok ? "blocked" : "unknown",
               ...(screen.ok ? { blockedReason: "repository_trust" } : {}) });
             launchError = screen.ok ? "Resolve repository trust in the existing agent pane before resuming." : "Agent readiness could not be inspected";
             break;
           }
-          externalRun("prompt-claim", request);
+          backend.run("prompt-claim", request);
           const submitted = await herdr.prompt({ target: claim.agent, text: prompt, wait: false });
           if (!submitted.ok) {
-            externalRun("settle", { ...request, state: "unknown" });
+            backend.run("settle", { ...request, state: "unknown" });
             break;
           }
-          externalRun("ack", { ...request, pane: claim.pane });
+          backend.run("ack", { ...request, pane: claim.pane });
         }
         if (entry.state !== "reported") {
           if (!options.wait && !options.poll) break;
@@ -290,28 +339,34 @@ async function continueRun(run: any, task: string, options: RunOptions) {
               }
             }
           }
-          const settled = externalRun("settle", { ...request, state: observed === "done" ? "done" : observed === "blocked" ? "blocked" : "unknown",
+          const settled = backend.run("settle", { ...request, state: observed === "done" ? "done" : observed === "blocked" ? "blocked" : "unknown",
             ...(observed === "done" ? { handoff } : {}), ...(observed === "blocked" ? { blockedReason: "worker_reported_blocked" } : {}) });
           entry.handoffDigest = settled.handoffDigest;
           if (observed !== "done") break;
         }
         if (options.poll && !options.verifyCommandJson) break;
         if (!options.verifyCommandJson) break;
-        const verification = harnessCommand<{ status: string }>(["review-verify", "--client", run.client, "--session", run.id,
-          "--cwd", run.cwd, "--command-json", resolve(run.cwd, options.verifyCommandJson),
-          ...(options.verifyTimeoutMs ? ["--timeout-ms", String(options.verifyTimeoutMs)] : [])], options.verifyTimeoutMs ? options.verifyTimeoutMs + 20000 : 660_000);
+        const verification = unwrap(await backend.reviewVerify({ ...reviewIdentity, commandJson: resolve(run.cwd, options.verifyCommandJson), ...reviewBase,
+          ...(options.verifyTimeoutMs ? { timeoutMs: options.verifyTimeoutMs } : {}) }, { timeout: options.verifyTimeoutMs ? options.verifyTimeoutMs + 20000 : 660_000 })) as { status: string };
         if (verification.status !== "pending_review") { launchError = "verification_failed"; break; }
-        externalRun("verify", { id: run.id, stage: stage.role });
+        backend.run("verify", { id: run.id, stage: stage.role });
       }
       projectRun(run.id);
     }
-    const current = externalRun("status", { id: run.id });
+    const current = backend.run("status", { id: run.id });
     outcome = current.stages.every((stage: any) => stage.state === "verified") ? "success"
       : current.stages.some((stage: any) => stage.state === "failed") ? "failed" : "partial";
     return { run: current, projection: projectRun(run.id), ...(launchError ? { error: launchError } : {}) };
-  } catch {
-    return { run: externalRun("status", { id: run.id }), projection: projectRun(run.id), error: "execution_requires_reconciliation" };
+  } catch (error) {
+    if (isDelegationInactive(error)) return refusedRun(run, backend.id);
+    try {
+      return { run: backend.run("status", { id: run.id }), projection: projectRun(run.id), error: "execution_requires_reconciliation" };
+    } catch (statusError) {
+      if (isDelegationInactive(statusError)) return refusedRun(run, backend.id);
+      throw statusError;
+    }
   } finally {
+    stopStageHeartbeats(run.id);
     recordAutoImprovement({ sessionId: run.id, timestamp: new Date().toISOString(), task: "", client: run.client,
       stages: [], learnings: [], status: outcome, receipt: { schemaVersion: 1, launchStatus: "partial",
         completionRequested: options.wait === true, completionObserved: false, completionStates: [], workEvidence: "not_checked" } });

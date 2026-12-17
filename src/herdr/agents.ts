@@ -24,6 +24,8 @@ export interface AgentRow {
   callerPaneId?: string;
   runId?: string;
   runState?: string;
+  role?: string;
+  effort?: string;
 }
 
 export interface AgentProjectGroup {
@@ -252,7 +254,7 @@ export async function buildAgentsView(
   let harnessRuns: readonly HarnessWorkerRun[] = [];
   if (workers.some((worker) => worker.runId)) {
     if (deps?.harnessRuns !== undefined) harnessRuns = deps.harnessRuns ?? [];
-    else harnessRuns = (await listHarnessRunsAsync({ limit: 100, kind: "worker" }, { timeout: HARNESS_RUNS_TIMEOUT_MS })) ?? [];
+    else harnessRuns = (await listHarnessRunsAsync({ limit: 100, kind: "all" }, { timeout: HARNESS_RUNS_TIMEOUT_MS })) ?? [];
   }
 
   const groupsMap = new Map<string, AgentRow[]>();
@@ -283,8 +285,8 @@ export async function buildAgentsView(
     const state = normalizeState(overviewAgent?.state);
     const loud = state === "blocked";
     const handle = worker.handle ?? overviewAgent?.handle ?? null;
-    const client = overviewAgent?.agent ?? overviewAgent?.client ?? null;
-    const model = overviewAgent?.model ?? null;
+    const client = overviewAgent?.agent ?? overviewAgent?.client ?? worker.client ?? null;
+    const model = overviewAgent?.model ?? worker.model ?? null;
 
     let branch = worker.branch ?? overviewAgent?.branch ?? null;
     if (!branch) {
@@ -328,8 +330,11 @@ export async function buildAgentsView(
     }
 
     const harnessRun = worker.runId ? harnessRuns.find((candidate) => candidate.id === worker.runId) : undefined;
-    const runState = harnessRun?.stages?.[0]?.state ?? (typeof harnessRun?.state === "string" ? harnessRun.state : undefined);
-    if (!run && runState) run = `worker: ${runState}`;
+    const stage = harnessRun?.kind === "pipeline" ? harnessRun.stages?.find((candidate) => candidate.role === worker.role) : harnessRun?.stages?.[0];
+    const runState = stage?.state ?? (typeof harnessRun?.state === "string" ? harnessRun.state : undefined);
+    const role = worker.role ?? stage?.role;
+    const effort = typeof stage?.effort === "string" ? stage.effort : undefined;
+    if (!run && runState) run = harnessRun?.kind === "pipeline" ? `${role ?? "stage"}${effort ? `/${effort}` : ""}: ${runState}` : `worker: ${runState}`;
 
     const row: AgentRow = {
       slot,
@@ -346,6 +351,8 @@ export async function buildAgentsView(
       callerPaneId: worker.callerPaneId ?? callerPaneId,
       ...(worker.runId ? { runId: worker.runId } : {}),
       ...(worker.runId && runState ? { runState } : {}),
+      ...(role ? { role } : {}),
+      ...(effort ? { effort } : {}),
     };
 
     const groupRows = groupsMap.get(project) ?? [];

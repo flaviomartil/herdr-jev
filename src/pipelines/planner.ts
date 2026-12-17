@@ -2,25 +2,10 @@ import type { ClientKind, PipelinePlan, ReasoningEffort, RoleKind, StageSpec, Tr
 import { resolveStageSpec } from "./matrix.js";
 import { isModelExhausted } from "../config/catalog.js";
 import { resolveBaseClientKind } from "../config/aliases.js";
-import { getPinFor } from "../config/pins.js";
-import { clientTierHealth, resolveTierTarget } from "../config/quota-health.js";
+import { clientTierHealth } from "../config/quota-health.js";
 import { resolveHarnessDelegation, type DelegationInput } from "../harness/bridge.js";
-import { resolveAntigravityModel, resolveClaudeModel } from "../herdr/launcher.js";
-import { availableDelegationClients, resolveDelegatedClient, parseCrossHarnessConfig, type CrossHarnessConfig } from "../delegation/cross-harness.js";
-
-function stageFlagsFor(client: ClientKind, effort: ReasoningEffort): string[] {
-  const base = resolveBaseClientKind(client);
-  if (base === "codex") return ["-c", `model_reasoning_effort="${effort === "standard" ? "medium" : effort}"`];
-  if (base === "claude") return ["--effort", effort === "standard" ? "medium" : effort];
-  return [];
-}
-
-function cliModelFor(client: ClientKind, model: string, effort: ReasoningEffort): string {
-  const base = resolveBaseClientKind(client);
-  if (base === "claude") return resolveClaudeModel(model);
-  if (base === "antigravity") return resolveAntigravityModel(model, effort);
-  return model;
-}
+import { cliModelFor, resolvePinnedTarget, stageFlagsFor } from "../delegation/pinned-targets.js";
+import { availableDelegationClients, isCrossHarnessConfigured, resolveDelegatedClient, parseCrossHarnessConfig, type CrossHarnessConfig } from "../delegation/cross-harness.js";
 
 export function planExecution(
   task: string,
@@ -44,19 +29,11 @@ export function planExecution(
 
   const crossHarness = options?.crossHarness ?? parseCrossHarnessConfig(undefined, { configDir: options?.configDir });
 
-  const resolvePinned = (role: RoleKind) => {
-    try {
-      const hit = getPinFor(client, role, options?.configDir);
-      if (!hit) return null;
-      return resolveTierTarget(client, role, {
-        configDir: options?.configDir,
-        stateDir: options?.stateDir,
-        crossHarnessMode: crossHarness.mode,
-      });
-    } catch {
-      return null;
-    }
-  };
+  const resolvePinned = (role: RoleKind) => resolvePinnedTarget(client, role, {
+    configDir: options?.configDir,
+    stateDir: options?.stateDir,
+    crossHarnessMode: crossHarness.mode,
+  });
 
   const resolveStage = (role: RoleKind): StageSpec => {
     const pinned = resolvePinned(role);
@@ -87,10 +64,13 @@ export function planExecution(
     : [resolveStage("implementer")];
 
   const wantsDelegation = !options?.forceDirect && (options?.requestDelegation === true || isTriad || triage.complexity === "moderate");
+  const peersConfigured = isCrossHarnessConfigured(options?.crossHarness, options?.configDir);
   let availableClients = availableDelegationClients(client, crossHarness);
   const attempts = availableClients.length + 1;
   let routing = { complexity: triage.complexity, effort: triage.effort, availableClients };
-  let delegation = resolveHarnessDelegation(client, wantsDelegation, { ...options?.delegation, ...routing });
+  const decide = () => resolveHarnessDelegation(client, wantsDelegation, { ...options?.delegation, ...routing,
+    availableClients: peersConfigured ? availableClients : undefined });
+  let delegation = decide();
   for (let attempt = 1; attempt < attempts && delegation.mode === "delegate"; attempt++) {
     const peers: string[] = availableClients;
     const exhausted = (
@@ -105,7 +85,7 @@ export function planExecution(
     if (!exhausted) break;
     availableClients = availableClients.filter((peer) => peer !== exhausted.target.client);
     routing = { complexity: triage.complexity, effort: triage.effort, availableClients };
-    delegation = resolveHarnessDelegation(client, wantsDelegation, { ...options?.delegation, ...routing });
+    delegation = decide();
   }
 
   const executionStages: StageSpec[] = delegation.mode === "delegate"

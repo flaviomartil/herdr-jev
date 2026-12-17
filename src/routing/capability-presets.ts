@@ -96,7 +96,7 @@ function presetsDir(stateDir?: string): string {
 
 const PRESET_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 
-function validName(name: string): boolean {
+export function validName(name: string): boolean {
   return PRESET_NAME.test(name);
 }
 

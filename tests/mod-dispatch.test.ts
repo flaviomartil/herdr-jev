@@ -7,6 +7,7 @@ import type { TriageDecision } from '../src/types/index.js';
 import { planExecution } from '../src/pipelines/planner.js';
 import { resetHarnessCaches } from '../src/harness/bridge.js';
 import { createFakeHarness } from './fake-harness.js';
+import { installFakeClients } from './fake-clients.js';
 
 let state: ReturnType<typeof createTestStateDir>;
 let previous: string | undefined;
@@ -39,6 +40,16 @@ test('automatic route preflights exact stages and persists its decision before d
   const { calls, deps, input } = fixture();
   expect(await dispatchModTask(input, deps as never)).toMatchObject({ mode: 'delegate', id });
   expect(calls).toEqual(['probe:codex', 'probe:claude', 'record', 'dispatch']);
+});
+
+test('the recorded decision carries the exact stage targets the pipeline will launch', async () => {
+  const { deps, input } = fixture();
+  let recorded: any;
+  await dispatchModTask(input, { ...deps, command: (request: Record<string, unknown>) => { recorded = request; return { id, decision, activation: 'active' }; } } as never);
+  expect(recorded.stages).toEqual([
+    { role: 'implementer', client: 'codex', model: 'gpt-6.1-sol', cliModel: 'gpt-6.1-sol', effort: 'xhigh' },
+    { role: 'reviewer', client: 'claude', model: 'opus-5', cliModel: 'claude-opus-5-5', effort: 'xhigh' },
+  ]);
 });
 
 test('accepted consult recommendations reach the pipeline without changing the task binding', async () => {
@@ -319,4 +330,49 @@ test('automatic authorization and explicit restrictions stop before triage or pr
     expect(await dispatchModTask({ ...input, task }, deps as never)).toEqual({ mode: 'direct', reason: 'user_requested_direct' });
   }
   expect(calls).toEqual([]);
+});
+
+test('automatic routing runs on the local backend when the user chose a delegation preset, even with the AI Harness installed', async () => {
+  const saved = process.env.HERDR_JEV_DELEGATION_PRESET;
+  const clients = installFakeClients(['claude', 'codex']);
+  const harness = createFakeHarness('contract', { FAKE_PROFILE: '1' });
+  process.env.HERDR_JEV_DELEGATION_PRESET = 'mixed';
+  try {
+    resetHarnessCaches();
+    const { deps, input } = fixture();
+    let planned: ReturnType<typeof planExecution> | undefined;
+    const { command: _recorded, ...withoutCommand } = deps;
+    const result = await dispatchModTask({ ...input, shadow: true }, { ...withoutCommand,
+      plan: (...args) => { planned = planExecution(...args); return planned; },
+      pipeline: async () => ({ mode: 'delegate', run: { id } }),
+    } as never);
+    expect(planned?.delegation).toMatchObject({ mode: 'delegate', profile: { id: 'preset:mixed' } });
+    expect(result).toMatchObject({ mode: 'shadow' });
+    expect(harness.callsFor('mod-delegation')).toHaveLength(0);
+    expect(harness.callsFor('delegation-plan')).toHaveLength(0);
+  } finally {
+    harness.restore();
+    clients.restore();
+    if (saved === undefined) delete process.env.HERDR_JEV_DELEGATION_PRESET; else process.env.HERDR_JEV_DELEGATION_PRESET = saved;
+    resetHarnessCaches();
+  }
+});
+
+test('automatic routing without a preset keeps asking the AI Harness', async () => {
+  const harness = createFakeHarness('contract', { FAKE_PROFILE: '1' });
+  try {
+    resetHarnessCaches();
+    const { deps, input } = fixture();
+    const { command: _recorded, ...withoutCommand } = deps;
+    let planned: ReturnType<typeof planExecution> | undefined;
+    await dispatchModTask({ ...input, shadow: true }, { ...withoutCommand,
+      plan: (...args) => { planned = planExecution(...args); return planned; },
+      command: (request: Record<string, unknown>) => ({ id, decision: planned!.delegation, activation: 'shadow', request }),
+    } as never);
+    expect(planned?.delegation).toMatchObject({ mode: 'delegate', profile: { id: 'fake-profile' } });
+    expect(harness.callsFor('delegation-plan')).toHaveLength(1);
+  } finally {
+    harness.restore();
+    resetHarnessCaches();
+  }
 });

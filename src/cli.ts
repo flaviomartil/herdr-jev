@@ -30,12 +30,15 @@ import {
 import { resolveStageSpec } from "./pipelines/matrix.js";
 import { resolveRoleMatrix } from "./pipelines/roles.js";
 import { createHerdrClient, readHerdrObservedState } from "./herdr/client.js";
-import { checkHarnessStatus, externalRun, harnessCommand, harnessModelCatalog, listHarnessRuns, readUsageQuota, resolveHarnessDelegation } from "./harness/bridge.js";
+import { checkHarnessStatus, DELEGATION_INACTIVE, harnessCommand, harnessModelCatalog, isDelegationInactive, listHarnessRuns, readUsageQuota, resolveHarnessDelegation } from "./harness/bridge.js";
+import { backendForObservation, backendForRun } from "./harness/backend/select.js";
+import type { ExecutionBackend } from "./harness/backend/types.js";
 import { detectVerifyCommand, formatReviewReport, runReview } from "./harness/review.js";
 import { DEFAULT_PROVE_TIMEOUT_MS, formatProveReport, readCommandJson, runProve } from "./harness/prove.js";
 import { exitAfterFlush, parsePipelineCouncilMode, parseReviewCouncilMode, renderReview, runCouncilCommand, startAutoCouncilAlongside, startCouncilAlongside, trackShutdownSignals, type CouncilAlongside, type ShutdownTracker } from "./council/command.js";
 import { readRunObjective } from "./council/auto.js";
-import { runPipeline, resumePipeline, projectRun } from "./orchestration/pipeline.js";
+import { describeRun, refusedRun, runPipeline, resumePipeline, projectRun } from "./orchestration/pipeline.js";
+import { refreshStageHeartbeats } from "./orchestration/stage-events.js";
 import { closeVerifiedModWorker, dispatchModTask, modVerifyCommand, probeModStage } from "./orchestration/mod.js";
 import { resolveHerdrContext } from "./herdr/context.js";
 import { resolvePeerStage, converseWithPeer } from "./herdr/peer.js";
@@ -57,6 +60,7 @@ import {
   formatHarnessTable,
   writeAutoConfigEnv,
 } from "./discovery/harness-detector.js";
+import { recordDelegationPreset } from "./delegation/presets.js";
 import {
   listPins,
   loadModelsLocal,
@@ -175,9 +179,11 @@ loadEnvFile(join(homedir(), ".config/herdr/.env"));
 if (!isTestGuardActive()) loadEnvFile(join(import.meta.dir, "../.env"));
 
 import { registerReviewCommands } from "./orchestration/review-commands.js";
+import { registerDelegationCommands } from "./delegation/commands.js";
 
 const program = new Command();
 registerReviewCommands(program);
+registerDelegationCommands(program);
 const packageVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
 program
@@ -539,6 +545,11 @@ program
       }
     }
 
+    const delegationResult = (() => {
+      try { return recordDelegationPreset(recommendation.healthyClients, { dryRun }); }
+      catch (err) { return { preset: null, source: null, changed: false, applied: false, error: err instanceof Error ? err.message : String(err) }; }
+    })();
+
     const pins = (() => {
       try { return listPins(); } catch { return []; }
     })();
@@ -548,6 +559,7 @@ program
       harnesses: harnesses.map((h) => ({ client: h.client, installed: h.installed, healthy: h.healthy, quotaStatus: h.quotaStatus })),
       recommendation: { crossHarness: recommendation.crossHarness, summary: recommendation.summary },
       ...(calibration ? { calibration } : {}),
+      delegation: delegationResult,
       statusLine: statusLineResults,
       ...(syncReport ? {
         modelsSync: {
@@ -573,6 +585,9 @@ program
     console.log(`=== Herdr-Jev Setup${dryRun ? " (dry run)" : ""} ===`);
     console.log(`Harnesses: ${installedNames.length ? installedNames.join(", ") : "none detected"}`);
     console.log(`Cross-Harness: ${recommendation.summary}`);
+    console.log(`Delegation: ${delegationResult.error ? `error (${delegationResult.error})` : delegationResult.preset
+      ? `${delegationResult.preset} (${delegationResult.source}${delegationResult.source === "setup" ? `, ${delegationResult.applied ? "updated" : delegationResult.changed ? "would update" : "up to date"}` : ""})`
+      : "skipped (no healthy harness detected)"}`);
     if (statusLineResults.length) {
       const slSummary = statusLineResults
         .map((r) => (r.error ? `${r.target}: error (${r.error})` : `${r.target}: ${r.applied ? "updated" : r.changed ? "would update" : "up to date"}`))
@@ -1097,34 +1112,51 @@ program.command("mod-collect <id>", { hidden: true })
   .option("--cwd <path>", "Original repository", process.cwd())
   .option("--wait", "Run checks and independent review after collection")
   .action(async (id: string, options: { cwd: string; wait?: boolean }) => {
-    const run = externalRun("status", { id });
+    const collecting = backendForRun(id);
+    let run: any;
+    try { run = collecting.run("status", { id }); }
+    catch (error) {
+      if (collecting.id === "ai-harness" && isDelegationInactive(error)) { console.log(JSON.stringify(refusedRun({ id }, collecting.id))); return; }
+      throw error;
+    }
     if (realpathSync(resolve(options.cwd)) !== realpathSync(resolve(run.cwd))) throw new Error("resume_repository_mismatch");
-    const crossHarness = parseCrossHarnessConfig(process.env.HERDR_JEV_CROSS_HARNESS ?? "auto");
-    const pending = run.stages[0]?.state === "queued" ? run.stages : run.stages.filter((stage: any, index: number) => stage.state === "queued"
-      && run.stages.slice(0, index).every((previous: any) => ["reported", "verified"].includes(previous.state)));
-    const probed = new Set<string>();
-    const ready = !options.wait || (await Promise.all(pending.map(async (stage: any) => {
-      const target = stage.client ?? run.client;
-      if (target !== run.client && !availableDelegationClients(run.client, crossHarness).includes(target)) return true;
-      const available = !isModelExhausted(target, stage.model) && !isModelExhausted(target, stage.cliModel ?? stage.model)
-        && await probeModStage({ ...stage, client: target, effort: stage.effort ?? "standard", extraFlags: [], description: "Recovery preflight" });
-      if (available) probed.add(stage.role);
-      return available;
-    }))).every(Boolean);
-    const result = !ready ? { run, projection: projectRun(id), error: "models_unavailable" }
-      : run.stages.every((stage: any) => stage.state === "verified") || !options.wait && run.stages[0]?.state === "queued"
-      || !options.wait && ["unknown", "blocked", "failed"].includes(run.stages[0]?.state)
-      ? { run, projection: projectRun(id) }
-      : await resumePipeline(id, { delegation: {}, wait: options.wait,
-        stagePreflight: stage => probed.has(stage.role) ? Promise.resolve(true) : probeModStage(stage),
-        crossHarness,
-        poll: !options.wait || !["reported", "verified"].includes(run.stages[0]?.state), timeoutMs: 900_000, cwd: options.cwd,
-        verifyTimeoutMs: 540000,
-        verifyCommandJson: options.wait ? modVerifyCommand(options.cwd, id) : undefined });
-    const implementation = result.run.stages.find((stage: any) => stage.role === "implementer");
-    const report = implementation?.handoffPath ? externalRun("handoff", { path: implementation.handoffPath }) : null;
-    if (report && report.digest === implementation?.handoffDigest) await closeVerifiedModWorker(result.run);
-    console.log(JSON.stringify({ ...result, ...(report && report.digest === implementation?.handoffDigest ? { handoff: report.text } : {}) }));
+    refreshStageHeartbeats(run);
+    try {
+      const crossHarness = parseCrossHarnessConfig(process.env.HERDR_JEV_CROSS_HARNESS ?? "auto");
+      const pending = run.stages[0]?.state === "queued" ? run.stages : run.stages.filter((stage: any, index: number) => stage.state === "queued"
+        && run.stages.slice(0, index).every((previous: any) => ["reported", "verified"].includes(previous.state)));
+      const probed = new Set<string>();
+      const ready = !options.wait || (await Promise.all(pending.map(async (stage: any) => {
+        const target = stage.client ?? run.client;
+        if (target !== run.client && !availableDelegationClients(run.client, crossHarness).includes(target)) return true;
+        const available = !isModelExhausted(target, stage.model) && !isModelExhausted(target, stage.cliModel ?? stage.model)
+          && await probeModStage({ ...stage, client: target, effort: stage.effort ?? "standard", extraFlags: [], description: "Recovery preflight" });
+        if (available) probed.add(stage.role);
+        return available;
+      }))).every(Boolean);
+      const result = !ready ? { run, projection: projectRun(id), error: "models_unavailable" }
+        : run.stages.every((stage: any) => stage.state === "verified") || !options.wait && run.stages[0]?.state === "queued"
+        || !options.wait && ["unknown", "blocked", "failed"].includes(run.stages[0]?.state)
+        ? { run, projection: projectRun(id) }
+        : await resumePipeline(id, { delegation: {}, wait: options.wait,
+          stagePreflight: stage => probed.has(stage.role) ? Promise.resolve(true) : probeModStage(stage),
+          crossHarness,
+          poll: !options.wait || !["reported", "verified"].includes(run.stages[0]?.state), timeoutMs: 900_000, cwd: options.cwd,
+          verifyTimeoutMs: 540000,
+          verifyCommandJson: options.wait ? modVerifyCommand(options.cwd, id) : undefined });
+      const implementation = result.run.stages.find((stage: any) => stage.role === "implementer");
+      let report: { text: string; digest: string } | null = null;
+      if (implementation?.handoffPath) {
+        const reporting = backendForRun(result.run.id);
+        try { report = reporting.run("handoff", { path: implementation.handoffPath }); }
+        catch (error) { if (!(reporting.id === "ai-harness" && isDelegationInactive(error))) throw error; }
+      }
+      if (report && report.digest === implementation?.handoffDigest) await closeVerifiedModWorker(result.run);
+      console.log(JSON.stringify({ ...result, ...(report && report.digest === implementation?.handoffDigest ? { handoff: report.text } : {}) }));
+    } catch (error) {
+      if (collecting.id === "ai-harness" && isDelegationInactive(error)) { console.log(JSON.stringify(refusedRun({ id }, collecting.id))); return; }
+      throw error;
+    }
   });
 
 program.command("mod-status", { hidden: true })
@@ -1133,19 +1165,31 @@ program.command("mod-status", { hidden: true })
   .requiredOption("--turn <id>", "Stable turn identity")
   .option("--consult-reviewed", "The advisor already accepted the recorded consult")
   .action((options: { session: string; turn: string; consultReviewed?: boolean }) => {
-    const observation = harnessCommand<any>(["mod-delegation", "--action", "status", "--request-json", JSON.stringify(options)]);
+    let observation: any;
+    let observed: ExecutionBackend;
+    try { observed = backendForObservation(options.session, options.turn); observation = observed.modDelegation(options, "status"); }
+    catch (error) {
+      if (!isDelegationInactive(error)) throw error;
+      console.log(JSON.stringify({ mode: "direct", reason: DELEGATION_INACTIVE, recorded: false }));
+      return;
+    }
     if (!observation) { console.log(JSON.stringify({ mode: "unknown", recorded: false })); return; }
     if (observation.activation === "shadow") { console.log(JSON.stringify({ id: observation.id, mode: "direct", reason: "shadow" })); return; }
+    if (observation.decision.mode !== "delegate") { console.log(JSON.stringify({ id: observation.id, ...observation.decision })); return; }
     let run: any;
-    try { run = externalRun("status", { id: observation.id }); }
-    catch (error) { if (!(error instanceof Error) || error.message !== "external_run_missing") throw error; }
+    try { run = backendForRun(observation.id, observed).run("status", { id: observation.id }); }
+    catch (error) {
+      if (isDelegationInactive(error)) { console.log(JSON.stringify({ id: observation.id, mode: "direct", reason: DELEGATION_INACTIVE, recorded: true })); return; }
+      if (!(error instanceof Error) || error.message !== "external_run_missing") throw error;
+    }
     if (!run && !options.consultReviewed && observation.decision.mode === "delegate" && observation.decision.consult) {
       const target = observation.decision.consult;
-      console.log(JSON.stringify({ id: observation.id, mode: "consult", target: { ...target, client: target.client ?? "claude", cliModel: target.cliModel ?? target.model } }));
+      console.log(JSON.stringify({ id: observation.id, mode: "consult", target: { ...target, client: target.client ?? "claude", cliModel: target.cliModel ?? target.model },
+        ...(observation.targets ? { targets: observation.targets } : {}) }));
       return;
     }
     if (!run && observation.decision.mode === "delegate") {
-      console.log(JSON.stringify({ id: observation.id, mode: "unknown", recorded: true, runMissing: true }));
+      console.log(JSON.stringify({ id: observation.id, mode: "unknown", recorded: true, runMissing: true, ...(observation.targets ? { targets: observation.targets } : {}) }));
       return;
     }
     console.log(JSON.stringify({ id: observation.id, ...(run ? { run } : observation.decision) }));
@@ -1154,7 +1198,7 @@ program.command("mod-status", { hidden: true })
 program
   .command("run-status <id>", { hidden: true })
   .description("Reconcile deadlines and refresh the sanitized Dagr projection without redispatch")
-  .action((id: string) => console.log(JSON.stringify({ run: externalRun("status", { id }), projection: projectRun(id) }, null, 2)));
+  .action((id: string) => console.log(JSON.stringify(describeRun(id), null, 2)));
 
 program
   .command("run-resume <id>", { hidden: true })
@@ -1196,7 +1240,7 @@ runsCommand
   .description("Alias of run-status")
   .action((id: string) => {
     assertRunId(id);
-    console.log(JSON.stringify({ run: externalRun("status", { id }), projection: projectRun(id) }, null, 2));
+    console.log(JSON.stringify(describeRun(id), null, 2));
   });
 
 runsCommand

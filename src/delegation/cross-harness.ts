@@ -213,6 +213,16 @@ export function parseCrossHarnessConfig(
   };
 }
 
+export function isCrossHarnessConfigured(explicit?: CrossHarnessConfig, configDir?: string): boolean {
+  if (explicit !== undefined || process.env.HERDR_JEV_CROSS_HARNESS !== undefined) return true;
+  try {
+    const routing = loadRoutingConfig(configDir);
+    return routing.crossHarness !== undefined || Object.keys(routing.pins).length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Jev System One recommendation for the best client/harness for a given role.
  */

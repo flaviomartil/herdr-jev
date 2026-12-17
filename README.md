@@ -87,6 +87,53 @@ herdr-jev models sync-schedule status
 
 ---
 
+## Delegation Presets
+
+Herdr-Jev decides on its own who implements and who reviews a substantive task, so a plain install can mix Claude Code, Codex, Antigravity and Kimi. Simple tasks stay direct.
+
+| Preset | Implementer | Reviewer |
+| :--- | :--- | :--- |
+| `solo` | The session client | The session client |
+| `mixed` | First available client in an order set by task class (Codex then Claude for routine work, Claude then Codex for architectural work, Antigravity and Kimi always last) | A different vendor than the implementer when one can review, otherwise the same client |
+
+Only installed, healthy clients enter a plan. Antigravity and Kimi never review because they have no read-only mode. Models and effort per role come from `config/models.json`, including your pins and synced overrides. `HERDR_JEV_CROSS_HARNESS=0` keeps every role on the session client.
+
+Every delegation decision is resolved in this order:
+
+1. A preset you chose explicitly: `herdr-jev delegation use <preset>` or `HERDR_JEV_DELEGATION_PRESET`.
+2. The `ai-harness` binary, when it is installed and its delegation is active (unchanged).
+3. The built-in default: `mixed` with two or more available clients, `solo` with one.
+
+`herdr-jev setup` records the default from the detected CLIs, never overwrites a preset you chose, and honors `--dry-run` and `--json`. Decisions made by a preset carry `profile.id` `preset:<name>`, and a direct answer explains why in `reason`.
+
+Stages are launched and tracked by an execution backend. The built-in local backend keeps runs, stage tokens, handoffs and review state in SQLite files in the state directory, written in immediate transactions, so a plain install delegates end to end: plan, create the run, launch implementer and reviewer, verify, judge and close. What the local backend enforces:
+
+- A stage token prevents a double launch, and concurrent writers are serialized by the database, with no lock file that a dead process could leave behind.
+- A handoff is limited to 16 KB, checked by sha256 and refused when it carries a secret.
+- A dispatched run is bound to the recorded decision: the request digest, the delegation policy and the available clients are rechecked at claim, prompt-claim and when a pending prompt is observed again, and a run created without a dispatch gets the same refusals (`simple_work`, `no_reviewer`, `models_unavailable`).
+- The review of a local run is refused with `review_base_rewritten` when the history was rewritten (reset, amend or a rebase that drops it) so that the head no longer descends from the commit the run started at.
+- `mod-status` shows the `targets` (client, model and effort per stage) that will actually run, which already include your routing pins.
+- The reviewer receives the exact review context (base, head, merge base and changed files digest) on stdin and in `AI_HARNESS_REVIEW_CONTEXT`. An approval needs a `REVIEW_GATE_REPORT` line bound to that context, immediately before the final `REVIEW_GATE_VERDICT` line, with impact evidence that is found in the source. A bare verdict line, output that was cut at the capture limit, or a repository that moved while the reviewer ran never approves, and a verdict for an old snapshot never approves a new head.
+- A passing verification keeps no output, a failing one keeps masked output, and credentials inside URLs are masked.
+
+The backend is chosen once per run, in this order:
+
+1. A preset you chose explicitly selects the local backend, so execution honors the preset even when `ai-harness` is installed. A mistyped `HERDR_JEV_DELEGATION_PRESET` is not a choice: it prints a warning, `delegation show` lists it as ignored and the selection falls through to the next rule.
+2. Otherwise `ai-harness`, when it is installed and its delegation is active.
+3. Otherwise the local backend.
+
+A run keeps the backend that created it, and so do its review and its dispatch decision: `run-status`, `run-resume`, `mod-collect`, settlement and review always go back to it, whatever is installed or chosen later. If `ai-harness` answers `delegation_inactive`, planning and new runs use the local backend for the next 60 seconds and then ask `ai-harness` again; this means that switching delegation off in `ai-harness` now gives you local delegation from the default preset, where it used to give a direct answer. A run that was created in `ai-harness` before that ends `blocked` with reason `delegation_inactive` instead of failing.
+
+Each stage of a run appears as an agent: the implementer pane is linked to the run, and both stages write lifecycle events under `runs/<run-id>-<role>/` with role, client, model, effort and state (working, blocked, idle, then exit as done or failed when the stage closes). They use the same `runs/<id>/events.jsonl` stream and the same `start` fields (`cli`, `model`, `effort`, `cwd`, `parent`) as workers launched with `herdr-jev panes start`, so the Claude plugin pane discovers a stage the way it discovers any other delegated worker, under the same session and pane scope. The pane row shows client, model, effort and state; the role is carried in the events and shown in the agents view. While the pipeline waits on a stage, and on every `mod-collect` poll of a run, an active stage gets a `working` status at most once a minute, so a long stage stays listed. Local runs and workers appear in `herdr-jev runs list` and in the agents view next to the ones from `ai-harness`, without duplicates. `delegation show` and `delegation plan` print which backend would really execute (`execution` is `local` or `ai-harness` in the JSON).
+
+```bash
+herdr-jev delegation show                                   # active preset, where it came from, available clients
+herdr-jev delegation use solo                               # choose a preset
+herdr-jev delegation plan "add retry to the sync worker"    # print the resolved plan (--complexity, --offline, --json)
+```
+
+---
+
 ## Everyday Commands
 
 `herdr-jev --help` exposes 8 focused daily commands. Run `herdr-jev commands` to inspect all internal and plumbing subcommands.
