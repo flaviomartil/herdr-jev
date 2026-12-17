@@ -2,6 +2,8 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, u
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { resolveBaseClientKind } from "../config/aliases.js";
+import { isClientExhausted, isModelExhausted } from "../config/catalog.js";
+import { clientTierHealth } from "../config/quota-health.js";
 import { recommendConfiguration, scanInstalledHarnesses } from "../discovery/harness-detector.js";
 import type { DelegationInput, HarnessDecision, HarnessStage } from "../harness/decision.js";
 import { isTestSafeBinary } from "../herdr/client.js";
@@ -78,9 +80,21 @@ export function writeDelegationSelection(name: string, source: "user" | "setup",
   return path;
 }
 
+const warnedPresets = new Set<string>();
+
+export function ignoredDelegationPresetEnv(): string | undefined {
+  const fromEnv = process.env.HERDR_JEV_DELEGATION_PRESET?.trim();
+  return fromEnv && !isPresetName(fromEnv) ? fromEnv : undefined;
+}
+
 export function explicitDelegationSelection(): DelegationSelection | undefined {
   const fromEnv = process.env.HERDR_JEV_DELEGATION_PRESET?.trim();
-  if (fromEnv) return { name: fromEnv, source: "env" };
+  if (fromEnv && isPresetName(fromEnv)) return { name: fromEnv, source: "env" };
+  const ignored = ignoredDelegationPresetEnv();
+  if (ignored && !warnedPresets.has(ignored)) {
+    warnedPresets.add(ignored);
+    process.stderr.write(`herdr-jev: ignoring HERDR_JEV_DELEGATION_PRESET=${JSON.stringify(ignored.slice(0, 40))}; expected one of ${Object.keys(DELEGATION_PRESETS).join(", ")}\n`);
+  }
   const stored = readDelegationSelection();
   return stored?.source === "user" ? stored : undefined;
 }
@@ -141,14 +155,23 @@ export function canReview(client: string): boolean {
   return (builtinLaunchArgs().readonly_args[client]?.length ?? 0) > 0;
 }
 
+function reviewerExhausted(client: string): boolean {
+  try {
+    const { model } = resolveStageSpec(client, "reviewer");
+    return isModelExhausted(client, model) || isClientExhausted(client, "reviewer") || clientTierHealth(client, "reviewer") === "exhausted";
+  } catch {
+    return false;
+  }
+}
+
 function pickRoles(preset: DelegationPreset, base: string, available: readonly string[], order: readonly string[]): { implementer: string; reviewer: string } | "no_available_client" | "no_reviewer" {
   if (!preset.mix) {
     if (!available.includes(base)) return "no_available_client";
-    return canReview(base) ? { implementer: base, reviewer: base } : "no_reviewer";
+    return canReview(base) && !reviewerExhausted(base) ? { implementer: base, reviewer: base } : "no_reviewer";
   }
   const implementer = order.find((candidate) => available.includes(candidate));
   if (!implementer) return "no_available_client";
-  const reviewers = order.filter((candidate) => available.includes(candidate) && canReview(candidate));
+  const reviewers = order.filter((candidate) => available.includes(candidate) && canReview(candidate) && !reviewerExhausted(candidate));
   const reviewer = reviewers.find((candidate) => candidate !== implementer) ?? reviewers.find((candidate) => candidate === implementer);
   return reviewer ? { implementer, reviewer } : "no_reviewer";
 }

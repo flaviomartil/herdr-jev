@@ -1,15 +1,15 @@
 import type { Command } from "commander";
-import { resolveHarnessDelegation } from "../harness/bridge.js";
+import { isHarnessAvailable, resolveHarnessDelegation } from "../harness/bridge.js";
 import { selectExecutionBackend } from "../harness/backend/select.js";
 import type { BackendId } from "../harness/backend/types.js";
 import { createDeterministicFallback, triageTaskWithJev } from "../triage/client.js";
-import { DELEGATION_PRESETS, activeDelegationSelection, localDelegationClients, writeDelegationSelection } from "./presets.js";
+import { DELEGATION_PRESETS, activeDelegationSelection, explicitDelegationSelection, ignoredDelegationPresetEnv, localDelegationClients, writeDelegationSelection } from "./presets.js";
 
 function executionNote(): { execution: BackendId; note: string } {
   const execution = selectExecutionBackend().id;
-  return { execution, note: execution === "local"
-    ? "Execution: runs locally in herdr-jev."
-    : "Execution: runs on ai-harness; choose a preset with `delegation use` to run it locally." };
+  if (execution === "ai-harness") return { execution, note: "Execution: runs on ai-harness; choose a preset with `delegation use` to run it locally." };
+  const why = explicitDelegationSelection() ? "preset chosen explicitly" : !isHarnessAvailable() ? "ai-harness not installed" : "ai-harness reports delegation inactive";
+  return { execution, note: `Execution: runs locally in herdr-jev (${why}).` };
 }
 
 export function registerDelegationCommands(program: Command) {
@@ -21,10 +21,13 @@ export function registerDelegationCommands(program: Command) {
     .action((opts: { client: string; json?: boolean }) => {
       const available = localDelegationClients(opts.client);
       const active = activeDelegationSelection(available);
+      resolveHarnessDelegation(opts.client, true);
       const { execution, note } = executionNote();
-      if (opts.json) return console.log(JSON.stringify({ active, available, execution, presets: Object.values(DELEGATION_PRESETS) }));
+      const ignored = ignoredDelegationPresetEnv();
+      if (opts.json) return console.log(JSON.stringify({ active, available, execution, ...(ignored ? { ignoredEnv: ignored } : {}), presets: Object.values(DELEGATION_PRESETS) }));
       console.log(`Active: ${active.name} (${active.source})`);
       console.log(`Available clients: ${available.join(", ") || "none"}`);
+      if (ignored) console.log(`Ignored HERDR_JEV_DELEGATION_PRESET=${JSON.stringify(ignored.slice(0, 40))}: not a known preset.`);
       console.log(note);
       for (const preset of Object.values(DELEGATION_PRESETS)) console.log(`  ${preset.name}: ${preset.description}`);
     });

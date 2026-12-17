@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { markModelExhausted, resetQuotas } from "../src/config/catalog.js";
 import { parseCrossHarnessConfig } from "../src/delegation/cross-harness.js";
-import { DELEGATION_PRESETS, readDelegationSelection, recordDelegationPreset, resolveLocalDelegation, writeDelegationSelection, type DelegationSelection } from "../src/delegation/presets.js";
+import { DELEGATION_PRESETS, explicitDelegationSelection, ignoredDelegationPresetEnv, readDelegationSelection, recordDelegationPreset, resolveLocalDelegation, writeDelegationSelection, type DelegationSelection } from "../src/delegation/presets.js";
 import { resolveHarnessDelegation, type HarnessDecision } from "../src/harness/bridge.js";
 import { resolveReviewerStage } from "../src/harness/review.js";
 import { runPipeline } from "../src/orchestration/pipeline.js";
@@ -194,10 +194,12 @@ describe("delegation precedence", () => {
     expect(roles(resolveHarnessDelegation("claude", true, { complexity: "moderate" })).id).toBe("preset:solo");
   });
 
-  it("rejects an unknown preset name from the environment instead of falling through", () => {
+  it("ignores an unknown preset name from the environment and warns once", () => {
     installClients(["claude", "codex"]);
     process.env.HERDR_JEV_DELEGATION_PRESET = "budget";
-    expect(resolveHarnessDelegation("claude", true)).toEqual({ mode: "direct", reason: "invalid_delegation_preset" });
+    expect(explicitDelegationSelection()).toBeUndefined();
+    expect(ignoredDelegationPresetEnv()).toBe("budget");
+    expect(roles(resolveHarnessDelegation("claude", true, { complexity: "moderate" })).id).toBe("preset:mixed");
   });
 });
 
@@ -219,14 +221,42 @@ describe("delegation consumers", () => {
     expect(plan.routing?.availableClients).toEqual([]);
   });
 
-  it("the planner does not pick a peer again after the quota loop removed it", () => {
+  it("the planner never picks a peer whose reviewer models are exhausted, with configured peers", () => {
     installClients(["claude", "codex"]);
     const reviewerModels = ["gpt-6.2-sol", "gpt-6.1-sol"];
     for (const model of reviewerModels) markModelExhausted("codex", model);
     try {
       const architectural: TriageDecision = { ...moderate, complexity: "architectural" };
       const plan = planExecution("redesign the sync worker", "claude", architectural, { crossHarness: parseCrossHarnessConfig("codex"), requestDelegation: true });
+      expect(stageClients(plan)).toEqual(["implementer:claude", "reviewer:claude"]);
+    } finally {
+      for (const model of reviewerModels) resetQuotas("codex", model);
+    }
+  });
+
+  it("the planner keeps the peer list the quota loop reduced to nothing definitive", () => {
+    installClients(["claude", "codex"]);
+    harness = createFakeHarness("contract", { FAKE_PROFILE: "routed" });
+    markModelExhausted("codex", "gpt-5.6-luna");
+    try {
+      const plan = planExecution("redesign the sync worker", "claude", moderate, { crossHarness: parseCrossHarnessConfig("codex"), requestDelegation: true });
       expect(plan.routing?.availableClients).toEqual([]);
+      expect(stageClients(plan)).toEqual(["implementer:claude", "reviewer:claude"]);
+      expect(harness.callsFor("delegation-plan")).toHaveLength(2);
+    } finally {
+      resetQuotas("codex", "gpt-5.6-luna");
+    }
+  });
+
+  it("the resolver swaps the reviewer when the reviewer model of the other vendor is exhausted and no peers were configured", () => {
+    installClients(["claude", "codex"]);
+    const architectural: TriageDecision = { ...moderate, complexity: "architectural" };
+    expect(stageClients(planExecution("redesign the sync worker", "claude", architectural, { requestDelegation: true }))).toEqual(["implementer:claude", "reviewer:codex"]);
+    const reviewerModels = ["gpt-6.2-sol", "gpt-6.1-sol"];
+    for (const model of reviewerModels) markModelExhausted("codex", model);
+    try {
+      const plan = planExecution("redesign the sync worker", "claude", architectural, { requestDelegation: true });
+      expect(plan.delegation).toMatchObject({ mode: "delegate", profile: { id: "preset:mixed" } });
       expect(stageClients(plan)).toEqual(["implementer:claude", "reviewer:claude"]);
     } finally {
       for (const model of reviewerModels) resetQuotas("codex", model);
@@ -260,10 +290,12 @@ describe("delegation consumers", () => {
     expect(resolveReviewerStage("antigravity")).toMatchObject({ source: "matrix", stage: { client: "antigravity" } });
   });
 
-  it("the reviewer stage uses the reviewer client named by the AI Harness profile", () => {
+  it("the reviewer stage keeps the profile client of the AI Harness and only a preset names another one", () => {
     installClients(["claude", "codex"]);
     harness = createFakeHarness("contract", { FAKE_PROFILE: "routed" });
-    expect(resolveReviewerStage("codex")).toMatchObject({ source: "profile", stage: { client: "claude", model: "opus-5", cliModel: "claude-opus-5-5" } });
+    expect(resolveReviewerStage("codex")).toMatchObject({ source: "profile", stage: { client: "codex", model: "opus-5", cliModel: "claude-opus-5-5" } });
+    process.env.HERDR_JEV_DELEGATION_PRESET = "mixed";
+    expect(resolveReviewerStage("codex")).toMatchObject({ source: "profile", stage: { client: "codex", model: "gpt-6.2-sol" } });
   });
 });
 
@@ -298,13 +330,13 @@ describe("delegation preset state", () => {
 });
 
 describe("delegation CLI", () => {
-  function runCli(args: string[], clients: string[], harnessBin?: string) {
+  function runCli(args: string[], clients: string[], harnessBin?: string, extraEnv: Record<string, string> = {}) {
     const { dir } = fakeBinaries(clients);
     try {
       return spawnSync(process.execPath, ["run", "src/cli.ts", ...args], {
         cwd: REPO_DIR,
         encoding: "utf8",
-        env: { ...process.env, PATH: prependPath(dir, harnessBin ?? ""), HOME: join(scratch, "home"), HERDR_JEV_TEST_GUARD: "1", AI_HARNESS_TEST_GUARD: "1", NO_COLOR: "1" },
+        env: { ...process.env, PATH: prependPath(dir, harnessBin ?? ""), HOME: join(scratch, "home"), HERDR_JEV_TEST_GUARD: "1", AI_HARNESS_TEST_GUARD: "1", NO_COLOR: "1", ...extraEnv },
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -367,5 +399,51 @@ describe("delegation CLI", () => {
 
     expect(runCli(["delegation", "use", "solo"], ["claude", "codex"], harness.bin).status).toBe(0);
     expect(JSON.parse(runCli(["delegation", "show", "--json"], ["claude", "codex"], harness.bin).stdout).execution).toBe("local");
+  });
+
+  it("shows the backend that would really run when ai-harness reports delegation inactive", () => {
+    harness = createFakeHarness("contract", { FAKE_PROFILE: "1", FAKE_INACTIVE: "1" });
+    const shown = runCli(["delegation", "show", "--json"], ["claude", "codex"], harness.bin);
+    expect(JSON.parse(shown.stdout)).toMatchObject({ execution: "local", active: { name: "mixed" } });
+    expect(runCli(["delegation", "show"], ["claude", "codex"], harness.bin).stdout).toContain("ai-harness reports delegation inactive");
+    const planned = runCli(["delegation", "plan", "add retry with backoff", "--complexity", "moderate", "--json"], ["claude", "codex"], harness.bin);
+    expect(JSON.parse(planned.stdout)).toMatchObject({ execution: "local", decision: { mode: "delegate", profile: { id: "preset:mixed" } } });
+  });
+
+  it("reports a mistyped preset variable instead of changing the execution backend", () => {
+    harness = createFakeHarness("contract", { FAKE_PROFILE: "1" });
+    const shown = runCli(["delegation", "show", "--json"], ["claude", "codex"], harness.bin, { HERDR_JEV_DELEGATION_PRESET: "sollo" });
+    expect(JSON.parse(shown.stdout)).toMatchObject({ execution: "ai-harness", ignoredEnv: "sollo" });
+    expect(shown.stderr).toContain("ignoring HERDR_JEV_DELEGATION_PRESET");
+    const text = runCli(["delegation", "show"], ["claude", "codex"], harness.bin, { HERDR_JEV_DELEGATION_PRESET: "sollo" });
+    expect(text.stdout).toContain('Ignored HERDR_JEV_DELEGATION_PRESET="sollo"');
+  });
+});
+
+describe("reviewer quota in the local preset", () => {
+  const exhausted: Array<[string, string]> = [];
+  afterEach(() => {
+    for (const [client, model] of exhausted.splice(0)) resetQuotas(client, model);
+  });
+
+  it("swaps the reviewer when its tier is exhausted while the implementer tier is still available", () => {
+    installClients(["claude", "codex"]);
+    const architectural = { complexity: "architectural" } as const;
+    expect(roles(resolveLocalDelegation("claude", true, architectural, mixed))).toEqual({ id: "preset:mixed", implementer: "claude", reviewer: "codex" });
+    for (const model of ["gpt-6.2-sol", "gpt-6.1-sol"]) {
+      markModelExhausted("codex", model);
+      exhausted.push(["codex", model]);
+    }
+    expect(roles(resolveLocalDelegation("claude", true, architectural, mixed))).toEqual({ id: "preset:mixed", implementer: "claude", reviewer: "claude" });
+    expect(resolveLocalDelegation("codex", true, architectural, solo)).toMatchObject({ mode: "direct", reason: "preset:solo:no_reviewer" });
+  });
+
+  it("falls back to direct when no available client can review", () => {
+    installClients(["claude", "codex"]);
+    for (const client of ["claude", "codex"]) {
+      markModelExhausted(client, "*");
+      exhausted.push([client, "*"]);
+    }
+    expect(resolveLocalDelegation("claude", true, { complexity: "moderate" }, mixed)).toMatchObject({ mode: "direct", reason: expect.stringMatching(/^preset:mixed:/) });
   });
 });
