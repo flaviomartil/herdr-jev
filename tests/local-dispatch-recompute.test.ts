@@ -53,4 +53,13 @@ describe("local dispatch decision recomputation", () => {
     };
     expect(decisionStillCurrent(observation, swapReviewer)).toBe(false);
   });
+
+  it("keeps a decision current when only one installed client can review", () => {
+    clients.restore();
+    clients = installFakeClients(["claude", "kimi"]);
+    const recorded = recordLocalMod({ session: "s4", turn: "t4", client: "claude", role: "advisor", work: "substantive", complexity: "moderate", availableModels: [],
+      objectiveDigest: digest("objective"), repositoryDigest: digest(realpathSync(fixture.repo)), shadow: false });
+    expect(recorded.decision.mode).toBe("delegate");
+    expect(decisionStillCurrent(recorded as DelegatedObservation)).toBe(true);
+  });
 });

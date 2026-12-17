@@ -15,7 +15,7 @@ export function decisionStillCurrent(recorded: DelegatedObservation, resolve: ty
     availableClients: targets.map((target) => target.client ?? profile.client) };
   return ["standard", "high", "xhigh"].some((effort) =>
     modRequestDigest({ work: "substantive", complexity: recorded.complexity, effort }) === recorded.requestDigest
-    && canonicalJson(resolve("claude", true, { ...input, effort })) === canonicalJson(recorded.decision));
+    && canonicalJson(resolve("claude", true, { ...input, effort }, { name: profile.id.replace(/^preset:/, ""), source: "detected" })) === canonicalJson(recorded.decision));
 }
 
 export function sameTarget(stage: RunStage, target: { client?: string; model: string; cliModel?: string; effort?: string }, fallback: string): boolean {
@@ -31,7 +31,6 @@ function assertPolicy(recorded: DelegatedObservation): void {
   const healthy = healthyLocalClients();
   const clients = [profile.client, profile.executor.client ?? profile.client, profile.reviewer.client ?? profile.client];
   if (!clients.every((client) => healthy.includes(resolveBaseClientKind(client)))) throw new Error("external_run_direct:models_unavailable");
-  if (!decisionStillCurrent(recorded)) throw new Error("external_dispatch_conflict");
 }
 
 function assertTargets(recorded: DelegatedObservation, stages: readonly RunStage[]): void {
@@ -61,7 +60,9 @@ export function bindDispatch(db: Database, request: Record<string, any>, reposit
 }
 
 export function assertNewDispatch(db: Database, id: string): void {
-  assertPolicy(readModObservation(db, id) as DelegatedObservation);
+  const recorded = readModObservation(db, id) as DelegatedObservation;
+  assertPolicy(recorded);
+  if (!decisionStillCurrent(recorded)) throw new Error("external_dispatch_conflict");
 }
 
 export function assertDispatch(db: Database, run: LocalRun): void {
