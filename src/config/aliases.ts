@@ -103,6 +103,10 @@ export function resolveBaseClientKind(client: ClientKind | string): BaseClientKi
   return "claude";
 }
 
+export function canonicalClientExecutable(client: ClientKind | string): string {
+  return DEFAULT_BINARIES[resolveBaseClientKind(client)];
+}
+
 /**
  * Resolves the executable binary name to invoke for a client or alias.
  * Precedence:

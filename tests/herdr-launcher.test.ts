@@ -576,6 +576,58 @@ if(args[1]==="read") console.log(process.env.TRUST_BLOCKED==="1"?"1. Trust and c
   }, 60_000);
 });
 
+describe("binary override in a pane launch", () => {
+  const keys = ["HERDR_JEV_ALLOW_ALIASES", "HERDR_JEV_BIN_CODEX"];
+  let saved: Record<string, string | undefined>;
+  let written: string[];
+  let originalWrite: typeof process.stderr.write;
+
+  beforeEach(() => {
+    saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+    written = [];
+    originalWrite = process.stderr.write;
+    process.stderr.write = ((chunk: string | Uint8Array) => { written.push(String(chunk)); return true; }) as typeof process.stderr.write;
+    process.env.HERDR_ENV = "1";
+  });
+
+  afterEach(() => {
+    process.stderr.write = originalWrite;
+    for (const key of keys) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  });
+
+  async function launch() {
+    const herdr = fakeHerdr(commandResult(true));
+    let started: { kind: string; agentArgs: string[] } | undefined;
+    herdr.startAgent = async (options) => { started = { kind: options.kind, agentArgs: options.agentArgs }; return commandResult(true); };
+    const result = await launchStageInHerdr({ client: "codex", stage, handoffPrompt: "task", herdr });
+    return { result, started: started! };
+  }
+
+  it("is resolved by the command builder but never reaches herdr agent start, which picks the executable from the agent kind, so the launch says so", async () => {
+    process.env.HERDR_JEV_ALLOW_ALIASES = "1";
+    process.env.HERDR_JEV_BIN_CODEX = "/opt/custom/bin/codex";
+    expect(buildAgentCommand("codex", stage)[0]).toBe("/opt/custom/bin/codex");
+    const { result, started } = await launch();
+    expect(result.ok).toBe(true);
+    expect(started.kind).toBe("codex");
+    expect(started.agentArgs).not.toContain("/opt/custom/bin/codex");
+    expect(started.agentArgs.slice(0, 2)).toEqual(["--model", stage.model]);
+    expect(written.join("")).toContain("/opt/custom/bin/codex");
+    expect(written.join("")).toMatch(/herdr agent start/);
+  });
+
+  it("stays silent when no override applies", async () => {
+    delete process.env.HERDR_JEV_ALLOW_ALIASES;
+    process.env.HERDR_JEV_BIN_CODEX = "/opt/custom/bin/codex";
+    const { result } = await launch();
+    expect(result.ok).toBe(true);
+    expect(written.join("")).not.toContain("herdr agent start");
+  });
+});
+
 describe("Antigravity model and effort resolution", () => {
   it("maps gemini-3-8-flash with high effort to gemini-3.8-flash-high with no --effort", () => {
     expect(resolveAntigravityModel("gemini-3-8-flash", "high")).toBe("gemini-3.8-flash-high");
