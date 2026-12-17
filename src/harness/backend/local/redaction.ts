@@ -8,7 +8,7 @@ const PATTERNS: ReadonlyArray<Pattern> = [
   ["aws_access_key", /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g],
   ["provider_token", /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{16,})\b/g],
   ["openai_key", /\bsk-[A-Za-z0-9_-]{20,}\b/g, (match) => /\d/.test(match)],
-  ["jwt", /\beyJ[A-Za-z0-9_-]{8,1024}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g],
+  ["jwt", /(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b)([A-Za-z0-9_-]*?(?<![A-Za-z0-9_]))eyJ(?=[A-Za-z0-9_-]{8})[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g],
   ["credential_url", /[a-z][a-z0-9+.-]{0,31}:\/\/[^/\s:@]+:[^/\s@]+@/gi],
   ["inline_secret", /\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*[^"'\r\n]+/gi],
   ["query_secret", /([?&](?:token|secret|password|passwd|api[_-]?key|private[_-]?key|access[_-]?key)=)[^&#\s"']+/gi],
@@ -63,7 +63,7 @@ export function maskSecrets(text: string): string {
     masked = masked.replace(pattern, (match: string, group: string | undefined) => {
       if (accept && !accept(match)) return match;
       if (name === "secret_assignment" && typeof group === "string" && placeholder(group)) return match;
-      if (name === "query_secret" && typeof group === "string") return `${group}<REDACTED:query_secret>`;
+      if ((name === "query_secret" || name === "jwt") && typeof group === "string") return `${group}<REDACTED:${name}>`;
       return `<REDACTED:${name}>`;
     });
   }

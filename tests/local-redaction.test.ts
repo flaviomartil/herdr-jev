@@ -23,7 +23,7 @@ const ADVERSARIAL: Record<string, string[]> = {
   aws_access_key: [cat("AK", "IA"), cat("AK", "IA", "A".repeat(16)), cat("AS", "IA")],
   provider_token: ["ghp_", "gho_a", "github_pat_", "xoxb-", "xoxp-a"],
   openai_key: [cat("s", "k-"), cat("s", "k-a"), cat("s", "k-1"), cat("s", "k-", "a".repeat(60), "-")],
-  jwt: ["eyJ-", "eyJaaaaaaaa.", "eyJaaaaaaaa.eyJaaaaaaaa.", "eyJ.", "eyJaaaaaaaa.-"],
+  jwt: ["eyJ-", "eyJaaaaaaaa.", "eyJaaaaaaaa.eyJaaaaaaaa.", "eyJ.", "eyJaaaaaaaa.-", cat("eyJ", "a".repeat(1020), "."), cat("eyJaaaaaaaa.", "b".repeat(2000)), "eyJaaaaaaaa.bbbbbbbb", "eyJ-eyJ-eyJ-."],
   credential_url: ["a.", "a-", "a+", "a://", "a://b:", "a://b:c", "http://", "glpat-"],
   inline_secret: ["authorization ", "cookie:  ", "set-cookie: a\n", "proxy-authorization:"],
   query_secret: ["?token=", "&api_key=", "?secret=&"],
@@ -89,6 +89,18 @@ describe("redaction patterns", () => {
     });
   });
 
+  it.each([
+    ["dashes", "eyJ-".repeat(250_000)],
+    ["header dots", cat("eyJ", "a".repeat(1020), ".").repeat(1000)],
+    ["long second segment", cat("eyJaaaaaaaa.", "b".repeat(1_000_000))],
+    ["short segments", "eyJaaaaaaaa.bbbbbbbb".repeat(50_000)],
+    ["long header, no dot", cat("eyJ", "a".repeat(1_000_000))],
+  ])("scans a megabyte of the jwt input %s in linear time", (_name, input) => {
+    expect(input.length).toBeGreaterThanOrEqual(1_000_000);
+    expect(elapsed(() => maskSecrets(input))).toBeLessThan(BUDGET_MS);
+    expect(elapsed(() => containsHandoffCredential(input))).toBeLessThan(BUDGET_MS);
+  });
+
   it.each(PATHS)("masks and scans the path seed %j repeated in linear time", (seed) => {
     const input = repeat(seed);
     expect(elapsed(() => maskSecrets(input))).toBeLessThan(BUDGET_MS);
@@ -103,6 +115,44 @@ describe("redaction patterns", () => {
   ])("handles %s in linear time", (_name, input) => {
     expect(elapsed(() => maskSecrets(input))).toBeLessThan(BUDGET_MS);
     expect(elapsed(() => containsHandoffCredential(input))).toBeLessThan(BUDGET_MS);
+  });
+});
+
+describe("jwt masking", () => {
+  const segment = (length: number, seed = "A") => seed.repeat(length);
+  const SIGNATURE = "c2lnbmF0dXJlc2lnbmF0dXJl";
+  const token = (headerLength: number) => cat("eyJ", segment(headerLength), ".eyJzdWIiOiIxIn0.", SIGNATURE);
+
+  it.each([8, 1000, 1021, 1022, 1025, 1100, 2000, 20_000, 200_000])("masks and refuses a token whose first segment has %i characters", (length) => {
+    const sample = `jwt: ${token(length)} end`;
+    expect(maskSecrets(sample)).toBe("jwt: <REDACTED:jwt> end");
+    expect(containsHandoffCredential(sample)).toBe(true);
+  });
+
+  it("matches the unbounded definition of the token on random text", () => {
+    const reference = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
+    let seed = 20261217;
+    const random = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+    const pick = <T,>(items: T[]): T => items[Math.floor(random() * items.length)]!;
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
+    const run = (length: number) => Array.from({ length }, () => alphabet[Math.floor(random() * alphabet.length)]).join("");
+    const separators = [" ", "\n", ".", "-", "_", "=", "\u00e9", "", "/", ":", "\"", "."];
+    const jwtLike = () => cat(pick(["", "x", "_", "-", "9"]), "eyJ", run(Math.floor(random() * 30)), pick([".", ".", "..", "-."]), run(Math.floor(random() * 30)), pick([".", ".", "-"]), run(Math.floor(random() * 30)), pick(["", "-", "_", "."]));
+    let compared = 0;
+    let replaced = 0;
+    for (let index = 0; index < 4000; index++) {
+      let text = "";
+      for (let part = 0; part < 1 + Math.floor(random() * 4); part++) text += pick(separators) + (random() < 0.7 ? jwtLike() : run(Math.floor(random() * 20))) + pick(separators);
+      if (random() < 0.05) text += token(1030 + Math.floor(random() * 3000));
+      const masked = maskSecrets(text);
+      if (/<REDACTED:(?!jwt>)/.test(masked)) continue;
+      compared++;
+      expect(masked).toBe(text.replace(reference, "<REDACTED:jwt>"));
+      expect(containsHandoffCredential(text)).toBe(new RegExp(reference.source).test(text));
+      if (masked !== text) replaced++;
+    }
+    expect(compared).toBeGreaterThan(3500);
+    expect(replaced).toBeGreaterThan(500);
   });
 });
 
