@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { isTestSafeBinary } from "../../../herdr/client.js";
-import { SPAWN_DETACHED } from "../../../herdr/process-tree.js";
+import { SPAWN_DETACHED, killChildTree } from "../../../herdr/process-tree.js";
 import { isTestGuardActive } from "../../../herdr/state-dir.js";
 import type { HarnessProcessScope } from "../../process-scope.js";
 
@@ -18,8 +18,7 @@ export interface CommandResult {
 }
 
 function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
-  if (child.pid === undefined) return;
-  try { process.kill(SPAWN_DETACHED ? -child.pid : child.pid, signal); } catch { try { child.kill(signal); } catch {} }
+  killChildTree(child, signal);
 }
 
 function assertExecutable(program: string, env: NodeJS.ProcessEnv): void {
