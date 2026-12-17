@@ -101,12 +101,18 @@ Only installed, healthy clients enter a plan. Antigravity and Kimi never review 
 Every delegation decision is resolved in this order:
 
 1. A preset you chose explicitly: `herdr-jev delegation use <preset>` or `HERDR_JEV_DELEGATION_PRESET`.
-2. The `ai-harness` binary, when it is installed and answers (unchanged).
+2. The `ai-harness` binary, when it is installed and its delegation is active (unchanged).
 3. The built-in default: `mixed` with two or more available clients, `solo` with one.
 
 `herdr-jev setup` records the default from the detected CLIs, never overwrites a preset you chose, and honors `--dry-run` and `--json`. Decisions made by a preset carry `profile.id` `preset:<name>`, and a direct answer explains why in `reason`.
 
-Launching stages is still done by `ai-harness`, so the order above applies in full to `delegation plan` and to the reviewer that `herdr-jev review` picks. For execution plans (`route`, `plan`, MCP routing and automatic mod routing) there is one exception: while `ai-harness` is installed, those commands follow its decision even when you chose a preset, because it creates the stages that get launched. Without `ai-harness`, the preset still produces the plan, but `route` answers `direct` with reason `local_plan_requires_ai_harness` instead of launching it. `delegation show` and `delegation plan` print which of the two applies (`execution` is `ai-harness` or `unavailable` in the JSON), and `herdr-jev plan` prints it when you chose a preset.
+Stages are launched and tracked by an execution backend. The built-in local backend keeps runs, stage tokens, handoffs and review verdicts as JSON files in the state directory, so a plain install delegates end to end: plan, create the run, launch implementer and reviewer, verify, judge and close. A stage token prevents a double launch, a handoff is limited to 16 KB and checked by sha256, and a review verdict is bound to the repository snapshot, so a verdict for an old snapshot never approves a new head. The backend is chosen once per run, in this order:
+
+1. A preset you chose explicitly selects the local backend, so execution honors the preset even when `ai-harness` is installed.
+2. Otherwise `ai-harness`, when it is installed.
+3. Otherwise the local backend.
+
+A run keeps the backend that created it: `run-status`, `run-resume`, settlement and review always go back to it, whatever is installed later. If `ai-harness` answers `delegation_inactive`, planning and new runs use the local backend, and a run that was created in `ai-harness` before that ends `blocked` with reason `delegation_inactive` instead of failing. Local runs and workers appear in `herdr-jev runs list` and in the agents view next to the ones from `ai-harness`, without duplicates. `delegation show` and `delegation plan` print which backend executes (`execution` is `local` or `ai-harness` in the JSON).
 
 ```bash
 herdr-jev delegation show                                   # active preset, where it came from, available clients
