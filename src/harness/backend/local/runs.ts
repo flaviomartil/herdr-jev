@@ -6,7 +6,7 @@ import { resolveStateDir } from "../../../herdr/state-dir.js";
 import type { PlannedStage } from "../types.js";
 import { assertDispatch, assertNewDispatch, assertPlannedStages, bindDispatch, sameTarget } from "./dispatch.js";
 import { modBinding } from "./mod.js";
-import { containsHandoffCredential } from "./redaction.js";
+import { HANDOFF_FIELD_PATTERN, containsHandoffCredential } from "./redaction.js";
 import { headCommit } from "./review-context.js";
 import { currentReviewStatus } from "./review-store.js";
 import { canonicalJson, inTransaction, insertBody, loadBody, localRoot, nextCreatedAt, sha256, storeBody } from "./store.js";
@@ -56,7 +56,6 @@ const MAX_HISTORY = 128;
 const IDENTIFIER = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$/;
 const MODEL = /^[a-zA-Z0-9/._:-]{1,160}$/;
 const CLIENT = /^[a-z][a-z0-9_-]{0,31}$/;
-const SECRET = /-----BEGIN .*PRIVATE KEY-----|\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,})|(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*\S+/i;
 const BLOCKED_REASONS = ["repository_trust", "worker_unavailable", "worker_reported_blocked", "missing_report"];
 
 export function identifier(value: unknown): string {
@@ -76,7 +75,7 @@ export function boundedHandoff(path: unknown): { text: string; digest: string } 
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_HANDOFF_BYTES) throw new Error("invalid_handoff_file");
   const text = readFileSync(path, "utf8");
   if (!text.trim() || Buffer.byteLength(text) > MAX_HANDOFF_BYTES) throw new Error("invalid_handoff_size");
-  if (SECRET.test(text) || containsHandoffCredential(text)) throw new Error("handoff_sensitive_content");
+  if (HANDOFF_FIELD_PATTERN.test(text) || containsHandoffCredential(text)) throw new Error("handoff_sensitive_content");
   return { text, digest: sha256(text) };
 }
 

@@ -300,6 +300,37 @@ describe("local backend integrity", () => {
     expect(localBackend.run("settle", { id: run.id, stage: "implementer", token: claim.token, state: "done", handoff }).state).toBe("reported");
   });
 
+  it("settles the reviewer after an approval when the council text is ordinary prose the legacy field check would refuse", async () => {
+    const { councilHandoffSection } = await import("../src/orchestration/pipeline.js");
+    const phrases = [
+      "- The refresh token: rotation now happens on login.",
+      "- The diff sets password = hash(input) before saving.",
+      "- api_key: is read from the environment at startup.",
+      "- Reject the secret=value query form in the router.",
+    ];
+    const run = newRun();
+    await verified(run.id);
+    const reviewer = localBackend.run("claim", { id: run.id, stage: "reviewer", timeoutMs: 60_000 });
+    expect(await localBackend.reviewJudge({ ...identity(run.id), commandJson: fixture.command("reviewer-approve"), scope: "default" })).toMatchObject({ ok: true, value: { status: "ready" } });
+    const settleWith = (name: string, handoff: string) => localBackend.run("settle", { id: run.id, stage: "reviewer", token: reviewer.token, state: "done", handoff: handoffFile(name, handoff) });
+    expect(() => settleWith("council-prose-raw.md", `Independent review recorded by AI Harness.\n\n## Council (consultative only)\n\n${phrases.join("\n")}\n`)).toThrow("handoff_sensitive_content");
+    const section = councilHandoffSection(phrases.join("\n"));
+    expect(section).toContain("The refresh");
+    expect(section).not.toContain("rotation now happens");
+    expect(section).not.toContain("hash(input)");
+    expect(settleWith("council-prose.md", `Independent review recorded by AI Harness.\n${section}`).state).toBe("reported");
+    localBackend.run("verify", { id: run.id, stage: "reviewer" });
+    expect(localBackend.run("status", { id: run.id }).stages.map((stage: any) => stage.state)).toEqual(["verified", "verified"]);
+  });
+
+  it("keeps refusing the legacy field patterns and every credential format in what an agent writes itself", () => {
+    const run = newRun();
+    const claim = localBackend.run("claim", { id: run.id, stage: "implementer", timeoutMs: 60_000 });
+    for (const [index, text] of ["Set password = hash(input).\n", "The refresh token: rotation.\n", `Key ${["sk", "-", "abcdef0123456789abcdef"].join("")}\n`].entries()) {
+      expect(() => localBackend.run("settle", { id: run.id, stage: "implementer", token: claim.token, state: "done", handoff: handoffFile(`agent-${index}.md`, text) })).toThrow("handoff_sensitive_content");
+    }
+  });
+
   describe("report directory", () => {
     function settleReport(): { run: any; claim: any; settle: () => any } {
       const run = newRun();

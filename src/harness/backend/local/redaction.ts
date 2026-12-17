@@ -57,6 +57,16 @@ export function containsHandoffCredential(text: string): boolean {
   return false;
 }
 
+export const HANDOFF_FIELD_PATTERN = /-----BEGIN .*PRIVATE KEY-----|\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,})|(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*\S+/i;
+
+const WITHHELD = "[withheld: the text still looked like a credential]";
+
+export function maskForHandoff(text: string, limit: number): string {
+  const clip = (value: string): string => value.length > limit ? `${value.slice(0, limit)}\n[truncated]` : value;
+  const sanitized = clip(clip(maskSecrets(text)).replace(new RegExp(HANDOFF_FIELD_PATTERN.source, "gi"), "<REDACTED:handoff_field>"));
+  return HANDOFF_FIELD_PATTERN.test(sanitized) || containsHandoffCredential(sanitized) ? WITHHELD : sanitized;
+}
+
 export function maskSecrets(text: string): string {
   let masked = text;
   for (const [name, pattern, accept] of PATTERNS) {

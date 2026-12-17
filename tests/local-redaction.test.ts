@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { REDACTION_PATTERN_NAMES, containsHandoffCredential, maskSecrets } from "../src/harness/backend/local/redaction.js";
+import { HANDOFF_FIELD_PATTERN, REDACTION_PATTERN_NAMES, containsHandoffCredential, maskForHandoff, maskSecrets } from "../src/harness/backend/local/redaction.js";
 import { trimTrailingReplacement } from "../src/harness/backend/local/review-report.js";
 
 const BUDGET_MS = 1_500;
@@ -206,5 +206,43 @@ describe("trailing replacement trim", () => {
     const input = `${"\ufffd".repeat(2_000_000)}a`;
     expect(elapsed(() => trimTrailingReplacement(input))).toBeLessThan(BUDGET_MS);
     expect(trimTrailingReplacement(input)).toBe(input);
+  });
+});
+
+describe("text written by the pipeline itself", () => {
+  const phrases = ["- The refresh token: rotation now happens.", "- password = hash(input)", "api_key: is read", "- the secret=value form"];
+
+  it.each(phrases)("never trips the handoff check once sanitized: %s", (phrase) => {
+    const sanitized = maskForHandoff(`Notes\n${phrase}\nmore`, 8000);
+    expect(HANDOFF_FIELD_PATTERN.test(sanitized)).toBe(false);
+    expect(containsHandoffCredential(sanitized)).toBe(false);
+    expect(sanitized).toContain("Notes");
+    expect(sanitized).toContain("more");
+  });
+
+  it("masks credential formats and the legacy field patterns while keeping the surrounding words", () => {
+    const sanitized = maskForHandoff(`See ${["Author", "ization"].join("")}: ${["Bear", "er"].join("")} ${CREDENTIAL}\nand token: rotation, then done.`, 8000);
+    expect(sanitized).not.toContain(CREDENTIAL);
+    expect(sanitized).not.toContain("rotation");
+    expect(sanitized).toContain("then done.");
+  });
+
+  it("stays within the limit when masking makes the text longer, and clips before it can leave a half secret", () => {
+    const expanding = "token:a ".repeat(4000);
+    const sanitized = maskForHandoff(expanding, 8000);
+    expect(sanitized.length).toBeLessThanOrEqual(8000 + "\n[truncated]".length);
+    expect(HANDOFF_FIELD_PATTERN.test(sanitized)).toBe(false);
+    const edge = `${"x".repeat(7990)}password = hunter2value`;
+    const cut = maskForHandoff(edge, 8004);
+    expect(cut).not.toContain("= hun");
+    expect(cut).not.toContain("password");
+    expect(HANDOFF_FIELD_PATTERN.test(cut)).toBe(false);
+  });
+
+  it("scans a long input in linear time", () => {
+    for (const seed of ["token:a ", "-----BEGIN ", "password=", "eyJ-", "sk-"]) {
+      const input = repeat(seed);
+      expect(elapsed(() => maskForHandoff(input, 8000))).toBeLessThan(BUDGET_MS);
+    }
   });
 });

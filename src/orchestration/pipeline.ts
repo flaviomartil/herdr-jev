@@ -13,7 +13,7 @@ import { localPeerConfig } from "../delegation/presets.js";
 import { plannedEffort } from "../delegation/pinned-targets.js";
 import { isModelExhausted } from "../config/catalog.js";
 import type { ClientKind, PipelinePlan, StageSpec } from "../types/index.js";
-import { maskSecrets } from "../harness/backend/local/redaction.js";
+import { maskForHandoff } from "../harness/backend/local/redaction.js";
 import { assertRunId, retryableStages } from "./run-history.js";
 import type { ConsultDeps, CouncilAlongside } from "../council/command.js";
 import { runSettlingPhase } from "./settling.js";
@@ -53,8 +53,7 @@ function unwrap<T>(probe: HarnessProbe<T>): T {
 }
 
 export function councilHandoffSection(text: string): string {
-  const masked = maskSecrets(text);
-  return `\n## Council (consultative only)\n\n${masked.length > 8000 ? `${masked.slice(0, 8000)}\n[truncated]` : masked}\n`;
+  return `\n## Council (consultative only)\n\n${maskForHandoff(text, 8000)}\n`;
 }
 
 export function plannedStages(plan: PipelinePlan): PlannedStage[] {
