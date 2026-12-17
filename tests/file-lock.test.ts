@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireFileLock, claimFence, releaseFence, withFileLock } from "../src/herdr/file-lock.js";
-import { claimHerdrSpawn, releaseHerdrSpawn } from "../src/herdr/reservation.js";
+import { claimHerdrSpawn, releaseHerdrSpawn, reserveHerdrHandle } from "../src/herdr/reservation.js";
 import { createTestStateDir } from "./helpers.js";
 
 let sandbox = "";
@@ -198,6 +198,28 @@ describe("file-lock", () => {
     releaseHerdrSpawn("spawn:peer-a");
     claimHerdrSpawn("spawn:peer-a");
     releaseHerdrSpawn("spawn:peer-a");
+  });
+
+  it("reserves peer turns with a portable fence and reports a live holder", async () => {
+    const release = await reserveHerdrHandle("pane:reservation-test");
+    try {
+      await expect(reserveHerdrHandle("pane:reservation-test")).rejects.toThrow(
+        "Peer turn already reserved; inspect the existing peer before retrying",
+      );
+    } finally {
+      await release();
+    }
+    const next = await reserveHerdrHandle("pane:reservation-test");
+    await next();
+
+    const releaseState = await reserveHerdrHandle("github-pr:reservation-test", "state");
+    try {
+      await expect(reserveHerdrHandle("github-pr:reservation-test", "state")).rejects.toThrow(
+        "Pull request watch is already reserved in this state directory",
+      );
+    } finally {
+      await releaseState();
+    }
   });
 
   it("serializes concurrent stale-lock reclaim so second waiter never unlinks first waiter's live lock", async () => {

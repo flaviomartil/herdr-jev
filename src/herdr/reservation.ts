@@ -28,15 +28,15 @@ export function releaseHerdrSpawn(key: string) {
 }
 
 export async function reserveHerdrHandle(key: string, scope: "pane" | "state" = "pane") {
-  const lock = reservationPath(key, scope);
-  const reservation = Bun.spawn(["flock", "--nonblock", lock, "sh", "-c", "printf ready; cat >/dev/null"], {
-    stdin: "pipe", stdout: "pipe", stderr: "ignore",
-  });
-  const ready = await reservation.stdout.getReader().read();
-  if (ready.done) {
-    reservation.stdin.end();
-    await reservation.exited;
-    throw new Error(scope === "state" ? "Pull request watch is already reserved in this state directory" : "Peer turn already reserved; inspect the existing peer before retrying");
+  const lockPath = reservationPath(key, scope);
+  let handle: ReturnType<typeof claimFence>;
+  try {
+    handle = claimFence(lockPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new Error(scope === "state" ? "Pull request watch is already reserved in this state directory" : "Peer turn already reserved; inspect the existing peer before retrying");
+    }
+    throw error;
   }
-  return async () => { reservation.stdin.end(); await reservation.exited; };
+  return async () => { handle.release(); };
 }

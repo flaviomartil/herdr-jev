@@ -16,7 +16,7 @@ Studio retains that agent, creates a neighboring shell, and reuses the installed
 
 Automatic review is scoped to the enrolled source identity and repository. A native session change requires re-enrollment; where Herdr exposes only a terminal identity, enrollment lasts for that terminal. Display metadata expires after one day; invoke Studio again to renew it. Other agents' events do nothing.
 
-A dispatch without a confirmed pane receipt remains `pending` and is never retried automatically. Inspect panes and source metadata before reconciling; repeated layout requests refuse unresolved dispatches. Existing OS-backed locks serialize layout changes per source pane. Studio requires installed `herdr-sidebar`, `persiyanov.reviewr` and `flock`.
+A dispatch without a confirmed pane receipt remains `pending` and is never retried automatically. Inspect panes and source metadata before reconciling; repeated layout requests refuse unresolved dispatches. Existing file locks serialize layout changes per source pane. Studio requires installed `herdr-sidebar` and `persiyanov.reviewr`.
 
 ## Pending work
 
