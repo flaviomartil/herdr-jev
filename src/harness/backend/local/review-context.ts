@@ -5,6 +5,8 @@ import { resolveStateDir } from "../../../herdr/state-dir.js";
 import { canonicalJson, sha256 } from "./store.js";
 
 const MAX_OUTPUT = 1024 * 1024;
+const SNAPSHOT_MAX_OUTPUT = 256 * 1024 * 1024;
+const SNAPSHOT_BUDGET_MS = 120_000;
 const MAX_FILES = 5000;
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const GIT = existsSync("/usr/bin/git") ? "/usr/bin/git" : "git";
@@ -29,7 +31,7 @@ export interface ReviewContext extends ReviewContextPins {
 export type ReviewSnapshotBinding = ReviewContextPins & { snapshot: string };
 export type BoundReviewContext = ReviewContext & { snapshot: string };
 
-function git(cwd: string, args: string[]): Buffer {
+function git(cwd: string, args: string[], limits: { maxBuffer?: number; timeout?: number } = {}): Buffer {
   const env = {
     PATH: "/usr/bin:/bin",
     LC_ALL: "C",
@@ -43,7 +45,7 @@ function git(cwd: string, args: string[]): Buffer {
     GIT_OPTIONAL_LOCKS: "0",
   };
   const result = spawnSync(GIT, ["--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "diff.external=", ...args], {
-    cwd, env, encoding: "buffer", maxBuffer: MAX_OUTPUT, timeout: 15_000,
+    cwd, env, encoding: "buffer", maxBuffer: limits.maxBuffer ?? MAX_OUTPUT, timeout: limits.timeout ?? 15_000,
   });
   if (result.error || result.status !== 0) throw new Error("review_context_git_failed");
   return result.stdout;
@@ -135,11 +137,13 @@ export function reviewSourcePaths(cwd: string): string[] {
   return decode(git(cwd, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])).sort();
 }
 
-export function repositorySnapshot(cwd: string): string {
-  const run = (args: string[]) => {
-    const result = spawnSync(GIT, ["-C", cwd, "-c", "diff.external=", ...args], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
-    if (result.status !== 0) throw new Error("review_git_snapshot_failed");
-    return result.stdout;
+export function repositorySnapshot(cwd: string, budgetMs = SNAPSHOT_BUDGET_MS): string {
+  const deadline = Date.now() + budgetMs;
+  const run = (args: string[]): string => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("review_git_snapshot_failed");
+    try { return git(cwd, args, { maxBuffer: SNAPSHOT_MAX_OUTPUT, timeout: remaining }).toString("utf8"); }
+    catch { throw new Error("review_git_snapshot_failed"); }
   };
   const head = run(["rev-parse", "HEAD"]);
   const patch = run(["diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD"]);
