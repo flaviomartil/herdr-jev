@@ -106,13 +106,23 @@ Every delegation decision is resolved in this order:
 
 `herdr-jev setup` records the default from the detected CLIs, never overwrites a preset you chose, and honors `--dry-run` and `--json`. Decisions made by a preset carry `profile.id` `preset:<name>`, and a direct answer explains why in `reason`.
 
-Stages are launched and tracked by an execution backend. The built-in local backend keeps runs, stage tokens, handoffs and review verdicts as JSON files in the state directory, so a plain install delegates end to end: plan, create the run, launch implementer and reviewer, verify, judge and close. A stage token prevents a double launch, a handoff is limited to 16 KB and checked by sha256, and a review verdict is bound to the repository snapshot, so a verdict for an old snapshot never approves a new head. The backend is chosen once per run, in this order:
+Stages are launched and tracked by an execution backend. The built-in local backend keeps runs, stage tokens, handoffs and review state in SQLite files in the state directory, written in immediate transactions, so a plain install delegates end to end: plan, create the run, launch implementer and reviewer, verify, judge and close. What the local backend enforces:
 
-1. A preset you chose explicitly selects the local backend, so execution honors the preset even when `ai-harness` is installed.
-2. Otherwise `ai-harness`, when it is installed.
+- A stage token prevents a double launch, and concurrent writers are serialized by the database, with no lock file that a dead process could leave behind.
+- A handoff is limited to 16 KB, checked by sha256 and refused when it carries a secret.
+- A dispatched run is bound to the recorded decision: the request digest, the delegation policy and the available clients are rechecked at claim, prompt-claim and when a pending prompt is observed again, and a run created without a dispatch gets the same refusals (`simple_work`, `no_reviewer`, `models_unavailable`).
+- The reviewer receives the exact review context (base, head, merge base and changed files digest) on stdin and in `AI_HARNESS_REVIEW_CONTEXT`. An approval needs a `REVIEW_GATE_REPORT` line bound to that context, immediately before the final `REVIEW_GATE_VERDICT` line, with impact evidence that is found in the source. A bare verdict line, output that was cut at the capture limit, or a repository that moved while the reviewer ran never approves, and a verdict for an old snapshot never approves a new head.
+- A passing verification keeps no output, a failing one keeps masked output, and credentials inside URLs are masked.
+
+The backend is chosen once per run, in this order:
+
+1. A preset you chose explicitly selects the local backend, so execution honors the preset even when `ai-harness` is installed. A mistyped `HERDR_JEV_DELEGATION_PRESET` is not a choice: it prints a warning, `delegation show` lists it as ignored and the selection falls through to the next rule.
+2. Otherwise `ai-harness`, when it is installed and its delegation is active.
 3. Otherwise the local backend.
 
-A run keeps the backend that created it: `run-status`, `run-resume`, settlement and review always go back to it, whatever is installed later. If `ai-harness` answers `delegation_inactive`, planning and new runs use the local backend, and a run that was created in `ai-harness` before that ends `blocked` with reason `delegation_inactive` instead of failing. Local runs and workers appear in `herdr-jev runs list` and in the agents view next to the ones from `ai-harness`, without duplicates. `delegation show` and `delegation plan` print which backend executes (`execution` is `local` or `ai-harness` in the JSON).
+A run keeps the backend that created it, and so do its review and its dispatch decision: `run-status`, `run-resume`, `mod-collect`, settlement and review always go back to it, whatever is installed or chosen later. If `ai-harness` answers `delegation_inactive`, planning and new runs use the local backend for the next 60 seconds and then ask `ai-harness` again; this means that switching delegation off in `ai-harness` now gives you local delegation from the default preset, where it used to give a direct answer. A run that was created in `ai-harness` before that ends `blocked` with reason `delegation_inactive` instead of failing.
+
+Each stage of a run appears as an agent: the implementer pane is linked to the run, and both stages write lifecycle events under `runs/<run-id>-<role>/` with role, client, model, effort and state (working, blocked, idle, then exit as done or failed when the stage closes). Local runs and workers appear in `herdr-jev runs list` and in the agents view next to the ones from `ai-harness`, without duplicates. `delegation show` and `delegation plan` print which backend would really execute (`execution` is `local` or `ai-harness` in the JSON).
 
 ```bash
 herdr-jev delegation show                                   # active preset, where it came from, available clients
