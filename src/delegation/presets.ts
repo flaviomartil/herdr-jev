@@ -113,7 +113,7 @@ export function recordDelegationPreset(healthy: readonly string[], options: { dr
   return { preset, source: "setup", changed, applied };
 }
 
-function peerConfig(): CrossHarnessConfig {
+export function localPeerConfig(): CrossHarnessConfig {
   return parseCrossHarnessConfig(isCrossHarnessConfigured() ? undefined : "auto");
 }
 
@@ -122,7 +122,7 @@ export function localDelegationClients(client: string, input: DelegationInput = 
     const installed = scanInstalledHarnesses()
       .filter((harness) => !isTestGuardActive() || (harness.binaryPath !== null && isTestSafeBinary(harness.binaryPath)));
     const healthy: string[] = recommendConfiguration(installed).healthyClients;
-    const peers = input.availableClients ?? availableDelegationClients(client, peerConfig());
+    const peers = input.availableClients ?? availableDelegationClients(client, localPeerConfig());
     return Array.from(new Set([resolveBaseClientKind(client), ...peers])).filter((name) => healthy.includes(name));
   } catch {
     return [];

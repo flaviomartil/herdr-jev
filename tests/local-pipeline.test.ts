@@ -1,7 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock } from "bun:test";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import { parseCrossHarnessConfig } from "../src/delegation/cross-harness.js";
 import { backendForRun, recordRunBackend } from "../src/harness/backend/select.js";
 import { localBackend } from "../src/harness/backend/local/index.js";
 import { DELEGATION_INACTIVE, resetHarnessCaches } from "../src/harness/bridge.js";
@@ -77,7 +76,7 @@ function plan(): PipelinePlan {
 }
 
 function options(extra: Record<string, unknown> = {}) {
-  return { delegation: {}, timeoutMs: 60_000, cwd: fixture.repo, wait: true, crossHarness: parseCrossHarnessConfig("auto"), verifyCommandJson: fixture.command("verify-pass"), verifyTimeoutMs: 20_000, ...extra };
+  return { delegation: {}, timeoutMs: 60_000, cwd: fixture.repo, wait: true, verifyCommandJson: fixture.command("verify-pass"), verifyTimeoutMs: 20_000, ...extra };
 }
 
 beforeEach(() => {
@@ -123,6 +122,15 @@ describe("delegated run without ai-harness", () => {
     expect(await localBackend.reviewFindings(identity)).toMatchObject({ value: { scopes: [{ verdict: "APPROVE" }] } });
     expect(backendForRun(result.run.id).id).toBe("local");
     expect(result.projection).toMatch(/run\.json$/);
+  });
+
+  it("keeps every stage on the session client when cross-harness is disabled", async () => {
+    process.env.HERDR_JEV_CROSS_HARNESS = "0";
+    const pipelinePlan = plan();
+    expect(pipelinePlan.delegation).toMatchObject({ mode: "delegate", profile: { id: "preset:solo" } });
+    const result = await runPipeline(pipelinePlan, options()) as any;
+    expect(result.run.stages.map((stage: any) => [stage.client, stage.state])).toEqual([["claude", "verified"], ["claude", "verified"]]);
+    expect(launches.map((launch) => launch.client)).toEqual(["claude"]);
   });
 
   it("stops at changes requested, fails the reviewer stage and keeps the findings", async () => {

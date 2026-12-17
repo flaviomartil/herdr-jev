@@ -9,6 +9,7 @@ import { buildInlineCommand, launchStageInHerdr, readonlyReviewerArgs, type Spli
 import { createHerdrClient, readHerdrObservedState, requiresTrustConfirmation } from "../herdr/client.js";
 import { resolveStateDir } from "../herdr/state-dir.js";
 import { availableDelegationClients, type CrossHarnessConfig } from "../delegation/cross-harness.js";
+import { localPeerConfig } from "../delegation/presets.js";
 import { isModelExhausted } from "../config/catalog.js";
 import type { ClientKind, PipelinePlan, StageSpec } from "../types/index.js";
 import { assertRunId, retryableStages } from "./run-history.js";
@@ -140,6 +141,7 @@ export async function resumePipeline(id: string, options: RunOptions) {
 
 async function continueRun(run: any, task: string, options: RunOptions) {
   const backend = backendForRun(run.id);
+  const peerPolicy = options.crossHarness ?? (backend.id === "local" ? localPeerConfig() : undefined);
   const reviewIdentity = { client: run.client, session: run.id, cwd: run.cwd };
   const dir = join(resolveStateDir(), run.id);
   const herdr = createHerdrClient();
@@ -179,7 +181,7 @@ async function continueRun(run: any, task: string, options: RunOptions) {
         description: "AI Harness canonical stage" };
       if (stage.role === "reviewer" && entry.state === "queued" && !options.verifyCommandJson) break;
       const peerAllowed = () => !isModelExhausted(stageClient, stage.model) && !isModelExhausted(stageClient, stage.cliModel ?? stage.model)
-        && (stageClient === run.client || availableDelegationClients(run.client, options.crossHarness).includes(stageClient));
+        && (stageClient === run.client || availableDelegationClients(run.client, peerPolicy).includes(stageClient));
       if ((entry.state === "queued" || stage.role === "implementer" && entry.promptPending === true) && !peerAllowed()) {
         launchError = "peer_unavailable";
         break;

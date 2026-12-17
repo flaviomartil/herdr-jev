@@ -64,8 +64,6 @@ export function resolveHarnessBinary(): string | undefined {
   return binary;
 }
 
-export const LOCAL_PLAN_NEEDS_HARNESS = "local_plan_requires_ai_harness";
-
 export const DELEGATION_INACTIVE = "delegation_inactive";
 
 let delegationInactiveObserved = false;
