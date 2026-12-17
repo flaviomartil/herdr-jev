@@ -111,6 +111,8 @@ Stages are launched and tracked by an execution backend. The built-in local back
 - A stage token prevents a double launch, and concurrent writers are serialized by the database, with no lock file that a dead process could leave behind.
 - A handoff is limited to 16 KB, checked by sha256 and refused when it carries a secret.
 - A dispatched run is bound to the recorded decision: the request digest, the delegation policy and the available clients are rechecked at claim, prompt-claim and when a pending prompt is observed again, and a run created without a dispatch gets the same refusals (`simple_work`, `no_reviewer`, `models_unavailable`).
+- The review of a local run is refused with `review_base_rewritten` when the history was rewritten (reset, amend or a rebase that drops it) so that the head no longer descends from the commit the run started at.
+- `mod-status` shows the `targets` (client, model and effort per stage) that will actually run, which already include your routing pins.
 - The reviewer receives the exact review context (base, head, merge base and changed files digest) on stdin and in `AI_HARNESS_REVIEW_CONTEXT`. An approval needs a `REVIEW_GATE_REPORT` line bound to that context, immediately before the final `REVIEW_GATE_VERDICT` line, with impact evidence that is found in the source. A bare verdict line, output that was cut at the capture limit, or a repository that moved while the reviewer ran never approves, and a verdict for an old snapshot never approves a new head.
 - A passing verification keeps no output, a failing one keeps masked output, and credentials inside URLs are masked.
 
