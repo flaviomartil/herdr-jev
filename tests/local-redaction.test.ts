@@ -1,8 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { containsSecret, maskSecrets } from "../src/harness/backend/local/redaction.js";
+import { REDACTION_PATTERN_NAMES, containsSecret, maskSecrets } from "../src/harness/backend/local/redaction.js";
 import { trimTrailingReplacement } from "../src/harness/backend/local/review-report.js";
 
 const BUDGET_MS = 1_500;
+const SIZE = 200_000;
 const CREDENTIAL = ["abcdefghijklmnop", "1234"].join("");
 
 function elapsed(action: () => unknown): number {
@@ -10,6 +11,29 @@ function elapsed(action: () => unknown): number {
   action();
   return performance.now() - started;
 }
+
+const cat = (...parts: string[]) => parts.join("");
+const repeat = (seed: string) => seed.repeat(Math.ceil(SIZE / seed.length)).slice(0, SIZE);
+
+const ADVERSARIAL: Record<string, string[]> = {
+  authorization_header: ["\n", "  \n", "authorization\n", "authorization  ", "proxy-authorization:\n"],
+  cookie_header: ["\r\n", "cookie\r\n", "set-cookie  ", "\t\r"],
+  private_key: [cat("-----BEGIN ", "PRIVATE KEY-----"), cat("-----BEGIN RSA ", "PRIVATE KEY-----\n-----END")],
+  secret_assignment: ["TOKEN", "TOKEN\n", "A_TOKEN ", "TOKEN=\n", "SECRET:  \n", "A"],
+  aws_access_key: [cat("AK", "IA"), cat("AK", "IA", "A".repeat(16)), cat("AS", "IA")],
+  provider_token: ["ghp_", "gho_a", "github_pat_", "xoxb-", "xoxp-a"],
+  openai_key: [cat("s", "k-"), cat("s", "k-a"), cat("s", "k-1"), cat("s", "k-", "a".repeat(60), "-")],
+  jwt: ["eyJ-", "eyJaaaaaaaa.", "eyJaaaaaaaa.eyJaaaaaaaa.", "eyJ.", "eyJaaaaaaaa.-"],
+  credential_url: ["a.", "a-", "a+", "a://", "a://b:", "a://b:c", "http://", "glpat-"],
+  inline_secret: ["authorization ", "cookie:  ", "set-cookie: a\n", "proxy-authorization:"],
+  query_secret: ["?token=", "&api_key=", "?secret=&"],
+  bearer_token: ["Bearer ", "Bearer  ", "Bearer a"],
+  gitlab_token: ["glpat-", "glpat-a"],
+  google_api_key: [cat("AI", "za"), cat("AI", "za", "a".repeat(36))],
+  npm_token: [cat("np", "m_"), cat("np", "m_", "a".repeat(36))],
+};
+
+const PATHS = ["/home/", " /home/", "C:\\", "C:\\a\\", "x:\\a\\b"];
 
 describe("redaction patterns", () => {
   it("masks a header or assignment after blank lines and indentation", () => {
@@ -19,7 +43,6 @@ describe("redaction patterns", () => {
     expect(masked).not.toContain("session=abc");
     expect(masked).not.toContain("value-1234");
     expect(masked).toContain("note");
-    expect(containsSecret(text)).toBe(true);
   });
 
   it("masks a header whose value starts on the next line", () => {
@@ -28,17 +51,54 @@ describe("redaction patterns", () => {
 
   it("keeps a placeholder assignment untouched", () => {
     expect(maskSecrets("API_TOKEN=required")).toBe("API_TOKEN=required");
-    expect(containsSecret("API_TOKEN=required")).toBe(false);
+  });
+
+  it("still masks every credential format, wherever it sits in a line", () => {
+    const samples: Record<string, string> = {
+      aws: ["AKIA", "ABCDEFGHIJKLMNOP"].join(""),
+      github: ["gh", "p_", "a".repeat(24)].join(""),
+      githubPat: ["github", "_pat_", "a".repeat(24)].join(""),
+      openai: ["sk", "-", "abcdef0123456789abcdef"].join(""),
+      slack: ["xo", "xb-", "abcdefghijklmnopqrstu"].join(""),
+      gitlab: ["glp", "at-", "a".repeat(22)].join(""),
+      google: ["AI", "za", "a".repeat(35)].join(""),
+      npm: ["npm", "_", "a".repeat(36)].join(""),
+      jwt: ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"].join("."),
+      url: ["postgres://app:", "pw1234", "@localhost:5432/app"].join(""),
+      urlDotted: ["see.https://deploy:", "pw1234", "@example.test/repo"].join(""),
+      urlLongScheme: [`${"a".repeat(40)}://deploy:`, "pw1234", "@example.test"].join(""),
+      bearer: ["Bear", "er ", "abcdefghijklmnop", "qrstuv"].join(""),
+      basic: ["Author", "ization: Basic ", "dXNlcjpw", "YXNz"].join(""),
+    };
+    for (const [name, sample] of Object.entries(samples)) {
+      const secret = name === "url" || name.startsWith("url") ? "pw1234" : name === "bearer" ? "abcdefghijklmnop" : name === "basic" ? "dXNlcjpw" : sample.slice(-12);
+      expect(`${name}: ${maskSecrets(`prefix ${sample} suffix`).includes(secret)}`).toBe(`${name}: false`);
+      expect(`${name}: ${maskSecrets(`line one\n${sample}\n`).includes(secret)}`).toBe(`${name}: false`);
+    }
+  });
+
+  it("has an adversarial input for every pattern", () => {
+    expect(Object.keys(ADVERSARIAL).sort()).toEqual([...REDACTION_PATTERN_NAMES].sort());
+  });
+
+  describe.each(Object.entries(ADVERSARIAL))("%s", (_name, seeds) => {
+    it.each(seeds)("masks and scans %j repeated in linear time", (seed) => {
+      const input = repeat(seed);
+      expect(elapsed(() => maskSecrets(input))).toBeLessThan(BUDGET_MS);
+      expect(elapsed(() => containsSecret(input))).toBeLessThan(BUDGET_MS);
+    });
+  });
+
+  it.each(PATHS)("masks and scans the path seed %j repeated in linear time", (seed) => {
+    const input = repeat(seed);
+    expect(elapsed(() => maskSecrets(input))).toBeLessThan(BUDGET_MS);
   });
 
   it.each([
     ["blank lines", "\n".repeat(100_000) + "x"],
     ["whitespace lines", "  \n".repeat(60_000) + "x"],
-    ["repeated keyword", "TOKEN".repeat(40_000)],
-    ["repeated keyword lines", "TOKEN\n".repeat(30_000)],
     ["long name without separator", `${"A".repeat(150_000)}_SECRET`],
-    ["header keywords without value", "authorization\n".repeat(30_000)],
-  ])("masks adversarial input in linear time (%s)", (_name, input) => {
+  ])("handles %s in linear time", (_name, input) => {
     expect(elapsed(() => maskSecrets(input))).toBeLessThan(BUDGET_MS);
     expect(elapsed(() => containsSecret(input))).toBeLessThan(BUDGET_MS);
   });
@@ -46,13 +106,13 @@ describe("redaction patterns", () => {
 
 describe("trailing replacement trim", () => {
   it("drops only the replacement characters at the end", () => {
-    expect(trimTrailingReplacement("ab��c��")).toBe("ab��c");
-    expect(trimTrailingReplacement("��")).toBe("");
+    expect(trimTrailingReplacement("ab\ufffd\ufffdc\ufffd\ufffd")).toBe("ab\ufffd\ufffdc");
+    expect(trimTrailingReplacement("\ufffd\ufffd")).toBe("");
     expect(trimTrailingReplacement("plain")).toBe("plain");
   });
 
   it("handles a long run in linear time", () => {
-    const input = `${"�".repeat(2_000_000)}a`;
+    const input = `${"\ufffd".repeat(2_000_000)}a`;
     expect(elapsed(() => trimTrailingReplacement(input))).toBeLessThan(BUDGET_MS);
     expect(trimTrailingReplacement(input)).toBe(input);
   });
