@@ -60,16 +60,35 @@ export function gitEnvironment(platform: NodeJS.Platform = process.platform, bas
   return env;
 }
 
-function runGit(cwd: string, args: string[], limits: { maxBuffer?: number; timeout?: number } = {}): { status: number | null; stdout: Buffer } {
-  const env = gitEnvironment();
-  const result = spawnSync(GIT, ["--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "diff.external=", ...args], {
+const FILTER_DRIVER_KEY = "^filter\\..+\\.(clean|smudge|process)$";
+
+function spawnGit(cwd: string, args: string[], env: Record<string, string>, limits: { maxBuffer?: number; timeout?: number }) {
+  const result = spawnSync(GIT, ["--no-pager", "--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "diff.external=", ...args], {
     cwd, env, encoding: "buffer", maxBuffer: limits.maxBuffer ?? MAX_OUTPUT, timeout: limits.timeout ?? 15_000,
   });
   if (result.error) throw new Error("review_context_git_failed");
   return { status: result.status, stdout: result.stdout };
 }
 
-function git(cwd: string, args: string[], limits: { maxBuffer?: number; timeout?: number } = {}): Buffer {
+function disabledFilterDrivers(cwd: string, env: Record<string, string>): Record<string, string> {
+  const found = spawnGit(cwd, ["config", "--name-only", "--get-regexp", "-z", FILTER_DRIVER_KEY], env, {});
+  if (found.status === 1) return {};
+  if (found.status !== 0) throw new Error("review_context_git_failed");
+  const names = found.stdout.toString("utf8").split("\0").filter(Boolean);
+  const overrides: Record<string, string> = { GIT_CONFIG_COUNT: String(names.length) };
+  names.forEach((name, index) => {
+    overrides[`GIT_CONFIG_KEY_${index}`] = name;
+    overrides[`GIT_CONFIG_VALUE_${index}`] = "";
+  });
+  return overrides;
+}
+
+function runGit(cwd: string, args: string[], limits: { maxBuffer?: number; timeout?: number; filters?: "disabled" | "unused" } = {}): { status: number | null; stdout: Buffer } {
+  const env = gitEnvironment();
+  return spawnGit(cwd, args, limits.filters === "unused" ? env : { ...env, ...disabledFilterDrivers(cwd, env) }, limits);
+}
+
+function git(cwd: string, args: string[], limits: { maxBuffer?: number; timeout?: number; filters?: "disabled" | "unused" } = {}): Buffer {
   const result = runGit(cwd, args, limits);
   if (result.status !== 0) throw new Error("review_context_git_failed");
   return result.stdout;
@@ -175,7 +194,7 @@ export function repositorySnapshot(cwd: string, budgetMs = SNAPSHOT_BUDGET_MS): 
   const run = (args: string[]): string => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new Error("review_git_snapshot_failed");
-    try { return git(cwd, args, { maxBuffer: SNAPSHOT_MAX_OUTPUT, timeout: remaining }).toString("utf8"); }
+    try { return git(cwd, args, { maxBuffer: SNAPSHOT_MAX_OUTPUT, timeout: remaining, ...(args[0] === "hash-object" ? { filters: "unused" as const } : {}) }).toString("utf8"); }
     catch { throw new Error("review_git_snapshot_failed"); }
   };
   const head = run(["rev-parse", "HEAD"]);
@@ -184,7 +203,7 @@ export function repositorySnapshot(cwd: string, budgetMs = SNAPSHOT_BUDGET_MS): 
   const state = resolveStateDir();
   const untracked = run(["ls-files", "-z", "--others", "--exclude-standard"]).split("\0").filter(Boolean)
     .filter((path) => !resolve(root, path).startsWith(`${state}/`));
-  const hashes = untracked.map((path) => run(["hash-object", "--", path]));
+  const hashes = untracked.map((path) => run(["hash-object", "--no-filters", "--", path]));
   return sha256(canonicalJson([head, patch, untracked, hashes]));
 }
 

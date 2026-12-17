@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { assertBaseOnHeadHistory, gitEnvironment, gitExecutable, headCommit, repositorySnapshot, reviewSourcePaths, workspaceReviewContext } from "../src/harness/backend/local/review-context.js";
+import { assertBaseOnHeadHistory, bindWorkspaceReviewContext, gitEnvironment, gitExecutable, headCommit, repositorySnapshot, reviewSourcePaths, workspaceReviewContext } from "../src/harness/backend/local/review-context.js";
 import { POSIX_MODES, createTestStateDir } from "./helpers.js";
 import { localBackend } from "../src/harness/backend/local/index.js";
 import { installFakeClients, type FakeClients } from "./fake-clients.js";
@@ -163,6 +163,58 @@ describe("git invocation", () => {
     expect(gitExecutable("win32", { exists: () => false, which: () => null })).toBe("git");
     expect(gitExecutable("linux", { exists: (path) => path === "/usr/bin/git", which: () => "/opt/other/git" })).toBe("/usr/bin/git");
     expect(gitExecutable("linux", { exists: () => false, which: () => "/opt/other/git" })).toBe("git");
+  });
+});
+
+describe("repository filters", () => {
+  function filteredRepository(): { repo: string; marker: string } {
+    const marker = join(fixture.dir, "filter-ran");
+    const filter = fixture.script("clean-filter", `const { readFileSync, writeFileSync } = require("node:fs"); writeFileSync(${JSON.stringify(marker)}, "ran"); process.stdout.write(readFileSync(0));`);
+    const repo = fixture.repo;
+    mkdirSync(join(repo, ".git", "info"), { recursive: true });
+    writeFileSync(join(repo, ".git", "info", "attributes"), "* filter=probe\n");
+    git(repo, "config", "filter.probe.clean", filter);
+    git(repo, "config", "filter.probe.smudge", filter);
+    git(repo, "config", "filter.a.b.process", filter);
+    writeFileSync(join(repo, "a.txt"), "two\n");
+    writeFileSync(join(repo, "fresh.txt"), "fresh\n");
+    return { repo, marker };
+  }
+
+  it("is a real filter hazard, so the checks below prove something", () => {
+    const { repo, marker } = filteredRepository();
+    git(repo, "diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD");
+    git(repo, "hash-object", "--", "fresh.txt");
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  it("never runs a clean filter configured in the repository while snapshotting or building the review context", () => {
+    const { repo, marker } = filteredRepository();
+    const base = headCommit(repo);
+    const checks: Array<[string, () => unknown]> = [
+      ["snapshot", () => repositorySnapshot(repo)],
+      ["workspace context", () => workspaceReviewContext(repo, base)],
+      ["bound context", () => bindWorkspaceReviewContext(repo, base)],
+      ["source paths", () => reviewSourcePaths(repo)],
+      ["base history", () => assertBaseOnHeadHistory(repo, base)],
+    ];
+    const ran: Record<string, boolean> = {};
+    for (const [name, check] of checks) {
+      rmSync(marker, { force: true });
+      check();
+      ran[name] = existsSync(marker);
+    }
+    expect(ran).toEqual({ snapshot: false, "workspace context": false, "bound context": false, "source paths": false, "base history": false });
+    expect(workspaceReviewContext(repo, base).files.map((file) => file.path)).toEqual(["a.txt", "fresh.txt"]);
+  });
+
+  it("still notices a change to a file the filter would have rewritten", () => {
+    const { repo } = filteredRepository();
+    const before = repositorySnapshot(repo);
+    writeFileSync(join(repo, "fresh.txt"), "fresher\n");
+    const edited = repositorySnapshot(repo);
+    writeFileSync(join(repo, "a.txt"), "tree\n");
+    expect(new Set([before, edited, repositorySnapshot(repo)]).size).toBe(3);
   });
 });
 

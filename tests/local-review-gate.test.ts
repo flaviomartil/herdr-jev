@@ -132,6 +132,15 @@ describe("local review gate", () => {
       .toMatchObject({ ok: true, value: { status: "ready" } });
   }, 60_000);
 
+  it("treats a verification whose snapshot no longer matches as a refusal, not an exception", async () => {
+    const run = newRun();
+    await verified(run.id);
+    writeFileSync(join(fixture.repo, "a.txt"), "changed after the verification\n");
+    expect(await localBackend.reviewJudge({ ...identity(run.id), commandJson: fixture.command("reviewer-approve"), scope: "default" }))
+      .toMatchObject({ ok: false, error: "review_verification_stale" });
+    expect(await localBackend.reviewStatus(identity(run.id))).toMatchObject({ ok: true, value: { status: "pending_verification" } });
+  });
+
   it("refuses a judge started against a different review base than the one verified", async () => {
     fixture.commit("a.txt", "one\ntwo\n");
     const run = newRun();
