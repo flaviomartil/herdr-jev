@@ -66,7 +66,8 @@ export function resolveHarnessBinary(): string | undefined {
 
 export const DELEGATION_INACTIVE = "delegation_inactive";
 
-let delegationInactiveObserved = false;
+const DELEGATION_INACTIVE_CACHE_MS = 60_000;
+let delegationInactiveUntil = 0;
 
 export function isDelegationInactive(error: unknown): boolean {
   const message = typeof error === "string" ? error : error instanceof Error ? error.message : undefined;
@@ -75,16 +76,16 @@ export function isDelegationInactive(error: unknown): boolean {
 
 export function noteDelegationInactive(error: unknown): boolean {
   if (!isDelegationInactive(error)) return false;
-  delegationInactiveObserved = true;
+  delegationInactiveUntil = Date.now() + DELEGATION_INACTIVE_CACHE_MS;
   return true;
 }
 
 export function harnessDelegationInactive(): boolean {
-  return delegationInactiveObserved;
+  return Date.now() < delegationInactiveUntil;
 }
 
 export function resetDelegationInactive(): void {
-  delegationInactiveObserved = false;
+  delegationInactiveUntil = 0;
 }
 
 export function isHarnessAvailable(): boolean {

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { explicitDelegationSelection } from "../../delegation/presets.js";
@@ -6,7 +6,8 @@ import { resolveStateDir } from "../../herdr/state-dir.js";
 import { harnessDelegationInactive, isHarnessAvailable, noteDelegationInactive } from "../binary.js";
 import { aiHarnessBackend } from "./ai-harness.js";
 import { localBackend } from "./local/index.js";
-import { hasLocalRun, hasLocalReview } from "./local/store.js";
+import { modDispatchId } from "./local/mod.js";
+import { hasLocalRun, hasLocalReview, reviewKey } from "./local/store.js";
 import type { BackendId, ExecutionBackend, PlannedStage } from "./types.js";
 
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
@@ -29,13 +30,24 @@ function withLocalFallback<T>(backend: ExecutionBackend, action: (backend: Execu
   }
 }
 
+function modMarker(id: string): ExecutionBackend | undefined {
+  return RUN_ID.test(id) ? recordedBackend(join(resolveStateDir(), "mod-backends", `${id}.json`)) : undefined;
+}
+
 export function createExecutionRun(request: Record<string, unknown>, planned: PlannedStage[]): { backend: ExecutionBackend; run: any } {
-  const { backend, value } = withLocalFallback(selectExecutionBackend(), (target) => target.create(request, planned));
+  const fixed = typeof request.dispatchId === "string" ? modMarker(request.dispatchId) : undefined;
+  const { backend, value } = withLocalFallback(fixed ?? selectExecutionBackend(), (target) => target.create(request, planned));
   return { backend, run: value };
 }
 
+function dispatchMarker(request: Record<string, unknown>): ExecutionBackend | undefined {
+  try { return modMarker(modDispatchId(String(request.session), String(request.turn))); } catch { return undefined; }
+}
+
 export function recordModDelegation(request: Record<string, unknown>): any {
-  return withLocalFallback(selectExecutionBackend(), (target) => target.modDelegation(request)).value;
+  const { backend, value } = withLocalFallback(dispatchMarker(request) ?? selectExecutionBackend(), (target) => target.modDelegation(request));
+  if (typeof value?.id === "string" && RUN_ID.test(value.id)) recordFirst("mod-backends", `${value.id}.json`, backend.id);
+  return value;
 }
 
 function markerPath(id: string): string {
@@ -61,11 +73,38 @@ export function backendForRun(id: string): ExecutionBackend {
   return RUN_ID.test(id) && hasLocalRun(id) ? localBackend : aiHarnessBackend;
 }
 
+function recordedBackend(path: string): ExecutionBackend | undefined {
+  try {
+    const recorded = JSON.parse(readFileSync(path, "utf8"))?.backend;
+    if (recorded === "ai-harness" || recorded === "local") return backendById(recorded);
+  } catch {}
+  return undefined;
+}
+
+function recordFirst(directory: string, name: string, backend: BackendId): void {
+  const path = join(resolveStateDir(), directory, name);
+  const temporary = `${path}.${randomBytes(8).toString("hex")}.tmp`;
+  try {
+    mkdirSync(join(resolveStateDir(), directory), { recursive: true, mode: 0o700 });
+    writeFileSync(temporary, JSON.stringify({ backend }), { mode: 0o600 });
+    linkSync(temporary, path);
+  } catch {} finally {
+    try { unlinkSync(temporary); } catch {}
+  }
+}
+
 export function backendForReview(session: string, cwd: string, client: string): ExecutionBackend {
   if (RUN_ID.test(session) && (existsSync(markerPath(session)) || hasLocalRun(session))) return backendForRun(session);
-  return hasLocalReview({ client, session, cwd }) ? localBackend : selectExecutionBackend();
+  const name = `${reviewKey({ client, session, cwd })}.json`;
+  const recorded = recordedBackend(join(resolveStateDir(), "review-backends", name));
+  if (recorded) return recorded;
+  const backend = hasLocalReview({ client, session, cwd }) ? localBackend : selectExecutionBackend();
+  recordFirst("review-backends", name, backend.id);
+  return backend;
 }
 
 export function backendForObservation(session: string, turn: string): ExecutionBackend {
+  const recorded = modMarker(modDispatchId(session, turn));
+  if (recorded) return recorded;
   return localBackend.modDelegation({ session, turn }, "status") ? localBackend : selectExecutionBackend();
 }

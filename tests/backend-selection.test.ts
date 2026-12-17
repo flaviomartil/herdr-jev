@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
 import { localBackend } from "../src/harness/backend/local/index.js";
-import { backendForRun, createExecutionRun, recordRunBackend, selectExecutionBackend } from "../src/harness/backend/select.js";
-import { DELEGATION_INACTIVE, resetHarnessCaches, resolveHarnessDelegation } from "../src/harness/bridge.js";
+import { backendForObservation, backendForReview, backendForRun, createExecutionRun, recordModDelegation, recordRunBackend, selectExecutionBackend } from "../src/harness/backend/select.js";
+import { DELEGATION_INACTIVE, createWorkerRun, resetHarnessCaches, resolveHarnessDelegation } from "../src/harness/bridge.js";
 import { describeRun, resumePipeline } from "../src/orchestration/pipeline.js";
 import { createFakeHarness, type FakeHarness } from "./fake-harness.js";
 import { installFakeClients, type FakeClients } from "./fake-clients.js";
@@ -109,6 +109,24 @@ describe("delegation switched off in ai-harness", () => {
     expect(harness!.callsFor("delegation-plan")).toHaveLength(1);
   });
 
+  it("recovers the ai-harness backend and its plan once the inactive observation expires", () => {
+    install({ FAKE_INACTIVE: "1" });
+    expect(resolveHarnessDelegation("claude", true, { complexity: "moderate" })).toMatchObject({ mode: "delegate", profile: { id: "preset:mixed" } });
+    expect(selectExecutionBackend().id).toBe("local");
+    delete process.env.FAKE_INACTIVE;
+    expect(selectExecutionBackend().id).toBe("local");
+    const realNow = Date.now;
+    Date.now = () => realNow() + 59_000;
+    try { expect(selectExecutionBackend().id).toBe("local"); } finally { Date.now = realNow; }
+    Date.now = () => realNow() + 61_000;
+    try {
+      expect(selectExecutionBackend().id).toBe("ai-harness");
+      expect(resolveHarnessDelegation("claude", true, { complexity: "moderate" })).toMatchObject({ mode: "delegate", profile: { id: "fake-profile" } });
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
   it("creates the run locally when the binary refuses to create it", () => {
     install({ FAKE_INACTIVE: "1" });
     expect(selectExecutionBackend().id).toBe("ai-harness");
@@ -145,4 +163,42 @@ describe("delegation switched off in ai-harness", () => {
   function aiBackendCreate() {
     return backendForRun("00000000-0000-4000-8000-0000000000aa").create(pipelineRequest(fixture.repo), planned);
   }
+
+  it("keeps the review and the dispatch decision on the backend that recorded them after the preset changes", () => {
+    process.env.HERDR_JEV_DELEGATION_PRESET = "solo";
+    expect(backendForReview("review-one", fixture.repo, "claude").id).toBe("local");
+    const request = { session: "s1", turn: "t1", client: "claude", role: "advisor", work: "substantive", complexity: "moderate", availableModels: [], availableClients: [],
+      objectiveDigest: digest("objective"), repositoryDigest: digest(fixture.repo), shadow: false };
+    expect(recordModDelegation(request).activation).toBe("active");
+    delete process.env.HERDR_JEV_DELEGATION_PRESET;
+    install();
+    expect(selectExecutionBackend().id).toBe("ai-harness");
+    expect(backendForReview("review-one", fixture.repo, "claude").id).toBe("local");
+    expect(backendForObservation("s1", "t1").id).toBe("local");
+
+    expect(backendForReview("review-two", fixture.repo, "claude").id).toBe("ai-harness");
+    process.env.HERDR_JEV_DELEGATION_PRESET = "solo";
+    expect(selectExecutionBackend().id).toBe("local");
+    expect(backendForReview("review-two", fixture.repo, "claude").id).toBe("ai-harness");
+  });
+
+  it("treats a mistyped preset as not chosen: keeps ai-harness, warns once and never sends a worker run to the local backend", () => {
+    install();
+    process.env.HERDR_JEV_DELEGATION_PRESET = "sollo-warning";
+    const written: string[] = [];
+    const original = process.stderr.write;
+    process.stderr.write = ((chunk: string | Uint8Array) => { written.push(String(chunk)); return true; }) as typeof process.stderr.write;
+    try {
+      expect(selectExecutionBackend().id).toBe("ai-harness");
+      expect(selectExecutionBackend().id).toBe("ai-harness");
+      expect(resolveHarnessDelegation("claude", true, { complexity: "moderate" })).toMatchObject({ mode: "delegate", profile: { id: "fake-profile" } });
+      createWorkerRun({ client: "claude", model: "claude-sonnet-5-5", role: "implementer", cwd: fixture.repo, pane: "p1", handle: "h1", objectiveDigest: digest("worker") });
+    } finally {
+      process.stderr.write = original;
+    }
+    expect(written.filter((line) => line.includes("sollo-warning"))).toHaveLength(1);
+    expect(written.join("")).toContain("expected one of solo, mixed");
+    expect(localBackend.list({ limit: 10, kind: "all" })).toEqual([]);
+    expect(harness!.callsFor("external-run").some((call) => call.includes("worker-create"))).toBe(true);
+  });
 });
