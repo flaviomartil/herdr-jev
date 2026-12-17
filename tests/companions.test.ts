@@ -7,9 +7,11 @@ import { studio, studioEventPane } from "../src/herdr/studio.js";
 import { codexEffortScreen, changeEffort } from "../src/herdr/effort.js";
 import { openSession, sessionRow } from "../src/herdr/sessions.js";
 import type { RunCommand } from "../src/herdr/client.js";
+import { checkHarnessStatus } from "../src/harness/bridge.js";
 
 const success = (result: unknown) => ({ ok: true, code: 0, stdout: JSON.stringify({ result }), stderr: "" });
 const unlocked = async () => async () => {};
+const hasHarness = checkHarnessStatus().available;
 
 test("studio preserves source, reuses panes, scopes events and keeps completion reported", async () => {
   const source = { pane_id: "w1:p1", tab_id: "w1:t1", agent: "codex", agent_status: "working", cwd: "/tmp/repo",
@@ -102,7 +104,7 @@ test("session selection uses exact native identity and refuses duplicate live se
   expect(calls.at(-1)).toContain("HERDR_JEV_RESUME_SESSION=codex:abcdef");
 });
 
-test("openSession normalizes agy and antigravity client aliases across live focus, conflict checks, and resume dispatch", async () => {
+test.skipIf(!hasHarness)("openSession normalizes agy and antigravity client aliases across live focus, conflict checks, and resume dispatch", async () => {
   const antigravitySession = {
     key: "antigravity:conv-1",
     native_id: "conv-1",
