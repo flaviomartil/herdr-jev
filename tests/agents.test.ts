@@ -473,6 +473,7 @@ describe("pipeline reviewer stage in the agents view", () => {
     });
     expect(groups[0]!.rows.map((row) => `${row.runId}:${row.role}`)).toEqual(["run-1:implementer", "run-1:reviewer", "run-2:implementer", "run-2:reviewer"]);
     expect(groups[0]!.rows.map((row) => row.handle)).toEqual(["jev-impl-1", "jev-review-1", "jev-impl-2", "jev-review-2"]);
+    expect(groups[0]!.rows.map((row) => row.slot)).toEqual([1, 2, 3, 4]);
   });
 
   test("does not list a reviewer that has not started", async () => {

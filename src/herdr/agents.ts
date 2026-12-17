@@ -406,7 +406,11 @@ export async function buildAgentsView(
   }
 
   const result: AgentProjectGroup[] = [];
-  for (const [project, rows] of groupsMap) result.push({ project, rows });
+  let shown = 0;
+  for (const [project, rows] of groupsMap) {
+    for (const row of rows) row.slot = ++shown;
+    result.push({ project, rows });
+  }
 
   return result;
 }
