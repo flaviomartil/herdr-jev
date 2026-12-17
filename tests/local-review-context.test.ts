@@ -2,11 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { repositorySnapshot } from "../src/harness/backend/local/review-context.js";
+import { repositorySnapshot, reviewSourcePaths } from "../src/harness/backend/local/review-context.js";
 import { POSIX_MODES, createTestStateDir } from "./helpers.js";
 import { createLocalFixture, type LocalFixture } from "./local-fixture.js";
 
 const GIT = existsSync("/usr/bin/git") ? "/usr/bin/git" : "git";
+const MKFIFO = "/usr/bin/mkfifo";
 const CHILD = resolve(import.meta.dir, "fixtures/local-snapshot-child.ts");
 
 let state: ReturnType<typeof createTestStateDir>;
@@ -33,6 +34,13 @@ async function snapshotInChild(budgetMs: number, killAfterMs: number): Promise<{
   return { result: killed ? undefined : JSON.parse(text), elapsed: Date.now() - started, killed };
 }
 
+describe("review source paths", () => {
+  it("lists tracked and untracked files in code unit order", () => {
+    for (const name of ["b.txt", "B.txt", "_x.txt", "Z.txt", "\u00e9.txt"]) writeFileSync(join(fixture.repo, name), "x\n");
+    expect(reviewSourcePaths(fixture.repo)).toEqual(["B.txt", "Z.txt", "_x.txt", "a.txt", "b.txt", "\u00e9.txt"]);
+  });
+});
+
 describe("repository snapshot", () => {
   it("never runs a filesystem monitor configured in the repository", () => {
     const marker = join(fixture.dir, "fsmonitor-ran");
@@ -43,9 +51,9 @@ describe("repository snapshot", () => {
     expect(existsSync(marker)).toBe(false);
   });
 
-  it.skipIf(!POSIX_MODES)("fails within its budget when an untracked path never finishes reading", async () => {
+  it.skipIf(!POSIX_MODES || !existsSync(MKFIFO))("fails within its budget when an untracked path never finishes reading", async () => {
     const fifo = join(fixture.dir, "never-ends");
-    expect(spawnSync("mkfifo", [fifo]).status).toBe(0);
+    expect(spawnSync(MKFIFO, [fifo]).status).toBe(0);
     symlinkSync(fifo, join(fixture.repo, "link"));
     const outcome = await snapshotInChild(1_000, 20_000);
     expect(outcome.killed).toBe(false);

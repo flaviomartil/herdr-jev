@@ -134,7 +134,7 @@ export function workspaceReviewContext(cwd: string, baseRef: string, headRef = "
 }
 
 export function reviewSourcePaths(cwd: string): string[] {
-  return decode(git(cwd, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])).sort();
+  return decode(git(cwd, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])).sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
 }
 
 export function repositorySnapshot(cwd: string, budgetMs = SNAPSHOT_BUDGET_MS): string {
