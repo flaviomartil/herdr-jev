@@ -60,7 +60,7 @@ export function gitEnvironment(platform: NodeJS.Platform = process.platform, bas
   return env;
 }
 
-const FILTER_DRIVER_KEY = "^filter\\..+\\.(clean|smudge|process)$";
+const FILTER_DRIVER_KEY = "^filter\\..+\\.(clean|smudge|process|required)$";
 
 function spawnGit(cwd: string, args: string[], env: Record<string, string>, limits: { maxBuffer?: number; timeout?: number }) {
   const result = spawnSync(GIT, ["--no-pager", "--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "diff.external=", ...args], {
@@ -78,7 +78,7 @@ function disabledFilterDrivers(cwd: string, env: Record<string, string>): Record
   const overrides: Record<string, string> = { GIT_CONFIG_COUNT: String(names.length) };
   names.forEach((name, index) => {
     overrides[`GIT_CONFIG_KEY_${index}`] = name;
-    overrides[`GIT_CONFIG_VALUE_${index}`] = "";
+    overrides[`GIT_CONFIG_VALUE_${index}`] = name.endsWith(".required") ? "false" : "";
   });
   return overrides;
 }

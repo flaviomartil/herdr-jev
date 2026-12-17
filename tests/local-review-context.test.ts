@@ -218,6 +218,68 @@ describe("repository filters", () => {
   });
 });
 
+describe("required repository filters", () => {
+  function requiredFilterRepository(): { repo: string; marker: string; base: string } {
+    const marker = join(fixture.dir, "required-filter-ran");
+    const filter = fixture.script("required-filter", `const { readFileSync, writeFileSync } = require("node:fs"); writeFileSync(${JSON.stringify(marker)}, "ran"); process.stdout.write(readFileSync(0));`);
+    const repo = fixture.repo;
+    git(repo, "config", "filter.crypt.clean", filter);
+    git(repo, "config", "filter.crypt.smudge", filter);
+    git(repo, "config", "filter.crypt.required", "true");
+    writeFileSync(join(repo, ".gitattributes"), "secret.env filter=crypt\n");
+    writeFileSync(join(repo, "secret.env"), "K=1\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "filtered");
+    rmSync(marker, { force: true });
+    return { repo, marker, base: headCommit(repo) };
+  }
+
+  it("is a real hazard: without neutralizing it a required filter fails the plain diff", () => {
+    const { repo } = requiredFilterRepository();
+    git(repo, "config", "filter.crypt.clean", "");
+    writeFileSync(join(repo, "a.txt"), "two\n");
+    expect(() => git(repo, "diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD")).toThrow("failed");
+  });
+
+  it("snapshots and builds the context without running the filter, whatever file changed", () => {
+    const { repo, marker, base } = requiredFilterRepository();
+    for (const change of [() => writeFileSync(join(repo, "a.txt"), "two\n"), () => writeFileSync(join(repo, "secret.env"), "K=2\n"), () => spawnSync("touch", ["-d", "2001-01-01", join(repo, "secret.env")])]) {
+      change();
+      expect(repositorySnapshot(repo)).toMatch(/^[0-9a-f]{64}$/);
+      expect(workspaceReviewContext(repo, base).files.length).toBeGreaterThan(0);
+      expect(bindWorkspaceReviewContext(repo, base).snapshot).toMatch(/^[0-9a-f]{64}$/);
+      expect(reviewSourcePaths(repo)).toContain("secret.env");
+      expect(existsSync(marker)).toBe(false);
+    }
+  });
+
+  it("covers the unfiltered working tree content of a filtered file and repeats the same value", () => {
+    const { repo } = requiredFilterRepository();
+    const first = repositorySnapshot(repo);
+    expect(repositorySnapshot(repo)).toBe(first);
+    writeFileSync(join(repo, "secret.env"), "K=2\n");
+    const edited = repositorySnapshot(repo);
+    expect(edited).not.toBe(first);
+    expect(repositorySnapshot(repo)).toBe(edited);
+    writeFileSync(join(repo, "secret.env"), "K=1\n");
+    expect(repositorySnapshot(repo)).toBe(first);
+  });
+
+  it("lets verify and judge agree on a repository with a required filter and stales the verification when the filtered file changes", async () => {
+    const { repo } = requiredFilterRepository();
+    const identity = { client: "claude", session: "required-filter", cwd: repo };
+    const clients = installFakeClients(["claude", "codex"]);
+    try {
+      expect(await localBackend.reviewVerify({ ...identity, commandJson: fixture.command("verify-pass"), scopes: ["default"] })).toMatchObject({ ok: true });
+      expect(await localBackend.reviewJudge({ ...identity, commandJson: fixture.command("reviewer-approve"), scope: "default" })).toMatchObject({ ok: true, value: { status: "ready" } });
+      const stale = { ...identity, session: "required-filter-stale" };
+      await localBackend.reviewVerify({ ...stale, commandJson: fixture.command("verify-pass"), scopes: ["default"] });
+      writeFileSync(join(repo, "secret.env"), "K=changed after verify\n");
+      expect(await localBackend.reviewJudge({ ...stale, commandJson: fixture.command("reviewer-approve"), scope: "default" })).toMatchObject({ ok: false, error: "review_verification_stale" });
+    } finally { clients.restore(); }
+  }, 60_000);
+});
+
 describe("repository snapshot", () => {
   it("never runs a filesystem monitor configured in the repository", () => {
     const marker = join(fixture.dir, "fsmonitor-ran");
