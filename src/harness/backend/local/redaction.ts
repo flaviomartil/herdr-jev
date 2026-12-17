@@ -1,8 +1,8 @@
 const PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
-  ["authorization_header", /^\s*(?:authorization|proxy-authorization)\s*:\s*[^\r\n]+$/gim],
-  ["cookie_header", /^\s*(?:cookie|set-cookie)\s*:\s*[^\r\n]+$/gim],
+  ["authorization_header", /^[^\S\r\n]*(?:authorization|proxy-authorization)\s*:\s*[^\r\n]+$/gim],
+  ["cookie_header", /^[^\S\r\n]*(?:cookie|set-cookie)\s*:\s*[^\r\n]+$/gim],
   ["private_key", /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|$)/g],
-  ["secret_assignment", /^\s*[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|ACCESS_KEY)[A-Z0-9_]*\s*[:=]\s*([^\r\n]+)$/gim],
+  ["secret_assignment", /^[^\S\r\n]*(?=[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|ACCESS_KEY))[A-Z0-9_]+\s*[:=]\s*([^\r\n]+)$/gim],
   ["aws_access_key", /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g],
   ["provider_token", /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{16,})\b/g],
   ["jwt", /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g],

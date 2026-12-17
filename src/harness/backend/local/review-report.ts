@@ -66,13 +66,19 @@ export function parseReviewTimeout(value: number | undefined): number {
   return value;
 }
 
+export function trimTrailingReplacement(text: string): string {
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) === 0xfffd) end--;
+  return text.slice(0, end);
+}
+
 function capBytes(text: string, limit: number): { text: string; truncated: boolean } {
   const bytes = Buffer.from(text, "utf8");
   if (bytes.byteLength <= limit) return { text, truncated: false };
   const room = Math.max(0, limit - Buffer.byteLength(TRUNCATION_MARKER));
   const head = Math.floor(room * HEAD_SHARE);
   const tail = room - head;
-  const first = bytes.subarray(0, head).toString("utf8").replace(/�+$/, "");
+  const first = trimTrailingReplacement(bytes.subarray(0, head).toString("utf8"));
   const last = tail ? bytes.subarray(bytes.byteLength - tail).toString("utf8").replace(/^�+/, "") : "";
   return { text: first + TRUNCATION_MARKER + last, truncated: true };
 }
