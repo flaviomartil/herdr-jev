@@ -10,7 +10,7 @@ import {
   type RoutingConfig,
 } from "./pins.js";
 import { Health } from "../failover/health.js";
-import { readUsageQuota } from "../harness/bridge.js";
+import { readUsageQuota } from "../harness/quota.js";
 import { isTestGuardActive, resolveStateDir } from "../herdr/state-dir.js";
 import {
   normalizeRoleToTier,

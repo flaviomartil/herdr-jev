@@ -7,7 +7,7 @@ import { classifyHerdrError } from "./errors.js";
 import { inspectPromptBoxAnsi } from "./prompt-box.js";
 import type { ClientKind, HerdrCommandResult, RoleKind, ReasoningEffort } from "../types/index.js";
 import { reserveHerdrHandle } from "./reservation.js";
-import { hasExhaustedUsageQuota } from "../harness/bridge.js";
+import { hasExhaustedUsageQuota } from "../harness/quota.js";
 import { readGridWorkerRecords } from "./launcher.js";
 import { resolveHerdrContext } from "./context.js";
 

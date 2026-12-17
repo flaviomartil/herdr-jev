@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { hasExhaustedUsageQuota } from "../harness/bridge.js";
+import { hasExhaustedUsageQuota } from "../harness/quota.js";
 import { Health } from "../failover/health.js";
 import { isTestGuardActive, resolveConfigDir, resolveConfigDirs } from "../herdr/state-dir.js";
 import {

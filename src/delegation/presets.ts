@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { resolveBaseClientKind } from "../config/aliases.js";
 import { recommendConfiguration, scanInstalledHarnesses } from "../discovery/harness-detector.js";
-import type { DelegationInput, HarnessDecision, HarnessStage } from "../harness/bridge.js";
+import type { DelegationInput, HarnessDecision, HarnessStage } from "../harness/decision.js";
 import { isTestSafeBinary } from "../herdr/client.js";
 import { builtinLaunchArgs } from "../herdr/launcher.js";
 import { isTestGuardActive, resolveStateDir } from "../herdr/state-dir.js";

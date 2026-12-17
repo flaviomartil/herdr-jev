@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import type { BaseClientKind } from "../types/index.js";
 import { BASE_CLIENTS, resolveClientExecutable } from "../config/aliases.js";
 import { loadBaseCatalog, loadQuotaRecords } from "../config/catalog.js";
-import { hasExhaustedUsageQuota, readUsageQuota } from "../harness/bridge.js";
+import { hasExhaustedUsageQuota, readUsageQuota } from "../harness/quota.js";
 
 export interface DetectedHarness {
   client: BaseClientKind;
