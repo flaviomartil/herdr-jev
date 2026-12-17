@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { localBackend } from "../src/harness/backend/local/index.js";
 import { backendForObservation, backendForReview, backendForRun, createExecutionRun, recordModDelegation, recordRunBackend, selectExecutionBackend } from "../src/harness/backend/select.js";
 import { DELEGATION_INACTIVE, createWorkerRun, resetHarnessCaches, resolveHarnessDelegation } from "../src/harness/bridge.js";
@@ -95,6 +97,24 @@ describe("execution backend selection", () => {
 
   it("falls back to the ai-harness backend for an unrecorded run it does not own", () => {
     expect(backendForRun("00000000-0000-4000-8000-0000000000bb").id).toBe("ai-harness");
+  });
+
+  it("prunes review markers older than 30 days when recording a new one", () => {
+    const directory = join(state.stateDir, "review-backends");
+    mkdirSync(directory, { recursive: true });
+    const oldMarker = join(directory, "old.json");
+    const recentMarker = join(directory, "recent.json");
+    writeFileSync(oldMarker, "{}");
+    writeFileSync(recentMarker, "{}");
+    const now = Date.now() / 1000;
+    utimesSync(oldMarker, now - 31 * 24 * 60 * 60, now - 31 * 24 * 60 * 60);
+    utimesSync(recentMarker, now - 24 * 60 * 60, now - 24 * 60 * 60);
+
+    backendForReview("prune-session", fixture.repo, "claude");
+
+    expect(existsSync(oldMarker)).toBe(false);
+    expect(existsSync(recentMarker)).toBe(true);
+    expect(readdirSync(directory).some((entry) => entry !== "recent.json")).toBe(true);
   });
 });
 

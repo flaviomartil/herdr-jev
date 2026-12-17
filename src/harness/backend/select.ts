@@ -1,4 +1,4 @@
-import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { explicitDelegationSelection } from "../../delegation/presets.js";
@@ -11,6 +11,7 @@ import { hasLocalRun, hasLocalReview, reviewKey } from "./local/store.js";
 import type { BackendId, ExecutionBackend, PlannedStage } from "./types.js";
 
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
+const MARKER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 function backendById(id: BackendId): ExecutionBackend {
   return id === "local" ? localBackend : aiHarnessBackend;
@@ -91,6 +92,18 @@ function recordFirst(directory: string, name: string, backend: BackendId): void 
   } catch {} finally {
     try { unlinkSync(temporary); } catch {}
   }
+  try {
+    const cutoff = Date.now() - MARKER_TTL_MS;
+    const directoryPath = join(resolveStateDir(), directory);
+    for (const entry of readdirSync(directoryPath)) {
+      if (entry === name) continue;
+      try {
+        const entryPath = join(directoryPath, entry);
+        const stat = statSync(entryPath);
+        if (stat.isFile() && stat.mtimeMs < cutoff) unlinkSync(entryPath);
+      } catch {}
+    }
+  } catch {}
 }
 
 export function backendForReview(session: string, cwd: string, client: string): ExecutionBackend {
