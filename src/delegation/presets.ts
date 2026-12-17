@@ -51,14 +51,27 @@ function isPresetName(name: unknown): name is DelegationPresetName {
   return typeof name === "string" && validName(name) && Object.hasOwn(DELEGATION_PRESETS, name);
 }
 
-export function readDelegationSelection(stateDir?: string): { name: DelegationPresetName; source: "user" | "setup" } | null {
+type SelectionFile = { state: "missing" } | { state: "damaged" } | { state: "valid"; selection: { name: DelegationPresetName; source: "user" | "setup" } };
+
+function readSelectionFile(stateDir?: string): SelectionFile {
+  let raw: string;
   try {
-    const parsed = JSON.parse(readFileSync(join(stateDir ?? resolveStateDir(), SELECTION_FILE), "utf8"));
-    if (!isPresetName(parsed?.preset) || (parsed.source !== "user" && parsed.source !== "setup")) return null;
-    return { name: parsed.preset, source: parsed.source };
-  } catch {
-    return null;
+    raw = readFileSync(join(stateDir ?? resolveStateDir(), SELECTION_FILE), "utf8");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? { state: "missing" } : { state: "damaged" };
   }
+  try {
+    const parsed = JSON.parse(raw);
+    if (!isPresetName(parsed?.preset) || (parsed.source !== "user" && parsed.source !== "setup")) return { state: "damaged" };
+    return { state: "valid", selection: { name: parsed.preset, source: parsed.source } };
+  } catch {
+    return { state: "damaged" };
+  }
+}
+
+export function readDelegationSelection(stateDir?: string): { name: DelegationPresetName; source: "user" | "setup" } | null {
+  const file = readSelectionFile(stateDir);
+  return file.state === "valid" ? file.selection : null;
 }
 
 export function writeDelegationSelection(name: string, source: "user" | "setup", stateDir?: string): string {
@@ -116,10 +129,12 @@ export interface DelegationSetupResult {
 }
 
 export function recordDelegationPreset(healthy: readonly string[], options: { dryRun?: boolean; stateDir?: string } = {}): DelegationSetupResult {
-  const existing = readDelegationSelection(options.stateDir);
+  const file = readSelectionFile(options.stateDir);
+  const existing = file.state === "valid" ? file.selection : null;
   if (existing?.source === "user" || !healthy.length) {
     return { preset: existing?.name ?? null, source: existing?.source ?? null, changed: false, applied: false };
   }
+  if (file.state === "damaged") return { preset: null, source: null, changed: false, applied: false, error: "delegation_preset_unreadable" };
   const preset = defaultDelegationPreset(healthy);
   const changed = existing?.name !== preset;
   const applied = changed && !options.dryRun;

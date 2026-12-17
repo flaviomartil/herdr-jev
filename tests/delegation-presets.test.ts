@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { markModelExhausted, resetQuotas } from "../src/config/catalog.js";
@@ -326,6 +326,33 @@ describe("delegation preset state", () => {
     writeDelegationSelection("mixed", "user", dir);
     expect(recordDelegationPreset(["claude"], { stateDir: dir })).toEqual({ preset: "mixed", source: "user", changed: false, applied: false });
     expect(readDelegationSelection(dir)).toEqual({ name: "mixed", source: "user" });
+  });
+});
+
+describe("delegation preset state that is damaged", () => {
+  const damaged = { preset: null, source: null, changed: false, applied: false, error: "delegation_preset_unreadable" };
+
+  it("setup keeps a corrupt, unknown or unreadable preset file and reports it", () => {
+    const dir = join(scratch, "damaged");
+    const path = writeDelegationSelection("mixed", "setup", dir);
+    for (const content of ["{", "", "[]", JSON.stringify({ preset: "turbo", source: "user" }), JSON.stringify({ preset: "solo", source: "other" })]) {
+      writeFileSync(path, content);
+      expect(recordDelegationPreset(["claude", "codex"], { stateDir: dir })).toEqual(damaged);
+      expect(recordDelegationPreset(["claude", "codex"], { stateDir: dir, dryRun: true })).toEqual(damaged);
+      expect(readFileSync(path, "utf8")).toBe(content);
+      expect(readDelegationSelection(dir)).toBeNull();
+    }
+    rmSync(path);
+    mkdirSync(path);
+    expect(recordDelegationPreset(["claude", "codex"], { stateDir: dir })).toEqual(damaged);
+    expect(statSync(path).isDirectory()).toBe(true);
+  });
+
+  it("setup still records the default when the file is missing or valid", () => {
+    const dir = join(scratch, "intact");
+    expect(recordDelegationPreset(["claude", "codex"], { stateDir: dir })).toEqual({ preset: "mixed", source: "setup", changed: true, applied: true });
+    expect(recordDelegationPreset(["claude"], { stateDir: dir })).toEqual({ preset: "solo", source: "setup", changed: true, applied: true });
+    expect(readDelegationSelection(dir)).toEqual({ name: "solo", source: "setup" });
   });
 });
 
