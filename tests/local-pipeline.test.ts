@@ -39,7 +39,9 @@ if (handoff) {
   writeFileSync(handoff, "Changed a.txt. Checks pass.\\n");
   process.exit(0);
 }
-if (process.env.FAKE_REVIEW === "reject") {
+if (process.env.FAKE_REVIEW === "silent") {
+  console.log("no verdict yet");
+} else if (process.env.FAKE_REVIEW === "reject") {
   console.log("a.txt is wrong");
   ${reviewReportSource(REVIEW_FINDING)}
   console.log("REVIEW_GATE_VERDICT: CHANGES_REQUIRED");
@@ -214,6 +216,21 @@ describe("delegated run without ai-harness", () => {
     const resumed = await resumePipeline(first.run.id, options()) as any;
     expect(resumed.run.stages.map((stage: any) => stage.state)).toEqual(["verified", "verified"]);
     expect(harness.callsFor("external-run")).toEqual([]);
+  });
+
+  it.each(["silent", "reject"])("keeps a failed reviewer fenced from a retry while its review is not ready (%s)", async (review) => {
+    process.env.FAKE_REVIEW = review;
+    const first = await runPipeline(plan(), options()) as any;
+    expect(first.run.stages[1].state).toBe("failed");
+    const identity = { client: first.run.client, session: first.run.id, cwd: fixture.repo };
+    const before = (await localBackend.reviewStatus(identity) as any).value.status;
+    expect(before).not.toBe("ready");
+    process.env.FAKE_REVIEW = "approve";
+    const retried = await resumePipeline(first.run.id, options({ fromFailed: true })) as any;
+    expect(retried.error).toBe("execution_requires_reconciliation");
+    expect(retried.run.stages[1].state).toBe("failed");
+    expect(retried.run.stages[1].history ?? []).toHaveLength(0);
+    expect((await localBackend.reviewStatus(identity) as any).value.status).toBe(before);
   });
 
   it("honors an explicit preset in the execution even when ai-harness is installed", async () => {
