@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { localBackend } from "../src/harness/backend/local/index.js";
+import { modDispatchId } from "../src/harness/backend/local/mod.js";
 import { backendForObservation, backendForReview, backendForRun, createExecutionRun, recordModDelegation, recordRunBackend, selectExecutionBackend } from "../src/harness/backend/select.js";
 import { DELEGATION_INACTIVE, createWorkerRun, resetHarnessCaches, resolveHarnessDelegation } from "../src/harness/bridge.js";
 import { describeRun, resumePipeline } from "../src/orchestration/pipeline.js";
@@ -200,6 +201,41 @@ describe("delegation switched off in ai-harness", () => {
     process.env.HERDR_JEV_DELEGATION_PRESET = "solo";
     expect(selectExecutionBackend().id).toBe("local");
     expect(backendForReview("review-two", fixture.repo, "claude").id).toBe("ai-harness");
+  });
+
+  describe("a dispatch recorded in ai-harness when it reports delegation inactive", () => {
+    const dispatchRequest = () => ({ session: "s-fall", turn: "t-fall", client: "claude", role: "advisor", work: "substantive", complexity: "moderate", availableModels: [],
+      availableClients: ["claude", "codex"], objectiveDigest: digest("objective"), repositoryDigest: digest(realpathSync(fixture.repo)), shadow: false });
+    const id = () => modDispatchId("s-fall", "t-fall");
+    const mark = (directory: string, name: string) => {
+      mkdirSync(join(state.stateDir, directory), { recursive: true });
+      writeFileSync(join(state.stateDir, directory, `${name}.json`), JSON.stringify({ backend: "ai-harness" }));
+    };
+
+    it("keeps its observation where the fallback recorded it", () => {
+      install();
+      mark("mod-backends", id());
+      expect(backendForObservation("s-fall", "t-fall").id).toBe("ai-harness");
+      process.env.FAKE_INACTIVE = "1";
+      const observation = recordModDelegation(dispatchRequest());
+      expect(observation.id).toBe(id());
+      delete process.env.FAKE_INACTIVE;
+      expect(backendForObservation("s-fall", "t-fall").id).toBe("local");
+      expect(backendForObservation("s-fall", "t-fall").modDelegation({ session: "s-fall", turn: "t-fall" }, "status")?.id).toBe(observation.id);
+      expect(recordModDelegation(dispatchRequest()).id).toBe(observation.id);
+    });
+
+    it("never moves a dispatch to the local backend once ai-harness holds its run", () => {
+      install();
+      mark("mod-backends", id());
+      mark("run-backends", id());
+      process.env.FAKE_INACTIVE = "1";
+      expect(() => recordModDelegation(dispatchRequest())).toThrow("delegation_inactive");
+      expect(localBackend.modDelegation({ session: "s-fall", turn: "t-fall" }, "status")).toBeNull();
+      expect(() => createExecutionRun({ ...pipelineRequest(fixture.repo), dispatchId: id(), session: "s-fall", turn: "t-fall" }, planned)).toThrow("delegation_inactive");
+      expect(existsSync(join(state.stateDir, "local-harness", "runs.db"))).toBe(false);
+      expect(backendForObservation("s-fall", "t-fall").id).toBe("ai-harness");
+    });
   });
 
   it("sends the local stage targets only to the local backend", () => {

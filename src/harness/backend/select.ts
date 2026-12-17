@@ -22,11 +22,16 @@ export function selectExecutionBackend(): ExecutionBackend {
   return isHarnessAvailable() && !harnessDelegationInactive() ? aiHarnessBackend : localBackend;
 }
 
-function withLocalFallback<T>(backend: ExecutionBackend, action: (backend: ExecutionBackend) => T): { backend: ExecutionBackend; value: T } {
+function harnessHoldsRun(id: string | undefined): boolean {
+  if (id === undefined || !RUN_ID.test(id)) return false;
+  try { return JSON.parse(readFileSync(markerPath(id), "utf8"))?.backend === "ai-harness"; } catch { return false; }
+}
+
+function withLocalFallback<T>(backend: ExecutionBackend, action: (backend: ExecutionBackend) => T, dispatchId?: string): { backend: ExecutionBackend; value: T } {
   try {
     return { backend, value: action(backend) };
   } catch (error) {
-    if (backend.id !== "ai-harness" || !noteDelegationInactive(error)) throw error;
+    if (backend.id !== "ai-harness" || !noteDelegationInactive(error) || harnessHoldsRun(dispatchId)) throw error;
     return { backend: localBackend, value: action(localBackend) };
   }
 }
@@ -37,18 +42,24 @@ function modMarker(id: string): ExecutionBackend | undefined {
 
 export function createExecutionRun(request: Record<string, unknown>, planned: PlannedStage[]): { backend: ExecutionBackend; run: any } {
   const fixed = typeof request.dispatchId === "string" ? modMarker(request.dispatchId) : undefined;
-  const { backend, value } = withLocalFallback(fixed ?? selectExecutionBackend(), (target) => target.create(request, planned));
+  const { backend, value } = withLocalFallback(fixed ?? selectExecutionBackend(), (target) => target.create(request, planned),
+    typeof request.dispatchId === "string" ? request.dispatchId : undefined);
   return { backend, run: value };
 }
 
-function dispatchMarker(request: Record<string, unknown>): ExecutionBackend | undefined {
-  try { return modMarker(modDispatchId(String(request.session), String(request.turn))); } catch { return undefined; }
+function dispatchIdOf(request: Record<string, unknown>): string | undefined {
+  try { return modDispatchId(String(request.session), String(request.turn)); } catch { return undefined; }
 }
 
 export function recordModDelegation(request: Record<string, unknown>): any {
   const { stages: _stages, ...external } = request;
-  const { backend, value } = withLocalFallback(dispatchMarker(request) ?? selectExecutionBackend(), (target) => target.modDelegation(target.id === "local" ? request : external));
-  if (typeof value?.id === "string" && RUN_ID.test(value.id)) recordFirst("mod-backends", `${value.id}.json`, backend.id);
+  const id = dispatchIdOf(request);
+  const fixed = id === undefined ? undefined : modMarker(id);
+  const { backend, value } = withLocalFallback(fixed ?? selectExecutionBackend(), (target) => target.modDelegation(target.id === "local" ? request : external), id);
+  if (typeof value?.id === "string" && RUN_ID.test(value.id)) {
+    if (fixed?.id === "ai-harness" && backend.id === "local") replaceMarker("mod-backends", `${value.id}.json`, backend.id);
+    else recordFirst("mod-backends", `${value.id}.json`, backend.id);
+  }
   return value;
 }
 
@@ -56,13 +67,17 @@ function markerPath(id: string): string {
   return join(resolveStateDir(), "run-backends", `${id}.json`);
 }
 
-export function recordRunBackend(id: string, backend: BackendId): void {
-  if (!RUN_ID.test(id)) throw new Error("invalid_run_id");
-  const path = markerPath(id);
-  mkdirSync(join(resolveStateDir(), "run-backends"), { recursive: true, mode: 0o700 });
+function replaceMarker(directory: string, name: string, backend: BackendId): void {
+  const path = join(resolveStateDir(), directory, name);
+  mkdirSync(join(resolveStateDir(), directory), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${randomBytes(8).toString("hex")}.tmp`;
   writeFileSync(temporary, JSON.stringify({ backend }), { mode: 0o600 });
   renameSync(temporary, path);
+}
+
+export function recordRunBackend(id: string, backend: BackendId): void {
+  if (!RUN_ID.test(id)) throw new Error("invalid_run_id");
+  replaceMarker("run-backends", `${id}.json`, backend);
 }
 
 export function backendForRun(id: string, unrecorded: ExecutionBackend = aiHarnessBackend): ExecutionBackend {
