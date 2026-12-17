@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
+import { createHash } from "node:crypto";
 import { resetHarnessCaches } from "../src/harness/bridge.js";
+import { recordLocalMod } from "../src/harness/backend/local/mod.js";
 import { createFakeHarness, type FakeHarness } from "./fake-harness.js";
+import { installFakeClients, type FakeClients } from "./fake-clients.js";
 import { createTestStateDir } from "./helpers.js";
 
 const CLI = resolve(import.meta.dir, "../src/cli.ts");
@@ -38,5 +41,31 @@ describe("run commands when ai-harness reports delegation inactive", () => {
     const result = spawnSync(process.execPath, [CLI, "mod-status", "--session", "s1", "--turn", "t1"], { encoding: "utf8", env: { ...process.env, HOME: state.stateDir, HERDR_JEV_TEST_GUARD: "1" }, timeout: 60_000 });
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({ mode: "direct", reason: "delegation_inactive" });
+  });
+});
+
+describe("mod-status without ai-harness", () => {
+  let clients: FakeClients | undefined;
+  beforeEach(() => { clients = installFakeClients(["claude", "codex"]); });
+  afterEach(() => { clients?.restore(); clients = undefined; });
+  const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+  const request = (session: string, turn: string, work: string) => ({ session, turn, client: "claude", role: "advisor", work, complexity: work === "simple" ? "trivial" : "moderate", availableModels: [], availableClients: [],
+    objectiveDigest: digest("objective"), repositoryDigest: digest("repository"), shadow: false });
+  const status = (session: string, turn: string) => spawnSync(process.execPath, [CLI, "mod-status", "--session", session, "--turn", turn], { encoding: "utf8", env: { ...process.env, HERDR_JEV_TEST_GUARD: "1" }, timeout: 60_000 });
+
+  it("returns a saved direct decision without asking for a run", () => {
+    const observation = recordLocalMod(request("direct-session", "direct-turn", "simple"));
+    expect(observation.decision.mode).toBe("direct");
+    const result = status("direct-session", "direct-turn");
+    expect({ status: result.status, stderr: result.stderr.includes("harness_unavailable") }).toEqual({ status: 0, stderr: false });
+    expect(JSON.parse(result.stdout)).toEqual({ id: observation.id, ...observation.decision });
+  });
+
+  it("reports a delegated decision whose run was not created yet as missing, not as an unavailable harness", () => {
+    const observation = recordLocalMod({ ...request("delegated-session", "delegated-turn", "substantive"), availableClients: ["claude"] });
+    expect(observation.decision.mode).toBe("delegate");
+    const result = status("delegated-session", "delegated-turn");
+    expect({ status: result.status, stderr: result.stderr.includes("harness_unavailable") }).toEqual({ status: 0, stderr: false });
+    expect(JSON.parse(result.stdout)).toEqual({ id: observation.id, mode: "unknown", recorded: true, runMissing: true });
   });
 });

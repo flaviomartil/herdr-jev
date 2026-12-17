@@ -65,14 +65,14 @@ export function recordRunBackend(id: string, backend: BackendId): void {
   renameSync(temporary, path);
 }
 
-export function backendForRun(id: string): ExecutionBackend {
+export function backendForRun(id: string, unrecorded: ExecutionBackend = aiHarnessBackend): ExecutionBackend {
   if (RUN_ID.test(id) && existsSync(markerPath(id))) {
     try {
       const recorded = JSON.parse(readFileSync(markerPath(id), "utf8"))?.backend;
       if (recorded === "ai-harness" || recorded === "local") return backendById(recorded);
     } catch {}
   }
-  return RUN_ID.test(id) && hasLocalRun(id) ? localBackend : aiHarnessBackend;
+  return RUN_ID.test(id) && hasLocalRun(id) ? localBackend : unrecorded;
 }
 
 function recordedBackend(path: string): ExecutionBackend | undefined {

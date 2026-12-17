@@ -32,6 +32,7 @@ import { resolveRoleMatrix } from "./pipelines/roles.js";
 import { createHerdrClient, readHerdrObservedState } from "./herdr/client.js";
 import { checkHarnessStatus, DELEGATION_INACTIVE, harnessCommand, harnessModelCatalog, isDelegationInactive, listHarnessRuns, readUsageQuota, resolveHarnessDelegation } from "./harness/bridge.js";
 import { backendForObservation, backendForRun } from "./harness/backend/select.js";
+import type { ExecutionBackend } from "./harness/backend/types.js";
 import { detectVerifyCommand, formatReviewReport, runReview } from "./harness/review.js";
 import { DEFAULT_PROVE_TIMEOUT_MS, formatProveReport, readCommandJson, runProve } from "./harness/prove.js";
 import { exitAfterFlush, parsePipelineCouncilMode, parseReviewCouncilMode, renderReview, runCouncilCommand, startAutoCouncilAlongside, startCouncilAlongside, trackShutdownSignals, type CouncilAlongside, type ShutdownTracker } from "./council/command.js";
@@ -1165,7 +1166,8 @@ program.command("mod-status", { hidden: true })
   .option("--consult-reviewed", "The advisor already accepted the recorded consult")
   .action((options: { session: string; turn: string; consultReviewed?: boolean }) => {
     let observation: any;
-    try { observation = backendForObservation(options.session, options.turn).modDelegation(options, "status"); }
+    let observed: ExecutionBackend;
+    try { observed = backendForObservation(options.session, options.turn); observation = observed.modDelegation(options, "status"); }
     catch (error) {
       if (!isDelegationInactive(error)) throw error;
       console.log(JSON.stringify({ mode: "direct", reason: DELEGATION_INACTIVE, recorded: false }));
@@ -1173,8 +1175,9 @@ program.command("mod-status", { hidden: true })
     }
     if (!observation) { console.log(JSON.stringify({ mode: "unknown", recorded: false })); return; }
     if (observation.activation === "shadow") { console.log(JSON.stringify({ id: observation.id, mode: "direct", reason: "shadow" })); return; }
+    if (observation.decision.mode !== "delegate") { console.log(JSON.stringify({ id: observation.id, ...observation.decision })); return; }
     let run: any;
-    try { run = backendForRun(observation.id).run("status", { id: observation.id }); }
+    try { run = backendForRun(observation.id, observed).run("status", { id: observation.id }); }
     catch (error) {
       if (isDelegationInactive(error)) { console.log(JSON.stringify({ id: observation.id, mode: "direct", reason: DELEGATION_INACTIVE, recorded: true })); return; }
       if (!(error instanceof Error) || error.message !== "external_run_missing") throw error;
