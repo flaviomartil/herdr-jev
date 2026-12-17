@@ -1,0 +1,48 @@
+# PR Review Brief — build a review aid from pull request metadata and publish
+# it to the pull request's Artifacts tab (Pull Request Artifacts, public preview).
+#
+# pull_request_target is required so workflows triggered by fork PRs receive a
+# write token for the base repository. The generator runs from the trusted
+# default branch, only reads the GitHub REST API, and never runs PR code.
+name: PR Review Brief
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to brief
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: write
+  checks: read
+
+concurrency:
+  group: pr-review-brief-${{ github.event.pull_request.number || inputs.pr_number }}
+  cancel-in-progress: true
+
+jobs:
+  brief:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out trusted default branch
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+
+      - name: Generate and publish PR Review Brief
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+          ARTIFACT_NAME: PR Review Brief
+        run: node .github/scripts/pr-review-brief.mjs
