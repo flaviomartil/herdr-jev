@@ -5,7 +5,7 @@ import type { HarnessProbe, ProbeOptions } from "../../process-scope.js";
 import type { ReviewIdentity, ReviewRunRequest } from "../types.js";
 import { runGroupedCommand } from "./process.js";
 import {
-  bindWorkspaceReviewContext, repositorySnapshot, reviewContextPins, validateReviewBinding, type ReviewContextPins, type ReviewSnapshotBinding,
+  assertBaseOnHeadHistory, bindWorkspaceReviewContext, repositorySnapshot, reviewContextPins, validateReviewBinding, type ReviewContextPins, type ReviewSnapshotBinding,
 } from "./review-context.js";
 import {
   DEFAULT_REVIEW_SCOPE, REVIEW_GATE_VERDICT_PREFIX, REVIEW_REPORT_INSTRUCTIONS, extractVerdictLine, findingsErrorCode, parseReviewJudgeReport, parseReviewScope, parseReviewScopes,
@@ -78,6 +78,7 @@ async function execute(kind: "verify" | "judge", request: ReviewRunRequest, opti
   const scopes = kind === "verify" ? parseReviewScopes(request.scopes) : [];
   const scope = kind === "judge" ? parseReviewScope(request.scope) : DEFAULT_REVIEW_SCOPE;
   const timeoutMs = parseReviewTimeout(request.timeoutMs);
+  if (request.reviewBase) assertBaseOnHeadHistory(identity.cwd, request.reviewBase);
   const supplied = request.reviewBase ? bindWorkspaceReviewContext(identity.cwd, request.reviewBase) : undefined;
 
   if (kind === "judge" && judgeDecision(identity, scope) === "replay") return statusView(replay(identity, supplied));

@@ -159,6 +159,23 @@ describe("delegated run without ai-harness", () => {
     expect(workspaceReviewContext(fixture.repo, pins.base, pins.head).files.map((file) => file.path)).toEqual(["a.txt"]);
   });
 
+  it.each(["reset", "amend"])("refuses to verify, and never starts the reviewer, when the implementer rewrote history (%s)", async (kind) => {
+    fixture.commit("guard.ts", "export function check() { return true; }\n");
+    const git = (...args: string[]) => spawnSync("/usr/bin/git", ["-C", fixture.repo, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8" });
+    afterLaunch = () => {
+      if (kind === "reset") git("reset", "--hard", "HEAD~1");
+      else {
+        writeFileSync(`${fixture.repo}/guard.ts`, "export function check() { return false; }\n");
+        git("commit", "-a", "--amend", "-m", "update guard.ts");
+      }
+    };
+    const result = await runPipeline(plan(), options()) as any;
+    expect(result.error).toBe("execution_requires_reconciliation");
+    expect(result.run.stages.map((stage: any) => [stage.role, stage.state])).toEqual([["implementer", "reported"], ["reviewer", "queued"]]);
+    expect(launches.map((launch) => launch.role)).toEqual(["implementer"]);
+    expect(await localBackend.reviewStatus({ client: result.run.client, session: result.run.id, cwd: fixture.repo })).toMatchObject({ ok: true, value: null });
+  });
+
   it("shows both stages as agents with role, client, model, effort and state, and ends them when they close", async () => {
     const result = await runPipeline(plan(), options()) as any;
     const events = (role: string) => readFileSync(eventsFile(stageEventId(result.run.id, role)), "utf8").trim().split("\n").map((line) => JSON.parse(line));

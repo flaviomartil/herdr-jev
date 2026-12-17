@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { gitEnvironment, gitExecutable, repositorySnapshot, reviewSourcePaths } from "../src/harness/backend/local/review-context.js";
+import { assertBaseOnHeadHistory, gitEnvironment, gitExecutable, headCommit, repositorySnapshot, reviewSourcePaths, workspaceReviewContext } from "../src/harness/backend/local/review-context.js";
 import { POSIX_MODES, createTestStateDir } from "./helpers.js";
+import { localBackend } from "../src/harness/backend/local/index.js";
+import { installFakeClients, type FakeClients } from "./fake-clients.js";
 import { createLocalFixture, type LocalFixture } from "./local-fixture.js";
 
 const GIT = existsSync("/usr/bin/git") ? "/usr/bin/git" : "git";
@@ -33,6 +36,104 @@ async function snapshotInChild(budgetMs: number, killAfterMs: number): Promise<{
   clearTimeout(timer);
   return { result: killed ? undefined : JSON.parse(text), elapsed: Date.now() - started, killed };
 }
+
+const IDENTITY = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+
+function git(cwd: string, ...args: string[]): string {
+  const result = spawnSync(GIT, ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd, encoding: "utf8", env: { ...process.env, ...IDENTITY } });
+  if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
+  return result.stdout.trim();
+}
+
+function guardedRepository(): { repo: string; base: string } {
+  fixture.commit("guard.ts", "export function check() { return true; }\n");
+  return { repo: fixture.repo, base: headCommit(fixture.repo) };
+}
+
+describe("recorded review base", () => {
+  it("accepts a base the head still descends from, with or without uncommitted work", () => {
+    const { repo, base } = guardedRepository();
+    expect(() => assertBaseOnHeadHistory(repo, base)).not.toThrow();
+    writeFileSync(join(repo, "a.txt"), "uncommitted\n");
+    expect(() => assertBaseOnHeadHistory(repo, base)).not.toThrow();
+    fixture.commit("b.ts", "export const b = 1;\n");
+    expect(() => assertBaseOnHeadHistory(repo, base)).not.toThrow();
+    expect(workspaceReviewContext(repo, base).files.map((file) => file.path)).toEqual(["a.txt", "b.ts"]);
+  });
+
+  it("refuses a base the head no longer descends from after a reset", () => {
+    const { repo, base } = guardedRepository();
+    git(repo, "reset", "-q", "--hard", "HEAD~1");
+    writeFileSync(join(repo, "a.txt"), "edited\n");
+    expect(existsSync(join(repo, "guard.ts"))).toBe(false);
+    expect(() => assertBaseOnHeadHistory(repo, base)).toThrow("review_base_rewritten");
+  });
+
+  it("refuses a base that was amended away, which would otherwise show the weakened rule as an addition", () => {
+    const { repo, base } = guardedRepository();
+    writeFileSync(join(repo, "guard.ts"), "export function check() { return false; }\n");
+    git(repo, "commit", "-qa", "--amend", "-m", "security fix");
+    expect(workspaceReviewContext(repo, base).files).toEqual([{ status: "A", path: "guard.ts" }]);
+    expect(() => assertBaseOnHeadHistory(repo, base)).toThrow("review_base_rewritten");
+  });
+
+  it("refuses a base removed by a rebase and a base on another root", () => {
+    const { repo, base } = guardedRepository();
+    fixture.commit("b.ts", "export const b = 1;\n");
+    git(repo, "rebase", "-q", "--onto", "HEAD~2", "HEAD~1");
+    expect(() => assertBaseOnHeadHistory(repo, base)).toThrow("review_base_rewritten");
+    git(repo, "checkout", "-q", "--orphan", "other");
+    git(repo, "commit", "-qm", "other root");
+    expect(() => assertBaseOnHeadHistory(repo, base)).toThrow("review_base_rewritten");
+  });
+
+  it("fails closed when the base no longer exists", () => {
+    const { repo } = guardedRepository();
+    expect(() => assertBaseOnHeadHistory(repo, "0".repeat(40))).toThrow("review_context_git_failed");
+  });
+
+  it("has no base to record in a repository without commits", () => {
+    const empty = mkdtempSync(join(tmpdir(), "local-empty-"));
+    git(empty, "init", "-q");
+    expect(() => headCommit(empty)).toThrow("review_context_git_failed");
+  });
+});
+
+describe("review commands with a recorded base", () => {
+  let clients: FakeClients;
+  const request = (name: string, reviewBase?: string) => ({ client: "claude", session: `base-${name}`, cwd: fixture.repo, commandJson: fixture.command("verify-pass"), scopes: ["default"], ...(reviewBase ? { reviewBase } : {}) });
+
+  beforeEach(() => {
+    clients = installFakeClients(["claude", "codex"]);
+  });
+
+  afterEach(() => {
+    clients.restore();
+  });
+
+  it("verifies after the work was committed forward and after a resume", async () => {
+    const { base } = guardedRepository();
+    fixture.commit("b.ts", "export const b = 1;\n");
+    expect(await localBackend.reviewVerify(request("forward", base))).toMatchObject({ ok: true, value: { status: "pending_review" } });
+    expect(await localBackend.reviewVerify(request("forward", base))).toMatchObject({ ok: true, value: { status: "pending_review" } });
+  });
+
+  it("verifies without a recorded base, as a run created before the base was recorded", async () => {
+    guardedRepository();
+    expect(await localBackend.reviewVerify(request("none"))).toMatchObject({ ok: true, value: { status: "pending_review" } });
+  });
+
+  it.each(["reset", "amend"])("refuses to verify after history was rewritten by %s and leaves no verification behind", async (kind) => {
+    const { repo, base } = guardedRepository();
+    if (kind === "reset") git(repo, "reset", "-q", "--hard", "HEAD~1");
+    else {
+      writeFileSync(join(repo, "guard.ts"), "export function check() { return false; }\n");
+      git(repo, "commit", "-qa", "--amend", "-m", "security fix");
+    }
+    expect(await localBackend.reviewVerify(request(kind, base))).toMatchObject({ ok: false, error: "review_base_rewritten" });
+    expect(await localBackend.reviewStatus({ client: "claude", session: `base-${kind}`, cwd: repo })).toMatchObject({ ok: true, value: null });
+  });
+});
 
 describe("review source paths", () => {
   it("lists tracked and untracked files in code unit order", () => {

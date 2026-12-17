@@ -60,12 +60,18 @@ export function gitEnvironment(platform: NodeJS.Platform = process.platform, bas
   return env;
 }
 
-function git(cwd: string, args: string[], limits: { maxBuffer?: number; timeout?: number } = {}): Buffer {
+function runGit(cwd: string, args: string[], limits: { maxBuffer?: number; timeout?: number } = {}): { status: number | null; stdout: Buffer } {
   const env = gitEnvironment();
   const result = spawnSync(GIT, ["--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "diff.external=", ...args], {
     cwd, env, encoding: "buffer", maxBuffer: limits.maxBuffer ?? MAX_OUTPUT, timeout: limits.timeout ?? 15_000,
   });
-  if (result.error || result.status !== 0) throw new Error("review_context_git_failed");
+  if (result.error) throw new Error("review_context_git_failed");
+  return { status: result.status, stdout: result.stdout };
+}
+
+function git(cwd: string, args: string[], limits: { maxBuffer?: number; timeout?: number } = {}): Buffer {
+  const result = runGit(cwd, args, limits);
+  if (result.status !== 0) throw new Error("review_context_git_failed");
   return result.stdout;
 }
 
@@ -78,6 +84,15 @@ function commit(cwd: string, ref: string): string {
 
 export function headCommit(cwd: string): string {
   return commit(cwd, "HEAD");
+}
+
+export function assertBaseOnHeadHistory(cwd: string, baseRef: string): void {
+  const base = commit(cwd, baseRef);
+  const head = commit(cwd, "HEAD");
+  const ancestry = runGit(cwd, ["merge-base", "--is-ancestor", base, head]);
+  if (ancestry.status === 1) throw new Error("review_base_rewritten");
+  if (ancestry.status !== 0) throw new Error("review_context_git_failed");
+  if (git(cwd, ["merge-base", "--all", base, head]).toString("ascii").trim() !== base) throw new Error("review_base_rewritten");
 }
 
 export function reviewContextPins(context: ReviewContextPins): ReviewContextPins {
