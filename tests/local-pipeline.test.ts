@@ -193,6 +193,31 @@ describe("delegated run without ai-harness", () => {
       run: "implementer/xhigh: verified" });
   });
 
+  it("keeps the reviewer under the advisor pane of the run when the resume runs from another shell", async () => {
+    const first = await runPipeline(plan(), options({ sourcePaneId: "advisor-pane", verifyCommandJson: undefined })) as any;
+    expect(first.run.stages.map((stage: any) => stage.state)).toEqual(["reported", "queued"]);
+    delete process.env.HERDR_PANE_ID;
+    const resumed = await resumePipeline(first.run.id, options()) as any;
+    expect(resumed.run.stages.map((stage: any) => stage.state)).toEqual(["verified", "verified"]);
+    const start = (role: string) => readFileSync(eventsFile(stageEventId(first.run.id, role)), "utf8").trim().split("\n").map((line) => JSON.parse(line))[0];
+    expect(start("implementer")).toMatchObject({ type: "start", parent: "advisor-pane" });
+    expect(start("reviewer")).toMatchObject({ type: "start", role: "reviewer", cli: first.run.stages[1].client, model: first.run.stages[1].model, parent: "advisor-pane" });
+  });
+
+  it("lists the reviewer in the agents view beside the implementer, with its client, model, effort and state", async () => {
+    const result = await runPipeline(plan(), options()) as any;
+    const [implementer, reviewer] = result.run.stages;
+    const groups = await buildAgentsView("w1:p1", { overviewData: [], runs: [], harnessRuns: listHarnessRuns({ limit: 100, kind: "all" }),
+      git: async () => ({ ok: false, stdout: "", stderr: "" }),
+      workers: [{ paneId: launches[0]!.pane, handle: "jev-impl", cwd: fixture.repo, runId: result.run.id, runKind: "pipeline", role: "implementer", client: implementer.client, model: implementer.model }] });
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.rows.map((row) => [row.role, row.client, row.model, row.effort, row.state, row.run])).toEqual([
+      ["implementer", implementer.client, implementer.model, "xhigh", "unknown", "implementer/xhigh: verified"],
+      ["reviewer", reviewer.client, reviewer.model, "high", "done", "reviewer/high: verified"],
+    ]);
+    expect(groups[0]!.rows[1]).toMatchObject({ handle: reviewer.agent, runId: result.run.id });
+  });
+
   it("marks the reviewer stage failed in the event stream when changes are requested", async () => {
     process.env.FAKE_REVIEW = "reject";
     const result = await runPipeline(plan(), options()) as any;

@@ -94,6 +94,13 @@ function normalizeState(state?: string | null): AgentState {
   return "unknown";
 }
 
+function stageAgentState(state: string): AgentState {
+  if (state === "working" || state === "claimed") return "working";
+  if (state === "blocked") return "blocked";
+  if (state === "reported" || state === "verified" || state === "failed") return "done";
+  return "unknown";
+}
+
 function parseLivePanes(stdout: string): Array<{ paneId: string; terminalId?: string }> | null {
   if (!stdout || !stdout.trim()) return null;
   let parsed: any = null;
@@ -266,6 +273,8 @@ export async function buildAgentsView(
   const siblingCwds: Array<string | null> = overviewData.length > 0
     ? overviewData.map((a) => (typeof a?.cwd === "string" ? a.cwd : null))
     : workers.map((w) => (typeof w.cwd === "string" ? w.cwd : null));
+  const stageAnchors = new Map<string, { project: string; row: AgentRow }>();
+  const listedStages = new Set<string>();
   const neverStarted: string[] = [];
 
   for (let i = 0; i < workers.length; i++) {
@@ -370,12 +379,45 @@ export async function buildAgentsView(
     const groupRows = groupsMap.get(project) ?? [];
     groupRows.push(row);
     groupsMap.set(project, groupRows);
+    if (worker.runId && pipeline) {
+      if (!stageAnchors.has(worker.runId)) stageAnchors.set(worker.runId, { project, row });
+      if (role) listedStages.add(`${worker.runId}:${role}`);
+    }
   }
 
   if (neverStarted.length > 0) {
     try {
       pruneGridWorkers(neverStarted, deps?.stateDir);
     } catch {
+    }
+  }
+
+  let slot = workers.length;
+  for (const [runId, anchor] of stageAnchors) {
+    const pipeline = harnessRuns.find((candidate) => candidate.id === runId && candidate.kind === "pipeline");
+    for (const stage of pipeline?.stages ?? []) {
+      if (!stage.role || stage.pane || stage.state === "queued" || listedStages.has(`${runId}:${stage.role}`)) continue;
+      const effort = typeof stage.effort === "string" ? stage.effort : undefined;
+      const runState = stage.state ?? "unknown";
+      const rows = groupsMap.get(anchor.project) ?? [];
+      rows.push({
+        slot: ++slot,
+        state: stageAgentState(runState),
+        loud: runState === "blocked",
+        handle: stage.agent ?? null,
+        client: stage.client ?? null,
+        model: stage.model ?? null,
+        branch: anchor.row.branch,
+        commitsAhead: anchor.row.commitsAhead,
+        uncommitted: anchor.row.uncommitted,
+        run: `${stage.role}${effort ? `/${effort}` : ""}: ${runState}`,
+        ...(anchor.row.callerPaneId ? { callerPaneId: anchor.row.callerPaneId } : {}),
+        runId,
+        runState,
+        role: stage.role,
+        ...(effort ? { effort } : {}),
+      });
+      groupsMap.set(anchor.project, rows);
     }
   }
 

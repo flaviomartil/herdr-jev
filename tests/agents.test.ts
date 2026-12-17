@@ -436,6 +436,39 @@ const implementerRecord: GridWorkerRecord = {
   paneId: "pane-impl", handle: "jev-impl-1", cwd: "/repos/proj-alpha", runId: "run-1", runKind: "pipeline", role: "implementer", client: "codex", model: "gpt-6.1-terra",
 };
 
+describe("pipeline reviewer stage in the agents view", () => {
+  const view = (reviewer: Record<string, unknown>) => buildAgentsView(undefined, {
+    workers: [implementerRecord], git: gitByCwd({ "/repos/proj-alpha": "/repos/proj-alpha" }), overviewData: [{ pane: "pane-impl", state: "idle", agent: "codex", model: "gpt-6.1-terra" }],
+    runs: [], harnessRuns: [pipelineRun(reviewer)] as any,
+  });
+
+  test("lists a reviewer that has no pane, with role, client, model, effort and state, in the group of the run", async () => {
+    const groups = await view({ state: "working" });
+    expect(groups.map((group) => group.project)).toEqual(["proj-alpha"]);
+    expect(groups[0]!.rows.map((row) => row.role)).toEqual(["implementer", "reviewer"]);
+    expect(groups[0]!.rows[1]).toMatchObject({ role: "reviewer", client: "claude", model: "claude-opus-5-5", effort: "high", state: "working", loud: false,
+      handle: "jev-review-1", run: "reviewer/high: working", runId: "run-1", runState: "working" });
+    expect(groups[0]!.rows[1]!.paneId).toBeUndefined();
+    expect(groups[0]!.rows[1]!.slot).toBe(2);
+  });
+
+  test.each([["verified", "done"], ["reported", "done"], ["failed", "done"], ["blocked", "blocked"], ["unknown", "unknown"]])(
+    "keeps the reviewer listed after it ends (%s)", async (stageState, agentState) => {
+      const row = (await view({ state: stageState }))[0]!.rows[1]!;
+      expect(row).toMatchObject({ role: "reviewer", state: agentState, runState: stageState, run: `reviewer/high: ${stageState}` });
+      expect(row.loud).toBe(stageState === "blocked");
+    });
+
+  test("does not list a reviewer that has not started", async () => {
+    expect((await view({ state: "queued" }))[0]!.rows.map((row) => row.role)).toEqual(["implementer"]);
+  });
+
+  test("does not list a stage that already has its own pane", async () => {
+    const rows = (await view({ state: "working", pane: "pane-rev" }))[0]!.rows;
+    expect(rows.map((row) => row.role)).toEqual(["implementer"]);
+  });
+});
+
 describe("group of a pipeline stage", () => {
   test("is the cwd of its run, not the directory of whoever lists the agents", async () => {
     const groups = await buildAgentsView(undefined, {
