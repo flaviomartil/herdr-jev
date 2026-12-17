@@ -265,7 +265,7 @@ async function continueRun(run: any, task: string, options: RunOptions) {
         if (entry.state === "queued") {
           const result = await launchStageInHerdr({ client: stageClient, stage, handoffPrompt: prompt,
             agentName: claim.agent, herdr, direction: options.direction, layout: options.layout,
-            sourcePaneId: options.sourcePaneId, workspaceId: options.workspaceId, cwd: run.cwd, runId: run.id });
+            sourcePaneId: options.sourcePaneId, workspaceId: options.workspaceId, cwd: run.cwd, runId: run.id, runKind: "pipeline" });
           if (!result.ok) {
             if (result.paneCreated && result.paneId) backend.run("ack", { ...request, pane: result.paneId, promptPending: result.promptPending === true, promptAcknowledged: false });
             backend.run("settle", { ...request, state: result.completionState === "blocked" ? "blocked" : result.ackStatus === "rejected" ? "failed" : "unknown",

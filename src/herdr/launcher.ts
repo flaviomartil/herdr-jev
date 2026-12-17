@@ -212,6 +212,7 @@ export interface GridWorkerRecord {
   branch?: string | null;
   forkSha?: string | null;
   runId?: string | null;
+  runKind?: "pipeline" | null;
   layout?: WorkerLayoutKind;
   gitDir?: string | null;
   client?: string | null;
@@ -293,6 +294,7 @@ function parseGridFile(filePath: string): ParsedGridFile {
           branch: typeof rec.branch === "string" ? rec.branch : null,
           forkSha: typeof rec.forkSha === "string" ? rec.forkSha : typeof rec.fork_sha === "string" ? rec.fork_sha : null,
           ...(typeof rec.runId === "string" && rec.runId ? { runId: rec.runId } : {}),
+          ...(rec.runKind === "pipeline" ? { runKind: rec.runKind } : {}),
           ...(workerLayoutKind(rec.layout) ? { layout: workerLayoutKind(rec.layout) } : {}),
           ...(typeof rec.gitDir === "string" && rec.gitDir ? { gitDir: rec.gitDir } : {}),
           ...(typeof rec.client === "string" && rec.client ? { client: rec.client } : {}),
@@ -419,6 +421,7 @@ function toGridRecords(workers: ReadonlyArray<string | GridWorkerRecord>): GridW
               branch: item.branch ?? null,
               forkSha: item.forkSha ?? (item as any).fork_sha ?? null,
               ...(item.runId ? { runId: item.runId } : {}),
+              ...(item.runKind === "pipeline" ? { runKind: item.runKind } : {}),
               ...(workerLayoutKind(item.layout) ? { layout: workerLayoutKind(item.layout) } : {}),
               ...(item.gitDir ? { gitDir: item.gitDir } : {}),
               ...(typeof item.client === "string" && item.client ? { client: item.client } : {}),
@@ -687,6 +690,7 @@ export function settleDeadRecords(records: readonly GridWorkerRecord[]): { settl
   const settlements: WorkerSettlement[] = [];
   const kept = new Map<string, GridWorkerRecord>();
   for (const record of records) {
+    if (record.runKind === "pipeline") continue;
     if (!record.runId) continue;
     let settled = seen.get(record.runId);
     if (settled === undefined) {
@@ -1333,6 +1337,7 @@ type LaunchInput = {
   workspaceId?: string;
   cwd?: string;
   runId?: string;
+  runKind?: "pipeline";
   supervision?: { decide: DecideMode; objective: string };
   clock?: { now: () => number; sleep: (ms: number) => Promise<void> };
 };
@@ -1542,6 +1547,7 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
       forkSha: gitInfo.forkSha,
       ...(gitInfo.gitDir ? { gitDir: gitInfo.gitDir } : {}),
       ...(launchRunId ? { runId: launchRunId } : {}),
+      ...(launchRunId && input.runKind ? { runKind: input.runKind } : {}),
       ...(effectiveClient ? { client: effectiveClient } : {}),
       ...(input.stage.model ? { model: input.stage.model } : {}),
       ...(input.stage.role ? { role: input.stage.role } : {}),

@@ -392,6 +392,20 @@ describe("closing and settling stay retryable", () => {
     expect(JSON.parse(settle[settle.indexOf("--request-json") + 1]!).head).toBe(head);
   });
 
+  it("never settles a pipeline run as a worker run", () => {
+    install();
+    const repo = makeRepo();
+    writeGridWorkers("caller-1", [
+      { paneId: "pane-pipeline", handle: "p", cwd: repo, runId: "pipeline-run-1", runKind: "pipeline" },
+      { paneId: "pane-worker", handle: "w", cwd: repo },
+    ]);
+    expect(registerWorkerRun({ client: "claude", model: "sonnet-5", role: "implementer", cwd: repo, pane: "pane-worker", handle: "w", prompt: "task", callerPaneId: "caller-1" })).toBeTruthy();
+    const outcome = settleDeadRecords(readGridWorkerRecords("caller-1"));
+    expect(outcome.settlements.map((item) => [item.paneId, item.settled])).toEqual([["pane-worker", true]]);
+    expect(outcome.kept.size).toBe(0);
+    expect(settleCalls()).toHaveLength(1);
+  });
+
   it("does not take a generic not-found answer for a closed pane", async () => {
     writeGridWorkers("caller-1", [{ paneId: "pane-1" }]);
     const reply = (stdout: string) => ({ closePane: async () => ({ ok: false, code: 1, stdout, stderr: "" }) }) as unknown as HerdrClient;
