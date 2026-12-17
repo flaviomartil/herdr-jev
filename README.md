@@ -87,6 +87,33 @@ herdr-jev models sync-schedule status
 
 ---
 
+## Delegation Presets
+
+Herdr-Jev decides on its own who implements and who reviews a substantive task, so a plain install can mix Claude Code, Codex, Antigravity and Kimi. Simple tasks stay direct.
+
+| Preset | Implementer | Reviewer |
+| :--- | :--- | :--- |
+| `solo` | The session client | The session client |
+| `mixed` | First available client in an order set by task class (Codex then Claude for routine work, Claude then Codex for architectural work, Antigravity and Kimi always last) | A different vendor than the implementer when one can review, otherwise the same client |
+
+Only installed, healthy clients enter a plan. Antigravity and Kimi never review because they have no read-only mode. Models and effort per role come from `config/models.json`, including your pins and synced overrides. `HERDR_JEV_CROSS_HARNESS=0` keeps every role on the session client.
+
+Every delegation decision is resolved in this order:
+
+1. A preset you chose explicitly: `herdr-jev delegation use <preset>` or `HERDR_JEV_DELEGATION_PRESET`.
+2. The `ai-harness` binary, when it is installed and answers (unchanged).
+3. The built-in default: `mixed` with two or more available clients, `solo` with one.
+
+`herdr-jev setup` records the default from the detected CLIs, never overwrites a preset you chose, and honors `--dry-run` and `--json`. Decisions made by a preset carry `profile.id` `preset:<name>`, and a direct answer explains why in `reason`. Presets only decide the plan; stage launch is unchanged.
+
+```bash
+herdr-jev delegation show                                   # active preset, where it came from, available clients
+herdr-jev delegation use solo                               # choose a preset
+herdr-jev delegation plan "add retry to the sync worker"    # print the resolved plan (--complexity, --offline, --json)
+```
+
+---
+
 ## Everyday Commands
 
 `herdr-jev --help` exposes 8 focused daily commands. Run `herdr-jev commands` to inspect all internal and plumbing subcommands.

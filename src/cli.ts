@@ -57,6 +57,7 @@ import {
   formatHarnessTable,
   writeAutoConfigEnv,
 } from "./discovery/harness-detector.js";
+import { recordDelegationPreset } from "./delegation/presets.js";
 import {
   listPins,
   loadModelsLocal,
@@ -175,9 +176,11 @@ loadEnvFile(join(homedir(), ".config/herdr/.env"));
 if (!isTestGuardActive()) loadEnvFile(join(import.meta.dir, "../.env"));
 
 import { registerReviewCommands } from "./orchestration/review-commands.js";
+import { registerDelegationCommands } from "./delegation/commands.js";
 
 const program = new Command();
 registerReviewCommands(program);
+registerDelegationCommands(program);
 const packageVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
 program
@@ -539,6 +542,11 @@ program
       }
     }
 
+    const delegationResult = (() => {
+      try { return recordDelegationPreset(recommendation.healthyClients, { dryRun }); }
+      catch (err) { return { preset: null, source: null, changed: false, applied: false, error: err instanceof Error ? err.message : String(err) }; }
+    })();
+
     const pins = (() => {
       try { return listPins(); } catch { return []; }
     })();
@@ -548,6 +556,7 @@ program
       harnesses: harnesses.map((h) => ({ client: h.client, installed: h.installed, healthy: h.healthy, quotaStatus: h.quotaStatus })),
       recommendation: { crossHarness: recommendation.crossHarness, summary: recommendation.summary },
       ...(calibration ? { calibration } : {}),
+      delegation: delegationResult,
       statusLine: statusLineResults,
       ...(syncReport ? {
         modelsSync: {
@@ -573,6 +582,9 @@ program
     console.log(`=== Herdr-Jev Setup${dryRun ? " (dry run)" : ""} ===`);
     console.log(`Harnesses: ${installedNames.length ? installedNames.join(", ") : "none detected"}`);
     console.log(`Cross-Harness: ${recommendation.summary}`);
+    console.log(`Delegation: ${delegationResult.error ? `error (${delegationResult.error})` : delegationResult.preset
+      ? `${delegationResult.preset} (${delegationResult.source}${delegationResult.source === "setup" ? `, ${delegationResult.applied ? "updated" : delegationResult.changed ? "would update" : "up to date"}` : ""})`
+      : "skipped (no healthy harness detected)"}`);
     if (statusLineResults.length) {
       const slSummary = statusLineResults
         .map((r) => (r.error ? `${r.target}: error (${r.error})` : `${r.target}: ${r.applied ? "updated" : r.changed ? "would update" : "up to date"}`))

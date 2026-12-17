@@ -200,7 +200,13 @@ function parseDecision(value: any): HarnessDecision | null {
   return null;
 }
 
+function localDelegation(): typeof import("../delegation/presets.js") {
+  return require("../delegation/presets.js");
+}
+
 export function resolveHarnessDelegation(client: string, substantive: boolean, input: DelegationInput = {}): HarnessDecision {
+  const explicit = localDelegation().explicitDelegationSelection();
+  if (explicit) return localDelegation().resolveLocalDelegation(client, substantive, input, explicit);
   try {
     const decision = parseDecision(harnessCommand<unknown>(["delegation-plan", "--client", client,
       "--work", substantive ? "substantive" : "simple", "--role", input.role ?? "advisor",
@@ -211,6 +217,7 @@ export function resolveHarnessDelegation(client: string, substantive: boolean, i
       ...(input.availableClients?.length ? ["--available-clients", input.availableClients.join(",")] : [])]));
     return decision ?? { mode: "direct", reason: "invalid_delegation_plan" };
   } catch (error) {
+    if (error instanceof Error && error.message === "harness_unavailable") return localDelegation().resolveLocalDelegation(client, substantive, input);
     const reason = error instanceof Error && /^[a-z][a-z0-9_]*$/.test(error.message) ? error.message : "harness_unavailable";
     return { mode: "direct", reason };
   }
