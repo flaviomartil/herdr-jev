@@ -93,7 +93,7 @@ function withReviewer(events: Record<string, unknown>[]): Record<string, Record<
   }
 }
 
-test('discovery: a reviewer that runs as a process is listed with cli, model, effort and state while it works and after it ends', async () => {
+test('discovery: a reviewer process whose start event carries the advisor pane (as the pipeline now writes it) is listed with cli, model, effort and state while it works and after it ends', async () => {
   reset()
   const working = withReviewer([
     { type: 'start', cli: 'claude', model: 'claude-opus-5-5', cwd: '/work/demo', parent: PANE, effort: 'high' },
@@ -113,4 +113,14 @@ test('discovery: a reviewer that runs as a process is listed with cli, model, ef
   ])
   const second = await discoverExternalRuns(replayEngine(ENV, finished), { force: true })
   expect(second[`${REVIEWED_RUN}-reviewer`]).toMatchObject({ cli: 'claude', model: 'claude-opus-5-5', effort: 'high', end: 'done' })
+})
+
+test('discovery: a reviewer process whose start event has no parent is outside the session scope (why the pipeline copies the parent from the implementer)', async () => {
+  reset()
+  const orphan = withReviewer([
+    { type: 'start', cli: 'claude', model: 'claude-opus-5-5', cwd: '/work/demo', effort: 'high' },
+    { type: 'status', status: 'working', effort: 'high' },
+  ])
+  const found = await discoverExternalRuns(replayEngine(ENV, orphan), { force: true })
+  expect(Object.keys(found)).toEqual([`${REVIEWED_RUN}-implementer`])
 })
