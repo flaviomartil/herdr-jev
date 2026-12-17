@@ -1,0 +1,49 @@
+# PR Review Brief publisher — runs after the read-only PR workflow finishes.
+#
+# workflow_run runs from the default branch with a write token, so it can put
+# the generated brief on the pull request's Artifacts tab. The downloaded
+# artifact is untrusted data: this workflow never executes anything it contains.
+name: PR Review Brief publisher
+
+on:
+  workflow_run:
+    workflows: [PR Review Brief]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: write
+
+jobs:
+  publish:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out trusted default branch
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+
+      - name: Download the generated brief
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: pr-review-brief
+          path: pr-review-brief-artifact
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Publish to the pull request Artifacts tab
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ARTIFACT_DIR: pr-review-brief-artifact
+          ARTIFACT_FILE: pr-review-brief.md
+          ARTIFACT_NAME: PR Review Brief
+        run: node .github/scripts/pr-review-brief-publish.mjs
