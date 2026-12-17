@@ -1,4 +1,4 @@
-import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { explicitDelegationSelection } from "../../delegation/presets.js";
@@ -77,7 +77,10 @@ export function backendForRun(id: string): ExecutionBackend {
 function recordedBackend(path: string): ExecutionBackend | undefined {
   try {
     const recorded = JSON.parse(readFileSync(path, "utf8"))?.backend;
-    if (recorded === "ai-harness" || recorded === "local") return backendById(recorded);
+    if (recorded === "ai-harness" || recorded === "local") {
+      try { utimesSync(path, new Date(), new Date()); } catch {}
+      return backendById(recorded);
+    }
   } catch {}
   return undefined;
 }
