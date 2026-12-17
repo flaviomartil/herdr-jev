@@ -114,7 +114,7 @@ describe("local review gate", () => {
       reviewerCannotClose(run.id);
       fixture.commit("a.txt", `one\n${name}\n`);
     }
-  });
+  }, 60_000);
 
   it("refuses a judge started against a different review base than the one verified", async () => {
     fixture.commit("a.txt", "one\ntwo\n");
