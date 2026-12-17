@@ -29,6 +29,8 @@ let afterLaunch: () => void = () => {};
 let runPipeline: typeof import("../src/orchestration/pipeline.js").runPipeline;
 let resumePipeline: typeof import("../src/orchestration/pipeline.js").resumePipeline;
 let plannedStages: typeof import("../src/orchestration/pipeline.js").plannedStages;
+let awaitingVerification: typeof import("../src/orchestration/pipeline.js").awaitingVerification;
+let describeRun: typeof import("../src/orchestration/pipeline.js").describeRun;
 const { planExecution } = await import("../src/pipelines/planner.js");
 
 const FAKE_CLIENT = `
@@ -74,7 +76,7 @@ beforeAll(async () => {
       notify: async () => ({ ok: true, stdout: "", stderr: "", code: 0 }),
     }),
   }));
-  ({ runPipeline, resumePipeline, plannedStages } = await import("../src/orchestration/pipeline.js"));
+  ({ runPipeline, resumePipeline, plannedStages, awaitingVerification, describeRun } = await import("../src/orchestration/pipeline.js"));
 });
 
 afterAll(() => {
@@ -216,6 +218,31 @@ describe("delegated run without ai-harness", () => {
       ["reviewer", reviewer.client, reviewer.model, "high", "done", "reviewer/high: verified"],
     ]);
     expect(groups[0]!.rows[1]).toMatchObject({ handle: reviewer.agent, runId: result.run.id });
+  });
+
+  it("flags a run that stopped for lack of a verification command until the resume brings one", async () => {
+    const stopped = await runPipeline(plan(), options({ verifyCommandJson: undefined })) as any;
+    expect(stopped.run.stages.map((stage: any) => stage.state)).toEqual(["reported", "queued"]);
+    expect(awaitingVerification(stopped)).toEqual({ reason: "verification_command_missing", stage: "reviewer",
+      resume: `herdr-jev run-resume ${stopped.run.id} --verify-command-json <path>` });
+    expect(awaitingVerification(describeRun(stopped.run.id))).toMatchObject({ reason: "verification_command_missing" });
+    const resumed = await resumePipeline(stopped.run.id, options()) as any;
+    expect(resumed.run.stages.map((stage: any) => stage.state)).toEqual(["verified", "verified"]);
+    expect(awaitingVerification(resumed)).toBeUndefined();
+    expect(awaitingVerification(describeRun(stopped.run.id))).toBeUndefined();
+  });
+
+  it("flags neither a failed verification, a finished run nor a poll that defers verification", async () => {
+    const failed = await runPipeline(plan(), options({ verifyCommandJson: fixture.command("verify-fail") })) as any;
+    expect(failed.error).toBe("verification_failed");
+    expect(awaitingVerification(failed)).toBeUndefined();
+    expect(awaitingVerification(describeRun(failed.run.id))).toBeUndefined();
+    const finished = await runPipeline(plan(), options()) as any;
+    expect(awaitingVerification(finished)).toBeUndefined();
+    const polled = await runPipeline(plan(), options({ wait: false, poll: true, verifyCommandJson: undefined })) as any;
+    expect(polled.run.stages.map((stage: any) => stage.state)).toEqual(["reported", "queued"]);
+    expect(awaitingVerification(polled)).toBeUndefined();
+    expect(awaitingVerification(describeRun(polled.run.id))).toBeUndefined();
   });
 
   it("marks the reviewer stage failed in the event stream when changes are requested", async () => {

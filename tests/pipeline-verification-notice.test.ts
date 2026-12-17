@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { localBackend } from "../src/harness/backend/local/index.js";
 import type { PlannedStage } from "../src/harness/backend/types.js";
-import { awaitingVerification } from "../src/orchestration/pipeline.js";
 import { installFakeClients, type FakeClients } from "./fake-clients.js";
 import { createLocalFixture, type LocalFixture } from "./local-fixture.js";
 import { createTempHome, createTestStateDir } from "./helpers.js";
@@ -54,56 +53,67 @@ function cli(args: string[]) {
   });
 }
 
-describe("awaitingVerification", () => {
-  const stages = (...states: string[]) => ({ run: { id: "r1", stages: states.map((state) => ({ state })) } });
+const HINT = (id: string) => `herdr-jev run-resume ${id} --verify-command-json <path>`;
+const noticeOf = (result: { stdout: string }) => JSON.parse(result.stdout).awaitingVerification;
 
-  it("reports a run whose implementer reported and whose reviewer never started", () => {
-    expect(awaitingVerification(stages("reported", "queued"))).toEqual({
-      reason: "verification_command_missing", stage: "reviewer",
-      resume: "herdr-jev run-resume r1 --verify-command-json <path>",
-    });
-  });
-
-  it.each([["working", "queued"], ["verified", "queued"], ["verified", "verified"], ["reported", "failed"], ["failed", "queued"], ["blocked", "queued"], ["unknown", "queued"]])(
-    "stays silent for %s then %s", (...states) => {
-      expect(awaitingVerification(stages(...states))).toBeUndefined();
-    });
-
-  it("stays silent when the run stopped for another reason", () => {
-    expect(awaitingVerification({ ...stages("reported", "queued"), error: "verification_failed" })).toBeUndefined();
-    expect(awaitingVerification({ mode: "direct" } as any)).toBeUndefined();
-  });
-});
-
-describe("a run that stopped before verification", () => {
-  it("run-status names the missing verification and the command that resumes", () => {
+describe("a run that stopped for lack of a verification command", () => {
+  it("is not reported while no resume has stopped for that reason", () => {
     const run = reportedRun();
-    const result = cli(["run-status", run.id]);
-    expect(result.status).toBe(0);
-    const parsed = JSON.parse(result.stdout);
-    expect(parsed.run.stages.map((stage: any) => stage.state)).toEqual(["reported", "queued"]);
-    expect(parsed.awaitingVerification).toEqual({ reason: "verification_command_missing", stage: "reviewer",
-      resume: `herdr-jev run-resume ${run.id} --verify-command-json <path>` });
-    expect(result.stderr).toContain(`herdr-jev run-resume ${run.id} --verify-command-json <path>`);
-    expect(result.stderr).toMatch(/verification/i);
+    for (const args of [["run-status", run.id], ["runs", "get", run.id]]) {
+      const result = cli(args);
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout).run.stages.map((stage: any) => stage.state)).toEqual(["reported", "queued"]);
+      expect(noticeOf(result)).toBeUndefined();
+      expect(result.stderr).not.toContain("run-resume");
+    }
   });
 
-  it("run-resume without a verification command stops, says so on stderr and in the JSON, and keeps exit code 0", () => {
+  it("is reported by run-resume on stderr and in the JSON with exit code 0, and again by run-status and runs get", () => {
     const run = reportedRun();
-    const result = cli(["run-resume", run.id, "--cwd", fixture.repo]);
-    expect(result.status).toBe(0);
-    const parsed = JSON.parse(result.stdout);
-    expect(parsed.run.stages.map((stage: any) => stage.state)).toEqual(["reported", "queued"]);
-    expect(parsed.awaitingVerification).toMatchObject({ reason: "verification_command_missing", resume: `herdr-jev run-resume ${run.id} --verify-command-json <path>` });
-    expect(result.stderr).toContain(`herdr-jev run-resume ${run.id} --verify-command-json <path>`);
+    const resumed = cli(["run-resume", run.id, "--cwd", fixture.repo]);
+    expect(resumed.status).toBe(0);
+    expect(JSON.parse(resumed.stdout).run.stages.map((stage: any) => stage.state)).toEqual(["reported", "queued"]);
+    expect(noticeOf(resumed)).toEqual({ reason: "verification_command_missing", stage: "reviewer", resume: HINT(run.id) });
+    expect(resumed.stderr).toContain(HINT(run.id));
+    for (const args of [["run-status", run.id], ["runs", "get", run.id]]) {
+      const result = cli(args);
+      expect(result.status).toBe(0);
+      expect(noticeOf(result)).toEqual({ reason: "verification_command_missing", stage: "reviewer", resume: HINT(run.id) });
+      expect(result.stderr).toContain(HINT(run.id));
+    }
   });
 
-  it("never prints the notice for a run that is not waiting for verification", () => {
-    const run = localBackend.create({ client: "claude", model: "claude-opus-5-5", availableModels: [], role: "advisor", work: "substantive", cwd: fixture.repo,
-      objectiveDigest: digest("fresh") }, planned);
-    const result = cli(["run-status", run.id]);
-    expect(result.status).toBe(0);
-    expect(JSON.parse(result.stdout).awaitingVerification).toBeUndefined();
-    expect(result.stderr).not.toContain("run-resume");
+  it("is not reported after the verification command ran and failed", () => {
+    const run = reportedRun();
+    expect(noticeOf(cli(["run-resume", run.id, "--cwd", fixture.repo]))).toBeDefined();
+    const failed = cli(["run-resume", run.id, "--cwd", fixture.repo, "--verify-command-json", fixture.command("verify-fail")]);
+    expect(failed.status).toBe(1);
+    expect(JSON.parse(failed.stdout)).toMatchObject({ error: "verification_failed" });
+    expect(noticeOf(failed)).toBeUndefined();
+    expect(failed.stderr).not.toContain("run-resume");
+    for (const args of [["run-status", run.id], ["runs", "get", run.id]]) {
+      const result = cli(args);
+      expect(JSON.parse(result.stdout).run.stages.map((stage: any) => stage.state)).toEqual(["reported", "queued"]);
+      expect(noticeOf(result)).toBeUndefined();
+      expect(result.stderr).not.toContain("run-resume");
+    }
+  });
+
+  it("is not reported while the verification command runs", () => {
+    const run = reportedRun();
+    expect(noticeOf(cli(["run-resume", run.id, "--cwd", fixture.repo]))).toBeDefined();
+    const seen = join(fixture.dir, "status-during-verification.json");
+    fixture.script("verify-observing", `const { spawnSync } = require("node:child_process");
+const status = spawnSync(process.execPath, [${JSON.stringify(CLI)}, "run-status", ${JSON.stringify(run.id)}], { encoding: "utf8",
+  env: { ...process.env, HOME: ${JSON.stringify(home)}, HERDR_JEV_STATE_DIR: ${JSON.stringify(state.stateDir)}, HERDR_JEV_TEST_GUARD: "1" } });
+require("node:fs").writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ status: status.status, stdout: status.stdout, stderr: status.stderr }));
+process.exit(1);`);
+    const failed = cli(["run-resume", run.id, "--cwd", fixture.repo, "--verify-command-json", fixture.command("verify-observing")]);
+    expect(JSON.parse(failed.stdout)).toMatchObject({ error: "verification_failed" });
+    const during = JSON.parse(readFileSync(seen, "utf8"));
+    expect(during.status).toBe(0);
+    expect(JSON.parse(during.stdout).run.stages.map((stage: any) => stage.state)).toEqual(["reported", "queued"]);
+    expect(JSON.parse(during.stdout).awaitingVerification).toBeUndefined();
+    expect(during.stderr).not.toContain("run-resume");
   });
 });

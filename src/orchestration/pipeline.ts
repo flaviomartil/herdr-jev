@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync, renameSync, chmodSync, readFileSync, existsSync, realpathSync } from "node:fs";
+import { mkdirSync, writeFileSync, renameSync, chmodSync, readFileSync, existsSync, realpathSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { DELEGATION_INACTIVE, isDelegationInactive, recordAutoImprovement, type DelegationInput } from "../harness/bridge.js";
@@ -96,18 +96,41 @@ export interface AwaitingVerification {
   resume: string;
 }
 
+const RUN_DIRECTORY_ID = /^[a-f0-9-]{36}$/;
+
+function awaitingMarker(id: string): string | undefined {
+  return RUN_DIRECTORY_ID.test(id) ? join(resolveStateDir(), id, "awaiting-verification.json") : undefined;
+}
+
+function markAwaitingVerification(id: string): void {
+  const path = awaitingMarker(id);
+  if (!path) return;
+  try {
+    mkdirSync(join(resolveStateDir(), id), { recursive: true, mode: 0o700 });
+    writeFileSync(path, JSON.stringify({ reason: "verification_command_missing", at: new Date().toISOString() }), { mode: 0o600 });
+  } catch {}
+}
+
+function clearAwaitingVerification(id: string): void {
+  const path = awaitingMarker(id);
+  if (!path) return;
+  try { rmSync(path, { force: true }); } catch {}
+}
+
 export function awaitingVerification(result: { run?: { id?: string; stages?: Array<{ state?: string }> }; error?: unknown }): AwaitingVerification | undefined {
   const run = result?.run;
   if (!run || typeof run.id !== "string" || result.error !== undefined) return undefined;
   const [implementer, reviewer] = run.stages ?? [];
-  if (implementer?.state !== "reported" || reviewer?.state !== "queued") return undefined;
+  if (!["reported", "verified"].includes(implementer?.state ?? "") || reviewer?.state !== "queued") return undefined;
+  const marker = awaitingMarker(run.id);
+  if (!marker || !existsSync(marker)) return undefined;
   return { reason: "verification_command_missing", stage: "reviewer", resume: `herdr-jev run-resume ${run.id} --verify-command-json <path>` };
 }
 
 export function withVerificationNotice<T extends object>(result: T, write: (text: string) => void = (text) => process.stderr.write(text)): T | (T & { awaitingVerification: AwaitingVerification }) {
   const waiting = awaitingVerification(result as any);
   if (!waiting) return result;
-  write(`[herdr-jev] Stopped before the review: the implementer reported and no verification command was given. Resume with: ${waiting.resume}\n`);
+  write(`[herdr-jev] Stopped before the review: no verification command was given. Resume with: ${waiting.resume}\n`);
   return { ...result, awaitingVerification: waiting };
 }
 
@@ -172,6 +195,7 @@ export async function resumePipeline(id: string, options: RunOptions) {
 }
 
 async function continueRun(run: any, task: string, options: RunOptions) {
+  if (options.verifyCommandJson) clearAwaitingVerification(run.id);
   const backend = withStageEvents(backendForRun(run.id), run, options.sourcePaneId ?? (process.env.HERDR_PANE_ID?.trim() || undefined));
   const peerPolicy = options.crossHarness ?? (backend.id === "local" ? localPeerConfig() : undefined);
   const reviewIdentity = { client: run.client, session: run.id, cwd: run.cwd };
@@ -212,7 +236,10 @@ async function continueRun(run: any, task: string, options: RunOptions) {
           : stageClient === "claude" ? ["--effort", entry.effort] : [] : [],
         ...(capabilityLaunch ? { capabilityLaunch } : {}),
         description: "AI Harness canonical stage" };
-      if (stage.role === "reviewer" && entry.state === "queued" && !options.verifyCommandJson) break;
+      if (stage.role === "reviewer" && entry.state === "queued" && !options.verifyCommandJson) {
+        if (!options.poll) markAwaitingVerification(run.id);
+        break;
+      }
       const peerAllowed = () => !isModelExhausted(stageClient, stage.model) && !isModelExhausted(stageClient, stage.cliModel ?? stage.model)
         && (stageClient === run.client || availableDelegationClients(run.client, peerPolicy).includes(stageClient));
       if ((entry.state === "queued" || stage.role === "implementer" && entry.promptPending === true) && !peerAllowed()) {
@@ -366,7 +393,10 @@ async function continueRun(run: any, task: string, options: RunOptions) {
           if (observed !== "done") break;
         }
         if (options.poll && !options.verifyCommandJson) break;
-        if (!options.verifyCommandJson) break;
+        if (!options.verifyCommandJson) {
+          markAwaitingVerification(run.id);
+          break;
+        }
         const verification = unwrap(await backend.reviewVerify({ ...reviewIdentity, commandJson: resolve(run.cwd, options.verifyCommandJson), ...reviewBase,
           ...(options.verifyTimeoutMs ? { timeoutMs: options.verifyTimeoutMs } : {}) }, { timeout: options.verifyTimeoutMs ? options.verifyTimeoutMs + 20000 : 660_000 })) as { status: string };
         if (verification.status !== "pending_review") { launchError = "verification_failed"; break; }
