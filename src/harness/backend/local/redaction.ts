@@ -28,6 +28,15 @@ function placeholder(raw: string): boolean {
   return PLACEHOLDER_VALUES.has(value.toLowerCase());
 }
 
+export function containsSecret(text: string): boolean {
+  for (const [name, pattern] of PATTERNS) {
+    for (const match of text.matchAll(pattern)) {
+      if (name !== "secret_assignment" || typeof match[1] !== "string" || !placeholder(match[1])) return true;
+    }
+  }
+  return false;
+}
+
 export function maskSecrets(text: string): string {
   let masked = text;
   for (const [name, pattern] of PATTERNS) {

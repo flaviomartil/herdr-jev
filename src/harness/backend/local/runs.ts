@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import type { PlannedStage } from "../types.js";
 import { assertDispatch, assertNewDispatch, assertPlannedStages, bindDispatch, sameTarget } from "./dispatch.js";
 import { modBinding } from "./mod.js";
+import { containsSecret } from "./redaction.js";
 import { headCommit } from "./review-context.js";
 import { currentReviewStatus } from "./review-store.js";
 import { canonicalJson, inTransaction, insertBody, loadBody, localRoot, nextCreatedAt, sha256, storeBody } from "./store.js";
@@ -74,7 +75,7 @@ export function boundedHandoff(path: unknown): { text: string; digest: string } 
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_HANDOFF_BYTES) throw new Error("invalid_handoff_file");
   const text = readFileSync(path, "utf8");
   if (!text.trim() || Buffer.byteLength(text) > MAX_HANDOFF_BYTES) throw new Error("invalid_handoff_size");
-  if (SECRET.test(text)) throw new Error("handoff_sensitive_content");
+  if (SECRET.test(text) || containsSecret(text)) throw new Error("handoff_sensitive_content");
   return { text, digest: sha256(text) };
 }
 

@@ -248,6 +248,28 @@ describe("local backend integrity", () => {
     expect(localBackend.run("status", { id: run.id }).stages[0].state).toBe("working");
   });
 
+  it("refuses every credential the review output masker recognizes and keeps ordinary handoffs", () => {
+    const run = newRun();
+    const claim = localBackend.run("claim", { id: run.id, stage: "implementer", timeoutMs: 60_000 });
+    const settle = (name: string, text: string) => { try { localBackend.run("settle", { id: run.id, stage: "implementer", token: claim.token, state: "done", handoff: handoffFile(name, text) }); return "no error"; } catch (error) { return (error as Error).message; } };
+    const credentials: Record<string, string> = {
+      url: `pushed to ${["https://deploy:", "hunter2value", "@example.test/repo"].join("")}\n`,
+      basic: `${["Author", "ization"].join("")}: Basic ${["dXNlcjpw", "YXNz"].join("")}\n`,
+      cookie: `${["Coo", "kie"].join("")}: ${["session=abc", "def123456"].join("")}\n`,
+      accessKey: `${["AKIA", "ABCDEFGHIJKLMNOP"].join("")}\n`,
+      jwt: `${["eyJhbGciOi", "J9abcd", ".eyJzdWIiOi", "J1c2Vy", ".c2lnbmF0dXJl", "abcd"].join("")}\n`,
+      query: `see https://example.test/export?${["tok", "en"].join("")}=${["abc", "def123"].join("")}\n`,
+      bearer: `${["Bear", "er"].join("")} ${["abcdefghij", "klmnopqrstuv"].join("")}\n`,
+      gitlab: `${["glp", "at-"].join("")}${["abcdefghij", "klmnopqrstuvwx"].join("")}\n`,
+      assignment: `${["ACCESS", "_KEY"].join("")}=${["abcdef", "123456"].join("")}\n`,
+    };
+    for (const [name, text] of Object.entries(credentials)) expect(`${name}: ${settle(`${name}.md`, text)}`).toBe(`${name}: handoff_sensitive_content`);
+    expect(localBackend.run("status", { id: run.id }).stages[0].state).toBe("working");
+    const ordinary = `Changed ${fixture.repo}/src/a.ts and src/b.ts.\nThe token and authorization checks pass; password reset is untouched.\nSee https://example.test/docs/page?id=7.\n`;
+    expect(settle("ordinary.md", ordinary)).toBe("no error");
+    expect(localBackend.run("handoff", { path: join(fixture.dir, "ordinary.md") }).text).toBe(ordinary);
+  });
+
   it("records the handoff digest and detects a handoff that changed afterwards", () => {
     const run = newRun();
     const claim = localBackend.run("claim", { id: run.id, stage: "implementer", timeoutMs: 60_000 });
