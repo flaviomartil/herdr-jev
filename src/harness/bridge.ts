@@ -7,10 +7,12 @@ export * from "./models.js";
 export * from "./workers.js";
 export * from "./learning.js";
 
+import { resetDelegationInactive } from "./binary.js";
 import { resetModelCaches } from "./models.js";
 import { resetQuotaCaches } from "./quota.js";
 
 export function resetHarnessCaches(): void {
   resetModelCaches();
   resetQuotaCaches();
+  resetDelegationInactive();
 }

@@ -1,9 +1,9 @@
 import { mkdirSync, writeFileSync, renameSync, chmodSync, readFileSync, existsSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
-import { recordAutoImprovement, type DelegationInput } from "../harness/bridge.js";
-import { backendForRun, recordRunBackend, selectExecutionBackend } from "../harness/backend/select.js";
-import type { PlannedStage } from "../harness/backend/types.js";
+import { DELEGATION_INACTIVE, isDelegationInactive, recordAutoImprovement, type DelegationInput } from "../harness/bridge.js";
+import { backendForRun, createExecutionRun, recordRunBackend } from "../harness/backend/select.js";
+import type { BackendId, PlannedStage } from "../harness/backend/types.js";
 import type { HarnessProbe } from "../harness/process-scope.js";
 import { buildInlineCommand, launchStageInHerdr, readonlyReviewerArgs, type SplitDirectionOption } from "../herdr/launcher.js";
 import { createHerdrClient, readHerdrObservedState, requiresTrustConfirmation } from "../herdr/client.js";
@@ -66,6 +66,22 @@ export function projectRun(id: string): string {
   return path;
 }
 
+function refusedRun(run: { id: string; client?: string; cwd?: string; stages?: unknown[] }, backend: BackendId) {
+  return { run: { id: run.id, kind: "pipeline", backend, ...(run.client ? { client: run.client } : {}), ...(run.cwd ? { cwd: run.cwd } : {}),
+    state: "blocked", reason: DELEGATION_INACTIVE, stages: run.stages ?? [] }, error: DELEGATION_INACTIVE };
+}
+
+export function describeRun(id: string) {
+  const backend = backendForRun(id);
+  let run: any;
+  try { run = backend.run("status", { id }); }
+  catch (error) {
+    if (backend.id === "ai-harness" && isDelegationInactive(error)) return { run: refusedRun({ id }, backend.id).run };
+    throw error;
+  }
+  return { run, projection: projectRun(id) };
+}
+
 export function reviewerCommand(client: string, stage: StageSpec, prompt: string): string[] {
   const reviewStage: StageSpec = { ...stage, role: "reviewer" };
   if (!readonlyReviewerArgs(client, reviewStage).length) throw new Error("readonly_reviewer_adapter_unavailable");
@@ -80,8 +96,7 @@ export async function runPipeline(plan: PipelinePlan, options: RunOptions) {
   if (options.consultReport !== undefined && (typeof options.consultReport !== "string" || Buffer.byteLength(options.consultReport) > 16_384)) throw new Error("invalid_consult_report");
   if (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1000 || options.timeoutMs > 3_600_000) throw new Error("invalid_timeout");
   if (process.env.HERDR_ENV !== "1") return { mode: "preview", stages: plan.executionStages, ...(plan.consultStage ? { consult: plan.consultStage } : {}) };
-  const backend = selectExecutionBackend();
-  const run = backend.create({ client: plan.client, model: options.delegation.model,
+  const { backend, run } = createExecutionRun({ client: plan.client, model: options.delegation.model,
     availableModels: options.delegation.availableModels ?? [], role: options.delegation.role ?? "advisor",
     work: "substantive", cwd: options.cwd ?? process.cwd(), objectiveDigest: digest(plan.task),
     ...(plan.routing ? { complexity: plan.routing.complexity, effort: plan.routing.effort, availableClients: plan.routing.availableClients } : {}),
@@ -103,7 +118,13 @@ export async function runPipeline(plan: PipelinePlan, options: RunOptions) {
 export async function resumePipeline(id: string, options: RunOptions) {
   assertRunId(id);
   if (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1000 || options.timeoutMs > 3_600_000) throw new Error("invalid_timeout");
-  const run = backendForRun(id).run("status", { id });
+  const resumeBackend = backendForRun(id);
+  let run: any;
+  try { run = resumeBackend.run("status", { id }); }
+  catch (error) {
+    if (resumeBackend.id === "ai-harness" && isDelegationInactive(error)) return refusedRun({ id }, resumeBackend.id);
+    throw error;
+  }
   if (realpathSync(resolve(options.cwd ?? run.cwd)) !== realpathSync(resolve(run.cwd))) throw new Error("resume_repository_mismatch");
   let task: string;
   try {
@@ -323,8 +344,14 @@ async function continueRun(run: any, task: string, options: RunOptions) {
     outcome = current.stages.every((stage: any) => stage.state === "verified") ? "success"
       : current.stages.some((stage: any) => stage.state === "failed") ? "failed" : "partial";
     return { run: current, projection: projectRun(run.id), ...(launchError ? { error: launchError } : {}) };
-  } catch {
-    return { run: backend.run("status", { id: run.id }), projection: projectRun(run.id), error: "execution_requires_reconciliation" };
+  } catch (error) {
+    if (isDelegationInactive(error)) return refusedRun(run, backend.id);
+    try {
+      return { run: backend.run("status", { id: run.id }), projection: projectRun(run.id), error: "execution_requires_reconciliation" };
+    } catch (statusError) {
+      if (isDelegationInactive(statusError)) return refusedRun(run, backend.id);
+      throw statusError;
+    }
   } finally {
     recordAutoImprovement({ sessionId: run.id, timestamp: new Date().toISOString(), task: "", client: run.client,
       stages: [], learnings: [], status: outcome, receipt: { schemaVersion: 1, launchStatus: "partial",

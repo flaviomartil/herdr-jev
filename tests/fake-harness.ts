@@ -127,6 +127,7 @@ if (process.env.FAKE_STUBBORN_CHILD === command) {
   process.on("SIGTERM", () => process.exit(143));
   await new Promise(() => {});
 }
+if (process.env.FAKE_INACTIVE === "1" && ["delegation-plan", "mod-delegation", "external-run", "review-status", "review-findings", "review-verify", "review-judge"].includes(command)) fail("delegation_inactive");
 if (mode === "unknown" && !["delegation-plan", "usage-record"].includes(command)) fail("unknown_command");
 if (mode === "legacy" && !legacyAllowed() && !["usage-record"].includes(command)) fail("unknown_command");
 

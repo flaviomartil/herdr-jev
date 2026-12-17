@@ -66,6 +66,29 @@ export function resolveHarnessBinary(): string | undefined {
 
 export const LOCAL_PLAN_NEEDS_HARNESS = "local_plan_requires_ai_harness";
 
+export const DELEGATION_INACTIVE = "delegation_inactive";
+
+let delegationInactiveObserved = false;
+
+export function isDelegationInactive(error: unknown): boolean {
+  const message = typeof error === "string" ? error : error instanceof Error ? error.message : undefined;
+  return message === DELEGATION_INACTIVE;
+}
+
+export function noteDelegationInactive(error: unknown): boolean {
+  if (!isDelegationInactive(error)) return false;
+  delegationInactiveObserved = true;
+  return true;
+}
+
+export function harnessDelegationInactive(): boolean {
+  return delegationInactiveObserved;
+}
+
+export function resetDelegationInactive(): void {
+  delegationInactiveObserved = false;
+}
+
 export function isHarnessAvailable(): boolean {
   return Boolean(resolveHarnessBinary() && resolveHarnessRoot());
 }

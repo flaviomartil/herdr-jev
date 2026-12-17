@@ -8,7 +8,7 @@ import { parseCrossHarnessConfig } from "../delegation/cross-harness.js";
 import { isModelExhausted } from "../config/catalog.js";
 import { clientTierHealth } from "../config/quota-health.js";
 import { harnessModelCatalog, type HarnessDecision } from "../harness/bridge.js";
-import { selectExecutionBackend } from "../harness/backend/select.js";
+import { recordModDelegation } from "../harness/backend/select.js";
 import { detectVerifyCommand } from "../harness/review.js";
 import { defaultRun } from "../harness/prove.js";
 import { resolveHerdrContext } from "../herdr/context.js";
@@ -138,7 +138,7 @@ export async function dispatchModTask(input: ModRequest, deps: {
     if (target.client && target.client !== "claude") crossHarness.allowedPeers.claude = crossHarness.allowedPeers.claude.filter((client) => client !== target.client);
     for (let index = availableModels.length - 1; index >= 0; index--) if (names.has(availableModels[index])) availableModels.splice(index, 1);
   }
-  const command = deps.command ?? ((request: Record<string, unknown>) => selectExecutionBackend().modDelegation(request));
+  const command = deps.command ?? recordModDelegation;
   const observation: { id: string; decision: HarnessDecision; activation: "active" | "shadow" } = command({
     session: input.session, turn: input.turn, client: "claude", role: "advisor", model,
     work: substantive ? "substantive" : "simple", availableModels,

@@ -30,13 +30,13 @@ import {
 import { resolveStageSpec } from "./pipelines/matrix.js";
 import { resolveRoleMatrix } from "./pipelines/roles.js";
 import { createHerdrClient, readHerdrObservedState } from "./herdr/client.js";
-import { checkHarnessStatus, harnessCommand, harnessModelCatalog, listHarnessRuns, readUsageQuota, resolveHarnessDelegation } from "./harness/bridge.js";
+import { checkHarnessStatus, DELEGATION_INACTIVE, harnessCommand, harnessModelCatalog, isDelegationInactive, listHarnessRuns, readUsageQuota, resolveHarnessDelegation } from "./harness/bridge.js";
 import { backendForObservation, backendForRun } from "./harness/backend/select.js";
 import { detectVerifyCommand, formatReviewReport, runReview } from "./harness/review.js";
 import { DEFAULT_PROVE_TIMEOUT_MS, formatProveReport, readCommandJson, runProve } from "./harness/prove.js";
 import { exitAfterFlush, parsePipelineCouncilMode, parseReviewCouncilMode, renderReview, runCouncilCommand, startAutoCouncilAlongside, startCouncilAlongside, trackShutdownSignals, type CouncilAlongside, type ShutdownTracker } from "./council/command.js";
 import { readRunObjective } from "./council/auto.js";
-import { runPipeline, resumePipeline, projectRun } from "./orchestration/pipeline.js";
+import { describeRun, runPipeline, resumePipeline, projectRun } from "./orchestration/pipeline.js";
 import { closeVerifiedModWorker, dispatchModTask, modVerifyCommand, probeModStage } from "./orchestration/mod.js";
 import { resolveHerdrContext } from "./herdr/context.js";
 import { resolvePeerStage, converseWithPeer } from "./herdr/peer.js";
@@ -1146,12 +1146,21 @@ program.command("mod-status", { hidden: true })
   .requiredOption("--turn <id>", "Stable turn identity")
   .option("--consult-reviewed", "The advisor already accepted the recorded consult")
   .action((options: { session: string; turn: string; consultReviewed?: boolean }) => {
-    const observation = backendForObservation(options.session, options.turn).modDelegation(options, "status");
+    let observation: any;
+    try { observation = backendForObservation(options.session, options.turn).modDelegation(options, "status"); }
+    catch (error) {
+      if (!isDelegationInactive(error)) throw error;
+      console.log(JSON.stringify({ mode: "direct", reason: DELEGATION_INACTIVE, recorded: false }));
+      return;
+    }
     if (!observation) { console.log(JSON.stringify({ mode: "unknown", recorded: false })); return; }
     if (observation.activation === "shadow") { console.log(JSON.stringify({ id: observation.id, mode: "direct", reason: "shadow" })); return; }
     let run: any;
     try { run = backendForRun(observation.id).run("status", { id: observation.id }); }
-    catch (error) { if (!(error instanceof Error) || error.message !== "external_run_missing") throw error; }
+    catch (error) {
+      if (isDelegationInactive(error)) { console.log(JSON.stringify({ id: observation.id, mode: "direct", reason: DELEGATION_INACTIVE, recorded: true })); return; }
+      if (!(error instanceof Error) || error.message !== "external_run_missing") throw error;
+    }
     if (!run && !options.consultReviewed && observation.decision.mode === "delegate" && observation.decision.consult) {
       const target = observation.decision.consult;
       console.log(JSON.stringify({ id: observation.id, mode: "consult", target: { ...target, client: target.client ?? "claude", cliModel: target.cliModel ?? target.model } }));
@@ -1167,7 +1176,7 @@ program.command("mod-status", { hidden: true })
 program
   .command("run-status <id>", { hidden: true })
   .description("Reconcile deadlines and refresh the sanitized Dagr projection without redispatch")
-  .action((id: string) => console.log(JSON.stringify({ run: backendForRun(id).run("status", { id }), projection: projectRun(id) }, null, 2)));
+  .action((id: string) => console.log(JSON.stringify(describeRun(id), null, 2)));
 
 program
   .command("run-resume <id>", { hidden: true })
@@ -1209,7 +1218,7 @@ runsCommand
   .description("Alias of run-status")
   .action((id: string) => {
     assertRunId(id);
-    console.log(JSON.stringify({ run: backendForRun(id).run("status", { id }), projection: projectRun(id) }, null, 2));
+    console.log(JSON.stringify(describeRun(id), null, 2));
   });
 
 runsCommand
