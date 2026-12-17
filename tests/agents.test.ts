@@ -462,6 +462,20 @@ describe("pipeline reviewer stage in the agents view", () => {
       expect(row.loud).toBe(stageState === "blocked");
     });
 
+  test("lists the reviewer of each run right after its own implementer when two runs share a project", async () => {
+    const second = { ...pipelineRun({ state: "working" }), id: "run-2" };
+    second.stages = second.stages.map((stage) => stage.role === "implementer" ? { ...stage, agent: "jev-impl-2", pane: "pane-impl-2" } : { ...stage, agent: "jev-review-2" });
+    const groups = await buildAgentsView(undefined, {
+      workers: [implementerRecord, { ...implementerRecord, paneId: "pane-impl-2", handle: "jev-impl-2", runId: "run-2" }],
+      git: gitByCwd({ "/repos/proj-alpha": "/repos/proj-alpha" }),
+      overviewData: [{ pane: "pane-impl", state: "idle", agent: "codex", model: "gpt-6.1-terra" }, { pane: "pane-impl-2", state: "idle", agent: "codex", model: "gpt-6.1-terra" }],
+      runs: [], harnessRuns: [pipelineRun({ state: "working" }), second] as any,
+    });
+    expect(groups[0]!.rows.map((row) => `${row.runId}:${row.role}`)).toEqual(["run-1:implementer", "run-1:reviewer", "run-2:implementer", "run-2:reviewer"]);
+    expect(groups[0]!.rows.map((row) => row.handle)).toEqual(["jev-impl-1", "jev-review-1", "jev-impl-2", "jev-review-2"]);
+    expect(groups[0]!.rows.map((row) => row.slot)).toEqual([1, 2, 3, 4]);
+  });
+
   test("does not list a reviewer that has not started", async () => {
     expect((await view({ state: "queued" }))[0]!.rows.map((row) => row.role)).toEqual(["implementer"]);
   });

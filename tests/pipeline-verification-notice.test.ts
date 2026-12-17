@@ -7,7 +7,7 @@ import { localBackend } from "../src/harness/backend/local/index.js";
 import type { PlannedStage } from "../src/harness/backend/types.js";
 import { installFakeClients, type FakeClients } from "./fake-clients.js";
 import { createLocalFixture, type LocalFixture } from "./local-fixture.js";
-import { createTempHome, createTestStateDir } from "./helpers.js";
+import { createTempHome, createTestStateDir, homeEnv } from "./helpers.js";
 
 const CLI = resolve(import.meta.dir, "../src/cli.ts");
 const planned: PlannedStage[] = [
@@ -49,7 +49,7 @@ function reportedRun(): any {
 function cli(args: string[]) {
   return spawnSync(process.execPath, [CLI, ...args], {
     encoding: "utf8", cwd: fixture.repo, timeout: 60_000,
-    env: { ...process.env, HOME: home, HERDR_JEV_STATE_DIR: state.stateDir, HERDR_JEV_TEST_GUARD: "1", HERDR_ENV: "1", PATH: `/usr/bin:/bin` },
+    env: { ...process.env, ...homeEnv(home), HERDR_JEV_STATE_DIR: state.stateDir, HERDR_JEV_TEST_GUARD: "1", HERDR_ENV: "1" },
   });
 }
 
@@ -105,7 +105,7 @@ describe("a run that stopped for lack of a verification command", () => {
     const seen = join(fixture.dir, "status-during-verification.json");
     fixture.script("verify-observing", `const { spawnSync } = require("node:child_process");
 const status = spawnSync(process.execPath, [${JSON.stringify(CLI)}, "run-status", ${JSON.stringify(run.id)}], { encoding: "utf8",
-  env: { ...process.env, HOME: ${JSON.stringify(home)}, HERDR_JEV_STATE_DIR: ${JSON.stringify(state.stateDir)}, HERDR_JEV_TEST_GUARD: "1" } });
+  env: { ...process.env, ...${JSON.stringify(homeEnv(home))}, HERDR_JEV_STATE_DIR: ${JSON.stringify(state.stateDir)}, HERDR_JEV_TEST_GUARD: "1" } });
 require("node:fs").writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ status: status.status, stdout: status.stdout, stderr: status.stderr }));
 process.exit(1);`);
     const failed = cli(["run-resume", run.id, "--cwd", fixture.repo, "--verify-command-json", fixture.command("verify-observing")]);
@@ -115,5 +115,25 @@ process.exit(1);`);
     expect(JSON.parse(during.stdout).run.stages.map((stage: any) => stage.state)).toEqual(["reported", "queued"]);
     expect(JSON.parse(during.stdout).awaitingVerification).toBeUndefined();
     expect(during.stderr).not.toContain("run-resume");
+  });
+
+  it("is not reported after a resume without a command ran while the verification command was failing", () => {
+    const run = reportedRun();
+    const seen = join(fixture.dir, "resume-during-verification.json");
+    fixture.script("verify-resuming", `const { spawnSync } = require("node:child_process");
+const resumed = spawnSync(process.execPath, [${JSON.stringify(CLI)}, "run-resume", ${JSON.stringify(run.id)}, "--cwd", ${JSON.stringify(fixture.repo)}], { encoding: "utf8",
+  env: { ...process.env, ...${JSON.stringify(homeEnv(home))}, HERDR_JEV_STATE_DIR: ${JSON.stringify(state.stateDir)}, HERDR_JEV_TEST_GUARD: "1", HERDR_ENV: "1" } });
+require("node:fs").writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ status: resumed.status, stdout: resumed.stdout }));
+process.exit(1);`);
+    const failed = cli(["run-resume", run.id, "--cwd", fixture.repo, "--verify-command-json", fixture.command("verify-resuming")]);
+    expect(JSON.parse(failed.stdout)).toMatchObject({ error: "verification_failed" });
+    const concurrent = JSON.parse(readFileSync(seen, "utf8"));
+    expect(concurrent.status).toBe(0);
+    expect(JSON.parse(concurrent.stdout).awaitingVerification).toBeDefined();
+    for (const args of [["run-status", run.id], ["runs", "get", run.id]]) {
+      const result = cli(args);
+      expect(noticeOf(result)).toBeUndefined();
+      expect(result.stderr).not.toContain("run-resume");
+    }
   });
 });
