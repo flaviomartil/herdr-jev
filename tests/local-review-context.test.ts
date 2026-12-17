@@ -269,6 +269,7 @@ describe("required repository filters", () => {
     const { repo } = requiredFilterRepository();
     git(repo, "config", "filter.crypt.clean", "");
     writeFileSync(join(repo, "a.txt"), "two\n");
+    spawnSync("touch", ["-d", "2001-01-01", join(repo, "secret.env")]);
     expect(() => git(repo, "diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD")).toThrow("failed");
   });
 
