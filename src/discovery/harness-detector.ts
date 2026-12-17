@@ -90,7 +90,7 @@ async function probeBinaryVersion(binPath: string): Promise<string | undefined> 
 /**
  * Detects installed agent harnesses in PATH and probes quota availability.
  */
-export async function detectInstalledHarnesses(): Promise<DetectedHarness[]> {
+export function scanInstalledHarnesses(): DetectedHarness[] {
   const catalog = loadBaseCatalog();
   const quotas = loadQuotaRecords();
   const results: DetectedHarness[] = [];
@@ -146,17 +146,12 @@ export async function detectInstalledHarnesses(): Promise<DetectedHarness[]> {
       }
     }
 
-    let version: string | undefined;
-    if (foundPath) {
-      version = await probeBinaryVersion(foundPath);
-    }
-
     results.push({
       client,
       binary: foundBin,
       binaryPath: foundPath,
       installed: foundPath !== null,
-      version,
+      version: undefined,
       quotaStatus,
       healthy,
       availableModels: quotaStatus === "exhausted" || foundPath === null ? [] : available,
@@ -164,6 +159,14 @@ export async function detectInstalledHarnesses(): Promise<DetectedHarness[]> {
     });
   }
 
+  return results;
+}
+
+export async function detectInstalledHarnesses(): Promise<DetectedHarness[]> {
+  const results = scanInstalledHarnesses();
+  for (const result of results) {
+    if (result.binaryPath) result.version = await probeBinaryVersion(result.binaryPath);
+  }
   return results;
 }
 
