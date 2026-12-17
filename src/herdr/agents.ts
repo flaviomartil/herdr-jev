@@ -185,10 +185,9 @@ export async function buildAgentsView(
     const deadWorkers: GridWorkerRecord[] = [];
     const liveWorkers: GridWorkerRecord[] = [];
     const movedByCaller = new Map<string, Map<string, string>>();
-    const listingConfirmed = liveScope === "all" && workers.some((w) => live.has(w.paneId) || (!!w.callerPaneId && live.has(w.callerPaneId)));
     for (const w of workers) {
       const caller = w.callerPaneId ?? fallbackCaller;
-      const verifiable = (listingConfirmed || (!!caller && live.has(caller))) && !(liveScope === "tab" && w.layout === "tab");
+      const verifiable = !!caller && live.has(caller) && !(liveScope === "tab" && w.layout === "tab");
       if (live.has(w.paneId)) {
         liveWorkers.push(w);
       } else if (w.terminalId && byTerminal.has(w.terminalId)) {
@@ -232,21 +231,17 @@ export async function buildAgentsView(
   }
 
   let overviewData: any[] = [];
-  let overviewKnown = false;
   if (deps?.overviewData) {
     overviewData = [...deps.overviewData];
-    overviewKnown = true;
   } else if (deps?.readOverview) {
     try {
       overviewData = await deps.readOverview();
-      overviewKnown = true;
     } catch {
       overviewData = [];
     }
   } else {
     try {
       overviewData = await readOverview();
-      overviewKnown = true;
     } catch {
       overviewData = [];
     }
@@ -275,7 +270,6 @@ export async function buildAgentsView(
     : workers.map((w) => (typeof w.cwd === "string" ? w.cwd : null));
   const stageAnchors = new Map<string, { project: string; row: AgentRow }>();
   const listedStages = new Set<string>();
-  const neverStarted: string[] = [];
 
   for (let i = 0; i < workers.length; i++) {
     const worker = workers[i];
@@ -290,11 +284,6 @@ export async function buildAgentsView(
     const harnessRun = worker.runId ? harnessRuns.find((candidate) => candidate.id === worker.runId) : undefined;
     const pipeline = harnessRun?.kind === "pipeline" ? harnessRun : undefined;
     const stage = pipeline ? pipeline.stages?.find((candidate) => candidate.role === worker.role) : harnessRun?.stages?.[0];
-    if (overviewKnown && !overviewAgent && worker.runKind === "pipeline" && (stage?.state === "unknown" || stage?.state === "failed")) {
-      neverStarted.push(worker.paneId);
-      continue;
-    }
-
     const workerCwd = (typeof pipeline?.cwd === "string" && pipeline.cwd) || worker.cwd || overviewAgent?.cwd || process.cwd();
 
     const topLevelRes = await execGit(git, ["rev-parse", "--show-toplevel"], workerCwd);
@@ -382,13 +371,6 @@ export async function buildAgentsView(
     if (worker.runId && pipeline) {
       if (!stageAnchors.has(worker.runId)) stageAnchors.set(worker.runId, { project, row });
       if (role) listedStages.add(`${worker.runId}:${role}`);
-    }
-  }
-
-  if (neverStarted.length > 0) {
-    try {
-      pruneGridWorkers(neverStarted, deps?.stateDir);
-    } catch {
     }
   }
 

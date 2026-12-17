@@ -1,4 +1,5 @@
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
@@ -11,11 +12,13 @@ import {
 import {
   readGridWorkers,
   readGridWorkerRecords,
+  listAllGridWorkers,
   writeGridWorkers,
   updateGridWorkers,
   gridStatePath,
   type GridWorkerRecord,
 } from "../src/herdr/launcher.js";
+import { localBackend } from "../src/harness/backend/local/index.js";
 import { createTestStateDir, assertNoRealHomeStateLeaks } from "./helpers.js";
 
 let testEnv: { stateDir: string; cleanup: () => void };
@@ -480,107 +483,96 @@ describe("group of a pipeline stage", () => {
   });
 });
 
-describe("pipeline stage whose agent never started", () => {
+describe("pipeline stage whose launch did not produce a detected agent", () => {
   const caller = "caller-1";
-  const record = (extra: Partial<GridWorkerRecord> = {}): GridWorkerRecord => ({ ...implementerRecord, paneId: "pane-dead-start", callerPaneId: caller, ...extra });
-  const stages = (state: string) => [{
+  const record = (): GridWorkerRecord => ({ ...implementerRecord, paneId: "pane-start", callerPaneId: caller });
+  const runs = (state: string) => [{
     id: "run-1", kind: "pipeline", client: "claude", cwd: "/repos/proj-alpha",
-    stages: [{ role: "implementer", state, client: "codex", model: "gpt-6.1-terra", effort: "xhigh", agent: "jev-impl-1", pane: "pane-dead-start" }, { role: "reviewer", state: "queued", client: "claude", model: "claude-opus-5-5" }],
+    stages: [{ role: "implementer", state, client: "codex", model: "gpt-6.1-terra", effort: "xhigh", agent: "jev-impl-1", pane: "pane-start" }, { role: "reviewer", state: "queued", client: "claude", model: "claude-opus-5-5" }],
   }];
-  const client = (panes: string[]) => ({ listPanes: async () => ({ ok: true, code: 0, stderr: "", stdout: JSON.stringify({ panes: panes.map((id) => ({ id })) }) }) }) as any;
+  const listing = (panes: string[]) => ({ listPanes: async () => ({ ok: true, code: 0, stderr: "", stdout: JSON.stringify({ panes: panes.map((id) => ({ id })) }) }) }) as any;
+  const view = (root: string, state: string, panes: string[]) => buildAgentsView(caller, { stateDir: root, git: gitByCwd({ "/repos": "/repos/proj-alpha" }), client: listing(panes),
+    overviewData: [], runs: [], harnessRuns: runs(state) as any });
 
-  async function run(state: string, overviewData: any[] | (() => Promise<any[]>), root: string) {
-    writeGridWorkers(caller, [record()], root);
-    return buildAgentsView(caller, { stateDir: root, git: gitByCwd({ "/repos": "/repos/proj-alpha" }), client: client([caller, "pane-dead-start"]),
-      ...(typeof overviewData === "function" ? { readOverview: overviewData } : { overviewData }), runs: [], harnessRuns: stages(state) as any });
-  }
-
-  test.each(["unknown", "failed"])("is closed and leaves the list when the stage is %s and Herdr has no agent for it", async (stageState) => {
-    const root = mkdtempSync(join(tmpdir(), "herdr-jev-launch-fail-"));
+  test.each(["unknown", "failed"])("keeps showing the stage as unknown in the group of its run while its pane is still listed (%s)", async (stageState) => {
+    const root = mkdtempSync(join(tmpdir(), "herdr-jev-launch-pane-"));
     try {
-      const groups = await run(stageState, [], root);
+      writeGridWorkers(caller, [{ ...record(), cwd: null }], root);
+      const groups = await view(root, stageState, [caller, "pane-start"]);
+      expect(groups.map((group) => group.project)).toEqual(["proj-alpha"]);
+      expect(groups[0]!.rows).toHaveLength(1);
+      expect(groups[0]!.rows[0]).toMatchObject({ paneId: "pane-start", state: "unknown", role: "implementer", runState: stageState, run: `implementer/xhigh: ${stageState}` });
+      expect(readGridWorkerRecords(caller, root).map((r) => r.paneId)).toEqual(["pane-start"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("still shows the agent once Herdr detects it, and the record is still there to close the pane", async () => {
+    const root = mkdtempSync(join(tmpdir(), "herdr-jev-launch-late-"));
+    try {
+      writeGridWorkers(caller, [record()], root);
+      await view(root, "unknown", [caller, "pane-start"]);
+      const groups = await buildAgentsView(caller, { stateDir: root, git: gitByCwd({ "/repos": "/repos/proj-alpha" }), client: listing([caller, "pane-start"]),
+        overviewData: [{ pane: "pane-start", state: "working", agent: "codex", handle: "jev-impl-1" }], runs: [], harnessRuns: runs("unknown") as any });
+      expect(groups.flatMap((group) => group.rows.map((row) => [row.paneId, row.state]))).toEqual([["pane-start", "working"]]);
+      expect(listAllGridWorkers(root).map((r) => r.workerPaneId)).toEqual(["pane-start"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("is closed and leaves the list once its pane is gone from the listing of a live caller", async () => {
+    const root = mkdtempSync(join(tmpdir(), "herdr-jev-launch-gone-"));
+    try {
+      writeGridWorkers(caller, [record()], root);
+      const groups = await view(root, "unknown", [caller]);
       expect(groups).toEqual([]);
       expect(readGridWorkerRecords(caller, root)).toEqual([]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
-
-  test("stays listed when Herdr does have an agent for the pane", async () => {
-    const root = mkdtempSync(join(tmpdir(), "herdr-jev-launch-slow-"));
-    try {
-      const groups = await run("unknown", [{ pane: "pane-dead-start", state: "unknown", agent: "claude", model: "claude-sonnet-5-5" }], root);
-      expect(groups.flatMap((group) => group.rows.map((row) => row.paneId))).toEqual(["pane-dead-start"]);
-      expect(readGridWorkerRecords(caller, root).map((r) => r.paneId)).toEqual(["pane-dead-start"]);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test.each(["working", "blocked", "reported"])("stays listed while the stage is %s", async (stageState) => {
-    const root = mkdtempSync(join(tmpdir(), "herdr-jev-launch-live-"));
-    try {
-      const groups = await run(stageState, [], root);
-      expect(groups.flatMap((group) => group.rows.map((row) => row.paneId))).toEqual(["pane-dead-start"]);
-      expect(readGridWorkerRecords(caller, root)).toHaveLength(1);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test("is left alone when Herdr could not be asked which agents exist", async () => {
-    const root = mkdtempSync(join(tmpdir(), "herdr-jev-launch-blind-"));
-    try {
-      const groups = await run("unknown", async () => { throw new Error("Herdr snapshot unavailable"); }, root);
-      expect(groups.flatMap((group) => group.rows.map((row) => row.paneId))).toEqual(["pane-dead-start"]);
-      expect(readGridWorkerRecords(caller, root)).toHaveLength(1);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
 });
 
-describe("records of callers that are gone", () => {
-  const oldRecord = (paneId: string): GridWorkerRecord => ({ paneId, handle: `jev-impl-${paneId}`, cwd: "/tmp/herdr-gone-pilot" });
-  const client = (panes: string[]) => ({ listPanes: async () => ({ ok: true, code: 0, stderr: "", stdout: JSON.stringify({ panes: panes.map((id) => ({ id })) }) }) }) as any;
-  const view = (root: string, panes: string[]) => buildAgentsView(undefined, { stateDir: root, git: gitByCwd({ "/repos": "/repos/proj-alpha" }), client: client(panes),
-    overviewData: [{ pane: "w-live", state: "working", agent: "codex" }], runs: [], harnessRuns: [] });
+describe("a live worker of another caller", () => {
+  const listing = (panes: string[]) => ({ listPanes: async () => ({ ok: true, code: 0, stderr: "", stdout: JSON.stringify({ panes: panes.map((id) => ({ id })) }) }) }) as any;
+  let repo: string;
   let savedPane: string | undefined;
 
   beforeEach(() => {
     savedPane = process.env.HERDR_PANE_ID;
     delete process.env.HERDR_PANE_ID;
+    repo = mkdtempSync(join(tmpdir(), "herdr-jev-other-caller-"));
   });
   afterEach(() => {
     if (savedPane === undefined) delete process.env.HERDR_PANE_ID;
     else process.env.HERDR_PANE_ID = savedPane;
+    rmSync(repo, { recursive: true, force: true });
   });
 
-  test("are dropped when the same listing still shows a pane this registry tracks", async () => {
-    const root = mkdtempSync(join(tmpdir(), "herdr-jev-gone-caller-"));
-    try {
-      writeGridWorkers("caller-gone", [oldRecord("w-old-1"), oldRecord("w-old-2")], root);
-      writeGridWorkers("caller-live", [{ paneId: "w-live", handle: "jev-impl-live", cwd: "/repos/proj-alpha" }], root);
-      const groups = await view(root, ["caller-live", "w-live"]);
-      expect(groups.flatMap((group) => group.rows.map((row) => row.paneId))).toEqual(["w-live"]);
-      expect(readGridWorkerRecords("caller-gone", root)).toEqual([]);
-      expect(readGridWorkerRecords("caller-live", root).map((r) => r.paneId)).toEqual(["w-live"]);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+  test("is neither pruned nor settled when the listing does not cover its caller", async () => {
+    const root = process.env.HERDR_JEV_STATE_DIR!;
+    const worker = localBackend.createWorker({ client: "claude", model: "claude-sonnet-5-5", role: "implementer", cwd: repo, branch: "main", forkSha: null,
+      pane: "wB1:p2", handle: "jev-b", objectiveDigest: createHash("sha256").update("b").digest("hex") } as any)!;
+    writeGridWorkers("wA1:p1", [{ paneId: "wA1:p2", handle: "jev-a", cwd: repo }], root);
+    writeGridWorkers("wB1:p1", [{ paneId: "wB1:p2", handle: "jev-b", cwd: repo, runId: worker.id }], root);
+
+    const groups = await buildAgentsView(undefined, { stateDir: root, git: gitByCwd({}), client: listing(["wA1:p1", "wA1:p2"]), overviewData: [], runs: [], harnessRuns: [] });
+
+    expect(groups.flatMap((group) => group.rows.map((row) => row.paneId)).sort()).toEqual(["wA1:p2", "wB1:p2"]);
+    expect(listAllGridWorkers(root).map((record) => record.workerPaneId).sort()).toEqual(["wA1:p2", "wB1:p2"]);
+    expect(localBackend.list({ limit: 100, kind: "all" })?.find((run) => run.id === worker.id)?.stages?.[0]?.state).toBe("working");
   });
 
-  test("are kept when nothing in the registry shows up in the pane listing", async () => {
-    const root = mkdtempSync(join(tmpdir(), "herdr-jev-gone-caller-blind-"));
-    try {
-      writeGridWorkers("caller-gone", [oldRecord("w-old-1")], root);
-      writeGridWorkers("caller-also-gone", [oldRecord("w-old-2")], root);
-      await view(root, ["somebody-else"]);
-      expect(readGridWorkerRecords("caller-gone", root).map((r) => r.paneId)).toEqual(["w-old-1"]);
-      expect(readGridWorkerRecords("caller-also-gone", root).map((r) => r.paneId)).toEqual(["w-old-2"]);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+  test("is pruned and settled only when its own caller is listed and its pane is gone", async () => {
+    const root = process.env.HERDR_JEV_STATE_DIR!;
+    const worker = localBackend.createWorker({ client: "claude", model: "claude-sonnet-5-5", role: "implementer", cwd: repo, branch: "main", forkSha: null,
+      pane: "wB1:p2", handle: "jev-b", objectiveDigest: createHash("sha256").update("c").digest("hex") } as any)!;
+    writeGridWorkers("wB1:p1", [{ paneId: "wB1:p2", handle: "jev-b", cwd: repo, runId: worker.id }], root);
+    await buildAgentsView(undefined, { stateDir: root, git: gitByCwd({}), client: listing(["wB1:p1"]), overviewData: [], runs: [], harnessRuns: [] });
+    expect(listAllGridWorkers(root)).toEqual([]);
+    expect(localBackend.list({ limit: 100, kind: "all" })?.find((run) => run.id === worker.id)?.stages?.[0]?.state).toBe("closed");
   });
 });
 
