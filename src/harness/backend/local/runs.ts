@@ -1,7 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
+import { resolveStateDir } from "../../../herdr/state-dir.js";
 import type { PlannedStage } from "../types.js";
 import { assertDispatch, assertNewDispatch, assertPlannedStages, bindDispatch, sameTarget } from "./dispatch.js";
 import { modBinding } from "./mod.js";
@@ -77,6 +78,11 @@ export function boundedHandoff(path: unknown): { text: string; digest: string } 
   if (!text.trim() || Buffer.byteLength(text) > MAX_HANDOFF_BYTES) throw new Error("invalid_handoff_size");
   if (SECRET.test(text) || containsSecret(text)) throw new Error("handoff_sensitive_content");
   return { text, digest: sha256(text) };
+}
+
+function assertReportDirectory(directory: string): void {
+  const state = resolveStateDir();
+  if (realpathSync(directory) !== join(realpathSync(state), relative(state, directory))) throw new Error("external_report_symlink");
 }
 
 function mutate<T>(id: string, action: (run: LocalRun, db: Database) => T): T {
@@ -246,7 +252,7 @@ export const localRuns = {
       if (artifact) {
         const directory = join(localRoot(), "reports", run.id);
         mkdirSync(directory, { recursive: true, mode: 0o700 });
-        if (realpathSync(directory) !== resolve(directory)) throw new Error("external_report_symlink");
+        assertReportDirectory(directory);
         const path = join(directory, `${stage.id}-${stage.token}.md`);
         try { writeFileSync(path, artifact.text, { mode: 0o600, flag: "wx" }); }
         catch (error) {

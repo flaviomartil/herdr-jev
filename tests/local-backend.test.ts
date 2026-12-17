@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { localBackend } from "../src/harness/backend/local/index.js";
 import { modDispatchId, recordLocalMod } from "../src/harness/backend/local/mod.js";
@@ -268,6 +268,55 @@ describe("local backend integrity", () => {
     const ordinary = `Changed ${fixture.repo}/src/a.ts and src/b.ts.\nThe token and authorization checks pass; password reset is untouched.\nSee https://example.test/docs/page?id=7.\n`;
     expect(settle("ordinary.md", ordinary)).toBe("no error");
     expect(localBackend.run("handoff", { path: join(fixture.dir, "ordinary.md") }).text).toBe(ordinary);
+  });
+
+  describe("report directory", () => {
+    function settleReport(): { run: any; claim: any; settle: () => any } {
+      const run = newRun();
+      const claim = localBackend.run("claim", { id: run.id, stage: "implementer", timeoutMs: 60_000 });
+      return { run, claim, settle: () => localBackend.run("settle", { id: run.id, stage: "implementer", token: claim.token, state: "done", handoff: handoffFile("report.md", "Changed a.txt.\n") }) };
+    }
+
+    it("stores the report when the state directory is reached through a symlinked ancestor", () => {
+      const real = join(fixture.dir, "real-home");
+      mkdirSync(join(real, "state"), { recursive: true });
+      symlinkSync(real, join(fixture.dir, "linked-home"));
+      const original = process.env.HERDR_JEV_STATE_DIR;
+      process.env.HERDR_JEV_STATE_DIR = join(fixture.dir, "linked-home", "state");
+      try {
+        const settled = settleReport().settle();
+        expect(settled.state).toBe("reported");
+        expect(readFileSync(settled.handoffPath, "utf8")).toBe("Changed a.txt.\n");
+      } finally {
+        process.env.HERDR_JEV_STATE_DIR = original;
+      }
+    });
+
+    it("refuses a report whose directory was replaced by a symlink and writes nothing through it", () => {
+      const elsewhere = join(fixture.dir, "elsewhere");
+      mkdirSync(elsewhere);
+      const { run, settle } = settleReport();
+      const reports = join(localRoot(), "reports");
+      mkdirSync(reports, { recursive: true });
+      symlinkSync(elsewhere, join(reports, run.id));
+      expect(settle).toThrow("external_report_symlink");
+      expect(readdirSync(elsewhere)).toEqual([]);
+      rmSync(join(reports, run.id));
+      renameSync(reports, join(fixture.dir, "moved-reports"));
+      symlinkSync(elsewhere, reports);
+      expect(settle).toThrow("external_report_symlink");
+      expect(readdirSync(join(elsewhere, run.id))).toEqual([]);
+    });
+
+    it("refuses a report when the local state directory itself is a symlink", () => {
+      const elsewhere = join(fixture.dir, "other-root");
+      mkdirSync(elsewhere);
+      const { settle } = settleReport();
+      renameSync(localRoot(), join(fixture.dir, "moved-root"));
+      symlinkSync(join(fixture.dir, "moved-root"), localRoot());
+      expect(settle).toThrow("external_report_symlink");
+      expect(readdirSync(elsewhere)).toEqual([]);
+    });
   });
 
   it("records the handoff digest and detects a handoff that changed afterwards", () => {
