@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { repositorySnapshot, reviewSourcePaths } from "../src/harness/backend/local/review-context.js";
+import { gitEnvironment, gitExecutable, repositorySnapshot, reviewSourcePaths } from "../src/harness/backend/local/review-context.js";
 import { POSIX_MODES, createTestStateDir } from "./helpers.js";
 import { createLocalFixture, type LocalFixture } from "./local-fixture.js";
 
@@ -38,6 +38,30 @@ describe("review source paths", () => {
   it("lists tracked and untracked files in code unit order", () => {
     for (const name of ["b.txt", "B.txt", "_x.txt", "Z.txt", "\u00e9.txt"]) writeFileSync(join(fixture.repo, name), "x\n");
     expect(reviewSourcePaths(fixture.repo)).toEqual(["B.txt", "Z.txt", "_x.txt", "a.txt", "b.txt", "\u00e9.txt"]);
+  });
+});
+
+describe("git invocation", () => {
+  it("fixes the search path on POSIX and passes nothing else from the caller", () => {
+    const env = gitEnvironment("linux", { PATH: "/opt/other", TEMP: "/opt/temp", SystemRoot: "/opt/root" });
+    expect(env.PATH).toBe("/usr/bin:/bin");
+    expect(env.TEMP).toBeUndefined();
+    expect(env.SystemRoot).toBeUndefined();
+    expect(env.GIT_CONFIG_NOSYSTEM).toBe("1");
+  });
+
+  it("keeps the search path and system variables Git for Windows needs on Windows", () => {
+    const env = gitEnvironment("win32", { Path: "C:\\Git\\cmd", SYSTEMROOT: "C:\\Windows", TEMP: "C:\\Temp", HOME: "C:\\Users\\someone" });
+    expect(env).toMatchObject({ PATH: "C:\\Git\\cmd", SystemRoot: "C:\\Windows", TEMP: "C:\\Temp", GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "0" });
+    expect(env.HOME).toBeUndefined();
+    expect(env.TMP).toBeUndefined();
+  });
+
+  it("resolves the executable to an absolute path instead of a name searched from the repository", () => {
+    expect(gitExecutable("win32", { exists: () => false, which: () => "C:\\Git\\cmd\\git.exe" })).toBe("C:\\Git\\cmd\\git.exe");
+    expect(gitExecutable("win32", { exists: () => false, which: () => null })).toBe("git");
+    expect(gitExecutable("linux", { exists: (path) => path === "/usr/bin/git", which: () => "/opt/other/git" })).toBe("/usr/bin/git");
+    expect(gitExecutable("linux", { exists: () => false, which: () => "/opt/other/git" })).toBe("git");
   });
 });
 

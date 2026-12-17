@@ -9,7 +9,13 @@ const SNAPSHOT_MAX_OUTPUT = 256 * 1024 * 1024;
 const SNAPSHOT_BUDGET_MS = 120_000;
 const MAX_FILES = 5000;
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const GIT = existsSync("/usr/bin/git") ? "/usr/bin/git" : "git";
+
+export function gitExecutable(platform: NodeJS.Platform = process.platform, probe: { exists: (path: string) => boolean; which: (name: string) => string | null } = { exists: existsSync, which: (name) => Bun.which(name) }): string {
+  if (platform === "win32") return probe.which("git") ?? "git";
+  return probe.exists("/usr/bin/git") ? "/usr/bin/git" : "git";
+}
+
+const GIT = gitExecutable();
 
 export interface ReviewChangedFile { status: string; path: string; previousPath?: string }
 
@@ -31,8 +37,8 @@ export interface ReviewContext extends ReviewContextPins {
 export type ReviewSnapshotBinding = ReviewContextPins & { snapshot: string };
 export type BoundReviewContext = ReviewContext & { snapshot: string };
 
-function git(cwd: string, args: string[], limits: { maxBuffer?: number; timeout?: number } = {}): Buffer {
-  const env = {
+export function gitEnvironment(platform: NodeJS.Platform = process.platform, base: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const env: Record<string, string> = {
     PATH: "/usr/bin:/bin",
     LC_ALL: "C",
     GIT_CONFIG_NOSYSTEM: "1",
@@ -44,6 +50,18 @@ function git(cwd: string, args: string[], limits: { maxBuffer?: number; timeout?
     GIT_GRAFT_FILE: "/dev/null",
     GIT_OPTIONAL_LOCKS: "0",
   };
+  if (platform === "win32") {
+    env.PATH = base.PATH ?? base.Path ?? "";
+    for (const name of ["SystemRoot", "TEMP", "TMP"]) {
+      const value = base[name] ?? base[name.toUpperCase()];
+      if (value) env[name] = value;
+    }
+  }
+  return env;
+}
+
+function git(cwd: string, args: string[], limits: { maxBuffer?: number; timeout?: number } = {}): Buffer {
+  const env = gitEnvironment();
   const result = spawnSync(GIT, ["--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "diff.external=", ...args], {
     cwd, env, encoding: "buffer", maxBuffer: limits.maxBuffer ?? MAX_OUTPUT, timeout: limits.timeout ?? 15_000,
   });
