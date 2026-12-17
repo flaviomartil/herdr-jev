@@ -1,13 +1,15 @@
 import { createHash } from "node:crypto";
-import { resolveLocalDelegation } from "../../../delegation/presets.js";
+import type { Database } from "bun:sqlite";
+import { DELEGATION_PRESETS, IMPLEMENTER_ORDER, resolveLocalDelegation } from "../../../delegation/presets.js";
 import type { HarnessDecision } from "../../decision.js";
-import { canonicalJson, modPath, readRecord, sha256, withLock, writeRecord } from "./store.js";
+import { canonicalJson, hasDatabase, inTransaction, insertBody, loadBody, sha256, withDatabase } from "./store.js";
 
 export interface ModObservation {
   schemaVersion: 1;
   id: string;
   binding: string;
   requestDigest: string;
+  policyDigest: string;
   objectiveDigest: string;
   repositoryDigest: string;
   createdAt: string;
@@ -28,14 +30,22 @@ export function modDispatchId(session: string, turn: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-export function readModObservation(id: string): ModObservation | null {
-  const observation = readRecord<ModObservation>(modPath(id));
-  if (observation && (observation.id !== id || observation.decisionDigest !== sha256(canonicalJson(observation.decision)))) throw new Error("invalid_mod_delegation_record");
-  return observation;
-}
-
 export function modBinding(model: string | undefined, objectiveDigest: string, repositoryDigest: string): string {
   return sha256(canonicalJson({ model: model ?? null, objective: objectiveDigest, repository: repositoryDigest }));
+}
+
+export function modRequestDigest(input: { shadow?: boolean; work?: unknown; complexity?: unknown; effort?: unknown }): string {
+  return sha256(canonicalJson({ shadow: input.shadow === true, work: input.work, complexity: input.complexity, effort: input.effort ?? "standard" }));
+}
+
+export function localPolicyDigest(profileId: string): string {
+  return sha256(canonicalJson({ profile: profileId, presets: DELEGATION_PRESETS, orders: IMPLEMENTER_ORDER }));
+}
+
+export function readModObservation(db: Database, id: string): ModObservation | null {
+  const observation = loadBody<ModObservation>(db, "mods", id);
+  if (observation && (observation.id !== id || observation.decisionDigest !== sha256(canonicalJson(observation.decision)))) throw new Error("invalid_mod_delegation_record");
+  return observation;
 }
 
 export function recordLocalMod(input: Record<string, any>): ModObservation {
@@ -51,9 +61,9 @@ export function recordLocalMod(input: Record<string, any>): ModObservation {
   }
   const id = modDispatchId(input.session, input.turn);
   const binding = modBinding(input.model, input.objectiveDigest, input.repositoryDigest);
-  const requestDigest = sha256(canonicalJson({ shadow: input.shadow === true, work: input.work, complexity: input.complexity, effort: input.effort ?? "standard" }));
-  return withLock(`mod-${id}`, () => {
-    const existing = readModObservation(id);
+  const requestDigest = modRequestDigest(input);
+  return inTransaction("runs", (db) => {
+    const existing = readModObservation(db, id);
     if (existing) {
       if (existing.binding !== binding || existing.requestDigest !== requestDigest || existing.objectiveDigest !== input.objectiveDigest
         || existing.repositoryDigest !== input.repositoryDigest) throw new Error("mod_delegation_conflict");
@@ -61,14 +71,16 @@ export function recordLocalMod(input: Record<string, any>): ModObservation {
     }
     const decision = resolveLocalDelegation("claude", input.work === "substantive", { model: input.model, availableModels, role: "advisor",
       complexity: input.complexity, effort: input.effort, availableClients: input.availableClients });
-    const observation: ModObservation = { schemaVersion: 1, id, binding, requestDigest, objectiveDigest: input.objectiveDigest, repositoryDigest: input.repositoryDigest,
+    const observation: ModObservation = { schemaVersion: 1, id, binding, requestDigest,
+      policyDigest: localPolicyDigest(decision.mode === "delegate" ? decision.profile.id : "direct"), objectiveDigest: input.objectiveDigest, repositoryDigest: input.repositoryDigest,
       createdAt: new Date().toISOString(), complexity: input.complexity, activation: input.shadow ? "shadow" : "active",
       advisorModel: typeof input.model === "string" ? input.model : null, decision, decisionDigest: sha256(canonicalJson(decision)) };
-    writeRecord(modPath(id), observation);
+    insertBody(db, "mods", id, observation);
     return observation;
   });
 }
 
 export function inspectLocalMod(input: Record<string, any>): ModObservation | null {
-  return readModObservation(modDispatchId(input.session, input.turn));
+  const id = modDispatchId(input.session, input.turn);
+  return hasDatabase("runs") ? withDatabase("runs", (db) => readModObservation(db, id)) : null;
 }

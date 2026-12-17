@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { localBackend } from "../src/harness/backend/local/index.js";
-import { modBinding, modDispatchId, recordLocalMod } from "../src/harness/backend/local/mod.js";
-import { canonicalJson, localRoot, modPath, runPath, sha256, writeRecord } from "../src/harness/backend/local/store.js";
+import { modDispatchId, recordLocalMod } from "../src/harness/backend/local/mod.js";
+import { databasePath, localRoot } from "../src/harness/backend/local/store.js";
 import type { PlannedStage } from "../src/harness/backend/types.js";
-import type { HarnessDecision } from "../src/harness/decision.js";
+import { installFakeClients, type FakeClients } from "./fake-clients.js";
 import { createLocalFixture, type LocalFixture } from "./local-fixture.js";
 import { createTestStateDir } from "./helpers.js";
 
@@ -19,6 +20,7 @@ const CHILD = resolve(import.meta.dir, "fixtures/local-backend-child.ts");
 
 let state: ReturnType<typeof createTestStateDir>;
 let fixture: LocalFixture;
+let clients: FakeClients;
 
 const identity = (id: string) => ({ client: "claude", session: id, cwd: fixture.repo });
 
@@ -59,9 +61,11 @@ async function outcome(process: ReturnType<typeof child>): Promise<{ ok: boolean
 beforeEach(() => {
   state = createTestStateDir();
   fixture = createLocalFixture();
+  clients = installFakeClients(["claude", "codex"]);
 });
 
 afterEach(() => {
+  clients.restore();
   fixture.cleanup();
   state.cleanup();
 });
@@ -128,7 +132,51 @@ describe("local backend state machine", () => {
     const results = await Promise.all([outcome(first), outcome(second)]);
     expect(results.filter((result) => result.ok)).toHaveLength(1);
     expect(results.filter((result) => !result.ok).map((result) => result.error)).toEqual(["external_stage_not_queued"]);
-    expect(readdirSync(join(localRoot(), "locks"))).toEqual([]);
+  });
+
+  it("lets exactly one of twelve simultaneous claims win, repeatedly, even with an orphan lock file left behind", async () => {
+    for (let trial = 0; trial < 6; trial++) {
+      const run = localBackend.create({ client: "claude", work: "substantive", cwd: fixture.repo, objectiveDigest: digest(`objective-${trial}`) }, planned);
+      mkdirSync(join(localRoot(), "locks"), { recursive: true });
+      writeFileSync(join(localRoot(), "locks", `run-${run.id}.lock`), `4194000:${Date.now()}`);
+      const gate = join(fixture.dir, `go-${trial}`);
+      const racers = Array.from({ length: 12 }, () => child("claim", { id: run.id, stage: "implementer", timeoutMs: 60_000 }, gate));
+      await Bun.sleep(1_200);
+      writeFileSync(gate, "go");
+      const results = await Promise.all(racers.map(outcome));
+      expect(results.filter((result) => result.ok)).toHaveLength(1);
+      expect(new Set(results.filter((result) => !result.ok).map((result) => result.error))).toEqual(new Set(["external_stage_not_queued"]));
+      const winner = results.find((result) => result.ok)!;
+      expect(localBackend.run("status", { id: run.id }).stages[0].token).toBe(winner.value.token);
+    }
+  }, 120_000);
+
+  it("makes a claim wait for a live writer instead of stealing from it", async () => {
+    const run = newRun();
+    const stamp = join(fixture.dir, "committed-at");
+    const holder = Bun.spawn([process.execPath, "-e", `const { Database } = require("bun:sqlite"); const { writeFileSync } = require("node:fs");
+const db = new Database(${JSON.stringify(databasePath("runs"))}); db.exec("BEGIN IMMEDIATE"); console.log("held");
+setTimeout(() => { writeFileSync(${JSON.stringify(stamp)}, String(Date.now())); db.exec("COMMIT"); process.exit(0); }, 1500);`], { stdout: "pipe" });
+    await holder.stdout.getReader().read();
+    const started = Date.now();
+    const claim = localBackend.run("claim", { id: run.id, stage: "implementer", timeoutMs: 60_000 });
+    const finished = Date.now();
+    expect(claim.state).toBe("working");
+    expect(finished - started).toBeGreaterThanOrEqual(1_000);
+    expect(finished).toBeGreaterThanOrEqual(Number(readFileSync(stamp, "utf8")));
+    await holder.exited;
+  });
+
+  it("does not wait for a writer that died holding the transaction", async () => {
+    const run = newRun();
+    const holder = Bun.spawn([process.execPath, "-e", `const { Database } = require("bun:sqlite");
+const db = new Database(${JSON.stringify(databasePath("runs"))}); db.exec("BEGIN IMMEDIATE"); console.log("held"); setInterval(() => {}, 1000);`], { stdout: "pipe" });
+    await holder.stdout.getReader().read();
+    holder.kill("SIGKILL");
+    await holder.exited;
+    const started = Date.now();
+    expect(localBackend.run("claim", { id: run.id, stage: "implementer", timeoutMs: 60_000 }).state).toBe("working");
+    expect(Date.now() - started).toBeLessThan(5_000);
   });
 
   it("projects the run in the common shape and survives a restart", async () => {
@@ -145,24 +193,28 @@ describe("local backend state machine", () => {
 });
 
 describe("local backend integrity", () => {
-  it("never reads a partial, truncated or edited record as valid", () => {
+  it("never reads a record edited behind the digest as valid", () => {
     const run = newRun();
-    const path = runPath(run.id);
-    const original = readFileSync(path, "utf8");
-    truncateSync(path, Math.floor(original.length / 2));
+    const db = new Database(databasePath("runs"));
+    try { db.query("UPDATE runs SET body = replace(body, '\"queued\"', '\"verified\"') WHERE id=?").run(run.id); } finally { db.close(); }
     expect(() => localBackend.run("status", { id: run.id })).toThrow("local_state_invalid");
-    writeFileSync(path, original.replace('"queued"', '"verified"'));
-    expect(() => localBackend.run("status", { id: run.id })).toThrow("local_state_invalid");
-    writeFileSync(path, original);
+    const restore = new Database(databasePath("runs"));
+    try { restore.query("UPDATE runs SET body = replace(body, '\"verified\"', '\"queued\"') WHERE id=?").run(run.id); } finally { restore.close(); }
     expect(localBackend.run("status", { id: run.id }).stages[0].state).toBe("queued");
   });
 
-  it("leaves no temporary file or lock behind after writes", () => {
+  it("refuses to read a truncated database file", () => {
+    const run = newRun();
+    const path = databasePath("runs");
+    for (const suffix of ["-wal", "-shm"]) expect(existsSync(`${path}${suffix}`)).toBe(false);
+    truncateSync(path, 100);
+    expect(() => localBackend.run("status", { id: run.id })).toThrow("local_state_invalid");
+  });
+
+  it("leaves no temporary file or journal behind after writes", () => {
     const run = newRun();
     localBackend.run("claim", { id: run.id, stage: "implementer", timeoutMs: 60_000 });
-    const files = (directory: string) => existsSync(directory) ? readdirSync(directory) : [];
-    expect(files(join(localRoot(), "runs")).filter((name) => name.endsWith(".tmp"))).toEqual([]);
-    expect(files(join(localRoot(), "locks"))).toEqual([]);
+    expect(readdirSync(localRoot()).sort()).toEqual(["runs.db"]);
   });
 
   it("refuses a handoff that is too large, empty, linked or carries a secret", () => {
@@ -265,7 +317,8 @@ describe("local backend review", () => {
     const run = newRun();
     await verified(run.id);
     const judged = await localBackend.reviewJudge({ ...identity(run.id), commandJson: fixture.command("reviewer-mutating") });
-    expect(judged).toMatchObject({ ok: true, value: { status: "pending_review", reason: "evidence_invalid" } });
+    expect(judged).toMatchObject({ ok: false, error: "review_workspace_changed" });
+    expect(await localBackend.reviewStatus(identity(run.id))).toMatchObject({ value: { status: "pending_verification" } });
   });
 
   it("kills the reviewer process group when it times out", async () => {
@@ -329,23 +382,63 @@ describe("local backend delegation records", () => {
     expect(() => localBackend.create(dispatch, planned)).toThrow("external_dispatch_unbound");
   });
 
+  function bound(session: string, turn: string) {
+    const id = modDispatchId(session, turn);
+    const dispatch = { client: "claude", role: "advisor", work: "substantive", complexity: "moderate", cwd: fixture.repo, objectiveDigest: digest("objective"), dispatchId: id, session, turn };
+    const recorded = recordLocalMod({ ...request(session, turn), availableClients: ["claude", "codex"], repositoryDigest: digest(realpathSync(fixture.repo)) });
+    expect(recorded.decision.mode).toBe("delegate");
+    const profile = (recorded.decision as any).profile;
+    const stage = (role: "implementer" | "reviewer", target: any): PlannedStage => ({ role, client: target.client ?? profile.client, model: target.model,
+      ...(target.cliModel ? { cliModel: target.cliModel } : {}), effort: target.effort });
+    return { id, dispatch, matching: [stage("implementer", profile.executor), stage("reviewer", profile.reviewer)] };
+  }
+
   it("binds a dispatched run to its recorded active decision", () => {
-    const id = modDispatchId("s3", "t3");
-    const decision: HarnessDecision = { mode: "delegate", profile: { id: "preset:solo", client: "claude", advisor: "claude-opus-5-5",
-      executor: { model: "claude-sonnet-5-5", client: "claude", effort: "xhigh" }, reviewer: { model: "claude-opus-5-5", client: "claude", effort: "high" } } };
-    writeRecord(modPath(id), { schemaVersion: 1, id, binding: modBinding(undefined, digest("objective"), sha256(fixture.repo)), requestDigest: digest("request"),
-      objectiveDigest: digest("objective"), repositoryDigest: sha256(fixture.repo), createdAt: new Date().toISOString(), complexity: "moderate", activation: "active",
-      advisorModel: null, decision, decisionDigest: sha256(canonicalJson(decision)) });
-    const matching: PlannedStage[] = [
-      { role: "implementer", client: "claude", model: "claude-sonnet-5-5", effort: "xhigh" },
-      { role: "reviewer", client: "claude", model: "claude-opus-5-5", effort: "high" },
-    ];
-    const dispatch = { client: "claude", role: "advisor", work: "substantive", cwd: fixture.repo, objectiveDigest: digest("objective"), dispatchId: id, session: "s3", turn: "t3" };
+    const { id, dispatch, matching } = bound("s3", "t3");
     const run = localBackend.create(dispatch, matching);
     expect(run.id).toBe(id);
     expect(localBackend.create(dispatch, matching).id).toBe(id);
-    expect(() => localBackend.create(dispatch, planned)).toThrow("external_dispatch_conflict");
+    expect(() => localBackend.create(dispatch, [{ ...matching[0]!, model: "other-model" }, matching[1]!])).toThrow("external_dispatch_conflict");
     expect(() => localBackend.create({ ...dispatch, objectiveDigest: digest("another") }, matching)).toThrow("external_dispatch_conflict");
     expect(() => localBackend.create({ ...dispatch, turn: "t4" }, matching)).toThrow("external_dispatch_unbound");
+  });
+
+  it("refuses a dispatch whose request differs from the one recorded with the decision", () => {
+    const { dispatch, matching } = bound("s5", "t5");
+    expect(() => localBackend.create({ ...dispatch, complexity: "architectural" }, matching)).toThrow("external_dispatch_unbound");
+    expect(() => localBackend.create({ ...dispatch, effort: "xhigh" }, matching)).toThrow("external_dispatch_unbound");
+    expect(() => localBackend.create({ ...dispatch, work: "simple" }, matching)).toThrow("external_run_direct:simple_work");
+    expect(localBackend.create(dispatch, matching).id).toBe(dispatch.dispatchId);
+  });
+
+  it("rechecks the delegation policy and the clients at claim and prompt-claim and refuses once they changed", () => {
+    const { dispatch, matching } = bound("s6", "t6");
+    const run = localBackend.create(dispatch, matching);
+    const claim = localBackend.run("claim", { id: run.id, stage: "implementer", timeoutMs: 60_000 });
+    localBackend.run("ack", { id: run.id, stage: "implementer", token: claim.token, pane: "pane-1", promptPending: true, promptAcknowledged: false });
+    const previous = process.env.HERDR_JEV_DELEGATION_PRESET;
+    process.env.HERDR_JEV_DELEGATION_PRESET = "solo";
+    try {
+      expect(() => localBackend.run("prompt-claim", { id: run.id, stage: "implementer", token: claim.token })).toThrow("external_run_direct:policy_changed");
+    } finally {
+      if (previous === undefined) delete process.env.HERDR_JEV_DELEGATION_PRESET; else process.env.HERDR_JEV_DELEGATION_PRESET = previous;
+    }
+    expect(localBackend.run("prompt-claim", { id: run.id, stage: "implementer", token: claim.token }).promptPending).toBe(false);
+
+    const second = localBackend.create(bound("s7", "t7").dispatch, bound("s7", "t7").matching);
+    clients.restore();
+    clients = installFakeClients(["claude"]);
+    expect(() => localBackend.run("claim", { id: second.id, stage: "implementer", timeoutMs: 60_000 })).toThrow("external_run_direct:models_unavailable");
+  });
+
+  it("applies the same refusals to a run created without a dispatch", () => {
+    const create = (stages: PlannedStage[], extra: Record<string, unknown> = {}) => localBackend.create({ client: "claude", work: "substantive", cwd: fixture.repo,
+      objectiveDigest: digest("objective"), ...extra }, stages);
+    clients.restore();
+    clients = installFakeClients(["claude", "antigravity"]);
+    expect(() => create([{ role: "implementer", client: "claude", model: "claude-sonnet-5-5" }, { role: "reviewer", client: "antigravity", model: "gemini-3-pro" }])).toThrow("external_run_direct:no_reviewer");
+    expect(() => create([{ role: "implementer", client: "kimi", model: "kimi-k3" }, { role: "reviewer", client: "claude", model: "claude-opus-5-5" }])).toThrow("external_run_direct:models_unavailable");
+    expect(() => create(planned, { work: "simple" })).toThrow("external_run_direct:simple_work");
+    expect(create([{ role: "implementer", client: "antigravity", model: "gemini-3-pro" }, { role: "reviewer", client: "claude", model: "claude-opus-5-5" }]).stages[0].client).toBe("antigravity");
   });
 });

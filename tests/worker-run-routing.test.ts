@@ -7,6 +7,7 @@ import { backendForRun, createExecutionRun } from "../src/harness/backend/select
 import { createWorkerRun, listHarnessRuns, listHarnessRunsAsync, resetHarnessCaches, settleWorkerRun } from "../src/harness/bridge.js";
 import { buildAgentsView } from "../src/herdr/agents.js";
 import { readGridWorkerRecords, registerWorkerRun, writeGridWorkers } from "../src/herdr/launcher.js";
+import { installFakeClients, type FakeClients } from "./fake-clients.js";
 import { createFakeHarness, type FakeHarness } from "./fake-harness.js";
 import { createTestStateDir } from "./helpers.js";
 import { createLocalFixture, type LocalFixture } from "./local-fixture.js";
@@ -22,6 +23,7 @@ const noGit = async () => ({ ok: false, stdout: "", stderr: "" });
 let state: ReturnType<typeof createTestStateDir>;
 let fixture: LocalFixture;
 let harness: FakeHarness | undefined;
+let clients: FakeClients | undefined;
 let saved: Record<string, string | undefined>;
 
 function workerRequest(cwd: string, pane = "pane-1", handle = "jev-research-abc") {
@@ -41,12 +43,15 @@ beforeEach(() => {
   for (const key of ENV_KEYS) delete process.env[key];
   state = createTestStateDir();
   fixture = createLocalFixture();
+  clients = installFakeClients(["claude", "codex"]);
   resetHarnessCaches();
 });
 
 afterEach(() => {
   harness?.restore();
   harness = undefined;
+  clients?.restore();
+  clients = undefined;
   fixture.cleanup();
   state.cleanup();
   for (const key of ENV_KEYS) {

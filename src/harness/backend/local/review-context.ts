@@ -1,0 +1,179 @@
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { resolveStateDir } from "../../../herdr/state-dir.js";
+import { canonicalJson, sha256 } from "./store.js";
+
+const MAX_OUTPUT = 1024 * 1024;
+const MAX_FILES = 5000;
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const GIT = existsSync("/usr/bin/git") ? "/usr/bin/git" : "git";
+
+export interface ReviewChangedFile { status: string; path: string; previousPath?: string }
+
+export interface ReviewContextPins {
+  base: string;
+  head: string;
+  mergeBase: string;
+  changedFilesDigest: string;
+  workingTree?: "included";
+}
+
+export interface ReviewContext extends ReviewContextPins {
+  schemaVersion: 1;
+  files: ReviewChangedFile[];
+  coverage: { changedFiles: "complete"; patches: "not_included"; workingTree: "not_included" | "included"; graph: "unknown"; impact: "source_fallback_required" };
+  graph: { status: "unknown"; reason: "not_computed"; dependents: [] };
+}
+
+export type ReviewSnapshotBinding = ReviewContextPins & { snapshot: string };
+export type BoundReviewContext = ReviewContext & { snapshot: string };
+
+function git(cwd: string, args: string[]): Buffer {
+  const env = {
+    PATH: "/usr/bin:/bin",
+    LC_ALL: "C",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_ALLOW_PROTOCOL: "",
+    GIT_NO_REPLACE_OBJECTS: "1",
+    GIT_GRAFT_FILE: "/dev/null",
+    GIT_OPTIONAL_LOCKS: "0",
+  };
+  const result = spawnSync(GIT, ["--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "diff.external=", ...args], {
+    cwd, env, encoding: "buffer", maxBuffer: MAX_OUTPUT, timeout: 15_000,
+  });
+  if (result.error || result.status !== 0) throw new Error("review_context_git_failed");
+  return result.stdout;
+}
+
+function commit(cwd: string, ref: string): string {
+  if (!ref || ref.startsWith("-") || ref.includes("\0")) throw new Error("review_context_invalid_ref");
+  const value = git(cwd, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).toString("ascii").trim();
+  if (!OBJECT_ID.test(value)) throw new Error("review_context_invalid_commit");
+  return value;
+}
+
+export function reviewContextPins(context: ReviewContextPins): ReviewContextPins {
+  return {
+    base: context.base, head: context.head, mergeBase: context.mergeBase, changedFilesDigest: context.changedFilesDigest,
+    ...(context.workingTree === "included" ? { workingTree: "included" } : {}),
+  };
+}
+
+function filesDigest(files: readonly ReviewChangedFile[]): string {
+  return sha256(JSON.stringify(files));
+}
+
+function decode(output: Buffer): string[] {
+  let decoded: string;
+  try { decoded = new TextDecoder("utf-8", { fatal: true }).decode(output); }
+  catch { throw new Error("review_context_invalid_path_encoding"); }
+  const fields = decoded.split("\0");
+  if (fields.pop() !== "") throw new Error("review_context_invalid_diff");
+  return fields;
+}
+
+function changedFiles(output: Buffer): ReviewChangedFile[] {
+  const fields = decode(output);
+  const files: ReviewChangedFile[] = [];
+  for (let i = 0; i < fields.length;) {
+    const status = fields[i++];
+    const path = fields[i++];
+    if (!status || !path || !/^(?:[AMDTUXB]|[RC]\d{1,3})$/.test(status)) throw new Error("review_context_invalid_diff");
+    if (status.startsWith("R") || status.startsWith("C")) {
+      const destination = fields[i++];
+      if (!destination) throw new Error("review_context_invalid_diff");
+      files.push({ status, path: destination, previousPath: path });
+    } else files.push({ status, path });
+    if (files.length > MAX_FILES) throw new Error("review_context_file_limit");
+  }
+  return files;
+}
+
+function diff(cwd: string, mergeBase: string, head?: string): ReviewChangedFile[] {
+  return changedFiles(git(cwd, ["diff", "--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=none", "-O/dev/null",
+    "--name-status", "-z", "--find-renames", "-l1000", mergeBase, ...(head ? [head] : []), "--"]));
+}
+
+export function reviewContext(cwd: string, baseRef: string, headRef = "HEAD"): ReviewContext {
+  const base = commit(cwd, baseRef);
+  const head = commit(cwd, headRef);
+  const mergeBase = git(cwd, ["merge-base", "--all", base, head]).toString("ascii").trim();
+  if (!OBJECT_ID.test(mergeBase)) throw new Error("review_context_invalid_merge_base");
+  const files = diff(cwd, mergeBase, head);
+  return {
+    schemaVersion: 1, base, head, mergeBase, files, changedFilesDigest: filesDigest(files),
+    coverage: { changedFiles: "complete", patches: "not_included", workingTree: "not_included", graph: "unknown", impact: "source_fallback_required" },
+    graph: { status: "unknown", reason: "not_computed", dependents: [] },
+  };
+}
+
+export function workspaceReviewContext(cwd: string, baseRef: string, headRef = "HEAD"): ReviewContext {
+  const committed = reviewContext(cwd, baseRef, headRef);
+  const files = diff(cwd, committed.mergeBase);
+  for (const path of decode(git(cwd, ["ls-files", "-z", "--others", "--exclude-standard"]))) {
+    if (!path) throw new Error("review_context_invalid_diff");
+    const deleted = files.find((entry) => entry.path === path && entry.status === "D");
+    if (deleted) deleted.status = "M";
+    else files.push({ status: "A", path });
+    if (files.length > MAX_FILES) throw new Error("review_context_file_limit");
+  }
+  return {
+    ...committed, files, changedFilesDigest: filesDigest(files), workingTree: "included",
+    coverage: { ...committed.coverage, workingTree: "included" },
+  };
+}
+
+export function reviewSourcePaths(cwd: string): string[] {
+  return decode(git(cwd, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])).sort();
+}
+
+export function repositorySnapshot(cwd: string): string {
+  const run = (args: string[]) => {
+    const result = spawnSync(GIT, ["-C", cwd, "-c", "diff.external=", ...args], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+    if (result.status !== 0) throw new Error("review_git_snapshot_failed");
+    return result.stdout;
+  };
+  const head = run(["rev-parse", "HEAD"]);
+  const patch = run(["diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD"]);
+  const root = resolve(cwd);
+  const state = resolveStateDir();
+  const untracked = run(["ls-files", "-z", "--others", "--exclude-standard"]).split("\0").filter(Boolean)
+    .filter((path) => !resolve(root, path).startsWith(`${state}/`));
+  const hashes = untracked.map((path) => run(["hash-object", "--", path]));
+  return sha256(canonicalJson([head, patch, untracked, hashes]));
+}
+
+export function validateReviewBinding(cwd: string, binding: ReviewSnapshotBinding, enforceCurrentHead = true): ReviewContext {
+  if (!binding || typeof binding.snapshot !== "string" || !/^[0-9a-f]{64}$/.test(binding.snapshot)) throw new Error("review_context_invalid");
+  let current: ReviewContext;
+  try {
+    current = binding.workingTree === "included"
+      ? workspaceReviewContext(cwd, binding.base, binding.head)
+      : reviewContext(cwd, binding.base, binding.head);
+    if (enforceCurrentHead && reviewContext(cwd, "HEAD", "HEAD").head !== binding.head) throw new Error("review_context_stale");
+  } catch (error) {
+    if (error instanceof Error && error.message === "review_context_stale") throw error;
+    throw new Error("review_context_stale");
+  }
+  if (canonicalJson(reviewContextPins(binding)) !== canonicalJson(reviewContextPins(current))) throw new Error("review_context_stale");
+  if (binding.snapshot !== repositorySnapshot(cwd)) throw new Error("review_context_workspace_mismatch");
+  return current;
+}
+
+export function bindReviewContext(cwd: string, baseRef: string, headRef = "HEAD"): BoundReviewContext {
+  const context = reviewContext(cwd, baseRef, headRef);
+  const binding = { ...context, snapshot: repositorySnapshot(cwd) };
+  validateReviewBinding(cwd, binding, false);
+  return binding;
+}
+
+export function bindWorkspaceReviewContext(cwd: string, baseRef: string, headRef = "HEAD"): BoundReviewContext {
+  const context = workspaceReviewContext(cwd, baseRef, headRef);
+  const binding = { ...context, snapshot: repositorySnapshot(cwd) };
+  validateReviewBinding(cwd, binding);
+  return binding;
+}

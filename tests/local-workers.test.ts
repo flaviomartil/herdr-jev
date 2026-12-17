@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { localBackend } from "../src/harness/backend/local/index.js";
-import { localRoot, readRecord, runPath } from "../src/harness/backend/local/store.js";
+import { databasePath } from "../src/harness/backend/local/store.js";
 import type { HarnessWorkerRun } from "../src/harness/backend/types.js";
+import { installFakeClients, type FakeClients } from "./fake-clients.js";
 import { createTestStateDir } from "./helpers.js";
 import { createLocalFixture, type LocalFixture } from "./local-fixture.js";
 
@@ -13,9 +15,15 @@ const digest = (text: string) => createHash("sha256").update(text).digest("hex")
 
 let state: ReturnType<typeof createTestStateDir>;
 let fixture: LocalFixture;
+let clients: FakeClients;
 
 function request(pane = "pane-1", extra: Record<string, unknown> = {}) {
   return { client: "claude", model: "claude-sonnet-5-5", role: "researcher", cwd: fixture.repo, branch: "main", forkSha: null, pane, handle: `jev-${pane}`, objectiveDigest: digest(pane), ...extra };
+}
+
+function storedRunBody(id: string): string {
+  const db = new Database(databasePath("runs"), { readonly: true });
+  try { return (db.query("SELECT body FROM runs WHERE id=?").get(id) as { body: string }).body; } finally { db.close(); }
 }
 
 function child(method: "createWorker" | "settleWorker", payload: unknown, gate: string) {
@@ -40,9 +48,11 @@ function newPipeline() {
 beforeEach(() => {
   state = createTestStateDir();
   fixture = createLocalFixture();
+  clients = installFakeClients(["claude"]);
 });
 
 afterEach(() => {
+  clients.restore();
   fixture.cleanup();
   state.cleanup();
 });
@@ -50,17 +60,17 @@ afterEach(() => {
 describe("local worker runs", () => {
   it("stores only structural metadata and never the prompt", () => {
     const run = localBackend.createWorker(request("pane-1", { prompt: "PRIVATE-OBJECTIVE-TEXT", transcript: "PRIVATE-TRANSCRIPT" }))!;
-    const stored = readFileSync(runPath(run.id), "utf8");
+    const stored = storedRunBody(run.id);
     expect(stored).not.toContain("PRIVATE");
     expect(stored).toContain(digest("pane-1"));
-    expect(readRecord<{ stages: Array<{ role: string }> }>(runPath(run.id))!.stages[0]!.role).toBe("researcher");
+    expect(JSON.parse(stored).stages[0].role).toBe("researcher");
   });
 
   it("refuses to settle a pipeline run as a worker and a worker run as a pipeline stage", () => {
     const pipeline = newPipeline();
     const worker = localBackend.createWorker(request())!;
     expect(localBackend.settleWorker({ id: pipeline.id, state: "closed", head: null })).toBeNull();
-    expect(() => localBackend.run("claim", { id: worker.id, stage: "implementer", timeoutMs: 60_000 })).toThrow("external_run_invalid");
+    expect(() => localBackend.run("claim", { id: worker.id, stage: "implementer", timeoutMs: 60_000 })).toThrow("external_run_not_pipeline");
   });
 
   it("reports a worker run through status and as a single task in the projection", () => {
@@ -81,8 +91,11 @@ describe("local worker runs", () => {
 
   it("skips unreadable records and keeps creating and listing around them", () => {
     const before = localBackend.createWorker(request("pane-1"))!;
-    writeFileSync(join(localRoot(), "runs", "garbage.json"), "{ not json");
-    writeFileSync(join(localRoot(), "runs", "00000000-0000-4000-8000-0000000000ee.json"), JSON.stringify({ digest: "0".repeat(64), body: { id: "x" } }));
+    const forged = new Database(databasePath("runs"));
+    try {
+      forged.query("INSERT INTO runs(id, body, digest) VALUES (?,?,?)").run("00000000-0000-4000-8000-0000000000ee",
+        JSON.stringify({ id: "x", kind: "worker", cwd: fixture.repo, createdAt: "2099-01-01T00:00:00.000Z", stages: [{ state: "working" }] }), "0".repeat(64));
+    } finally { forged.close(); }
     const after = localBackend.createWorker(request("pane-2"))!;
     expect(localBackend.list({ limit: 10, kind: "worker" })!.map((run) => run.id)).toEqual([after.id, before.id]);
     expect(localBackend.createWorker(request("pane-2"))!.id).toBe(after.id);
@@ -93,7 +106,7 @@ describe("local worker runs", () => {
     localBackend.run("claim", { id: run.id, stage: "implementer", timeoutMs: 1_000 });
     await Bun.sleep(1_100);
     expect(localBackend.list({ limit: 10, kind: "pipeline" })![0]!.stages![0]!.state).toBe("unknown");
-    expect(readRecord<{ stages: Array<{ state: string }> }>(runPath(run.id))!.stages[0]!.state).toBe("working");
+    expect(JSON.parse(storedRunBody(run.id)).stages[0].state).toBe("working");
   });
 
   it("answers a worker request that is not an object with no run", () => {
@@ -111,7 +124,6 @@ describe("local worker runs", () => {
     const runs = await Promise.all([output(first), output(second)]);
     expect(runs[0]!.id).toBe(runs[1]!.id);
     expect(localBackend.list({ limit: 10, kind: "worker" })).toHaveLength(1);
-    expect(readdirSync(join(localRoot(), "locks"))).toEqual([]);
   });
 
   it("keeps the first terminal state when two processes settle at once and settles after a crash", async () => {

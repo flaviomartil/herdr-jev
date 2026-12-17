@@ -1,14 +1,16 @@
+import type { Database } from "bun:sqlite";
 import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import type { PlannedStage } from "../types.js";
-import { modBinding, modDispatchId, readModObservation } from "./mod.js";
-import { currentReviewStatus } from "./review.js";
-import { canonicalJson, localRoot, nextCreatedAt, readRecord, runPath, sha256, withLock, writeRecord } from "./store.js";
+import { assertDispatch, assertNewDispatch, assertPlannedStages, bindDispatch, sameTarget } from "./dispatch.js";
+import { modBinding } from "./mod.js";
+import { currentReviewStatus } from "./review-store.js";
+import { canonicalJson, inTransaction, insertBody, loadBody, localRoot, nextCreatedAt, sha256, storeBody } from "./store.js";
 
 type StageState = "queued" | "working" | "reported" | "verified" | "blocked" | "unknown" | "failed";
 
-interface RunStage {
+export interface RunStage {
   id: "implementer" | "reviewer";
   role: "implementer" | "reviewer";
   client: string;
@@ -74,19 +76,15 @@ export function boundedHandoff(path: unknown): { text: string; digest: string } 
   return { text, digest: sha256(text) };
 }
 
-function load(id: string): LocalRun {
-  const run = readRecord<LocalRun>(runPath(identifier(id)));
-  if (!run) throw new Error("external_run_missing");
-  if (run.id !== id || run.kind !== "pipeline" || !Array.isArray(run.stages)) throw new Error("external_run_invalid");
-  return run;
-}
-
-function mutate<T>(id: string, action: (run: LocalRun) => T): T {
+function mutate<T>(id: string, action: (run: LocalRun, db: Database) => T): T {
   identifier(id);
-  return withLock(`run-${id}`, () => {
-    const run = load(id);
-    const result = action(run);
-    writeRecord(runPath(id), run);
+  return inTransaction("runs", (db) => {
+    const run = loadBody<LocalRun>(db, "runs", id);
+    if (!run) throw new Error("external_run_missing");
+    if (run.id !== id || !Array.isArray(run.stages)) throw new Error("external_run_invalid");
+    if (run.kind !== "pipeline") throw new Error("external_run_not_pipeline");
+    const result = action(run, db);
+    storeBody(db, "runs", id, run);
     return result;
   });
 }
@@ -132,25 +130,6 @@ function plannedStage(value: PlannedStage, role: "implementer" | "reviewer"): Ru
   return { id: role, role, client: value.client, model: value.model, ...(value.cliModel ? { cliModel: value.cliModel } : {}), ...(effort ? { effort } : {}), state: "queued" };
 }
 
-function sameTarget(stage: RunStage, target: { client?: string; model: string; cliModel?: string; effort?: string }, fallback: string): boolean {
-  return stage.client === (target.client ?? fallback) && stage.model === target.model && stage.cliModel === target.cliModel
-    && (stage.effort ?? "standard") === (target.effort ?? "standard");
-}
-
-function dispatchedRun(request: Record<string, any>, repository: string, objectiveDigest: string, stages: RunStage[]): string {
-  const id = request.dispatchId;
-  if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id)) throw new Error("invalid_dispatch_id");
-  if (typeof request.session !== "string" || typeof request.turn !== "string" || modDispatchId(request.session, request.turn) !== id) throw new Error("external_dispatch_unbound");
-  if (request.client !== "claude" || request.role !== "advisor") throw new Error("external_dispatch_unbound");
-  const recorded = readModObservation(id);
-  if (!recorded || recorded.activation !== "active" || recorded.decision.mode !== "delegate") throw new Error("external_dispatch_unbound");
-  if (recorded.binding !== modBinding(request.model, objectiveDigest, sha256(repository)) || recorded.objectiveDigest !== objectiveDigest
-    || recorded.repositoryDigest !== sha256(repository)) throw new Error("external_dispatch_conflict");
-  const profile = recorded.decision.profile;
-  if (profile.client !== request.client || !sameTarget(stages[0]!, profile.executor, profile.client) || !sameTarget(stages[1]!, profile.reviewer, profile.client)) throw new Error("external_dispatch_conflict");
-  return id;
-}
-
 export const localRuns = {
   create(request: Record<string, any>, planned: PlannedStage[]): LocalRun {
     if (typeof request.client !== "string" || !CLIENT.test(request.client) || typeof request.cwd !== "string") throw new Error("invalid_external_request");
@@ -160,29 +139,32 @@ export const localRuns = {
     const stages = [plannedStage(planned[0]!, "implementer"), plannedStage(planned[1]!, "reviewer")];
     const repository = realpathSync(resolve(request.cwd));
     const dispatched = request.dispatchId !== undefined;
-    const id = dispatched ? dispatchedRun(request, repository, request.objectiveDigest, stages) : randomUUID();
-    const dispatchBinding = dispatched ? modBinding(request.model, request.objectiveDigest, sha256(repository)) : undefined;
-    return withLock(`run-${id}`, () => {
-      const existing = readRecord<LocalRun>(runPath(id));
+    return inTransaction("runs", (db) => {
+      const id = dispatched ? bindDispatch(db, request, repository, request.objectiveDigest, stages) : randomUUID();
+      const dispatchBinding = dispatched ? modBinding(request.model, request.objectiveDigest, sha256(repository)) : undefined;
+      const existing = loadBody<LocalRun>(db, "runs", id);
       if (existing) {
-        if (!dispatched || existing.dispatchBinding !== dispatchBinding || existing.cwd !== repository || existing.objectiveDigest !== request.objectiveDigest
+        if (!dispatched || existing.kind !== "pipeline" || existing.dispatchBinding !== dispatchBinding || existing.cwd !== repository || existing.objectiveDigest !== request.objectiveDigest
           || existing.client !== request.client || existing.stages.length !== 2
           || !existing.stages.every((stage, index) => sameTarget(stage, stages[index]!, request.client))) throw new Error("external_dispatch_conflict");
         return existing;
       }
-      const run: LocalRun = { id, kind: "pipeline", backend: "local", client: request.client, cwd: repository, createdAt: nextCreatedAt(),
+      if (dispatched) assertNewDispatch(db, id);
+      else assertPlannedStages(stages);
+      const run: LocalRun = { id, kind: "pipeline", backend: "local", client: request.client, cwd: repository, createdAt: nextCreatedAt(db),
         objectiveDigest: request.objectiveDigest, ...(dispatchBinding ? { dispatchBinding } : {}), stages };
-      writeRecord(runPath(id), run);
+      if (!insertBody(db, "runs", id, run)) throw new Error("external_dispatch_conflict");
       return run;
     });
   },
 
   claim(request: Record<string, any>): RunStage {
     const timeoutMs = timeout(request.timeoutMs);
-    return mutate(request.id, (run) => {
+    return mutate(request.id, (run, db) => {
       const index = run.stages.findIndex((entry) => entry.id === request.stage);
       const stage = run.stages[index];
       if (!stage || stage.state !== "queued") throw new Error("external_stage_not_queued");
+      assertDispatch(db, run);
       if (index > 0) {
         if (run.stages[index - 1]!.state !== "verified") throw new Error("external_dependency_unverified");
         if (reviewStatus(run) !== "pending_review") throw new Error("external_verification_stale");
@@ -213,10 +195,11 @@ export const localRuns = {
   },
 
   promptClaim(request: Record<string, any>): RunStage {
-    return mutate(request.id, (run) => {
+    return mutate(request.id, (run, db) => {
       const stage = stageOf(run, request.stage);
       if (!stage || !request.token || stage.token !== request.token || stage.role !== "implementer" || stage.state !== "working" || !stage.pane
         || !stage.promptPending || stage.deadline! <= Date.now()) throw new Error("external_prompt_fenced");
+      assertDispatch(db, run);
       stage.promptPending = false;
       return stage;
     });
@@ -224,13 +207,14 @@ export const localRuns = {
 
   observe(request: Record<string, any>): RunStage {
     const timeoutMs = timeout(request.timeoutMs);
-    return mutate(request.id, (run) => {
+    return mutate(request.id, (run, db) => {
       const stage = stageOf(run, request.stage);
       if (!stage || !request.token || stage.token !== request.token
         || !(["unknown", "blocked"].includes(stage.state) || (stage.role === "reviewer" && stage.state === "failed"))) throw new Error("external_observation_fenced");
       if (stage.role === "implementer") {
         if (!stage.pane || stage.pane !== request.pane) throw new Error("external_observation_unbound");
       } else if (reviewStatus(run) !== "ready") throw new Error("external_review_unsettled");
+      if (stage.promptPending) assertDispatch(db, run);
       const { history, ...previous } = stage;
       if ((history?.length ?? 0) >= MAX_HISTORY) throw new Error("external_history_limit");
       stage.history = [...(history ?? []), previous];

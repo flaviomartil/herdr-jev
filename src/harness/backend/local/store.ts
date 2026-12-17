@@ -1,14 +1,32 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
-import { createHash, randomBytes } from "node:crypto";
+import { Database } from "bun:sqlite";
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { resolveStateDir } from "../../../herdr/state-dir.js";
 
-const LOCK_WAIT_MS = 15_000;
-const LOCK_STALE_MS = 120_000;
-const sleeper = new Int32Array(new SharedArrayBuffer(4));
+const BUSY_TIMEOUT_MS = 15_000;
+
+export type DatabaseName = "runs" | "reviews";
+
+const SCHEMA: Record<DatabaseName, string> = {
+  runs: `CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, body TEXT NOT NULL, digest TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS mods (id TEXT PRIMARY KEY, body TEXT NOT NULL, digest TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS runs_created ON runs(json_extract(body, '$.createdAt'));
+CREATE INDEX IF NOT EXISTS runs_request ON runs(json_extract(body, '$.requestDigest'));`,
+  reviews: `CREATE TABLE IF NOT EXISTS reviews (key TEXT PRIMARY KEY, revision INTEGER NOT NULL, status TEXT NOT NULL, verification_digest TEXT, review_digest TEXT, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS review_scopes (key TEXT NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL, verdict TEXT NOT NULL, digest TEXT, reason TEXT, PRIMARY KEY(key, name));`,
+};
 
 export function localRoot(): string {
   return join(resolveStateDir(), "local-harness");
+}
+
+export function databasePath(name: DatabaseName): string {
+  return join(localRoot(), `${name}.db`);
+}
+
+export function evidenceDirectory(): string {
+  return join(localRoot(), "review-evidence");
 }
 
 export function canonicalJson(value: unknown): string {
@@ -24,114 +42,93 @@ export function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-function ensureDirectory(path: string): void {
-  mkdirSync(path, { recursive: true, mode: 0o700 });
+function sqliteFailure(error: unknown): Error {
+  if (error instanceof Error && error.name === "SQLiteError") {
+    const code = (error as { code?: string }).code ?? "";
+    return new Error(/^SQLITE_(?:BUSY|LOCKED)/.test(code) ? "local_state_locked" : "local_state_invalid");
+  }
+  return error instanceof Error ? error : new Error("local_state_invalid");
 }
 
-export function writeRecord(path: string, body: unknown): void {
-  ensureDirectory(join(path, ".."));
-  const temporary = `${path}.${randomBytes(8).toString("hex")}.tmp`;
-  const text = JSON.stringify({ digest: sha256(canonicalJson(body)), body });
-  const fd = openSync(temporary, "wx", 0o600);
+function openDatabase(name: DatabaseName): Database {
+  mkdirSync(localRoot(), { recursive: true, mode: 0o700 });
+  const path = databasePath(name);
+  const fresh = !existsSync(path);
+  let db: Database | undefined;
   try {
-    writeSync(fd, text);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  try {
-    renameSync(temporary, path);
+    db = new Database(path, { create: true });
+    if (fresh) try { chmodSync(path, 0o600); } catch {}
+    db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    db.exec("PRAGMA journal_mode = WAL");
+    db.exec(SCHEMA[name]);
+    return db;
   } catch (error) {
-    try { unlinkSync(temporary); } catch {}
-    throw error;
+    db?.close();
+    throw sqliteFailure(error);
   }
 }
 
-export function readRecord<T>(path: string): T | null {
-  if (!existsSync(path)) return null;
-  let parsed: any;
-  try { parsed = JSON.parse(readFileSync(path, "utf8")); } catch { throw new Error("local_state_invalid"); }
-  if (!parsed || typeof parsed !== "object" || typeof parsed.digest !== "string" || parsed.body === undefined
-    || sha256(canonicalJson(parsed.body)) !== parsed.digest) throw new Error("local_state_invalid");
-  return parsed.body as T;
-}
-
-function holderGone(path: string): boolean {
+export function withDatabase<T>(name: DatabaseName, action: (db: Database) => T): T {
+  const db = openDatabase(name);
   try {
-    const pid = Number(readFileSync(path, "utf8").split(":")[0]);
-    if (!Number.isInteger(pid) || pid <= 0) return false;
-    try { process.kill(pid, 0); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
-  } catch {
-    return false;
-  }
-}
-
-function lockExpired(path: string): boolean {
-  try { return Date.now() - statSync(path).mtimeMs > LOCK_STALE_MS; } catch { return false; }
-}
-
-export function withLock<T>(name: string, action: () => T): T {
-  const directory = join(localRoot(), "locks");
-  ensureDirectory(directory);
-  const path = join(directory, `${name}.lock`);
-  const deadline = Date.now() + LOCK_WAIT_MS;
-  for (;;) {
-    try {
-      const fd = openSync(path, "wx", 0o600);
-      try { writeSync(fd, `${process.pid}:${Date.now()}`); } finally { closeSync(fd); }
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      if (holderGone(path) || lockExpired(path)) {
-        try { unlinkSync(path); } catch {}
-        continue;
-      }
-      if (Date.now() > deadline) throw new Error("local_state_locked");
-      Atomics.wait(sleeper, 0, 0, 10);
-    }
-  }
-  try {
-    return action();
+    return action(db);
+  } catch (error) {
+    throw sqliteFailure(error);
   } finally {
-    try { unlinkSync(path); } catch {}
+    db.close();
   }
 }
 
-export function runPath(id: string): string {
-  return join(localRoot(), "runs", `${id}.json`);
+export function inTransaction<T>(name: DatabaseName, action: (db: Database) => T): T {
+  return withDatabase(name, (db) => db.transaction(() => action(db)).immediate());
 }
 
-let lastCreatedAt = 0;
+export function hasDatabase(name: DatabaseName): boolean {
+  return existsSync(databasePath(name));
+}
 
-export function nextCreatedAt(): string {
-  lastCreatedAt = Math.max(Date.now(), lastCreatedAt + 1);
-  return new Date(lastCreatedAt).toISOString();
+type Table = "runs" | "mods";
+interface Stored { body: string; digest: string }
+
+export function loadBody<T>(db: Database, table: Table, id: string): T | null {
+  const row = db.query(`SELECT body, digest FROM ${table} WHERE id=?`).get(id) as Stored | null;
+  return row ? parseBody<T>(row) : null;
+}
+
+export function parseBody<T>(row: Stored): T {
+  if (sha256(row.body) !== row.digest) throw new Error("local_state_invalid");
+  try { return JSON.parse(row.body) as T; } catch { throw new Error("local_state_invalid"); }
+}
+
+export function storeBody(db: Database, table: Table, id: string, value: unknown): void {
+  const body = canonicalJson(value);
+  db.query(`INSERT INTO ${table}(id, body, digest) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body, digest=excluded.digest`).run(id, body, sha256(body));
+}
+
+export function insertBody(db: Database, table: Table, id: string, value: unknown): boolean {
+  const body = canonicalJson(value);
+  return db.query(`INSERT OR IGNORE INTO ${table}(id, body, digest) VALUES (?,?,?)`).run(id, body, sha256(body)).changes === 1;
+}
+
+export function nextCreatedAt(db: Database): string {
+  const row = db.query("SELECT MAX(json_extract(body, '$.createdAt')) AS latest FROM runs").get() as { latest: unknown } | null;
+  const latest = typeof row?.latest === "string" ? Date.parse(row.latest) : 0;
+  return new Date(Math.max(Date.now(), Number.isFinite(latest) ? latest + 1 : 0)).toISOString();
 }
 
 export function localRunIds(): string[] {
-  try {
-    return readdirSync(join(localRoot(), "runs")).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -5));
-  } catch {
-    return [];
-  }
+  if (!hasDatabase("runs")) return [];
+  return withDatabase("runs", (db) => (db.query("SELECT id FROM runs").all() as Array<{ id: string }>).map((row) => row.id));
 }
 
 export function hasLocalRun(id: string): boolean {
-  return existsSync(runPath(id));
+  return hasDatabase("runs") && withDatabase("runs", (db) => db.query("SELECT 1 AS found FROM runs WHERE id=?").get(id) !== null);
 }
 
 export function reviewKey(identity: { client: string; session: string; cwd: string }): string {
   return sha256(canonicalJson([identity.client, identity.session, resolve(identity.cwd)]));
 }
 
-export function reviewDirectory(identity: { client: string; session: string; cwd: string }): string {
-  return join(localRoot(), "reviews", reviewKey(identity));
-}
-
 export function hasLocalReview(identity: { client: string; session: string; cwd: string }): boolean {
-  return existsSync(join(reviewDirectory(identity), "state.json"));
-}
-
-export function modPath(id: string): string {
-  return join(localRoot(), "mods", `${id}.json`);
+  return hasDatabase("reviews") && withDatabase("reviews", (db) => db.query("SELECT 1 AS found FROM reviews WHERE key=?").get(reviewKey(identity)) !== null);
 }

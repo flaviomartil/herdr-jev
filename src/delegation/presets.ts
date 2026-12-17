@@ -38,7 +38,7 @@ export const DELEGATION_PRESETS: Record<DelegationPresetName, DelegationPreset> 
   },
 };
 
-const IMPLEMENTER_ORDER: Record<"standard" | "architectural", readonly string[]> = {
+export const IMPLEMENTER_ORDER: Record<"standard" | "architectural", readonly string[]> = {
   standard: ["codex", "claude", "antigravity", "kimi"],
   architectural: ["claude", "codex", "antigravity", "kimi"],
 };
@@ -117,11 +117,19 @@ export function localPeerConfig(): CrossHarnessConfig {
   return parseCrossHarnessConfig(isCrossHarnessConfigured() ? undefined : "auto");
 }
 
-export function localDelegationClients(client: string, input: DelegationInput = {}): string[] {
+export function healthyLocalClients(): string[] {
   try {
     const installed = scanInstalledHarnesses()
       .filter((harness) => !isTestGuardActive() || (harness.binaryPath !== null && isTestSafeBinary(harness.binaryPath)));
-    const healthy: string[] = recommendConfiguration(installed).healthyClients;
+    return recommendConfiguration(installed).healthyClients;
+  } catch {
+    return [];
+  }
+}
+
+export function localDelegationClients(client: string, input: DelegationInput = {}): string[] {
+  try {
+    const healthy = healthyLocalClients();
     const peers = input.availableClients ?? availableDelegationClients(client, localPeerConfig());
     return Array.from(new Set([resolveBaseClientKind(client), ...peers])).filter((name) => healthy.includes(name));
   } catch {
@@ -129,7 +137,7 @@ export function localDelegationClients(client: string, input: DelegationInput = 
   }
 }
 
-function canReview(client: string): boolean {
+export function canReview(client: string): boolean {
   return (builtinLaunchArgs().readonly_args[client]?.length ?? 0) > 0;
 }
 

@@ -6,13 +6,14 @@ import type { HarnessProcessScope } from "../../process-scope.js";
 
 const KILL_GRACE_MS = 2_000;
 const DRAIN_MS = 2_000;
-const OUTPUT_LIMIT_BYTES = 4 * 1024 * 1024;
+const OUTPUT_LIMIT_BYTES = 32 * 1024 * 1024;
 
 export interface CommandResult {
   code: number | null;
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  truncated: boolean;
   interrupted: boolean;
 }
 
@@ -44,6 +45,7 @@ export function runGroupedCommand(argv: string[], options: { cwd: string; env?: 
     let outBytes = 0;
     let errBytes = 0;
     let timedOut = false;
+    let truncated = false;
     let finished = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     const stop = () => {
@@ -51,8 +53,18 @@ export function runGroupedCommand(argv: string[], options: { cwd: string; env?: 
       killTimer = setTimeout(() => signalGroup(child, "SIGKILL"), KILL_GRACE_MS);
     };
     const timer = setTimeout(() => { timedOut = true; stop(); }, options.timeoutMs);
-    child.stdout?.on("data", (chunk: Buffer) => { if (outBytes < OUTPUT_LIMIT_BYTES) { out.push(chunk); outBytes += chunk.length; } });
-    child.stderr?.on("data", (chunk: Buffer) => { if (errBytes < OUTPUT_LIMIT_BYTES) { err.push(chunk); errBytes += chunk.length; } });
+    const collect = (chunks: Buffer[], chunk: Buffer, used: number): number => {
+      if (truncated) return used;
+      if (used + chunk.length > OUTPUT_LIMIT_BYTES) {
+        truncated = true;
+        stop();
+        return used;
+      }
+      chunks.push(chunk);
+      return used + chunk.length;
+    };
+    child.stdout?.on("data", (chunk: Buffer) => { outBytes = collect(out, chunk, outBytes); });
+    child.stderr?.on("data", (chunk: Buffer) => { errBytes = collect(err, chunk, errBytes); });
     child.stdin?.on("error", () => undefined);
     child.stdin?.end(options.input ?? "");
     const finish = (code: number | null) => {
@@ -62,7 +74,7 @@ export function runGroupedCommand(argv: string[], options: { cwd: string; env?: 
       if (killTimer) clearTimeout(killTimer);
       if (scope && child.pid !== undefined && scope.groups.get(child.pid) === child) scope.groups.delete(child.pid);
       signalGroup(child, "SIGKILL");
-      resolvePromise({ code, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8"), timedOut, interrupted: scope?.stopped === true });
+      resolvePromise({ code, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8"), timedOut, truncated, interrupted: scope?.stopped === true });
     };
     child.on("error", () => finish(null));
     child.on("exit", (code) => {

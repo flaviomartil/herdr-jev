@@ -35,6 +35,7 @@ beforeEach(() => {
   for (const key of ENV_KEYS) delete process.env[key];
   state = createTestStateDir();
   fixture = createLocalFixture();
+  clients = installFakeClients(["claude", "codex"]);
   resetHarnessCaches();
 });
 
@@ -99,7 +100,6 @@ describe("execution backend selection", () => {
 
 describe("delegation switched off in ai-harness", () => {
   it("plans locally and selects the local backend once the binary answers delegation_inactive", () => {
-    clients = installFakeClients(["claude", "codex"]);
     install({ FAKE_INACTIVE: "1" });
     const decision = resolveHarnessDelegation("claude", true, { complexity: "moderate" });
     expect(decision).toMatchObject({ mode: "delegate", profile: { id: "preset:mixed" } });
