@@ -1,11 +1,22 @@
 import type { Database } from "bun:sqlite";
 import { resolveBaseClientKind } from "../../../config/aliases.js";
-import { canReview, explicitDelegationSelection, healthyLocalClients } from "../../../delegation/presets.js";
+import { canReview, explicitDelegationSelection, healthyLocalClients, resolveLocalDelegation } from "../../../delegation/presets.js";
 import type { LocalRun, RunStage } from "./runs.js";
 import { localPolicyDigest, modBinding, modDispatchId, modRequestDigest, readModObservation, type ModObservation } from "./mod.js";
-import { sha256 } from "./store.js";
+import { canonicalJson, sha256 } from "./store.js";
 
-type DelegatedObservation = ModObservation & { decision: { mode: "delegate"; profile: Extract<ModObservation["decision"], { mode: "delegate" }>["profile"] } };
+export type DelegatedObservation = ModObservation & { decision: Extract<ModObservation["decision"], { mode: "delegate" }> };
+
+export function decisionStillCurrent(recorded: DelegatedObservation, resolve: typeof resolveLocalDelegation = resolveLocalDelegation): boolean {
+  const profile = recorded.decision.profile;
+  const targets = [profile.executor, profile.reviewer];
+  const input = { model: recorded.advisorModel ?? undefined, role: "advisor" as const, complexity: recorded.complexity,
+    availableModels: [...targets, ...(recorded.decision.consult ? [recorded.decision.consult] : [])].map((target) => target.cliModel ?? target.model),
+    availableClients: targets.map((target) => target.client ?? profile.client) };
+  return ["standard", "high", "xhigh"].some((effort) =>
+    modRequestDigest({ work: "substantive", complexity: recorded.complexity, effort }) === recorded.requestDigest
+    && canonicalJson(resolve("claude", true, { ...input, effort })) === canonicalJson(recorded.decision));
+}
 
 export function sameTarget(stage: RunStage, target: { client?: string; model: string; cliModel?: string; effort?: string }, fallback: string): boolean {
   return stage.client === (target.client ?? fallback) && stage.model === target.model && stage.cliModel === target.cliModel
@@ -20,6 +31,7 @@ function assertPolicy(recorded: DelegatedObservation): void {
   const healthy = healthyLocalClients();
   const clients = [profile.client, profile.executor.client ?? profile.client, profile.reviewer.client ?? profile.client];
   if (!clients.every((client) => healthy.includes(resolveBaseClientKind(client)))) throw new Error("external_run_direct:models_unavailable");
+  if (!decisionStillCurrent(recorded)) throw new Error("external_dispatch_conflict");
 }
 
 function assertTargets(recorded: DelegatedObservation, stages: readonly RunStage[]): void {
