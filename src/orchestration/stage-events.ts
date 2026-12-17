@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import type { ExecutionBackend } from "../harness/backend/types.js";
 import { appendEvent, eventsFile, safeRunId, type NewRunEvent } from "../panes/events.js";
 
@@ -32,6 +32,21 @@ function stopHeartbeat(id: string): void {
   if (!timer) return;
   clearInterval(timer);
   heartbeats.delete(id);
+}
+
+export function stopStageHeartbeats(runId: string): void {
+  for (const role of ["implementer", "reviewer"]) stopHeartbeat(stageEventId(runId, role));
+}
+
+export function refreshStageHeartbeats(run: TrackedRun, heartbeatMs: number = STAGE_HEARTBEAT_MS): void {
+  for (const stage of run.stages ?? []) {
+    if (stage.state !== "working" && stage.state !== "claimed") continue;
+    const id = stageEventId(run.id, stage.role);
+    try {
+      if (Date.now() - statSync(eventsFile(id)).mtimeMs < heartbeatMs) continue;
+    } catch { continue; }
+    emit(id, { type: "status", status: "working", role: stage.role, stage: stage.role, runId: run.id, ...(stage.effort ? { effort: stage.effort } : {}) });
+  }
 }
 
 function settledState(request: Record<string, any>, result: Record<string, any> | undefined): string {

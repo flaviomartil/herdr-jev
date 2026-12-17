@@ -15,7 +15,7 @@ import type { ClientKind, PipelinePlan, StageSpec } from "../types/index.js";
 import { assertRunId, retryableStages } from "./run-history.js";
 import type { ConsultDeps, CouncilAlongside } from "../council/command.js";
 import { runSettlingPhase } from "./settling.js";
-import { withStageEvents } from "./stage-events.js";
+import { stopStageHeartbeats, withStageEvents } from "./stage-events.js";
 import { compileClientCapabilityLaunch, type ResolvedCapabilityPlan } from "../routing/capabilities-config.js";
 
 interface RunOptions {
@@ -360,6 +360,7 @@ async function continueRun(run: any, task: string, options: RunOptions) {
       throw statusError;
     }
   } finally {
+    stopStageHeartbeats(run.id);
     recordAutoImprovement({ sessionId: run.id, timestamp: new Date().toISOString(), task: "", client: run.client,
       stages: [], learnings: [], status: outcome, receipt: { schemaVersion: 1, launchStatus: "partial",
         completionRequested: options.wait === true, completionObserved: false, completionStates: [], workEvidence: "not_checked" } });

@@ -37,6 +37,7 @@ import { DEFAULT_PROVE_TIMEOUT_MS, formatProveReport, readCommandJson, runProve 
 import { exitAfterFlush, parsePipelineCouncilMode, parseReviewCouncilMode, renderReview, runCouncilCommand, startAutoCouncilAlongside, startCouncilAlongside, trackShutdownSignals, type CouncilAlongside, type ShutdownTracker } from "./council/command.js";
 import { readRunObjective } from "./council/auto.js";
 import { describeRun, refusedRun, runPipeline, resumePipeline, projectRun } from "./orchestration/pipeline.js";
+import { refreshStageHeartbeats } from "./orchestration/stage-events.js";
 import { closeVerifiedModWorker, dispatchModTask, modVerifyCommand, probeModStage } from "./orchestration/mod.js";
 import { resolveHerdrContext } from "./herdr/context.js";
 import { resolvePeerStage, converseWithPeer } from "./herdr/peer.js";
@@ -1118,6 +1119,7 @@ program.command("mod-collect <id>", { hidden: true })
       throw error;
     }
     if (realpathSync(resolve(options.cwd)) !== realpathSync(resolve(run.cwd))) throw new Error("resume_repository_mismatch");
+    refreshStageHeartbeats(run);
     try {
       const crossHarness = parseCrossHarnessConfig(process.env.HERDR_JEV_CROSS_HARNESS ?? "auto");
       const pending = run.stages[0]?.state === "queued" ? run.stages : run.stages.filter((stage: any, index: number) => stage.state === "queued"
