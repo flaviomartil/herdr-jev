@@ -96,4 +96,22 @@ describe.each(backends)("execution backend contract: $name", (entry) => {
     backend.run("verify", { id: run.id, stage: "reviewer" });
     expect(backend.run("status", { id: run.id }).stages.map((stage: any) => stage.state)).toEqual(["verified", "verified"]);
   });
+
+  it("tracks a worker run from creation to close and lists it in the shape the panes read", async () => {
+    const backend = entry.backend();
+    const created = backend.createWorker({ client: "claude", model: "claude-sonnet-5-5", role: "researcher", cwd: fixture.repo, branch: "main", forkSha: null,
+      pane: "pane-1", handle: "jev-research-abc", objectiveDigest: digest("worker objective") });
+    expect(created).toMatchObject({ kind: "worker", client: "claude", cwd: fixture.repo,
+      stages: [{ role: "researcher", state: "working", model: "claude-sonnet-5-5", pane: "pane-1", agent: "jev-research-abc" }] });
+    const id = created!.id;
+
+    const listed = backend.list({ limit: 10, kind: "worker" })!;
+    expect(listed.find((run) => run.id === id)).toMatchObject({ kind: "worker", stages: [{ role: "researcher", state: "working", pane: "pane-1", agent: "jev-research-abc" }] });
+    expect((await backend.listAsync({ limit: 10, kind: "worker" }))!.map((run) => run.id)).toContain(id);
+
+    const closed = backend.settleWorker({ id, state: "closed", head: null });
+    expect(closed!.stages![0]!.state).toBe("closed");
+    expect(backend.list({ limit: 10, kind: "worker" })!.find((run) => run.id === id)!.stages![0]!.state).toBe("closed");
+    expect(backend.settleWorker({ id: "00000000-0000-4000-8000-00000000ffff", state: "closed", head: null })).toBeNull();
+  });
 });

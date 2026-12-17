@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import type { PlannedStage } from "../types.js";
 import { modBinding, modDispatchId, readModObservation } from "./mod.js";
 import { currentReviewStatus } from "./review.js";
-import { canonicalJson, localRoot, readRecord, runPath, sha256, withLock, writeRecord } from "./store.js";
+import { canonicalJson, localRoot, nextCreatedAt, readRecord, runPath, sha256, withLock, writeRecord } from "./store.js";
 
 type StageState = "queued" | "working" | "reported" | "verified" | "blocked" | "unknown" | "failed";
 
@@ -53,7 +53,7 @@ const CLIENT = /^[a-z][a-z0-9_-]{0,31}$/;
 const SECRET = /-----BEGIN .*PRIVATE KEY-----|\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,})|(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*\S+/i;
 const BLOCKED_REASONS = ["repository_trust", "worker_unavailable", "worker_reported_blocked", "missing_report"];
 
-function identifier(value: unknown): string {
+export function identifier(value: unknown): string {
   if (typeof value !== "string" || !IDENTIFIER.test(value)) throw new Error("invalid_external_identifier");
   return value;
 }
@@ -91,7 +91,7 @@ function mutate<T>(id: string, action: (run: LocalRun) => T): T {
   });
 }
 
-function expire(run: LocalRun): void {
+export function expire(run: LocalRun): void {
   for (const stage of run.stages) {
     if (stage.state === "working" && stage.deadline! <= Date.now()) {
       stage.state = "unknown";
@@ -170,7 +170,7 @@ export const localRuns = {
           || !existing.stages.every((stage, index) => sameTarget(stage, stages[index]!, request.client))) throw new Error("external_dispatch_conflict");
         return existing;
       }
-      const run: LocalRun = { id, kind: "pipeline", backend: "local", client: request.client, cwd: repository, createdAt: new Date().toISOString(),
+      const run: LocalRun = { id, kind: "pipeline", backend: "local", client: request.client, cwd: repository, createdAt: nextCreatedAt(),
         objectiveDigest: request.objectiveDigest, ...(dispatchBinding ? { dispatchBinding } : {}), stages };
       writeRecord(runPath(id), run);
       return run;

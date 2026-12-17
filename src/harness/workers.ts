@@ -1,53 +1,45 @@
-import { harnessProbe, harnessProbeAsync, type HarnessProbe, type ProbeOptions } from "./process-scope.js";
+import { aiHarnessBackend } from "./backend/ai-harness.js";
+import { localBackend } from "./backend/local/index.js";
+import { backendForRun, recordRunBackend, selectExecutionBackend } from "./backend/select.js";
+import type { HarnessWorkerRun, ListRunsRequest, WorkerCreateRequest, WorkerSettleRequest } from "./backend/types.js";
+import { harnessDelegationInactive } from "./binary.js";
+import type { ProbeOptions } from "./process-scope.js";
 
-export interface HarnessWorkerRun {
-  id: string;
-  kind?: string;
-  client?: string;
-  cwd?: string;
-  createdAt?: string;
-  stages?: Array<{ role?: string; state?: string; model?: string; pane?: string; agent?: string }>;
-  [key: string]: unknown;
+export type { HarnessWorkerRun } from "./backend/types.js";
+
+export function createWorkerRun(request: WorkerCreateRequest): HarnessWorkerRun | null {
+  let backend = selectExecutionBackend();
+  let run = backend.createWorker(request);
+  if (!run && backend.id === "ai-harness" && harnessDelegationInactive()) {
+    backend = localBackend;
+    run = backend.createWorker(request);
+  }
+  if (run) {
+    try { recordRunBackend(run.id, backend.id); } catch {}
+  }
+  return run;
 }
 
-const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
-
-function runObject(value: unknown): HarnessWorkerRun | null {
-  const run = value as HarnessWorkerRun | undefined;
-  return run && typeof run === "object" && typeof run.id === "string" && RUN_ID.test(run.id) ? run : null;
+export function settleWorkerRun(request: WorkerSettleRequest): HarnessWorkerRun | null {
+  return backendForRun(request.id).settleWorker(request);
 }
 
-export function createWorkerRun(request: {
-  client: string; model: string; role: string; cwd: string; branch?: string | null; forkSha?: string | null;
-  pane: string; handle: string; objectiveDigest: string;
-}): HarnessWorkerRun | null {
-  const probe = harnessProbe(["external-run", "--action", "worker-create", "--request-json", JSON.stringify(request)]);
-  return probe.ok ? runObject(probe.value) : null;
-}
-
-export function settleWorkerRun(request: { id: string; state: "done" | "failed" | "closed"; head: string | null }): HarnessWorkerRun | null {
-  const probe = harnessProbe(["external-run", "--action", "worker-settle", "--request-json", JSON.stringify(request)]);
-  return probe.ok ? runObject(probe.value) : null;
-}
-
-type ListRunsRequest = { limit: number; kind: "worker" | "pipeline" | "all"; cwd?: string };
-
-function listRunsArgs(request: ListRunsRequest): string[] {
-  return ["external-run", "--action", "list", "--request-json", JSON.stringify(request)];
-}
-
-function runsFromProbe(probe: HarnessProbe<unknown>): HarnessWorkerRun[] | null {
-  if (!probe.ok || !Array.isArray(probe.value)) return null;
-  return (probe.value as unknown[]).flatMap((item) => {
-    const run = runObject(item);
-    return run ? [run] : [];
+function mergeRuns(remote: HarnessWorkerRun[] | null, local: HarnessWorkerRun[] | null, limit: number): HarnessWorkerRun[] | null {
+  if (!local?.length) return remote ?? local;
+  const seen = new Set((remote ?? []).map((run) => run.id));
+  const merged = [...(remote ?? []), ...local.filter((run) => !seen.has(run.id))];
+  merged.sort((left, right) => {
+    const a = String(left.createdAt ?? "");
+    const b = String(right.createdAt ?? "");
+    return a === b ? 0 : a < b ? 1 : -1;
   });
+  return merged.slice(0, limit);
 }
 
 export function listHarnessRuns(request: ListRunsRequest): HarnessWorkerRun[] | null {
-  return runsFromProbe(harnessProbe(listRunsArgs(request)));
+  return mergeRuns(aiHarnessBackend.list(request), localBackend.list(request), request.limit);
 }
 
 export async function listHarnessRunsAsync(request: ListRunsRequest, options: ProbeOptions = {}): Promise<HarnessWorkerRun[] | null> {
-  return runsFromProbe(await harnessProbeAsync(listRunsArgs(request), options));
+  return mergeRuns(await aiHarnessBackend.listAsync(request, options), localBackend.list(request), request.limit);
 }

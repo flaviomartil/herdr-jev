@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
 import { resolveStateDir } from "../../../herdr/state-dir.js";
@@ -99,6 +99,21 @@ export function withLock<T>(name: string, action: () => T): T {
 
 export function runPath(id: string): string {
   return join(localRoot(), "runs", `${id}.json`);
+}
+
+let lastCreatedAt = 0;
+
+export function nextCreatedAt(): string {
+  lastCreatedAt = Math.max(Date.now(), lastCreatedAt + 1);
+  return new Date(lastCreatedAt).toISOString();
+}
+
+export function localRunIds(): string[] {
+  try {
+    return readdirSync(join(localRoot(), "runs")).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -5));
+  } catch {
+    return [];
+  }
 }
 
 export function hasLocalRun(id: string): boolean {

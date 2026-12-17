@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildAgentsView } from "../src/herdr/agents.js";
+import { backendForRun } from "../src/harness/backend/select.js";
 import type { HerdrClient } from "../src/herdr/client.js";
 import { executeWorkerClose, readGridWorkerRecords, registerWorkerRun, writeGridWorkers } from "../src/herdr/launcher.js";
 import { formatRunHistory, mergeRunHistory } from "../src/orchestration/run-history.js";
@@ -97,9 +98,12 @@ describe("worker runs recorded in the harness", () => {
     });
   }
 
-  it("records nothing when no harness is installed", () => {
+  it("records the run in the local backend when no harness is installed", () => {
     seedRecord();
-    expect(register()).toBeNull();
+    const id = register();
+    expect(id).toMatch(RUN_ID);
+    expect(backendForRun(id!).id).toBe("local");
+    expect(readGridWorkerRecords("caller-1")[0]!.runId).toBe(id);
   });
 
   it("settles the run as closed with the worker branch head when the worker is closed", async () => {
