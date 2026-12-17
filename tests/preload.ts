@@ -7,6 +7,7 @@ import { join } from "node:path";
 // resolves paths with realpathSync, so pin tests to the same canonical temp root.
 const configuredTmpdir = tmpdir();
 const canonicalTmpdir = realpathSync(configuredTmpdir);
+// NOSONAR: tests only use this as the mkdtempSync root; it is not a shared file destination.
 if (canonicalTmpdir !== configuredTmpdir) process.env.TMPDIR = canonicalTmpdir;
 
 const AMBIENT = new Set(["HERDR_PANE_ID", "HERDR_TERMINAL_ID", "HERDR_ENV", "HERDR_SOCKET_PATH"]);
