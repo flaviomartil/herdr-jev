@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "node:fs";
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireFileLock, claimFence, releaseFence, withFileLock } from "../src/herdr/file-lock.js";
@@ -200,26 +201,50 @@ describe("file-lock", () => {
     releaseHerdrSpawn("spawn:peer-a");
   });
 
-  it("reserves peer turns with a portable fence and reports a live holder", async () => {
-    const release = await reserveHerdrHandle("pane:reservation-test");
+  it("reserves peer turns with the portable fence when flock is unavailable", async () => {
+    const originalWhich = Bun.which;
+    Bun.which = ((bin: string) => (bin === "flock" ? null : originalWhich(bin))) as typeof Bun.which;
     try {
-      await expect(reserveHerdrHandle("pane:reservation-test")).rejects.toThrow(
-        "Peer turn already reserved; inspect the existing peer before retrying",
-      );
-    } finally {
-      await release();
-    }
-    const next = await reserveHerdrHandle("pane:reservation-test");
-    await next();
+      const release = await reserveHerdrHandle("pane:reservation-test");
+      try {
+        await expect(reserveHerdrHandle("pane:reservation-test")).rejects.toThrow(
+          "Peer turn already reserved; inspect the existing peer before retrying",
+        );
+      } finally {
+        await release();
+      }
+      const next = await reserveHerdrHandle("pane:reservation-test");
+      await next();
 
-    const releaseState = await reserveHerdrHandle("github-pr:reservation-test", "state");
-    try {
-      await expect(reserveHerdrHandle("github-pr:reservation-test", "state")).rejects.toThrow(
-        "Pull request watch is already reserved in this state directory",
-      );
+      const releaseState = await reserveHerdrHandle("github-pr:reservation-test", "state");
+      try {
+        await expect(reserveHerdrHandle("github-pr:reservation-test", "state")).rejects.toThrow(
+          "Pull request watch is already reserved in this state directory",
+        );
+      } finally {
+        await releaseState();
+      }
     } finally {
-      await releaseState();
+      Bun.which = originalWhich;
     }
+  });
+
+  it.skipIf(!Bun.which("flock"))("keeps honoring an older flock holder of the same reservation", async () => {
+    const identity = `${process.env.HERDR_SOCKET_PATH ?? "default"}:pane:legacy-flock-holder`;
+    const lockPath = join(testState.stateDir, "peer-locks", createHash("sha256").update(identity).digest("hex"));
+    mkdirSync(join(testState.stateDir, "peer-locks"), { recursive: true });
+    const oldHolder = Bun.spawn(["flock", "--nonblock", lockPath, "sh", "-c", "printf ready; cat >/dev/null"], {
+      stdin: "pipe", stdout: "pipe", stderr: "ignore",
+    });
+    try {
+      expect((await oldHolder.stdout.getReader().read()).done).toBe(false);
+      await expect(reserveHerdrHandle("pane:legacy-flock-holder")).rejects.toThrow("Peer turn already reserved");
+    } finally {
+      oldHolder.stdin.end();
+      await oldHolder.exited;
+    }
+    const release = await reserveHerdrHandle("pane:legacy-flock-holder");
+    await release();
   });
 
   it("serializes concurrent stale-lock reclaim so second waiter never unlinks first waiter's live lock", async () => {
