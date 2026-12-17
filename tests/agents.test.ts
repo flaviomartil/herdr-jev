@@ -415,3 +415,13 @@ test("buildAgentsView avoids re-attaching ambiguous CWD runs suppressed by overv
   });
   expect(groups[0].rows.map((r) => r.run)).toEqual([null, null]);
 });
+
+test("formatAgentsTable keeps long handles apart from the client and model columns", () => {
+  const row = { slot: 1, state: "unknown" as const, loud: false, handle: "jev-impl-f9ae3579-2e6", client: "claude", model: "claude-sonnet-5-5", branch: "master", commitsAhead: 0, uncommitted: 2, run: "implementer/xhigh: verified" };
+  const lines = formatAgentsTable([{ project: "p", rows: [row, { ...row, slot: 2, handle: "h", client: "codex", model: "gpt-6.1-terra" }] }]).split("\n");
+  expect(lines[2]).toMatch(/jev-impl-f9ae3579-2e6\s+claude\s+claude-sonnet-5-5\s+master\s+implementer\/xhigh: verified$/);
+  const column = (line: string, text: string) => line.indexOf(text);
+  expect(column(lines[2]!, "claude ")).toBe(column(lines[1]!, "CLIENT"));
+  expect(column(lines[3]!, "codex")).toBe(column(lines[1]!, "CLIENT"));
+  expect(column(lines[2]!, "claude-sonnet-5-5")).toBe(column(lines[1]!, "MODEL"));
+});
