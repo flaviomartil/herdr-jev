@@ -881,7 +881,7 @@ export function parseHerdrTerminalId(stdout: string): string | undefined {
   return undefined;
 }
 
-import { resolveBaseClientKind, resolveClientExecutable } from "../config/aliases.js";
+import { canonicalClientExecutable, resolveBaseClientKind, resolveClientExecutable } from "../config/aliases.js";
 
 const CLAUDE_MODEL_ALIASES: Readonly<Record<string, string>> = {
   "fable-5": "claude-fable-5-2",
@@ -1569,6 +1569,9 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
 
   // 2. Start agent inside pane
   const herdrKind = mapClientToHerdrKind(effectiveClient);
+  if (command[0] && command[0] !== canonicalClientExecutable(effectiveClient)) {
+    process.stderr.write(`herdr-jev: the ${effectiveClient} binary override ${command[0]} is not applied to pane launches: herdr agent start runs the canonical ${herdrKind} executable and only receives the arguments\n`);
+  }
   const started = await herdr.startAgent({
     name: agentName,
     kind: herdrKind,

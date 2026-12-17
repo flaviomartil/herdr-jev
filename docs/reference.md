@@ -160,7 +160,7 @@ Placeholders like `<CLIENT>` are upper-cased client names with non-alphanumeric 
 | `HERDR_JEV_ENABLE_ALIASES` | off | Fallback alias gate read when `HERDR_JEV_ALLOW_ALIASES` is unset. |
 | `HERDR_JEV_ALIASES` | unset | JSON object mapping alias to base client, e.g. `{"claude-wrapper":"claude"}`. |
 | `HERDR_JEV_ALIAS_<NAME>` | unset | Maps one alias to a base client (`HERDR_JEV_ALIAS_CLAUDE_WRAPPER=claude`). |
-| `HERDR_JEV_BIN_<CLIENT>` / `HERDR_JEV_<CLIENT>_BIN` | default binary | Executable used for that client or alias when aliases are enabled. |
+| `HERDR_JEV_BIN_<CLIENT>` / `HERDR_JEV_<CLIENT>_BIN` | default binary | Executable used for that client or alias when aliases are enabled. It applies to the commands Jev builds and runs itself: the read-only reviewer of a pipeline, inline subagents, captured MCP runs, the readiness probe and the checks that a client is installed. `panes start` workers run the fixed names `codex`, `agy`, `kimi`, `claude` and `opencode`, and a pane launched with `herdr agent start` runs the canonical executable of its agent kind and only receives the arguments, so the override is not applied to either; the pane launch prints a warning. |
 | `HERDR_JEV_<CLIENT>_<ROLE>` | `config/models.json` | Model override for a role (`ADVISOR`, `IMPLEMENTER`, `REVIEWER`, `RESEARCHER`, `BULK`). |
 | `HERDR_JEV_<CLIENT>_EXHAUSTED` | unset | `1` marks a non-Codex client as quota-exhausted during `detect`. |
 | `HERDR_JEV_CROSS_HARNESS` | unset | Delegation scope: `0`/`off`/`disabled` (self-only), `1`/`auto` (Jev decides), comma/JSON peer list, or directional mapping (`claude:codex,antigravity;codex:claude`). |

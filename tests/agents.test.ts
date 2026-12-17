@@ -1,4 +1,5 @@
-import { expect, test, beforeEach, afterEach } from "bun:test";
+import { describe, expect, test, beforeEach, afterEach } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
@@ -11,11 +12,13 @@ import {
 import {
   readGridWorkers,
   readGridWorkerRecords,
+  listAllGridWorkers,
   writeGridWorkers,
   updateGridWorkers,
   gridStatePath,
   type GridWorkerRecord,
 } from "../src/herdr/launcher.js";
+import { localBackend } from "../src/harness/backend/local/index.js";
 import { createTestStateDir, assertNoRealHomeStateLeaks } from "./helpers.js";
 
 let testEnv: { stateDir: string; cleanup: () => void };
@@ -414,4 +417,171 @@ test("buildAgentsView avoids re-attaching ambiguous CWD runs suppressed by overv
     now: 1000,
   });
   expect(groups[0].rows.map((r) => r.run)).toEqual([null, null]);
+});
+
+const gitByCwd = (toplevels: Record<string, string>): GitRunner => async (args, cwd) => {
+  if (args[0] === "rev-parse" && args[1] === "--show-toplevel") {
+    const match = Object.entries(toplevels).find(([prefix]) => cwd?.startsWith(prefix));
+    return match ? { ok: true, stdout: `${match[1]}\n`, stderr: "" } : { ok: false, stdout: "", stderr: "" };
+  }
+  return { ok: true, stdout: "", stderr: "" };
+};
+
+const pipelineRun = (reviewer: Record<string, unknown>) => ({
+  id: "run-1", kind: "pipeline", client: "claude", cwd: "/repos/proj-alpha",
+  stages: [
+    { role: "implementer", state: "verified", client: "codex", model: "gpt-6.1-terra", effort: "xhigh", agent: "jev-impl-1", pane: "pane-impl" },
+    { role: "reviewer", client: "claude", model: "claude-opus-5-5", effort: "high", agent: "jev-review-1", ...reviewer },
+  ],
+});
+
+const implementerRecord: GridWorkerRecord = {
+  paneId: "pane-impl", handle: "jev-impl-1", cwd: "/repos/proj-alpha", runId: "run-1", runKind: "pipeline", role: "implementer", client: "codex", model: "gpt-6.1-terra",
+};
+
+describe("pipeline reviewer stage in the agents view", () => {
+  const view = (reviewer: Record<string, unknown>) => buildAgentsView(undefined, {
+    workers: [implementerRecord], git: gitByCwd({ "/repos/proj-alpha": "/repos/proj-alpha" }), overviewData: [{ pane: "pane-impl", state: "idle", agent: "codex", model: "gpt-6.1-terra" }],
+    runs: [], harnessRuns: [pipelineRun(reviewer)] as any,
+  });
+
+  test("lists a reviewer that has no pane, with role, client, model, effort and state, in the group of the run", async () => {
+    const groups = await view({ state: "working" });
+    expect(groups.map((group) => group.project)).toEqual(["proj-alpha"]);
+    expect(groups[0]!.rows.map((row) => row.role)).toEqual(["implementer", "reviewer"]);
+    expect(groups[0]!.rows[1]).toMatchObject({ role: "reviewer", client: "claude", model: "claude-opus-5-5", effort: "high", state: "working", loud: false,
+      handle: "jev-review-1", run: "reviewer/high: working", runId: "run-1", runState: "working" });
+    expect(groups[0]!.rows[1]!.paneId).toBeUndefined();
+    expect(groups[0]!.rows[1]!.slot).toBe(2);
+  });
+
+  test.each([["verified", "done"], ["reported", "done"], ["failed", "done"], ["blocked", "blocked"], ["unknown", "unknown"]])(
+    "keeps the reviewer listed after it ends (%s)", async (stageState, agentState) => {
+      const row = (await view({ state: stageState }))[0]!.rows[1]!;
+      expect(row).toMatchObject({ role: "reviewer", state: agentState, runState: stageState, run: `reviewer/high: ${stageState}` });
+      expect(row.loud).toBe(stageState === "blocked");
+    });
+
+  test("does not list a reviewer that has not started", async () => {
+    expect((await view({ state: "queued" }))[0]!.rows.map((row) => row.role)).toEqual(["implementer"]);
+  });
+
+  test("does not list a stage that already has its own pane", async () => {
+    const rows = (await view({ state: "working", pane: "pane-rev" }))[0]!.rows;
+    expect(rows.map((row) => row.role)).toEqual(["implementer"]);
+  });
+});
+
+describe("group of a pipeline stage", () => {
+  test("is the cwd of its run, not the directory of whoever lists the agents", async () => {
+    const groups = await buildAgentsView(undefined, {
+      workers: [{ ...implementerRecord, cwd: null }],
+      git: gitByCwd({ "/repos/proj-alpha": "/repos/proj-alpha", [process.cwd()]: "/repos/viewer" }),
+      overviewData: [], runs: [], harnessRuns: [pipelineRun({ state: "queued" })] as any,
+    });
+    expect(groups.map((group) => group.project)).toEqual(["proj-alpha"]);
+  });
+});
+
+describe("pipeline stage whose launch did not produce a detected agent", () => {
+  const caller = "caller-1";
+  const record = (): GridWorkerRecord => ({ ...implementerRecord, paneId: "pane-start", callerPaneId: caller });
+  const runs = (state: string) => [{
+    id: "run-1", kind: "pipeline", client: "claude", cwd: "/repos/proj-alpha",
+    stages: [{ role: "implementer", state, client: "codex", model: "gpt-6.1-terra", effort: "xhigh", agent: "jev-impl-1", pane: "pane-start" }, { role: "reviewer", state: "queued", client: "claude", model: "claude-opus-5-5" }],
+  }];
+  const listing = (panes: string[]) => ({ listPanes: async () => ({ ok: true, code: 0, stderr: "", stdout: JSON.stringify({ panes: panes.map((id) => ({ id })) }) }) }) as any;
+  const view = (root: string, state: string, panes: string[]) => buildAgentsView(caller, { stateDir: root, git: gitByCwd({ "/repos": "/repos/proj-alpha" }), client: listing(panes),
+    overviewData: [], runs: [], harnessRuns: runs(state) as any });
+
+  test.each(["unknown", "failed"])("keeps showing the stage as unknown in the group of its run while its pane is still listed (%s)", async (stageState) => {
+    const root = mkdtempSync(join(tmpdir(), "herdr-jev-launch-pane-"));
+    try {
+      writeGridWorkers(caller, [{ ...record(), cwd: null }], root);
+      const groups = await view(root, stageState, [caller, "pane-start"]);
+      expect(groups.map((group) => group.project)).toEqual(["proj-alpha"]);
+      expect(groups[0]!.rows).toHaveLength(1);
+      expect(groups[0]!.rows[0]).toMatchObject({ paneId: "pane-start", state: "unknown", role: "implementer", runState: stageState, run: `implementer/xhigh: ${stageState}` });
+      expect(readGridWorkerRecords(caller, root).map((r) => r.paneId)).toEqual(["pane-start"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("still shows the agent once Herdr detects it, and the record is still there to close the pane", async () => {
+    const root = mkdtempSync(join(tmpdir(), "herdr-jev-launch-late-"));
+    try {
+      writeGridWorkers(caller, [record()], root);
+      await view(root, "unknown", [caller, "pane-start"]);
+      const groups = await buildAgentsView(caller, { stateDir: root, git: gitByCwd({ "/repos": "/repos/proj-alpha" }), client: listing([caller, "pane-start"]),
+        overviewData: [{ pane: "pane-start", state: "working", agent: "codex", handle: "jev-impl-1" }], runs: [], harnessRuns: runs("unknown") as any });
+      expect(groups.flatMap((group) => group.rows.map((row) => [row.paneId, row.state]))).toEqual([["pane-start", "working"]]);
+      expect(listAllGridWorkers(root).map((r) => r.workerPaneId)).toEqual(["pane-start"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("is closed and leaves the list once its pane is gone from the listing of a live caller", async () => {
+    const root = mkdtempSync(join(tmpdir(), "herdr-jev-launch-gone-"));
+    try {
+      writeGridWorkers(caller, [record()], root);
+      const groups = await view(root, "unknown", [caller]);
+      expect(groups).toEqual([]);
+      expect(readGridWorkerRecords(caller, root)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a live worker of another caller", () => {
+  const listing = (panes: string[]) => ({ listPanes: async () => ({ ok: true, code: 0, stderr: "", stdout: JSON.stringify({ panes: panes.map((id) => ({ id })) }) }) }) as any;
+  let repo: string;
+  let savedPane: string | undefined;
+
+  beforeEach(() => {
+    savedPane = process.env.HERDR_PANE_ID;
+    delete process.env.HERDR_PANE_ID;
+    repo = mkdtempSync(join(tmpdir(), "herdr-jev-other-caller-"));
+  });
+  afterEach(() => {
+    if (savedPane === undefined) delete process.env.HERDR_PANE_ID;
+    else process.env.HERDR_PANE_ID = savedPane;
+    rmSync(repo, { recursive: true, force: true });
+  });
+
+  test("is neither pruned nor settled when the listing does not cover its caller", async () => {
+    const root = process.env.HERDR_JEV_STATE_DIR!;
+    const worker = localBackend.createWorker({ client: "claude", model: "claude-sonnet-5-5", role: "implementer", cwd: repo, branch: "main", forkSha: null,
+      pane: "wB1:p2", handle: "jev-b", objectiveDigest: createHash("sha256").update("b").digest("hex") } as any)!;
+    writeGridWorkers("wA1:p1", [{ paneId: "wA1:p2", handle: "jev-a", cwd: repo }], root);
+    writeGridWorkers("wB1:p1", [{ paneId: "wB1:p2", handle: "jev-b", cwd: repo, runId: worker.id }], root);
+
+    const groups = await buildAgentsView(undefined, { stateDir: root, git: gitByCwd({}), client: listing(["wA1:p1", "wA1:p2"]), overviewData: [], runs: [], harnessRuns: [] });
+
+    expect(groups.flatMap((group) => group.rows.map((row) => row.paneId)).sort()).toEqual(["wA1:p2", "wB1:p2"]);
+    expect(listAllGridWorkers(root).map((record) => record.workerPaneId).sort()).toEqual(["wA1:p2", "wB1:p2"]);
+    expect(localBackend.list({ limit: 100, kind: "all" })?.find((run) => run.id === worker.id)?.stages?.[0]?.state).toBe("working");
+  });
+
+  test("is pruned and settled only when its own caller is listed and its pane is gone", async () => {
+    const root = process.env.HERDR_JEV_STATE_DIR!;
+    const worker = localBackend.createWorker({ client: "claude", model: "claude-sonnet-5-5", role: "implementer", cwd: repo, branch: "main", forkSha: null,
+      pane: "wB1:p2", handle: "jev-b", objectiveDigest: createHash("sha256").update("c").digest("hex") } as any)!;
+    writeGridWorkers("wB1:p1", [{ paneId: "wB1:p2", handle: "jev-b", cwd: repo, runId: worker.id }], root);
+    await buildAgentsView(undefined, { stateDir: root, git: gitByCwd({}), client: listing(["wB1:p1"]), overviewData: [], runs: [], harnessRuns: [] });
+    expect(listAllGridWorkers(root)).toEqual([]);
+    expect(localBackend.list({ limit: 100, kind: "all" })?.find((run) => run.id === worker.id)?.stages?.[0]?.state).toBe("closed");
+  });
+});
+
+test("formatAgentsTable keeps long handles apart from the client and model columns", () => {
+  const row = { slot: 1, state: "unknown" as const, loud: false, handle: "jev-impl-f9ae3579-2e6", client: "claude", model: "claude-sonnet-5-5", branch: "master", commitsAhead: 0, uncommitted: 2, run: "implementer/xhigh: verified" };
+  const lines = formatAgentsTable([{ project: "p", rows: [row, { ...row, slot: 2, handle: "h", client: "codex", model: "gpt-6.1-terra" }] }]).split("\n");
+  expect(lines[2]).toMatch(/jev-impl-f9ae3579-2e6\s+claude\s+claude-sonnet-5-5\s+master\s+implementer\/xhigh: verified$/);
+  const column = (line: string, text: string) => line.indexOf(text);
+  expect(column(lines[2]!, "claude ")).toBe(column(lines[1]!, "CLIENT"));
+  expect(column(lines[3]!, "codex")).toBe(column(lines[1]!, "CLIENT"));
+  expect(column(lines[2]!, "claude-sonnet-5-5")).toBe(column(lines[1]!, "MODEL"));
 });

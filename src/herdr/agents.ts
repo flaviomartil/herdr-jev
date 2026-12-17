@@ -94,6 +94,13 @@ function normalizeState(state?: string | null): AgentState {
   return "unknown";
 }
 
+function stageAgentState(state: string): AgentState {
+  if (state === "working" || state === "claimed") return "working";
+  if (state === "blocked") return "blocked";
+  if (state === "reported" || state === "verified" || state === "failed") return "done";
+  return "unknown";
+}
+
 function parseLivePanes(stdout: string): Array<{ paneId: string; terminalId?: string }> | null {
   if (!stdout || !stdout.trim()) return null;
   let parsed: any = null;
@@ -261,6 +268,8 @@ export async function buildAgentsView(
   const siblingCwds: Array<string | null> = overviewData.length > 0
     ? overviewData.map((a) => (typeof a?.cwd === "string" ? a.cwd : null))
     : workers.map((w) => (typeof w.cwd === "string" ? w.cwd : null));
+  const stageAnchors = new Map<string, { project: string; row: AgentRow }>();
+  const listedStages = new Set<string>();
 
   for (let i = 0; i < workers.length; i++) {
     const worker = workers[i];
@@ -272,7 +281,10 @@ export async function buildAgentsView(
         (worker.handle && a.handle === worker.handle),
     );
 
-    const workerCwd = worker.cwd || overviewAgent?.cwd || process.cwd();
+    const harnessRun = worker.runId ? harnessRuns.find((candidate) => candidate.id === worker.runId) : undefined;
+    const pipeline = harnessRun?.kind === "pipeline" ? harnessRun : undefined;
+    const stage = pipeline ? pipeline.stages?.find((candidate) => candidate.role === worker.role) : harnessRun?.stages?.[0];
+    const workerCwd = (typeof pipeline?.cwd === "string" && pipeline.cwd) || worker.cwd || overviewAgent?.cwd || process.cwd();
 
     const topLevelRes = await execGit(git, ["rev-parse", "--show-toplevel"], workerCwd);
     let project = "unknown";
@@ -329,8 +341,6 @@ export async function buildAgentsView(
       }
     }
 
-    const harnessRun = worker.runId ? harnessRuns.find((candidate) => candidate.id === worker.runId) : undefined;
-    const stage = harnessRun?.kind === "pipeline" ? harnessRun.stages?.find((candidate) => candidate.role === worker.role) : harnessRun?.stages?.[0];
     const runState = stage?.state ?? (typeof harnessRun?.state === "string" ? harnessRun.state : undefined);
     const role = worker.role ?? stage?.role;
     const effort = typeof stage?.effort === "string" ? stage.effort : undefined;
@@ -358,6 +368,39 @@ export async function buildAgentsView(
     const groupRows = groupsMap.get(project) ?? [];
     groupRows.push(row);
     groupsMap.set(project, groupRows);
+    if (worker.runId && pipeline) {
+      if (!stageAnchors.has(worker.runId)) stageAnchors.set(worker.runId, { project, row });
+      if (role) listedStages.add(`${worker.runId}:${role}`);
+    }
+  }
+
+  let slot = workers.length;
+  for (const [runId, anchor] of stageAnchors) {
+    const pipeline = harnessRuns.find((candidate) => candidate.id === runId && candidate.kind === "pipeline");
+    for (const stage of pipeline?.stages ?? []) {
+      if (!stage.role || stage.pane || stage.state === "queued" || listedStages.has(`${runId}:${stage.role}`)) continue;
+      const effort = typeof stage.effort === "string" ? stage.effort : undefined;
+      const runState = stage.state ?? "unknown";
+      const rows = groupsMap.get(anchor.project) ?? [];
+      rows.push({
+        slot: ++slot,
+        state: stageAgentState(runState),
+        loud: runState === "blocked",
+        handle: stage.agent ?? null,
+        client: stage.client ?? null,
+        model: stage.model ?? null,
+        branch: anchor.row.branch,
+        commitsAhead: anchor.row.commitsAhead,
+        uncommitted: anchor.row.uncommitted,
+        run: `${stage.role}${effort ? `/${effort}` : ""}: ${runState}`,
+        ...(anchor.row.callerPaneId ? { callerPaneId: anchor.row.callerPaneId } : {}),
+        runId,
+        runState,
+        role: stage.role,
+        ...(effort ? { effort } : {}),
+      });
+      groupsMap.set(anchor.project, rows);
+    }
   }
 
   const result: AgentProjectGroup[] = [];
@@ -370,24 +413,30 @@ export async function buildAgentsView(
 }
 
 export function formatAgentsTable(groups: AgentProjectGroup[]): string {
-  const totalRows = groups.reduce((acc, g) => acc + g.rows.length, 0);
-  if (totalRows === 0) {
+  const allRows = groups.flatMap((group) => group.rows);
+  if (allRows.length === 0) {
     return "No tracked grid agents.";
   }
+  const width = (minimum: number, values: string[]) => Math.max(minimum, ...values.map((value) => value.length + 2));
+  const handleWidth = width(14, allRows.map((r) => r.handle ?? "-"));
+  const clientWidth = width(13, allRows.map((r) => r.client ?? "-"));
+  const modelWidth = width(13, allRows.map((r) => r.model ?? "-"));
+  const branchWidth = width(18, allRows.map((r) => r.branch ?? "-"));
+  const header = `  #  STATE    C/U   ${"HANDLE".padEnd(handleWidth)}${"CLIENT".padEnd(clientWidth)}${"MODEL".padEnd(modelWidth)}${"BRANCH".padEnd(branchWidth)}RUN`;
   const lines: string[] = [];
   for (const group of groups) {
     if (lines.length > 0) lines.push("");
     lines.push(group.project);
-    lines.push("  #  STATE    C/U   HANDLE        CLIENT       MODEL        BRANCH            RUN");
+    lines.push(header);
     for (const r of group.rows) {
       const slotStr = String(r.slot).padEnd(3);
       const stateText = r.state.padEnd(8);
       const stateStr = r.loud ? `\x1b[7m\x1b[31m${stateText}\x1b[0m` : stateText;
       const counts = `${r.commitsAhead ?? "-"}/${r.uncommitted ?? "-"}`.padEnd(6);
-      const handle = (r.handle ?? "-").padEnd(14);
-      const client = (r.client ?? "-").padEnd(13);
-      const model = (r.model ?? "-").padEnd(13);
-      const branch = (r.branch ?? "-").padEnd(18);
+      const handle = (r.handle ?? "-").padEnd(handleWidth);
+      const client = (r.client ?? "-").padEnd(clientWidth);
+      const model = (r.model ?? "-").padEnd(modelWidth);
+      const branch = (r.branch ?? "-").padEnd(branchWidth);
       const run = r.run ?? "";
       lines.push(`  ${slotStr}${stateStr} ${counts}${handle}${client}${model}${branch}${run}`.trimEnd());
     }

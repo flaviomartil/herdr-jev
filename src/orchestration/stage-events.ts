@@ -1,6 +1,6 @@
 import { existsSync, statSync } from "node:fs";
 import type { ExecutionBackend } from "../harness/backend/types.js";
-import { appendEvent, eventsFile, safeRunId, type NewRunEvent } from "../panes/events.js";
+import { appendEvent, eventsFile, readEvents, safeRunId, type NewRunEvent } from "../panes/events.js";
 
 interface TrackedRun {
   id: string;
@@ -14,6 +14,17 @@ const heartbeats = new Map<string, ReturnType<typeof setInterval>>();
 
 export function stageEventId(runId: string, role: string): string {
   return safeRunId(`${runId}-${role}`);
+}
+
+function siblingParent(runId: string, role: string): string | undefined {
+  for (const other of ["implementer", "reviewer"]) {
+    if (other === role) continue;
+    try {
+      const parent = readEvents(stageEventId(runId, other)).find((event) => event.type === "start")?.parent;
+      if (typeof parent === "string" && parent) return parent;
+    } catch {}
+  }
+  return undefined;
 }
 
 function emit(id: string, event: NewRunEvent): void {
@@ -63,7 +74,8 @@ function announce(run: TrackedRun, parent: string | undefined, action: string, r
   const common = { role, stage: role, runId: run.id, ...(entry.effort ? { effort: entry.effort } : {}) };
   if (action === "claim" || action === "observe") {
     if (!existsSync(eventsFile(id))) {
-      emit(id, { type: "start", cli: entry.client, model: entry.model, cwd: run.cwd, ...(parent ? { parent } : {}), ...(pane ? { paneId: pane } : {}), ...common });
+      const owner = parent ?? siblingParent(run.id, role);
+      emit(id, { type: "start", cli: entry.client, model: entry.model, cwd: run.cwd, ...(owner ? { parent: owner } : {}), ...(pane ? { paneId: pane } : {}), ...common });
     }
     emit(id, { type: "status", status: "working", ...(pane ? { paneId: pane } : {}), ...common });
     startHeartbeat(id, common, heartbeatMs);

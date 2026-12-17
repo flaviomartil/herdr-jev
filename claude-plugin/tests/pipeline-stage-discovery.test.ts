@@ -12,11 +12,11 @@ const NOW = 20_000_000
 const STATE = '/state-pipeline-stages'
 const PANE = 'pane-current'
 
-function replayEngine(env: Record<string, string | undefined>): EngineInterface {
+function replayEngine(env: Record<string, string | undefined>, replayed: Record<string, Record<string, unknown>[]> = REPLAYED_EVENTS): EngineInterface {
   const timer = { cancel: () => undefined }
   const files = new Map<string, string>()
   const entries: FsEntry[] = []
-  for (const [id, events] of Object.entries(REPLAYED_EVENTS)) {
+  for (const [id, events] of Object.entries(replayed)) {
     const content = events.map((event, index) => JSON.stringify({ t: NOW - 5_000 + index * 10, ...event })).join('\n') + '\n'
     files.set(`${STATE}/runs/${id}/events.jsonl`, content)
     entries.push({ name: id, kind: 'dir', size: 0, mtimeMs: NOW - 4_000, isLink: false })
@@ -74,4 +74,53 @@ test('discovery: a pipeline stage keeps the session scope of a panes start worke
   reset()
   const found = await discoverExternalRuns(replayEngine({ ...ENV, HERDR_PANE_ID: 'pane-other' }), { force: true })
   expect(Object.keys(found)).toEqual([])
+})
+
+const REVIEWED_RUN = 'run-0002-reviewed'
+const stageEvents = (role: string, extra: Record<string, unknown>[]): Record<string, unknown>[] => {
+  const common = { role, stage: role, runId: REVIEWED_RUN }
+  return extra.map(event => ({ ...event, ...common }))
+}
+
+function withReviewer(events: Record<string, unknown>[]): Record<string, Record<string, unknown>[]> {
+  return {
+    [`${REVIEWED_RUN}-implementer`]: stageEvents('implementer', [
+      { type: 'start', cli: 'codex', model: 'gpt-5-5', cwd: '/work/demo', parent: PANE, effort: 'xhigh' },
+      { type: 'status', status: 'idle', reason: 'reported', effort: 'xhigh' },
+      { type: 'exit', code: 0, outcome: 'done', effort: 'xhigh' },
+    ]),
+    [`${REVIEWED_RUN}-reviewer`]: stageEvents('reviewer', events),
+  }
+}
+
+test('discovery: a reviewer process whose start event carries the advisor pane (as the pipeline now writes it) is listed with cli, model, effort and state while it works and after it ends', async () => {
+  reset()
+  const working = withReviewer([
+    { type: 'start', cli: 'claude', model: 'claude-opus-5-5', cwd: '/work/demo', parent: PANE, effort: 'high' },
+    { type: 'status', status: 'working', effort: 'high' },
+  ])
+  const first = await discoverExternalRuns(replayEngine(ENV, working), { force: true })
+  expect(first[`${REVIEWED_RUN}-reviewer`]).toMatchObject({ cli: 'claude', model: 'claude-opus-5-5', effort: 'high', status: 'working', parent: PANE })
+  expect(first[`${REVIEWED_RUN}-reviewer`]!.end ?? null).toBeNull()
+  expect(first[`${REVIEWED_RUN}-implementer`]).toMatchObject({ cli: 'codex', effort: 'xhigh', end: 'done' })
+
+  reset()
+  const finished = withReviewer([
+    { type: 'start', cli: 'claude', model: 'claude-opus-5-5', cwd: '/work/demo', parent: PANE, effort: 'high' },
+    { type: 'status', status: 'working', effort: 'high' },
+    { type: 'status', status: 'idle', reason: 'reported', effort: 'high' },
+    { type: 'exit', code: 0, outcome: 'done', effort: 'high' },
+  ])
+  const second = await discoverExternalRuns(replayEngine(ENV, finished), { force: true })
+  expect(second[`${REVIEWED_RUN}-reviewer`]).toMatchObject({ cli: 'claude', model: 'claude-opus-5-5', effort: 'high', end: 'done' })
+})
+
+test('discovery: a reviewer process whose start event has no parent is outside the session scope (why the pipeline copies the parent from the implementer)', async () => {
+  reset()
+  const orphan = withReviewer([
+    { type: 'start', cli: 'claude', model: 'claude-opus-5-5', cwd: '/work/demo', effort: 'high' },
+    { type: 'status', status: 'working', effort: 'high' },
+  ])
+  const found = await discoverExternalRuns(replayEngine(ENV, orphan), { force: true })
+  expect(Object.keys(found)).toEqual([`${REVIEWED_RUN}-implementer`])
 })

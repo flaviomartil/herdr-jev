@@ -29,6 +29,8 @@ let afterLaunch: () => void = () => {};
 let runPipeline: typeof import("../src/orchestration/pipeline.js").runPipeline;
 let resumePipeline: typeof import("../src/orchestration/pipeline.js").resumePipeline;
 let plannedStages: typeof import("../src/orchestration/pipeline.js").plannedStages;
+let awaitingVerification: typeof import("../src/orchestration/pipeline.js").awaitingVerification;
+let describeRun: typeof import("../src/orchestration/pipeline.js").describeRun;
 const { planExecution } = await import("../src/pipelines/planner.js");
 
 const FAKE_CLIENT = `
@@ -74,7 +76,7 @@ beforeAll(async () => {
       notify: async () => ({ ok: true, stdout: "", stderr: "", code: 0 }),
     }),
   }));
-  ({ runPipeline, resumePipeline, plannedStages } = await import("../src/orchestration/pipeline.js"));
+  ({ runPipeline, resumePipeline, plannedStages, awaitingVerification, describeRun } = await import("../src/orchestration/pipeline.js"));
 });
 
 afterAll(() => {
@@ -191,6 +193,56 @@ describe("delegated run without ai-harness", () => {
       workers: [{ paneId: launches[0]!.pane, handle: "jev-impl", cwd: fixture.repo, runId: launches[0]!.runId, role: "implementer", client: implementer.client, model: implementer.model }] });
     expect(groups[0]!.rows[0]).toMatchObject({ role: "implementer", client: implementer.client, model: implementer.model, effort: "xhigh", runState: "verified", runId: result.run.id,
       run: "implementer/xhigh: verified" });
+  });
+
+  it("keeps the reviewer under the advisor pane of the run when the resume runs from another shell", async () => {
+    const first = await runPipeline(plan(), options({ sourcePaneId: "advisor-pane", verifyCommandJson: undefined })) as any;
+    expect(first.run.stages.map((stage: any) => stage.state)).toEqual(["reported", "queued"]);
+    delete process.env.HERDR_PANE_ID;
+    const resumed = await resumePipeline(first.run.id, options()) as any;
+    expect(resumed.run.stages.map((stage: any) => stage.state)).toEqual(["verified", "verified"]);
+    const start = (role: string) => readFileSync(eventsFile(stageEventId(first.run.id, role)), "utf8").trim().split("\n").map((line) => JSON.parse(line))[0];
+    expect(start("implementer")).toMatchObject({ type: "start", parent: "advisor-pane" });
+    expect(start("reviewer")).toMatchObject({ type: "start", role: "reviewer", cli: first.run.stages[1].client, model: first.run.stages[1].model, parent: "advisor-pane" });
+  });
+
+  it("lists the reviewer in the agents view beside the implementer, with its client, model, effort and state", async () => {
+    const result = await runPipeline(plan(), options()) as any;
+    const [implementer, reviewer] = result.run.stages;
+    const groups = await buildAgentsView("w1:p1", { overviewData: [], runs: [], harnessRuns: listHarnessRuns({ limit: 100, kind: "all" }),
+      git: async () => ({ ok: false, stdout: "", stderr: "" }),
+      workers: [{ paneId: launches[0]!.pane, handle: "jev-impl", cwd: fixture.repo, runId: result.run.id, runKind: "pipeline", role: "implementer", client: implementer.client, model: implementer.model }] });
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.rows.map((row) => [row.role, row.client, row.model, row.effort, row.state, row.run])).toEqual([
+      ["implementer", implementer.client, implementer.model, "xhigh", "unknown", "implementer/xhigh: verified"],
+      ["reviewer", reviewer.client, reviewer.model, "high", "done", "reviewer/high: verified"],
+    ]);
+    expect(groups[0]!.rows[1]).toMatchObject({ handle: reviewer.agent, runId: result.run.id });
+  });
+
+  it("flags a run that stopped for lack of a verification command until the resume brings one", async () => {
+    const stopped = await runPipeline(plan(), options({ verifyCommandJson: undefined })) as any;
+    expect(stopped.run.stages.map((stage: any) => stage.state)).toEqual(["reported", "queued"]);
+    expect(awaitingVerification(stopped)).toEqual({ reason: "verification_command_missing", stage: "reviewer",
+      resume: `herdr-jev run-resume ${stopped.run.id} --verify-command-json <path>` });
+    expect(awaitingVerification(describeRun(stopped.run.id))).toMatchObject({ reason: "verification_command_missing" });
+    const resumed = await resumePipeline(stopped.run.id, options()) as any;
+    expect(resumed.run.stages.map((stage: any) => stage.state)).toEqual(["verified", "verified"]);
+    expect(awaitingVerification(resumed)).toBeUndefined();
+    expect(awaitingVerification(describeRun(stopped.run.id))).toBeUndefined();
+  });
+
+  it("flags neither a failed verification, a finished run nor a poll that defers verification", async () => {
+    const failed = await runPipeline(plan(), options({ verifyCommandJson: fixture.command("verify-fail") })) as any;
+    expect(failed.error).toBe("verification_failed");
+    expect(awaitingVerification(failed)).toBeUndefined();
+    expect(awaitingVerification(describeRun(failed.run.id))).toBeUndefined();
+    const finished = await runPipeline(plan(), options()) as any;
+    expect(awaitingVerification(finished)).toBeUndefined();
+    const polled = await runPipeline(plan(), options({ wait: false, poll: true, verifyCommandJson: undefined })) as any;
+    expect(polled.run.stages.map((stage: any) => stage.state)).toEqual(["reported", "queued"]);
+    expect(awaitingVerification(polled)).toBeUndefined();
+    expect(awaitingVerification(describeRun(polled.run.id))).toBeUndefined();
   });
 
   it("marks the reviewer stage failed in the event stream when changes are requested", async () => {
