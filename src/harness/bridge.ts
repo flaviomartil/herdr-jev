@@ -96,6 +96,12 @@ export function resolveHarnessBinary(): string | undefined {
   return binary;
 }
 
+export const LOCAL_PLAN_NEEDS_HARNESS = "local_plan_requires_ai_harness";
+
+export function isHarnessAvailable(): boolean {
+  return Boolean(resolveHarnessBinary() && resolveHarnessRoot());
+}
+
 function parseHarnessResult<T>(args: string[], status: number | null, stdout: string, stderr: string): T {
   let parsed: any;
   let parseable = false;
@@ -171,6 +177,7 @@ export interface DelegationInput {
   complexity?: string;
   effort?: string;
   availableClients?: string[];
+  execution?: boolean;
 }
 
 export type HarnessStage = { model: string; client?: string; cliModel?: string; effort?: StageEffort };
@@ -206,7 +213,7 @@ function localDelegation(): typeof import("../delegation/presets.js") {
 
 export function resolveHarnessDelegation(client: string, substantive: boolean, input: DelegationInput = {}): HarnessDecision {
   const explicit = localDelegation().explicitDelegationSelection();
-  if (explicit) return localDelegation().resolveLocalDelegation(client, substantive, input, explicit);
+  if (explicit && !(input.execution && isHarnessAvailable())) return localDelegation().resolveLocalDelegation(client, substantive, input, explicit);
   try {
     const decision = parseDecision(harnessCommand<unknown>(["delegation-plan", "--client", client,
       "--work", substantive ? "substantive" : "simple", "--role", input.role ?? "advisor",

@@ -397,10 +397,10 @@ export function readVerifyCommand(path: string): string[] {
 }
 
 export function resolveReviewerStage(client: string, options: { model?: string; availableModels?: string[] } = {}): { source: "profile" | "matrix"; stage: StageSpec } {
-  const decision = resolveHarnessDelegation(client, true, { role: "advisor", model: options.model, availableModels: options.availableModels });
+  const decision = resolveHarnessDelegation(client, true, { role: "advisor", model: options.model, availableModels: options.availableModels, availableClients: [] });
   if (decision.mode === "delegate") {
     const reviewer = decision.profile.reviewer;
-    return { source: "profile", stage: { role: "reviewer", client: decision.profile.client, model: reviewer.model,
+    return { source: "profile", stage: { role: "reviewer", client: reviewer.client ?? decision.profile.client, model: reviewer.model,
       effort: reviewer.effort ?? "standard", ...(reviewer.cliModel ? { cliModel: reviewer.cliModel } : {}), extraFlags: [], description: `AI Harness profile: ${decision.profile.id}` } };
   }
   const stage = resolveStageSpec(client, "reviewer");

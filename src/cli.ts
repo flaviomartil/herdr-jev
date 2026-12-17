@@ -176,7 +176,7 @@ loadEnvFile(join(homedir(), ".config/herdr/.env"));
 if (!isTestGuardActive()) loadEnvFile(join(import.meta.dir, "../.env"));
 
 import { registerReviewCommands } from "./orchestration/review-commands.js";
-import { registerDelegationCommands } from "./delegation/commands.js";
+import { explicitPresetNote, registerDelegationCommands } from "./delegation/commands.js";
 
 const program = new Command();
 registerReviewCommands(program);
@@ -977,6 +977,8 @@ program
     console.log(`Root Client: ${plan.client.toUpperCase()}`);
     console.log(`Triage: ${plan.triage.complexity.toUpperCase()} (effort: ${plan.triage.effort}, research: ${plan.spawnResearchSubagent})`);
     console.log(`Harness: ${JSON.stringify(plan.delegation)}`);
+    const presetNote = explicitPresetNote();
+    if (presetNote) console.log(presetNote);
     console.log(`Executable stages: ${plan.executionStages?.map((stage) => `${stage.role}:${stage.client ?? plan.client}/${stage.model}`).join(", ") || "direct in current session"}`);
     if (plan.consultStage) console.log(`Consult first (read-only, advisor decides): ${plan.consultStage.client ?? plan.client}/${plan.consultStage.model} (effort: ${plan.consultStage.effort})`);
     console.log(`Advisory stages (${plan.stages.length}, not launch authorization):`);

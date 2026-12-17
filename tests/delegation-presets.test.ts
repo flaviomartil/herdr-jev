@@ -3,17 +3,24 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { markModelExhausted, resetQuotas } from "../src/config/catalog.js";
+import { parseCrossHarnessConfig } from "../src/delegation/cross-harness.js";
 import { DELEGATION_PRESETS, readDelegationSelection, recordDelegationPreset, resolveLocalDelegation, writeDelegationSelection, type DelegationSelection } from "../src/delegation/presets.js";
 import { resolveHarnessDelegation, type HarnessDecision } from "../src/harness/bridge.js";
+import { resolveReviewerStage } from "../src/harness/review.js";
+import { runPipeline } from "../src/orchestration/pipeline.js";
+import { planExecution } from "../src/pipelines/planner.js";
+import type { TriageDecision } from "../src/types/index.js";
 import { createFakeHarness, type FakeHarness } from "./fake-harness.js";
 import { prependPath, writeFakeBin } from "./helpers.js";
 
 const REPO_DIR = resolve(import.meta.dir, "..");
 const BINARY: Record<string, string> = { claude: "claude", codex: "codex", antigravity: "agy", kimi: "kimi" };
 const CLIENT_BINARIES = ["claude", "codex", "agy", "antigravity", "kimi", "kimi-cli", "agent", "cursor", "opencode", "kiro-cli"];
-const ENV_KEYS = ["HERDR_JEV_STATE_DIR", "HERDR_JEV_CONFIG_DIR", "HERDR_JEV_DELEGATION_PRESET", "HERDR_JEV_CROSS_HARNESS", "HERDR_JEV_EXCLUDE_CLIENTS"];
+const ENV_KEYS = ["HERDR_ENV", "HERDR_JEV_STATE_DIR", "HERDR_JEV_CONFIG_DIR", "HERDR_JEV_DELEGATION_PRESET", "HERDR_JEV_CROSS_HARNESS", "HERDR_JEV_EXCLUDE_CLIENTS"];
 const mixed: DelegationSelection = { name: "mixed", source: "user" };
 const solo: DelegationSelection = { name: "solo", source: "user" };
+const moderate: TriageDecision = { complexity: "moderate", confidence: 1, needsResearch: false, effort: "high", recommendedPipeline: "triad", latencyMs: 0, rawAnswers: {} };
 
 let scratch: string;
 let saved: Record<string, string | undefined>;
@@ -194,6 +201,82 @@ describe("delegation precedence", () => {
   });
 });
 
+describe("delegation consumers", () => {
+  const stageClients = (plan: ReturnType<typeof planExecution>) => (plan.executionStages ?? []).map((stage) => `${stage.role}:${stage.client}`);
+
+  it("the planner mixes vendors by default when no peer policy was configured", () => {
+    installClients(["claude", "codex"]);
+    const plan = planExecution("add retry with backoff", "claude", moderate, { requestDelegation: true });
+    expect(plan.delegation).toMatchObject({ mode: "delegate", profile: { id: "preset:mixed" } });
+    expect(stageClients(plan)).toEqual(["implementer:codex", "reviewer:claude"]);
+  });
+
+  it("the planner keeps an explicit disabled cross-harness mode definitive", () => {
+    installClients(["claude", "codex"]);
+    const plan = planExecution("add retry with backoff", "claude", moderate, { crossHarness: parseCrossHarnessConfig("disabled"), requestDelegation: true });
+    expect(plan.delegation).toMatchObject({ mode: "delegate", profile: { id: "preset:solo" } });
+    expect(stageClients(plan)).toEqual(["implementer:claude", "reviewer:claude"]);
+    expect(plan.routing?.availableClients).toEqual([]);
+  });
+
+  it("the planner does not pick a peer again after the quota loop removed it", () => {
+    installClients(["claude", "codex"]);
+    const reviewerModels = ["gpt-6.2-sol", "gpt-6.1-sol"];
+    for (const model of reviewerModels) markModelExhausted("codex", model);
+    try {
+      const architectural: TriageDecision = { ...moderate, complexity: "architectural" };
+      const plan = planExecution("redesign the sync worker", "claude", architectural, { crossHarness: parseCrossHarnessConfig("codex"), requestDelegation: true });
+      expect(plan.routing?.availableClients).toEqual([]);
+      expect(stageClients(plan)).toEqual(["implementer:claude", "reviewer:claude"]);
+    } finally {
+      for (const model of reviewerModels) resetQuotas("codex", model);
+    }
+  });
+
+  it("the planner follows the AI Harness for execution even when the user chose a preset", () => {
+    installClients(["claude", "codex"]);
+    harness = createFakeHarness("contract", { FAKE_PROFILE: "1" });
+    process.env.HERDR_JEV_DELEGATION_PRESET = "solo";
+    const plan = planExecution("add retry with backoff", "claude", moderate, { requestDelegation: true });
+    expect(plan.delegation).toMatchObject({ mode: "delegate", profile: { id: "fake-profile" } });
+    expect(harness.callsFor("delegation-plan")).toHaveLength(1);
+  });
+
+  it("the planner honors the chosen preset when the AI Harness is not installed", () => {
+    installClients(["claude", "codex"]);
+    process.env.HERDR_JEV_DELEGATION_PRESET = "solo";
+    const plan = planExecution("add retry with backoff", "claude", moderate, { requestDelegation: true });
+    expect(plan.delegation).toMatchObject({ mode: "delegate", profile: { id: "preset:solo" } });
+    expect(stageClients(plan)).toEqual(["implementer:claude", "reviewer:claude"]);
+  });
+
+  it("runPipeline answers direct instead of throwing when a local plan has no AI Harness to execute it", async () => {
+    installClients(["claude", "codex"]);
+    process.env.HERDR_ENV = "1";
+    const plan = planExecution("add retry with backoff", "claude", moderate, { requestDelegation: true });
+    expect(plan.delegation?.mode).toBe("delegate");
+    const result = await runPipeline(plan, { delegation: {}, timeoutMs: 5000 });
+    expect(result).toMatchObject({ mode: "direct", reason: "local_plan_requires_ai_harness" });
+    expect((result as { stages: unknown[] }).stages).toEqual(plan.executionStages!);
+  });
+
+  it("the reviewer stage keeps the client asked for and its own catalog model", () => {
+    installClients(["claude", "codex", "antigravity"]);
+    const codex = resolveReviewerStage("codex");
+    expect(codex).toMatchObject({ source: "profile", stage: { client: "codex", model: "gpt-6.2-sol" } });
+    expect(resolveReviewerStage("claude")).toMatchObject({ source: "profile", stage: { client: "claude", model: "claude-opus-5-5" } });
+    process.env.HERDR_JEV_DELEGATION_PRESET = "mixed";
+    expect(resolveReviewerStage("codex")).toMatchObject({ source: "profile", stage: { client: "codex", model: "gpt-6.2-sol" } });
+    expect(resolveReviewerStage("antigravity")).toMatchObject({ source: "matrix", stage: { client: "antigravity" } });
+  });
+
+  it("the reviewer stage uses the reviewer client named by the AI Harness profile", () => {
+    installClients(["claude", "codex"]);
+    harness = createFakeHarness("contract", { FAKE_PROFILE: "routed" });
+    expect(resolveReviewerStage("codex")).toMatchObject({ source: "profile", stage: { client: "claude", model: "opus-5", cliModel: "claude-opus-5-5" } });
+  });
+});
+
 describe("delegation preset state", () => {
   it("round trips the stored choice and rejects unsafe names and corrupt files", () => {
     const dir = join(scratch, "explicit");
@@ -225,13 +308,13 @@ describe("delegation preset state", () => {
 });
 
 describe("delegation CLI", () => {
-  function runCli(args: string[], clients: string[]) {
+  function runCli(args: string[], clients: string[], harnessBin?: string) {
     const { dir } = fakeBinaries(clients);
     try {
       return spawnSync(process.execPath, ["run", "src/cli.ts", ...args], {
         cwd: REPO_DIR,
         encoding: "utf8",
-        env: { ...process.env, PATH: prependPath(dir, ""), HOME: join(scratch, "home"), HERDR_JEV_TEST_GUARD: "1", AI_HARNESS_TEST_GUARD: "1", NO_COLOR: "1" },
+        env: { ...process.env, PATH: prependPath(dir, harnessBin ?? ""), HOME: join(scratch, "home"), HERDR_JEV_TEST_GUARD: "1", AI_HARNESS_TEST_GUARD: "1", NO_COLOR: "1" },
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -280,5 +363,18 @@ describe("delegation CLI", () => {
     const unknown = runCli(["delegation", "use", "budget"], ["claude"]);
     expect(unknown.status).not.toBe(0);
     expect(JSON.parse(readFileSync(stateFile(), "utf8"))).toEqual({ preset: "solo", source: "user" });
+  });
+
+  it("states whether execution follows the AI Harness or cannot launch the local plan", () => {
+    const without = runCli(["delegation", "show", "--json"], ["claude", "codex"]);
+    expect(JSON.parse(without.stdout).execution).toBe("unavailable");
+    const withoutPlan = runCli(["delegation", "plan", "add retry with backoff", "--complexity", "moderate"], ["claude", "codex"]);
+    expect(withoutPlan.stdout).toContain("cannot launch its stages");
+
+    harness = createFakeHarness("contract", { FAKE_PROFILE: "1" });
+    const withHarness = runCli(["delegation", "show", "--json"], ["claude", "codex"], harness.bin);
+    expect(JSON.parse(withHarness.stdout).execution).toBe("ai-harness");
+    const planText = runCli(["delegation", "plan", "add retry with backoff", "--complexity", "moderate"], ["claude", "codex"], harness.bin);
+    expect(planText.stdout).toContain("follow its own decision");
   });
 });

@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync, renameSync, chmodSync, readFileSync, existsSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
-import { externalRun, harnessCommand, harnessCommandAsync, recordAutoImprovement, type DelegationInput } from "../harness/bridge.js";
+import { LOCAL_PLAN_NEEDS_HARNESS, externalRun, harnessCommand, harnessCommandAsync, isHarnessAvailable, recordAutoImprovement, type DelegationInput } from "../harness/bridge.js";
 import { buildInlineCommand, launchStageInHerdr, readonlyReviewerArgs, type SplitDirectionOption } from "../herdr/launcher.js";
 import { createHerdrClient, readHerdrObservedState, requiresTrustConfirmation } from "../herdr/client.js";
 import { resolveStateDir } from "../herdr/state-dir.js";
@@ -67,6 +67,7 @@ export async function runPipeline(plan: PipelinePlan, options: RunOptions) {
   if (options.consultReport !== undefined && (typeof options.consultReport !== "string" || Buffer.byteLength(options.consultReport) > 16_384)) throw new Error("invalid_consult_report");
   if (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1000 || options.timeoutMs > 3_600_000) throw new Error("invalid_timeout");
   if (process.env.HERDR_ENV !== "1") return { mode: "preview", stages: plan.executionStages, ...(plan.consultStage ? { consult: plan.consultStage } : {}) };
+  if (!isHarnessAvailable()) return { mode: "direct", reason: LOCAL_PLAN_NEEDS_HARNESS, stages: plan.executionStages };
   const run = externalRun("create", { client: plan.client, model: options.delegation.model,
     availableModels: options.delegation.availableModels ?? [], role: options.delegation.role ?? "advisor",
     work: "substantive", cwd: options.cwd ?? process.cwd(), objectiveDigest: digest(plan.task),

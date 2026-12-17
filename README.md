@@ -104,7 +104,9 @@ Every delegation decision is resolved in this order:
 2. The `ai-harness` binary, when it is installed and answers (unchanged).
 3. The built-in default: `mixed` with two or more available clients, `solo` with one.
 
-`herdr-jev setup` records the default from the detected CLIs, never overwrites a preset you chose, and honors `--dry-run` and `--json`. Decisions made by a preset carry `profile.id` `preset:<name>`, and a direct answer explains why in `reason`. Presets only decide the plan; stage launch is unchanged.
+`herdr-jev setup` records the default from the detected CLIs, never overwrites a preset you chose, and honors `--dry-run` and `--json`. Decisions made by a preset carry `profile.id` `preset:<name>`, and a direct answer explains why in `reason`.
+
+Launching stages is still done by `ai-harness`, so the order above applies in full to `delegation plan` and to the reviewer that `herdr-jev review` picks. For execution plans (`route`, `plan`, MCP routing and automatic mod routing) there is one exception: while `ai-harness` is installed, those commands follow its decision even when you chose a preset, because it creates the stages that get launched. Without `ai-harness`, the preset still produces the plan, but `route` answers `direct` with reason `local_plan_requires_ai_harness` instead of launching it. `delegation show` and `delegation plan` print which of the two applies (`execution` is `ai-harness` or `unavailable` in the JSON), and `herdr-jev plan` prints it when you chose a preset.
 
 ```bash
 herdr-jev delegation show                                   # active preset, where it came from, available clients

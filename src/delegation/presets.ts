@@ -2,7 +2,6 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, u
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { resolveBaseClientKind } from "../config/aliases.js";
-import { loadRoutingConfig } from "../config/pins.js";
 import { recommendConfiguration, scanInstalledHarnesses } from "../discovery/harness-detector.js";
 import type { DelegationInput, HarnessDecision, HarnessStage } from "../harness/bridge.js";
 import { isTestSafeBinary } from "../herdr/client.js";
@@ -10,7 +9,7 @@ import { builtinLaunchArgs } from "../herdr/launcher.js";
 import { isTestGuardActive, resolveStateDir } from "../herdr/state-dir.js";
 import { resolveStageSpec } from "../pipelines/matrix.js";
 import { validName } from "../routing/capability-presets.js";
-import { availableDelegationClients, parseCrossHarnessConfig, type CrossHarnessConfig } from "./cross-harness.js";
+import { availableDelegationClients, isCrossHarnessConfigured, parseCrossHarnessConfig, type CrossHarnessConfig } from "./cross-harness.js";
 
 export type DelegationPresetName = "solo" | "mixed";
 export type DelegationSelectionSource = "env" | "user" | "setup" | "detected";
@@ -115,8 +114,7 @@ export function recordDelegationPreset(healthy: readonly string[], options: { dr
 }
 
 function peerConfig(): CrossHarnessConfig {
-  const configured = process.env.HERDR_JEV_CROSS_HARNESS !== undefined || loadRoutingConfig().crossHarness !== undefined;
-  return parseCrossHarnessConfig(configured ? undefined : "auto");
+  return parseCrossHarnessConfig(isCrossHarnessConfigured() ? undefined : "auto");
 }
 
 export function localDelegationClients(client: string, input: DelegationInput = {}): string[] {
@@ -124,7 +122,7 @@ export function localDelegationClients(client: string, input: DelegationInput = 
     const installed = scanInstalledHarnesses()
       .filter((harness) => !isTestGuardActive() || (harness.binaryPath !== null && isTestSafeBinary(harness.binaryPath)));
     const healthy: string[] = recommendConfiguration(installed).healthyClients;
-    const peers = input.availableClients?.length ? input.availableClients : availableDelegationClients(client, peerConfig());
+    const peers = input.availableClients ?? availableDelegationClients(client, peerConfig());
     return Array.from(new Set([resolveBaseClientKind(client), ...peers])).filter((name) => healthy.includes(name));
   } catch {
     return [];

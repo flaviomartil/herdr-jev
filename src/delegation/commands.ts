@@ -1,7 +1,17 @@
 import type { Command } from "commander";
-import { resolveHarnessDelegation } from "../harness/bridge.js";
+import { isHarnessAvailable, resolveHarnessDelegation } from "../harness/bridge.js";
 import { createDeterministicFallback, triageTaskWithJev } from "../triage/client.js";
-import { DELEGATION_PRESETS, activeDelegationSelection, localDelegationClients, writeDelegationSelection } from "./presets.js";
+import { DELEGATION_PRESETS, activeDelegationSelection, explicitDelegationSelection, localDelegationClients, writeDelegationSelection } from "./presets.js";
+
+function executionNote(): { execution: "ai-harness" | "unavailable"; note: string } {
+  return isHarnessAvailable()
+    ? { execution: "ai-harness", note: "Execution: while ai-harness is installed, route, plan and mod-route follow its own decision; a chosen preset only changes delegation plan and review." }
+    : { execution: "unavailable", note: "Execution: without ai-harness a preset produces a plan, but route and mod-route cannot launch its stages." };
+}
+
+export function explicitPresetNote(): string | undefined {
+  return explicitDelegationSelection() ? executionNote().note : undefined;
+}
 
 export function registerDelegationCommands(program: Command) {
   const delegation = program.command("delegation", { hidden: true }).description("Inspect and choose the delegation preset");
@@ -12,9 +22,11 @@ export function registerDelegationCommands(program: Command) {
     .action((opts: { client: string; json?: boolean }) => {
       const available = localDelegationClients(opts.client);
       const active = activeDelegationSelection(available);
-      if (opts.json) return console.log(JSON.stringify({ active, available, presets: Object.values(DELEGATION_PRESETS) }));
+      const { execution, note } = executionNote();
+      if (opts.json) return console.log(JSON.stringify({ active, available, execution, presets: Object.values(DELEGATION_PRESETS) }));
       console.log(`Active: ${active.name} (${active.source})`);
       console.log(`Available clients: ${available.join(", ") || "none"}`);
+      console.log(note);
       for (const preset of Object.values(DELEGATION_PRESETS)) console.log(`  ${preset.name}: ${preset.description}`);
     });
 
@@ -34,11 +46,13 @@ export function registerDelegationCommands(program: Command) {
       const triage = opts.complexity ? undefined : opts.offline ? createDeterministicFallback(task, "offline", 0) : await triageTaskWithJev(task);
       const complexity = opts.complexity ?? triage!.complexity;
       const decision = resolveHarnessDelegation(opts.client, complexity === "moderate" || complexity === "architectural", { complexity, effort: triage?.effort });
-      if (opts.json) return console.log(JSON.stringify({ complexity, decision }));
-      if (decision.mode === "direct") return console.log(`Direct: ${decision.reason} (${complexity})`);
+      const { execution, note } = executionNote();
+      if (opts.json) return console.log(JSON.stringify({ complexity, decision, execution }));
+      if (decision.mode === "direct") return console.log(`Direct: ${decision.reason} (${complexity})\n${note}`);
       const stage = (target: { client?: string; model: string; effort?: string }) => `${target.client ?? decision.profile.client}/${target.model}${target.effort ? ` (${target.effort})` : ""}`;
       console.log(`Delegate: ${decision.profile.id} (${complexity})`);
       console.log(`Implementer: ${stage(decision.profile.executor)}`);
       console.log(`Reviewer: ${stage(decision.profile.reviewer)}`);
+      console.log(note);
     });
 }

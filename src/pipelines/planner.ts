@@ -6,7 +6,7 @@ import { getPinFor } from "../config/pins.js";
 import { clientTierHealth, resolveTierTarget } from "../config/quota-health.js";
 import { resolveHarnessDelegation, type DelegationInput } from "../harness/bridge.js";
 import { resolveAntigravityModel, resolveClaudeModel } from "../herdr/launcher.js";
-import { availableDelegationClients, resolveDelegatedClient, parseCrossHarnessConfig, type CrossHarnessConfig } from "../delegation/cross-harness.js";
+import { availableDelegationClients, isCrossHarnessConfigured, resolveDelegatedClient, parseCrossHarnessConfig, type CrossHarnessConfig } from "../delegation/cross-harness.js";
 
 function stageFlagsFor(client: ClientKind, effort: ReasoningEffort): string[] {
   const base = resolveBaseClientKind(client);
@@ -87,10 +87,13 @@ export function planExecution(
     : [resolveStage("implementer")];
 
   const wantsDelegation = !options?.forceDirect && (options?.requestDelegation === true || isTriad || triage.complexity === "moderate");
+  const peersConfigured = isCrossHarnessConfigured(options?.crossHarness, options?.configDir);
   let availableClients = availableDelegationClients(client, crossHarness);
   const attempts = availableClients.length + 1;
   let routing = { complexity: triage.complexity, effort: triage.effort, availableClients };
-  let delegation = resolveHarnessDelegation(client, wantsDelegation, { ...options?.delegation, ...routing });
+  const decide = () => resolveHarnessDelegation(client, wantsDelegation, { ...options?.delegation, ...routing,
+    availableClients: peersConfigured ? availableClients : undefined, execution: true });
+  let delegation = decide();
   for (let attempt = 1; attempt < attempts && delegation.mode === "delegate"; attempt++) {
     const peers: string[] = availableClients;
     const exhausted = (
@@ -105,7 +108,7 @@ export function planExecution(
     if (!exhausted) break;
     availableClients = availableClients.filter((peer) => peer !== exhausted.target.client);
     routing = { complexity: triage.complexity, effort: triage.effort, availableClients };
-    delegation = resolveHarnessDelegation(client, wantsDelegation, { ...options?.delegation, ...routing });
+    delegation = decide();
   }
 
   const executionStages: StageSpec[] = delegation.mode === "delegate"

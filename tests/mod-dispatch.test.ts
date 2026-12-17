@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createTestStateDir } from './helpers.js';
 import type { TriageDecision } from '../src/types/index.js';
 import { planExecution } from '../src/pipelines/planner.js';
-import { resetHarnessCaches } from '../src/harness/bridge.js';
+import { harnessCommand, resetHarnessCaches } from '../src/harness/bridge.js';
 import { createFakeHarness } from './fake-harness.js';
 
 let state: ReturnType<typeof createTestStateDir>;
@@ -319,4 +319,26 @@ test('automatic authorization and explicit restrictions stop before triage or pr
     expect(await dispatchModTask({ ...input, task }, deps as never)).toEqual({ mode: 'direct', reason: 'user_requested_direct' });
   }
   expect(calls).toEqual([]);
+});
+
+test('automatic routing keeps the AI Harness decision when the user chose a delegation preset', async () => {
+  const saved = process.env.HERDR_JEV_DELEGATION_PRESET;
+  const harness = createFakeHarness('contract', { FAKE_PROFILE: '1' });
+  process.env.HERDR_JEV_DELEGATION_PRESET = 'mixed';
+  try {
+    resetHarnessCaches();
+    const { deps, input } = fixture();
+    let planned: ReturnType<typeof planExecution> | undefined;
+    const result = await dispatchModTask(input, { ...deps,
+      plan: (...args) => { planned = planExecution(...args); return planned; },
+      command: () => ({ id, decision: harnessCommand(['delegation-plan', '--client', 'claude', '--work', 'substantive', '--role', 'advisor']), activation: 'active' }),
+      pipeline: async () => ({ mode: 'delegate', run: { id } }),
+    } as never);
+    expect(planned?.delegation).toMatchObject({ mode: 'delegate', profile: { id: 'fake-profile' } });
+    expect(result).toMatchObject({ mode: 'delegate', id });
+  } finally {
+    harness.restore();
+    if (saved === undefined) delete process.env.HERDR_JEV_DELEGATION_PRESET; else process.env.HERDR_JEV_DELEGATION_PRESET = saved;
+    resetHarnessCaches();
+  }
 });
