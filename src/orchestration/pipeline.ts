@@ -148,6 +148,7 @@ async function continueRun(run: any, task: string, options: RunOptions) {
   const backend = withStageEvents(backendForRun(run.id), run, options.sourcePaneId ?? (process.env.HERDR_PANE_ID?.trim() || undefined));
   const peerPolicy = options.crossHarness ?? (backend.id === "local" ? localPeerConfig() : undefined);
   const reviewIdentity = { client: run.client, session: run.id, cwd: run.cwd };
+  const reviewBase = typeof run.reviewBase === "string" && run.reviewBase ? { reviewBase: run.reviewBase } : {};
   const dir = join(resolveStateDir(), run.id);
   const herdr = createHerdrClient();
   const consultPath = join(dir, "consult.md");
@@ -227,7 +228,7 @@ async function continueRun(run: any, task: string, options: RunOptions) {
           backend.run("verify", { id: run.id, stage: stage.role });
           continue;
         }
-        const judgeRequest = { ...reviewIdentity, commandJson: commandPath, ...(options.verifyTimeoutMs ? { timeoutMs: options.verifyTimeoutMs } : {}) };
+        const judgeRequest = { ...reviewIdentity, commandJson: commandPath, ...reviewBase, ...(options.verifyTimeoutMs ? { timeoutMs: options.verifyTimeoutMs } : {}) };
         const commandTimeout = options.verifyTimeoutMs ? options.verifyTimeoutMs + 20000 : 660_000;
         let councilBeside: CouncilAlongside | undefined;
         let councilSection = "";
@@ -340,7 +341,7 @@ async function continueRun(run: any, task: string, options: RunOptions) {
         }
         if (options.poll && !options.verifyCommandJson) break;
         if (!options.verifyCommandJson) break;
-        const verification = unwrap(await backend.reviewVerify({ ...reviewIdentity, commandJson: resolve(run.cwd, options.verifyCommandJson),
+        const verification = unwrap(await backend.reviewVerify({ ...reviewIdentity, commandJson: resolve(run.cwd, options.verifyCommandJson), ...reviewBase,
           ...(options.verifyTimeoutMs ? { timeoutMs: options.verifyTimeoutMs } : {}) }, { timeout: options.verifyTimeoutMs ? options.verifyTimeoutMs + 20000 : 660_000 })) as { status: string };
         if (verification.status !== "pending_review") { launchError = "verification_failed"; break; }
         backend.run("verify", { id: run.id, stage: stage.role });

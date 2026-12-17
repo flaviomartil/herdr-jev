@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
@@ -79,6 +80,22 @@ describe("local backend state machine", () => {
     expect(localBackend.run("status", { id: run.id }).stages[0].state).toBe("verified");
     localBackend.run("claim", { id: run.id, stage: "reviewer", timeoutMs: 60_000 });
     expect(localBackend.run("status", { id: run.id }).stages[1].state).toBe("working");
+  });
+
+  it("records the repository head when the run is created and keeps it after later commits", () => {
+    const head = () => spawnSync("/usr/bin/git", ["-C", fixture.repo, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+    const started = head();
+    const run = newRun();
+    expect(run.reviewBase).toBe(started);
+    fixture.commit("a.txt", "one\ntwo\n");
+    expect(head()).not.toBe(started);
+    expect(localBackend.run("status", { id: run.id }).reviewBase).toBe(started);
+  });
+
+  it("creates a run for a directory that is not a repository without a review base", () => {
+    const run = localBackend.create({ client: "claude", work: "substantive", cwd: fixture.dir, objectiveDigest: digest("objective") }, planned);
+    expect(run.reviewBase).toBeUndefined();
+    expect(localBackend.run("status", { id: run.id }).stages.map((stage: any) => stage.state)).toEqual(["queued", "queued"]);
   });
 
   it("refuses transitions that skip a state", async () => {

@@ -56,6 +56,10 @@ function commit(cwd: string, ref: string): string {
   return value;
 }
 
+export function headCommit(cwd: string): string {
+  return commit(cwd, "HEAD");
+}
+
 export function reviewContextPins(context: ReviewContextPins): ReviewContextPins {
   return {
     base: context.base, head: context.head, mergeBase: context.mergeBase, changedFilesDigest: context.changedFilesDigest,

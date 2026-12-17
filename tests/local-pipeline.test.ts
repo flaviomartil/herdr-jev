@@ -1,8 +1,11 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { backendForRun, recordRunBackend } from "../src/harness/backend/select.js";
 import { localBackend } from "../src/harness/backend/local/index.js";
+import { workspaceReviewContext, type ReviewContextPins } from "../src/harness/backend/local/review-context.js";
+import { readEvidence } from "../src/harness/backend/local/review-report.js";
 import { DELEGATION_INACTIVE, resetHarnessCaches } from "../src/harness/bridge.js";
 import { buildAgentsView } from "../src/herdr/agents.js";
 import * as clientModule from "../src/herdr/client.js";
@@ -134,6 +137,20 @@ describe("delegated run without ai-harness", () => {
     expect(await localBackend.reviewFindings(identity)).toMatchObject({ value: { scopes: [{ verdict: "APPROVE" }] } });
     expect(backendForRun(result.run.id).id).toBe("local");
     expect(result.projection).toMatch(/run\.json$/);
+  });
+
+  it("reviews the work the implementer committed from the head the run started at", async () => {
+    const started = spawnSync("/usr/bin/git", ["-C", fixture.repo, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+    afterLaunch = () => fixture.commit("a.txt", "one\nimplemented\n");
+    const result = await runPipeline(plan(), options()) as any;
+    expect(result.error).toBeUndefined();
+    expect(result.run.stages.map((stage: any) => stage.state)).toEqual(["verified", "verified"]);
+    const identity = { client: result.run.client, session: result.run.id, cwd: fixture.repo };
+    const status = await localBackend.reviewStatus(identity) as any;
+    const pins = readEvidence(status.value.verification_digest).reviewContext as ReviewContextPins;
+    expect(pins.base).toBe(started);
+    expect(pins.head).not.toBe(started);
+    expect(workspaceReviewContext(fixture.repo, pins.base, pins.head).files.map((file) => file.path)).toEqual(["a.txt"]);
   });
 
   it("shows both stages as agents with role, client, model, effort and state, and ends them when they close", async () => {

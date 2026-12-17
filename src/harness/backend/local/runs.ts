@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import type { PlannedStage } from "../types.js";
 import { assertDispatch, assertNewDispatch, assertPlannedStages, bindDispatch, sameTarget } from "./dispatch.js";
 import { modBinding } from "./mod.js";
+import { headCommit } from "./review-context.js";
 import { currentReviewStatus } from "./review-store.js";
 import { canonicalJson, inTransaction, insertBody, loadBody, localRoot, nextCreatedAt, sha256, storeBody } from "./store.js";
 
@@ -42,6 +43,7 @@ export interface LocalRun {
   createdAt: string;
   objectiveDigest: string;
   dispatchBinding?: string;
+  reviewBase?: string;
   stages: RunStage[];
 }
 
@@ -139,6 +141,8 @@ export const localRuns = {
     const stages = [plannedStage(planned[0]!, "implementer"), plannedStage(planned[1]!, "reviewer")];
     const repository = realpathSync(resolve(request.cwd));
     const dispatched = request.dispatchId !== undefined;
+    let reviewBase: string | undefined;
+    try { reviewBase = headCommit(repository); } catch { reviewBase = undefined; }
     return inTransaction("runs", (db) => {
       const id = dispatched ? bindDispatch(db, request, repository, request.objectiveDigest, stages) : randomUUID();
       const dispatchBinding = dispatched ? modBinding(request.model, request.objectiveDigest, sha256(repository)) : undefined;
@@ -152,7 +156,7 @@ export const localRuns = {
       if (dispatched) assertNewDispatch(db, id);
       else assertPlannedStages(stages);
       const run: LocalRun = { id, kind: "pipeline", backend: "local", client: request.client, cwd: repository, createdAt: nextCreatedAt(db),
-        objectiveDigest: request.objectiveDigest, ...(dispatchBinding ? { dispatchBinding } : {}), stages };
+        objectiveDigest: request.objectiveDigest, ...(dispatchBinding ? { dispatchBinding } : {}), ...(reviewBase ? { reviewBase } : {}), stages };
       if (!insertBody(db, "runs", id, run)) throw new Error("external_dispatch_conflict");
       return run;
     });
