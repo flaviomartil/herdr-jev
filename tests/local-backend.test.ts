@@ -491,6 +491,35 @@ describe("local backend delegation records", () => {
     expect(() => localBackend.create({ ...dispatch, turn: "t4" }, matching)).toThrow("external_dispatch_unbound");
   });
 
+  it("binds a dispatched run to the targets recorded with the decision when the caller pinned them", () => {
+    const { dispatch, matching } = bound("s8", "t8");
+    const pinned: PlannedStage[] = [{ ...matching[0]!, model: "gpt-6.2-sol", effort: "high" }, matching[1]!];
+    expect(matching[0]!.model).not.toBe("gpt-6.2-sol");
+    const pinnedDispatch = { ...dispatch, dispatchId: modDispatchId("s9", "t9"), session: "s9", turn: "t9" };
+    const recorded = recordLocalMod({ ...request("s9", "t9"), availableClients: ["claude", "codex"], repositoryDigest: digest(realpathSync(fixture.repo)), stages: pinned });
+    expect(recorded.targets).toEqual(pinned);
+    expect(() => localBackend.create(pinnedDispatch, matching)).toThrow("external_dispatch_conflict");
+    expect(() => localBackend.create(pinnedDispatch, [pinned[0]!, { ...pinned[1]!, model: "other-model" }])).toThrow("external_dispatch_conflict");
+    const run = localBackend.create(pinnedDispatch, pinned);
+    expect(run.stages.map((stage: any) => [stage.model, stage.effort])).toEqual([["gpt-6.2-sol", "high"], [pinned[1]!.model, pinned[1]!.effort]]);
+    expect(localBackend.run("claim", { id: run.id, stage: "implementer", timeoutMs: 60_000 }).model).toBe("gpt-6.2-sol");
+  });
+
+  it("refuses pinned targets that cannot run the stage and malformed recorded targets", () => {
+    clients.restore();
+    clients = installFakeClients(["claude", "codex", "antigravity"]);
+    const { matching } = bound("s10", "t10");
+    const recordedWith = (session: string, stages: unknown) => recordLocalMod({ ...request(session, "t"), availableClients: ["claude", "codex"], repositoryDigest: digest(realpathSync(fixture.repo)), stages });
+    const dispatchOf = (session: string) => ({ client: "claude", role: "advisor", work: "substantive", complexity: "moderate", cwd: fixture.repo, objectiveDigest: digest("objective"), dispatchId: modDispatchId(session, "t"), session, turn: "t" });
+    const noReviewer: PlannedStage[] = [matching[0]!, { role: "reviewer", client: "antigravity", model: "gemini-3-pro" }];
+    recordedWith("s11", noReviewer);
+    expect(() => localBackend.create(dispatchOf("s11"), noReviewer)).toThrow("external_run_direct:no_reviewer");
+    for (const [index, stages] of [[matching[0]], [matching[1], matching[0]], [{ ...matching[0], client: "Bad Client" }, matching[1]], [matching[0], { ...matching[1], effort: "max" }], "stages"].entries()) {
+      expect(() => recordedWith(`bad-${index}`, stages)).toThrow("invalid_mod_delegation");
+    }
+    expect(recordedWith("s12", undefined).targets).toBeUndefined();
+  });
+
   it("refuses a dispatch whose request differs from the one recorded with the decision", () => {
     const { dispatch, matching } = bound("s5", "t5");
     expect(() => localBackend.create({ ...dispatch, complexity: "architectural" }, matching)).toThrow("external_dispatch_unbound");

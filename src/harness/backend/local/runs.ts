@@ -161,7 +161,7 @@ export const localRuns = {
         return existing;
       }
       if (dispatched) assertNewDispatch(db, id);
-      else assertPlannedStages(stages);
+      assertPlannedStages(stages);
       const run: LocalRun = { id, kind: "pipeline", backend: "local", client: request.client, cwd: repository, createdAt: nextCreatedAt(db),
         objectiveDigest: request.objectiveDigest, ...(dispatchBinding ? { dispatchBinding } : {}), ...(reviewBase ? { reviewBase } : {}), stages };
       if (!insertBody(db, "runs", id, run)) throw new Error("external_dispatch_conflict");

@@ -50,7 +50,7 @@ function unwrap<T>(probe: HarnessProbe<T>): T {
   return probe.value as T;
 }
 
-function plannedStages(plan: PipelinePlan): PlannedStage[] {
+export function plannedStages(plan: PipelinePlan): PlannedStage[] {
   return (plan.executionStages ?? []).map((stage) => ({ role: stage.role as "implementer" | "reviewer", client: stage.client ?? plan.client, model: stage.model,
     ...(stage.cliModel ? { cliModel: stage.cliModel } : {}), effort: stage.effort === "high" ? "high" : stage.effort === "xhigh" || stage.effort === "max" ? "xhigh" : "standard" }));
 }

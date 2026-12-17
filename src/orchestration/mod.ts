@@ -17,7 +17,7 @@ import { createHerdrClient, isTestSafeBinary } from "../herdr/client.js";
 import { isTestGuardActive, resolveStateDir } from "../herdr/state-dir.js";
 import { planExecution } from "../pipelines/planner.js";
 import { heuristicRoute, TurnRouter, type FullRouteResult } from "../routing/router.js";
-import { runPipeline } from "./pipeline.js";
+import { plannedStages, runPipeline } from "./pipeline.js";
 import type { PipelinePlan, StageSpec } from "../types/index.js";
 
 export interface ModRequest {
@@ -143,6 +143,7 @@ export async function dispatchModTask(input: ModRequest, deps: {
     session: input.session, turn: input.turn, client: "claude", role: "advisor", model,
     work: substantive ? "substantive" : "simple", availableModels,
     complexity: triage.complexity, effort: triage.effort, availableClients: plan.routing?.availableClients,
+    ...(plan.executionStages?.length ? { stages: plannedStages(plan) } : {}),
     objectiveDigest: digest(input.task), repositoryDigest: digest(cwd),
     shadow: input.shadow === true || process.env.HERDR_ENV !== "1",
   });

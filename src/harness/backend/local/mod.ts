@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { DELEGATION_PRESETS, IMPLEMENTER_ORDER, resolveLocalDelegation } from "../../../delegation/presets.js";
 import type { HarnessDecision } from "../../decision.js";
+import type { PlannedStage } from "../types.js";
 import { canonicalJson, hasDatabase, inTransaction, insertBody, loadBody, sha256, withDatabase } from "./store.js";
 
 export interface ModObservation {
@@ -18,11 +19,27 @@ export interface ModObservation {
   advisorModel: string | null;
   decision: HarnessDecision;
   decisionDigest: string;
+  targets?: PlannedStage[];
 }
 
 const IDENTIFIER = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const COMPLEXITY = ["trivial", "routine", "moderate", "architectural"];
+const TARGET_CLIENT = /^[a-z][a-z0-9_-]{0,31}$/;
+const TARGET_MODEL = /^[a-zA-Z0-9/._:-]{1,160}$/;
+
+function parseTargets(value: unknown): PlannedStage[] {
+  if (!Array.isArray(value) || value.length !== 2) throw new Error("invalid_mod_delegation");
+  return value.map((entry: Record<string, unknown>, index) => {
+    const role = index === 0 ? "implementer" : "reviewer";
+    if (!entry || typeof entry !== "object" || entry.role !== role || typeof entry.client !== "string" || !TARGET_CLIENT.test(entry.client)
+      || typeof entry.model !== "string" || !TARGET_MODEL.test(entry.model)
+      || (entry.cliModel !== undefined && (typeof entry.cliModel !== "string" || !TARGET_MODEL.test(entry.cliModel)))
+      || (entry.effort !== undefined && !["standard", "high", "xhigh"].includes(entry.effort as string))) throw new Error("invalid_mod_delegation");
+    return { role, client: entry.client, model: entry.model, ...(entry.cliModel ? { cliModel: entry.cliModel as string } : {}),
+      ...(entry.effort ? { effort: entry.effort as PlannedStage["effort"] } : {}) };
+  });
+}
 
 export function modDispatchId(session: string, turn: string): string {
   if (!IDENTIFIER.test(session) || !IDENTIFIER.test(turn)) throw new Error("invalid_external_identifier");
@@ -59,6 +76,7 @@ export function recordLocalMod(input: Record<string, any>): ModObservation {
     || (input.availableClients !== undefined && (!Array.isArray(input.availableClients) || input.availableClients.some((client: unknown) => typeof client !== "string")))) {
     throw new Error("invalid_mod_delegation");
   }
+  const targets = input.stages === undefined ? undefined : parseTargets(input.stages);
   const id = modDispatchId(input.session, input.turn);
   const binding = modBinding(input.model, input.objectiveDigest, input.repositoryDigest);
   const requestDigest = modRequestDigest(input);
@@ -74,7 +92,8 @@ export function recordLocalMod(input: Record<string, any>): ModObservation {
     const observation: ModObservation = { schemaVersion: 1, id, binding, requestDigest,
       policyDigest: localPolicyDigest(decision.mode === "delegate" ? decision.profile.id : "direct"), objectiveDigest: input.objectiveDigest, repositoryDigest: input.repositoryDigest,
       createdAt: new Date().toISOString(), complexity: input.complexity, activation: input.shadow ? "shadow" : "active",
-      advisorModel: typeof input.model === "string" ? input.model : null, decision, decisionDigest: sha256(canonicalJson(decision)) };
+      advisorModel: typeof input.model === "string" ? input.model : null, decision, decisionDigest: sha256(canonicalJson(decision)),
+      ...(targets && decision.mode === "delegate" ? { targets } : {}) };
     insertBody(db, "mods", id, observation);
     return observation;
   });

@@ -42,6 +42,16 @@ test('automatic route preflights exact stages and persists its decision before d
   expect(calls).toEqual(['probe:codex', 'probe:claude', 'record', 'dispatch']);
 });
 
+test('the recorded decision carries the exact stage targets the pipeline will launch', async () => {
+  const { deps, input } = fixture();
+  let recorded: any;
+  await dispatchModTask(input, { ...deps, command: (request: Record<string, unknown>) => { recorded = request; return { id, decision, activation: 'active' }; } } as never);
+  expect(recorded.stages).toEqual([
+    { role: 'implementer', client: 'codex', model: 'gpt-6.1-sol', cliModel: 'gpt-6.1-sol', effort: 'xhigh' },
+    { role: 'reviewer', client: 'claude', model: 'opus-5', cliModel: 'claude-opus-5-5', effort: 'xhigh' },
+  ]);
+});
+
 test('accepted consult recommendations reach the pipeline without changing the task binding', async () => {
   const { deps, input } = fixture();
   await dispatchModTask({ ...input, consultReviewed: true, consultReport: 'Check parser limits first.' }, { ...deps,

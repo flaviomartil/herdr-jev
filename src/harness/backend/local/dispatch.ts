@@ -23,19 +23,23 @@ export function sameTarget(stage: RunStage, target: { client?: string; model: st
     && (stage.effort ?? "standard") === (target.effort ?? "standard");
 }
 
+function recordedTargets(recorded: DelegatedObservation): ReadonlyArray<{ client?: string; model: string; cliModel?: string; effort?: string }> {
+  return recorded.targets ?? [recorded.decision.profile.executor, recorded.decision.profile.reviewer];
+}
+
 function assertPolicy(recorded: DelegatedObservation): void {
   const profile = recorded.decision.profile;
   if (recorded.policyDigest !== localPolicyDigest(profile.id)) throw new Error("external_run_direct:policy_changed");
   const explicit = explicitDelegationSelection();
   if (explicit && profile.id !== `preset:${explicit.name}`) throw new Error("external_run_direct:policy_changed");
   const healthy = healthyLocalClients();
-  const clients = [profile.client, profile.executor.client ?? profile.client, profile.reviewer.client ?? profile.client];
+  const clients = [profile.client, ...recordedTargets(recorded).map((target) => target.client ?? profile.client)];
   if (!clients.every((client) => healthy.includes(resolveBaseClientKind(client)))) throw new Error("external_run_direct:models_unavailable");
 }
 
 function assertTargets(recorded: DelegatedObservation, stages: readonly RunStage[]): void {
-  const profile = recorded.decision.profile;
-  if (stages.length !== 2 || !sameTarget(stages[0]!, profile.executor, profile.client) || !sameTarget(stages[1]!, profile.reviewer, profile.client)) throw new Error("external_dispatch_conflict");
+  const targets = recordedTargets(recorded);
+  if (stages.length !== 2 || !sameTarget(stages[0]!, targets[0]!, recorded.decision.profile.client) || !sameTarget(stages[1]!, targets[1]!, recorded.decision.profile.client)) throw new Error("external_dispatch_conflict");
 }
 
 export function assertPlannedStages(stages: readonly RunStage[]): void {

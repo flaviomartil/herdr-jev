@@ -202,6 +202,21 @@ describe("delegation switched off in ai-harness", () => {
     expect(backendForReview("review-two", fixture.repo, "claude").id).toBe("ai-harness");
   });
 
+  it("sends the local stage targets only to the local backend", () => {
+    const request = { session: "s-targets", turn: "t1", client: "claude", role: "advisor", work: "substantive", complexity: "moderate", availableModels: [], availableClients: [],
+      objectiveDigest: digest("objective"), repositoryDigest: digest(fixture.repo), shadow: false, stages: planned };
+    install();
+    try { recordModDelegation(request); } catch {}
+    const sent = harness!.callsFor("mod-delegation");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.join(" ")).not.toContain("stages");
+    expect(sent[0]!.join(" ")).toContain("s-targets");
+    harness!.restore();
+    harness = undefined;
+    resetHarnessCaches();
+    expect(recordModDelegation({ ...request, session: "s-local" }).targets).toEqual(planned);
+  });
+
   it("treats a mistyped preset as not chosen: keeps ai-harness, warns once and never sends a worker run to the local backend", () => {
     install();
     process.env.HERDR_JEV_DELEGATION_PRESET = "sollo-warning";

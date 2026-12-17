@@ -46,7 +46,8 @@ function dispatchMarker(request: Record<string, unknown>): ExecutionBackend | un
 }
 
 export function recordModDelegation(request: Record<string, unknown>): any {
-  const { backend, value } = withLocalFallback(dispatchMarker(request) ?? selectExecutionBackend(), (target) => target.modDelegation(request));
+  const { stages: _stages, ...external } = request;
+  const { backend, value } = withLocalFallback(dispatchMarker(request) ?? selectExecutionBackend(), (target) => target.modDelegation(target.id === "local" ? request : external));
   if (typeof value?.id === "string" && RUN_ID.test(value.id)) recordFirst("mod-backends", `${value.id}.json`, backend.id);
   return value;
 }
