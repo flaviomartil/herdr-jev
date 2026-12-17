@@ -117,18 +117,20 @@ function clearAwaitingVerification(id: string): void {
   try { rmSync(path, { force: true }); } catch {}
 }
 
-export function awaitingVerification(result: { run?: { id?: string; stages?: Array<{ state?: string }> }; error?: unknown }): AwaitingVerification | undefined {
-  const run = result?.run;
-  if (!run || typeof run.id !== "string" || result.error !== undefined) return undefined;
-  const [implementer, reviewer] = run.stages ?? [];
-  if (!["reported", "verified"].includes(implementer?.state ?? "") || reviewer?.state !== "queued") return undefined;
+export function awaitingVerification(result: object): AwaitingVerification | undefined {
+  if (("error" in result && result.error !== undefined) || !("run" in result)) return undefined;
+  const run = result.run;
+  if (typeof run !== "object" || run === null || !("id" in run) || typeof run.id !== "string") return undefined;
+  const stateOf = (stage: unknown) => typeof stage === "object" && stage !== null && "state" in stage ? stage.state : undefined;
+  const [implementer, reviewer] = ("stages" in run && Array.isArray(run.stages) ? run.stages : []).map(stateOf);
+  if ((implementer !== "reported" && implementer !== "verified") || reviewer !== "queued") return undefined;
   const marker = awaitingMarker(run.id);
   if (!marker || !existsSync(marker)) return undefined;
   return { reason: "verification_command_missing", stage: "reviewer", resume: `herdr-jev run-resume ${run.id} --verify-command-json <path>` };
 }
 
 export function withVerificationNotice<T extends object>(result: T, write: (text: string) => void = (text) => process.stderr.write(text)): T | (T & { awaitingVerification: AwaitingVerification }) {
-  const waiting = awaitingVerification(result as any);
+  const waiting = awaitingVerification(result);
   if (!waiting) return result;
   write(`[herdr-jev] Stopped before the review: no verification command was given. Resume with: ${waiting.resume}\n`);
   return { ...result, awaitingVerification: waiting };
@@ -397,8 +399,13 @@ async function continueRun(run: any, task: string, options: RunOptions) {
           markAwaitingVerification(run.id);
           break;
         }
-        const verification = unwrap(await backend.reviewVerify({ ...reviewIdentity, commandJson: resolve(run.cwd, options.verifyCommandJson), ...reviewBase,
-          ...(options.verifyTimeoutMs ? { timeoutMs: options.verifyTimeoutMs } : {}) }, { timeout: options.verifyTimeoutMs ? options.verifyTimeoutMs + 20000 : 660_000 })) as { status: string };
+        let verification: { status: string };
+        try {
+          verification = unwrap(await backend.reviewVerify({ ...reviewIdentity, commandJson: resolve(run.cwd, options.verifyCommandJson), ...reviewBase,
+            ...(options.verifyTimeoutMs ? { timeoutMs: options.verifyTimeoutMs } : {}) }, { timeout: options.verifyTimeoutMs ? options.verifyTimeoutMs + 20000 : 660_000 })) as { status: string };
+        } finally {
+          clearAwaitingVerification(run.id);
+        }
         if (verification.status !== "pending_review") { launchError = "verification_failed"; break; }
         backend.run("verify", { id: run.id, stage: stage.role });
       }

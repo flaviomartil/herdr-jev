@@ -382,7 +382,9 @@ export async function buildAgentsView(
       const effort = typeof stage.effort === "string" ? stage.effort : undefined;
       const runState = stage.state ?? "unknown";
       const rows = groupsMap.get(anchor.project) ?? [];
-      rows.push({
+      let after = rows.indexOf(anchor.row);
+      while (rows[after + 1]?.runId === runId && !rows[after + 1]?.paneId) after += 1;
+      rows.splice(after + 1, 0, {
         slot: ++slot,
         state: stageAgentState(runState),
         loud: runState === "blocked",
@@ -404,10 +406,7 @@ export async function buildAgentsView(
   }
 
   const result: AgentProjectGroup[] = [];
-  for (const [project, rows] of groupsMap) {
-    rows.sort((a, b) => a.slot - b.slot);
-    result.push({ project, rows });
-  }
+  for (const [project, rows] of groupsMap) result.push({ project, rows });
 
   return result;
 }
