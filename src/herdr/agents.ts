@@ -178,9 +178,10 @@ export async function buildAgentsView(
     const deadWorkers: GridWorkerRecord[] = [];
     const liveWorkers: GridWorkerRecord[] = [];
     const movedByCaller = new Map<string, Map<string, string>>();
+    const listingConfirmed = liveScope === "all" && workers.some((w) => live.has(w.paneId) || (!!w.callerPaneId && live.has(w.callerPaneId)));
     for (const w of workers) {
       const caller = w.callerPaneId ?? fallbackCaller;
-      const verifiable = !!caller && live.has(caller) && !(liveScope === "tab" && w.layout === "tab");
+      const verifiable = (listingConfirmed || (!!caller && live.has(caller))) && !(liveScope === "tab" && w.layout === "tab");
       if (live.has(w.paneId)) {
         liveWorkers.push(w);
       } else if (w.terminalId && byTerminal.has(w.terminalId)) {
@@ -224,17 +225,21 @@ export async function buildAgentsView(
   }
 
   let overviewData: any[] = [];
+  let overviewKnown = false;
   if (deps?.overviewData) {
     overviewData = [...deps.overviewData];
+    overviewKnown = true;
   } else if (deps?.readOverview) {
     try {
       overviewData = await deps.readOverview();
+      overviewKnown = true;
     } catch {
       overviewData = [];
     }
   } else {
     try {
       overviewData = await readOverview();
+      overviewKnown = true;
     } catch {
       overviewData = [];
     }
@@ -261,6 +266,7 @@ export async function buildAgentsView(
   const siblingCwds: Array<string | null> = overviewData.length > 0
     ? overviewData.map((a) => (typeof a?.cwd === "string" ? a.cwd : null))
     : workers.map((w) => (typeof w.cwd === "string" ? w.cwd : null));
+  const neverStarted: string[] = [];
 
   for (let i = 0; i < workers.length; i++) {
     const worker = workers[i];
@@ -272,7 +278,15 @@ export async function buildAgentsView(
         (worker.handle && a.handle === worker.handle),
     );
 
-    const workerCwd = worker.cwd || overviewAgent?.cwd || process.cwd();
+    const harnessRun = worker.runId ? harnessRuns.find((candidate) => candidate.id === worker.runId) : undefined;
+    const pipeline = harnessRun?.kind === "pipeline" ? harnessRun : undefined;
+    const stage = pipeline ? pipeline.stages?.find((candidate) => candidate.role === worker.role) : harnessRun?.stages?.[0];
+    if (overviewKnown && !overviewAgent && worker.runKind === "pipeline" && (stage?.state === "unknown" || stage?.state === "failed")) {
+      neverStarted.push(worker.paneId);
+      continue;
+    }
+
+    const workerCwd = (typeof pipeline?.cwd === "string" && pipeline.cwd) || worker.cwd || overviewAgent?.cwd || process.cwd();
 
     const topLevelRes = await execGit(git, ["rev-parse", "--show-toplevel"], workerCwd);
     let project = "unknown";
@@ -329,8 +343,6 @@ export async function buildAgentsView(
       }
     }
 
-    const harnessRun = worker.runId ? harnessRuns.find((candidate) => candidate.id === worker.runId) : undefined;
-    const stage = harnessRun?.kind === "pipeline" ? harnessRun.stages?.find((candidate) => candidate.role === worker.role) : harnessRun?.stages?.[0];
     const runState = stage?.state ?? (typeof harnessRun?.state === "string" ? harnessRun.state : undefined);
     const role = worker.role ?? stage?.role;
     const effort = typeof stage?.effort === "string" ? stage.effort : undefined;
@@ -358,6 +370,13 @@ export async function buildAgentsView(
     const groupRows = groupsMap.get(project) ?? [];
     groupRows.push(row);
     groupsMap.set(project, groupRows);
+  }
+
+  if (neverStarted.length > 0) {
+    try {
+      pruneGridWorkers(neverStarted, deps?.stateDir);
+    } catch {
+    }
   }
 
   const result: AgentProjectGroup[] = [];
