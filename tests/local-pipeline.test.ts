@@ -1,20 +1,24 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock } from "bun:test";
 import { createHash } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { backendForRun, recordRunBackend } from "../src/harness/backend/select.js";
 import { localBackend } from "../src/harness/backend/local/index.js";
 import { DELEGATION_INACTIVE, resetHarnessCaches } from "../src/harness/bridge.js";
+import { buildAgentsView } from "../src/herdr/agents.js";
 import * as clientModule from "../src/herdr/client.js";
+import { eventsFile } from "../src/panes/events.js";
+import { stageEventId } from "../src/orchestration/stage-events.js";
+import { listHarnessRuns } from "../src/harness/bridge.js";
 import * as launcher from "../src/herdr/launcher.js";
 import type { PipelinePlan, TriageDecision } from "../src/types/index.js";
 import { installFakeClients, type FakeClients } from "./fake-clients.js";
 import { createFakeHarness, type FakeHarness } from "./fake-harness.js";
 import { createTestStateDir } from "./helpers.js";
-import { createLocalFixture, type LocalFixture } from "./local-fixture.js";
+import { REVIEW_FINDING, createLocalFixture, reviewReportSource, type LocalFixture } from "./local-fixture.js";
 
 const originalLauncher = { ...launcher };
 const originalClient = { ...clientModule };
-const launches: Array<{ client: string; role: string; model: string; pane: string }> = [];
+const launches: Array<{ client: string; role: string; model: string; pane: string; runId?: string }> = [];
 let afterLaunch: () => void = () => {};
 let runPipeline: typeof import("../src/orchestration/pipeline.js").runPipeline;
 let resumePipeline: typeof import("../src/orchestration/pipeline.js").resumePipeline;
@@ -28,16 +32,23 @@ if (handoff) {
   writeFileSync(handoff, "Changed a.txt. Checks pass.\\n");
   process.exit(0);
 }
-if (process.env.FAKE_REVIEW === "reject") console.log("a.txt is wrong\\nREVIEW_GATE_VERDICT: CHANGES_REQUIRED");
-else console.log("looks good\\nREVIEW_GATE_VERDICT: APPROVE");
+if (process.env.FAKE_REVIEW === "reject") {
+  console.log("a.txt is wrong");
+  ${reviewReportSource(REVIEW_FINDING)}
+  console.log("REVIEW_GATE_VERDICT: CHANGES_REQUIRED");
+} else {
+  console.log("looks good");
+  ${reviewReportSource("[]")}
+  console.log("REVIEW_GATE_VERDICT: APPROVE");
+}
 `;
 
 beforeAll(async () => {
   mock.module("../src/herdr/launcher.js", () => ({
     ...originalLauncher,
-    launchStageInHerdr: async (input: { client: string; stage: { role: string; model: string }; handoffPrompt: string }) => {
+    launchStageInHerdr: async (input: { client: string; stage: { role: string; model: string }; handoffPrompt: string; runId?: string }) => {
       const pane = `pane-${launches.length + 1}`;
-      launches.push({ client: input.client, role: input.stage.role, model: input.stage.model, pane });
+      launches.push({ client: input.client, role: input.stage.role, model: input.stage.model, pane, runId: input.runId });
       const binary = Bun.which(input.client === "antigravity" ? "agy" : input.client)!;
       const result = Bun.spawnSync([binary, input.handoffPrompt], { env: process.env });
       if (result.exitCode !== 0) return { ok: false, ackStatus: "rejected", error: "fake client failed", commandText: "" };
@@ -63,7 +74,7 @@ afterAll(() => {
 });
 
 const triage: TriageDecision = { complexity: "moderate", confidence: 1, needsResearch: false, effort: "high", recommendedPipeline: "triad", latencyMs: 0, rawAnswers: {} };
-const ENV_KEYS = ["HERDR_ENV", "HERDR_JEV_DELEGATION_PRESET", "HERDR_JEV_CROSS_HARNESS", "HERDR_JEV_EXCLUDE_CLIENTS", "FAKE_REVIEW", "FAKE_INACTIVE"];
+const ENV_KEYS = ["HERDR_ENV", "HERDR_PANE_ID", "HERDR_JEV_DELEGATION_PRESET", "HERDR_JEV_CROSS_HARNESS", "HERDR_JEV_EXCLUDE_CLIENTS", "FAKE_REVIEW", "FAKE_INACTIVE"];
 
 let state: ReturnType<typeof createTestStateDir>;
 let fixture: LocalFixture;
@@ -83,6 +94,7 @@ beforeEach(() => {
   saved = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
   for (const key of ENV_KEYS) delete process.env[key];
   process.env.HERDR_ENV = "1";
+  process.env.HERDR_PANE_ID = "w1:p1";
   state = createTestStateDir();
   fixture = createLocalFixture();
   launches.length = 0;
@@ -122,6 +134,31 @@ describe("delegated run without ai-harness", () => {
     expect(await localBackend.reviewFindings(identity)).toMatchObject({ value: { scopes: [{ verdict: "APPROVE" }] } });
     expect(backendForRun(result.run.id).id).toBe("local");
     expect(result.projection).toMatch(/run\.json$/);
+  });
+
+  it("shows both stages as agents with role, client, model, effort and state, and ends them when they close", async () => {
+    const result = await runPipeline(plan(), options()) as any;
+    const events = (role: string) => readFileSync(eventsFile(stageEventId(result.run.id, role)), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    const [implementer, reviewer] = result.run.stages;
+    expect(launches[0]!.runId).toBe(result.run.id);
+    expect(events("implementer")[0]).toMatchObject({ type: "start", cli: implementer.client, model: implementer.model, effort: implementer.effort, role: "implementer", parent: "w1:p1", cwd: fixture.repo });
+    expect(events("reviewer")[0]).toMatchObject({ type: "start", cli: reviewer.client, model: reviewer.model, effort: reviewer.effort, role: "reviewer", parent: "w1:p1" });
+    expect(events("implementer").at(-1)).toMatchObject({ type: "exit", outcome: "done" });
+    expect(events("reviewer").at(-1)).toMatchObject({ type: "exit", outcome: "done" });
+
+    const groups = await buildAgentsView("w1:p1", { overviewData: [], runs: [], harnessRuns: listHarnessRuns({ limit: 100, kind: "all" }),
+      git: async () => ({ ok: false, stdout: "", stderr: "" }),
+      workers: [{ paneId: launches[0]!.pane, handle: "jev-impl", cwd: fixture.repo, runId: launches[0]!.runId, role: "implementer", client: implementer.client, model: implementer.model }] });
+    expect(groups[0]!.rows[0]).toMatchObject({ role: "implementer", client: implementer.client, model: implementer.model, effort: "xhigh", runState: "verified", runId: result.run.id,
+      run: "implementer/xhigh: verified" });
+  });
+
+  it("marks the reviewer stage failed in the event stream when changes are requested", async () => {
+    process.env.FAKE_REVIEW = "reject";
+    const result = await runPipeline(plan(), options()) as any;
+    const last = (role: string) => readFileSync(eventsFile(stageEventId(result.run.id, role)), "utf8").trim().split("\n").map((line) => JSON.parse(line)).at(-1);
+    expect(last("implementer")).toMatchObject({ type: "exit", outcome: "done", role: "implementer" });
+    expect(last("reviewer")).toMatchObject({ type: "exit", outcome: "failed", code: 1, role: "reviewer" });
   });
 
   it("keeps every stage on the session client when cross-harness is disabled", async () => {

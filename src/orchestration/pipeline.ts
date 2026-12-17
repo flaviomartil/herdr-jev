@@ -15,6 +15,7 @@ import type { ClientKind, PipelinePlan, StageSpec } from "../types/index.js";
 import { assertRunId, retryableStages } from "./run-history.js";
 import type { ConsultDeps, CouncilAlongside } from "../council/command.js";
 import { runSettlingPhase } from "./settling.js";
+import { withStageEvents } from "./stage-events.js";
 import { compileClientCapabilityLaunch, type ResolvedCapabilityPlan } from "../routing/capabilities-config.js";
 
 interface RunOptions {
@@ -140,7 +141,7 @@ export async function resumePipeline(id: string, options: RunOptions) {
 }
 
 async function continueRun(run: any, task: string, options: RunOptions) {
-  const backend = backendForRun(run.id);
+  const backend = withStageEvents(backendForRun(run.id), run, options.sourcePaneId ?? (process.env.HERDR_PANE_ID?.trim() || undefined));
   const peerPolicy = options.crossHarness ?? (backend.id === "local" ? localPeerConfig() : undefined);
   const reviewIdentity = { client: run.client, session: run.id, cwd: run.cwd };
   const dir = join(resolveStateDir(), run.id);
@@ -260,7 +261,7 @@ async function continueRun(run: any, task: string, options: RunOptions) {
         if (entry.state === "queued") {
           const result = await launchStageInHerdr({ client: stageClient, stage, handoffPrompt: prompt,
             agentName: claim.agent, herdr, direction: options.direction, layout: options.layout,
-            sourcePaneId: options.sourcePaneId, workspaceId: options.workspaceId, cwd: run.cwd });
+            sourcePaneId: options.sourcePaneId, workspaceId: options.workspaceId, cwd: run.cwd, runId: run.id });
           if (!result.ok) {
             if (result.paneCreated && result.paneId) backend.run("ack", { ...request, pane: result.paneId, promptPending: result.promptPending === true, promptAcknowledged: false });
             backend.run("settle", { ...request, state: result.completionState === "blocked" ? "blocked" : result.ackStatus === "rejected" ? "failed" : "unknown",

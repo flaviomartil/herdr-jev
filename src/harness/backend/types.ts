@@ -32,7 +32,7 @@ export interface HarnessWorkerRun {
   client?: string;
   cwd?: string;
   createdAt?: string;
-  stages?: Array<{ role?: string; state?: string; model?: string; pane?: string; agent?: string }>;
+  stages?: Array<{ role?: string; state?: string; model?: string; effort?: string; pane?: string; agent?: string }>;
   [key: string]: unknown;
 }
 

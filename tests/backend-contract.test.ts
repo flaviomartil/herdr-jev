@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { aiHarnessBackend } from "../src/harness/backend/ai-harness.js";
 import { localBackend } from "../src/harness/backend/local/index.js";
 import type { ExecutionBackend, PlannedStage } from "../src/harness/backend/types.js";
 import { resetHarnessCaches } from "../src/harness/bridge.js";
+import { eventsFile } from "../src/panes/events.js";
+import { stageEventId, withStageEvents } from "../src/orchestration/stage-events.js";
+import { installFakeClients, type FakeClients } from "./fake-clients.js";
 import { createFakeHarness, type FakeHarness } from "./fake-harness.js";
 import { createLocalFixture, type LocalFixture } from "./local-fixture.js";
 import { createTestStateDir } from "./helpers.js";
@@ -26,6 +29,7 @@ interface Harnessed {
 let state: ReturnType<typeof createTestStateDir>;
 let fixture: LocalFixture;
 let fake: FakeHarness | undefined;
+let clients: FakeClients;
 
 const backends: Harnessed[] = [
   { name: "local", backend: () => localBackend, up: () => {}, down: () => {} },
@@ -34,8 +38,8 @@ const backends: Harnessed[] = [
     backend: () => aiHarnessBackend,
     up: () => {
       fake = createFakeHarness("contract", { FAKE_PROFILE: "1", FAKE_PIPELINE_STAGES: JSON.stringify([
-        { id: "implementer", role: "implementer", client: "claude", model: "claude-sonnet-5-5" },
-        { id: "reviewer", role: "reviewer", client: "claude", model: "claude-opus-5-5" },
+        { id: "implementer", role: "implementer", client: "claude", model: "claude-sonnet-5-5", effort: "xhigh" },
+        { id: "reviewer", role: "reviewer", client: "claude", model: "claude-opus-5-5", effort: "high" },
       ]) });
     },
     down: () => { fake?.restore(); fake = undefined; },
@@ -45,10 +49,12 @@ const backends: Harnessed[] = [
 beforeEach(() => {
   state = createTestStateDir();
   fixture = createLocalFixture();
+  clients = installFakeClients(["claude", "codex"]);
   resetHarnessCaches();
 });
 
 afterEach(() => {
+  clients.restore();
   fixture.cleanup();
   state.cleanup();
   resetHarnessCaches();
@@ -95,6 +101,36 @@ describe.each(backends)("execution backend contract: $name", (entry) => {
     backend.run("settle", { id: run.id, stage: "reviewer", token: reviewer.token, state: "done", handoff: reviewHandoff });
     backend.run("verify", { id: run.id, stage: "reviewer" });
     expect(backend.run("status", { id: run.id }).stages.map((stage: any) => stage.state)).toEqual(["verified", "verified"]);
+  });
+
+  it("announces each stage as an agent in the pane event stream with role, cli, model, effort and state", async () => {
+    const backend = entry.backend();
+    const run = backend.create({ client: "claude", model: "claude-opus-5-5", availableModels: [], role: "advisor", work: "substantive",
+      cwd: fixture.repo, objectiveDigest: digest("objective") }, planned);
+    const tracked = withStageEvents(backend, run, "w1:p1");
+    const events = (role: string) => readFileSync(eventsFile(stageEventId(run.id, role)), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+
+    const claim = tracked.run("claim", { id: run.id, stage: "implementer", timeoutMs: 60_000 });
+    tracked.run("ack", { id: run.id, stage: "implementer", token: claim.token, pane: "pane-1" });
+    const [implementer, reviewer] = run.stages;
+    expect(events("implementer")[0]).toMatchObject({ type: "start", cli: implementer.client, model: implementer.model, effort: implementer.effort,
+      role: "implementer", runId: run.id, parent: "w1:p1", cwd: fixture.repo });
+    expect(events("implementer").at(-1)).toMatchObject({ type: "status", status: "working", paneId: "pane-1", role: "implementer" });
+
+    const handoff = join(fixture.dir, "implementer.md");
+    writeFileSync(handoff, "Changed a.txt. Checks pass.\n");
+    tracked.run("settle", { id: run.id, stage: "implementer", token: claim.token, state: "done", handoff });
+    expect(events("implementer").at(-1)).toMatchObject({ type: "status", status: "idle", reason: "reported" });
+    const identity = { client: "claude", session: run.id, cwd: fixture.repo };
+    await backend.reviewVerify({ ...identity, commandJson: fixture.command("verify-pass"), scopes: ["default"] });
+    tracked.run("verify", { id: run.id, stage: "implementer" });
+    expect(events("implementer").at(-1)).toMatchObject({ type: "exit", outcome: "done", code: 0 });
+
+    const reviewing = tracked.run("claim", { id: run.id, stage: "reviewer", timeoutMs: 60_000 });
+    expect(events("reviewer")[0]).toMatchObject({ type: "start", cli: reviewer.client, model: reviewer.model, effort: reviewer.effort, role: "reviewer", parent: "w1:p1" });
+    tracked.run("settle", { id: run.id, stage: "reviewer", token: reviewing.token, state: "failed" });
+    expect(events("reviewer").at(-1)).toMatchObject({ type: "exit", outcome: "failed", code: 1, role: "reviewer" });
+    expect(events("reviewer").filter((event) => event.type === "start")).toHaveLength(1);
   });
 
   it("tracks a worker run from creation to close and lists it in the shape the panes read", async () => {
