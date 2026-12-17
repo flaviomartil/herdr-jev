@@ -33,11 +33,25 @@ function placeholder(raw: string): boolean {
 
 export const REDACTION_PATTERN_NAMES: readonly string[] = PATTERNS.map(([name]) => name);
 
-export function containsSecret(text: string): boolean {
+const HANDOFF_PATTERNS: ReadonlySet<string> = new Set(["private_key", "aws_access_key", "provider_token", "openai_key", "jwt", "credential_url", "bearer_token", "gitlab_token", "google_api_key", "npm_token"]);
+const AUTHORIZATION_SCHEME = /\b(?:proxy-)?authorization\s*:\s*(?:basic|bearer)\s+([A-Za-z0-9._~+/=-]{8,})/gi;
+
+const COOKIE_PAIR = /\b(?:set-)?cookie\s*:\s*[^\s=;]{1,64}=([A-Za-z0-9%._~+/=-]{20,})/gi;
+
+function credentialShaped(value: string): boolean {
+  return /\d/.test(value) || /[A-Z]/.test(value.slice(1)) || value.length >= 24;
+}
+
+export function containsHandoffCredential(text: string): boolean {
   for (const [name, pattern, accept] of PATTERNS) {
+    if (!HANDOFF_PATTERNS.has(name)) continue;
     for (const match of text.matchAll(pattern)) {
-      if (accept && !accept(match[0])) continue;
-      if (name !== "secret_assignment" || typeof match[1] !== "string" || !placeholder(match[1])) return true;
+      if (!accept || accept(match[0])) return true;
+    }
+  }
+  for (const pattern of [AUTHORIZATION_SCHEME, COOKIE_PAIR]) {
+    for (const match of text.matchAll(pattern)) {
+      if (credentialShaped(match[1]!)) return true;
     }
   }
   return false;

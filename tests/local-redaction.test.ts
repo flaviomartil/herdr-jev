@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { REDACTION_PATTERN_NAMES, containsSecret, maskSecrets } from "../src/harness/backend/local/redaction.js";
+import { REDACTION_PATTERN_NAMES, containsHandoffCredential, maskSecrets } from "../src/harness/backend/local/redaction.js";
 import { trimTrailingReplacement } from "../src/harness/backend/local/review-report.js";
 
 const BUDGET_MS = 1_500;
@@ -85,7 +85,7 @@ describe("redaction patterns", () => {
     it.each(seeds)("masks and scans %j repeated in linear time", (seed) => {
       const input = repeat(seed);
       expect(elapsed(() => maskSecrets(input))).toBeLessThan(BUDGET_MS);
-      expect(elapsed(() => containsSecret(input))).toBeLessThan(BUDGET_MS);
+      expect(elapsed(() => containsHandoffCredential(input))).toBeLessThan(BUDGET_MS);
     });
   });
 
@@ -98,9 +98,50 @@ describe("redaction patterns", () => {
     ["blank lines", "\n".repeat(100_000) + "x"],
     ["whitespace lines", "  \n".repeat(60_000) + "x"],
     ["long name without separator", `${"A".repeat(150_000)}_SECRET`],
+    ["authorization scheme words", "authorization: bearer ".repeat(10_000)],
+    ["cookie pairs", "cookie: a=".repeat(20_000)],
   ])("handles %s in linear time", (_name, input) => {
     expect(elapsed(() => maskSecrets(input))).toBeLessThan(BUDGET_MS);
-    expect(elapsed(() => containsSecret(input))).toBeLessThan(BUDGET_MS);
+    expect(elapsed(() => containsHandoffCredential(input))).toBeLessThan(BUDGET_MS);
+  });
+});
+
+describe("handoff credentials", () => {
+  const prose = [
+    "Fixed authorization: the middleware now rejects expired sessions.",
+    "Cookie: header parsing now ignores empty pairs.",
+    "Changed Set-Cookie: SameSite=Lax for the session cookie.",
+    "tokenizer: switched to bpe",
+    "Authorization: Bearer authentication is required for the admin routes.",
+    "Requests use Bearer authentication; the header is Bearer <token>.",
+    "Cloned from https://git@github.com/org/repo.git and ssh://deploy@host/x",
+    "Fixed in commit 3f2a9c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39",
+    "Updated the TOKEN_COLORS map and see https://github.com/org/repo/pull/101",
+    "Document how to generate a PRIVATE KEY with openssl.",
+    cat("Call GET /items?api", "_key=YOUR_KEY (placeholder from the docs)."),
+  ];
+
+  it.each(prose)("keeps ordinary text: %s", (text) => {
+    expect(containsHandoffCredential(text)).toBe(false);
+  });
+
+  const credentials: Record<string, string> = {
+    postgresUrl: ["postgres://app:", "app", "@localhost:5432/app"].join(""),
+    deployUrl: ["https://deploy:", "hunter2value", "@example.test/repo"].join(""),
+    jwt: ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"].join("."),
+    awsKey: ["AKIA", "IOSFODNN7EXAMPLE"].join(""),
+    basic: `${["Author", "ization"].join("")}: Basic ${["dXNlcjpw", "YXNz"].join("")}`,
+    bearer: `${["Author", "ization"].join("")}: Bearer ${["abcdefghij", "klmnopqrstuv"].join("")}`,
+    bareBearer: `${["Bear", "er"].join("")} ${["abcdefghij", "klmnopqrstuv"].join("")}`,
+    github: ["gh", "p_", "a".repeat(24)].join(""),
+    openai: ["sk", "-", "abcdef0123456789abcdef"].join(""),
+    gitlab: `${["glp", "at-"].join("")}${["abcdefghij", "klmnopqrstuvwx"].join("")}`,
+    cookie: `${["Set-", "Cookie"].join("")}: ${["sessionid=", "a1b2c3d4e5f6", "g7h8i9j0k1"].join("")}`,
+    privateKey: `${["-----BEGIN ", "PRIVATE KEY-----"].join("")}\nMIIE\n`,
+  };
+
+  it.each(Object.entries(credentials))("refuses %s", (_name, text) => {
+    expect(containsHandoffCredential(`Pushed with ${text}\n`)).toBe(true);
   });
 });
 

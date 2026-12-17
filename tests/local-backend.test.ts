@@ -248,26 +248,55 @@ describe("local backend integrity", () => {
     expect(localBackend.run("status", { id: run.id }).stages[0].state).toBe("working");
   });
 
-  it("refuses every credential the review output masker recognizes and keeps ordinary handoffs", () => {
+  it("refuses a handoff that carries a credential in a recognizable format and keeps ordinary handoffs", () => {
     const run = newRun();
     const claim = localBackend.run("claim", { id: run.id, stage: "implementer", timeoutMs: 60_000 });
     const settle = (name: string, text: string) => { try { localBackend.run("settle", { id: run.id, stage: "implementer", token: claim.token, state: "done", handoff: handoffFile(name, text) }); return "no error"; } catch (error) { return (error as Error).message; } };
     const credentials: Record<string, string> = {
       url: `pushed to ${["https://deploy:", "hunter2value", "@example.test/repo"].join("")}\n`,
+      localDatabase: `Local DB at ${["postgres://app:", "app", "@localhost:5432/app"].join("")}\n`,
       basic: `${["Author", "ization"].join("")}: Basic ${["dXNlcjpw", "YXNz"].join("")}\n`,
-      cookie: `${["Coo", "kie"].join("")}: ${["session=abc", "def123456"].join("")}\n`,
+      cookie: `${["Set-", "Cookie"].join("")}: ${["sessionid=", "a1b2c3d4e5f6", "g7h8i9j0k1"].join("")}\n`,
       accessKey: `${["AKIA", "ABCDEFGHIJKLMNOP"].join("")}\n`,
       jwt: `${["eyJhbGciOi", "J9abcd", ".eyJzdWIiOi", "J1c2Vy", ".c2lnbmF0dXJl", "abcd"].join("")}\n`,
       query: `see https://example.test/export?${["tok", "en"].join("")}=${["abc", "def123"].join("")}\n`,
       bearer: `${["Bear", "er"].join("")} ${["abcdefghij", "klmnopqrstuv"].join("")}\n`,
       gitlab: `${["glp", "at-"].join("")}${["abcdefghij", "klmnopqrstuvwx"].join("")}\n`,
-      assignment: `${["ACCESS", "_KEY"].join("")}=${["abcdef", "123456"].join("")}\n`,
     };
     for (const [name, text] of Object.entries(credentials)) expect(`${name}: ${settle(`${name}.md`, text)}`).toBe(`${name}: handoff_sensitive_content`);
     expect(localBackend.run("status", { id: run.id }).stages[0].state).toBe("working");
-    const ordinary = `Changed ${fixture.repo}/src/a.ts and src/b.ts.\nThe token and authorization checks pass; password reset is untouched.\nSee https://example.test/docs/page?id=7.\n`;
+    const ordinary = [
+      `Changed ${fixture.repo}/src/a.ts and src/b.ts.`,
+      "The token and authorization checks pass; password reset is untouched.",
+      "See https://example.test/docs/page?id=7.",
+      "Fixed authorization: the middleware now rejects expired sessions.",
+      "Cookie: header parsing now ignores empty pairs.",
+      "Changed Set-Cookie: SameSite=Lax for the session cookie.",
+      "tokenizer: switched to bpe",
+      "Requests use Bearer authentication; the header is Bearer <token>.",
+    ].join("\n") + "\n";
     expect(settle("ordinary.md", ordinary)).toBe("no error");
     expect(localBackend.run("handoff", { path: join(fixture.dir, "ordinary.md") }).text).toBe(ordinary);
+  });
+
+  it("settles a reviewer handoff whose council section quotes a header or a credential, with the quote masked", async () => {
+    const { councilHandoffSection } = await import("../src/orchestration/pipeline.js");
+    const quoted = [
+      `Reviewer notes that ${["Author", "ization"].join("")}: ${["Bear", "er"].join("")} ${["abcdefghij", "klmnopqrstuv"].join("")} must not be logged.`,
+      `Cookie: ${["session=", "a1b2c3d4e5f6", "g7h8i9j0k1"].join("")}`,
+      `Local DB at ${["postgres://app:", "app", "@localhost:5432/app"].join("")}`,
+    ].join("\n");
+    const run = newRun();
+    const claim = localBackend.run("claim", { id: run.id, stage: "implementer", timeoutMs: 60_000 });
+    const section = councilHandoffSection(quoted);
+    expect(section).toContain("## Council (consultative only)");
+    expect(section).not.toContain("abcdefghijklmnopqrstuv");
+    expect(section).not.toContain("a1b2c3d4e5f6");
+    expect(section).not.toContain("app:app@");
+    const raw = handoffFile("council-raw.md", `Independent review recorded by AI Harness.\n\n## Council (consultative only)\n\n${quoted}\n`);
+    expect(() => localBackend.run("settle", { id: run.id, stage: "implementer", token: claim.token, state: "done", handoff: raw })).toThrow("handoff_sensitive_content");
+    const handoff = handoffFile("council.md", `Independent review recorded by AI Harness.\n${section}`);
+    expect(localBackend.run("settle", { id: run.id, stage: "implementer", token: claim.token, state: "done", handoff }).state).toBe("reported");
   });
 
   describe("report directory", () => {

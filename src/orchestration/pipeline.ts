@@ -12,6 +12,7 @@ import { availableDelegationClients, type CrossHarnessConfig } from "../delegati
 import { localPeerConfig } from "../delegation/presets.js";
 import { isModelExhausted } from "../config/catalog.js";
 import type { ClientKind, PipelinePlan, StageSpec } from "../types/index.js";
+import { maskSecrets } from "../harness/backend/local/redaction.js";
 import { assertRunId, retryableStages } from "./run-history.js";
 import type { ConsultDeps, CouncilAlongside } from "../council/command.js";
 import { runSettlingPhase } from "./settling.js";
@@ -48,6 +49,11 @@ const digest = (text: string) => createHash("sha256").update(text).digest("hex")
 function unwrap<T>(probe: HarnessProbe<T>): T {
   if (!probe.ok) throw new Error(probe.error ?? "harness_command_failed");
   return probe.value as T;
+}
+
+export function councilHandoffSection(text: string): string {
+  const masked = maskSecrets(text);
+  return `\n## Council (consultative only)\n\n${masked.length > 8000 ? `${masked.slice(0, 8000)}\n[truncated]` : masked}\n`;
 }
 
 export function plannedStages(plan: PipelinePlan): PlannedStage[] {
@@ -248,8 +254,7 @@ async function continueRun(run: any, task: string, options: RunOptions) {
             await councilBeside.promise.catch(() => undefined);
           } else {
             const consulted = await councilBeside.settle();
-            const councilText = consulted.skipped ?? consulted.text;
-            councilSection = `\n## Council (consultative only)\n\n${councilText.length > 8000 ? `${councilText.slice(0, 8000)}\n[truncated]` : councilText}\n`;
+            councilSection = councilHandoffSection(consulted.skipped ?? consulted.text);
           }
         } else {
           review = unwrap(await backend.reviewJudge(judgeRequest, { timeout: commandTimeout }));
