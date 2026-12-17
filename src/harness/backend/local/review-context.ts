@@ -35,6 +35,8 @@ export interface ReviewContext extends ReviewContextPins {
   graph: { status: "unknown"; reason: "not_computed"; dependents: [] };
 }
 
+export interface ReviewContextOptions { baseOnHistory?: boolean }
+
 export type ReviewSnapshotBinding = ReviewContextPins & { snapshot: string };
 export type BoundReviewContext = ReviewContext & { snapshot: string };
 
@@ -107,12 +109,7 @@ export function headCommit(cwd: string): string {
 }
 
 export function assertBaseOnHeadHistory(cwd: string, baseRef: string): void {
-  const base = commit(cwd, baseRef);
-  const head = commit(cwd, "HEAD");
-  const ancestry = runGit(cwd, ["merge-base", "--is-ancestor", base, head]);
-  if (ancestry.status === 1) throw new Error("review_base_rewritten");
-  if (ancestry.status !== 0) throw new Error("review_context_git_failed");
-  if (git(cwd, ["merge-base", "--all", base, head]).toString("ascii").trim() !== base) throw new Error("review_base_rewritten");
+  reviewContext(cwd, baseRef, "HEAD", { baseOnHistory: true });
 }
 
 export function reviewContextPins(context: ReviewContextPins): ReviewContextPins {
@@ -157,10 +154,14 @@ function diff(cwd: string, mergeBase: string, head?: string): ReviewChangedFile[
     "--name-status", "-z", "--find-renames", "-l1000", mergeBase, ...(head ? [head] : []), "--"]));
 }
 
-export function reviewContext(cwd: string, baseRef: string, headRef = "HEAD"): ReviewContext {
+export function reviewContext(cwd: string, baseRef: string, headRef = "HEAD", options: ReviewContextOptions = {}): ReviewContext {
   const base = commit(cwd, baseRef);
   const head = commit(cwd, headRef);
-  const mergeBase = git(cwd, ["merge-base", "--all", base, head]).toString("ascii").trim();
+  const found = runGit(cwd, ["merge-base", "--all", base, head]);
+  if (options.baseOnHistory && found.status === 1) throw new Error("review_base_rewritten");
+  if (found.status !== 0) throw new Error("review_context_git_failed");
+  const mergeBase = found.stdout.toString("ascii").trim();
+  if (options.baseOnHistory && mergeBase !== base) throw new Error("review_base_rewritten");
   if (!OBJECT_ID.test(mergeBase)) throw new Error("review_context_invalid_merge_base");
   const files = diff(cwd, mergeBase, head);
   return {
@@ -170,8 +171,8 @@ export function reviewContext(cwd: string, baseRef: string, headRef = "HEAD"): R
   };
 }
 
-export function workspaceReviewContext(cwd: string, baseRef: string, headRef = "HEAD"): ReviewContext {
-  const committed = reviewContext(cwd, baseRef, headRef);
+export function workspaceReviewContext(cwd: string, baseRef: string, headRef = "HEAD", options: ReviewContextOptions = {}): ReviewContext {
+  const committed = reviewContext(cwd, baseRef, headRef, options);
   const files = diff(cwd, committed.mergeBase);
   for (const path of decode(git(cwd, ["ls-files", "-z", "--others", "--exclude-standard"]))) {
     if (!path) throw new Error("review_context_invalid_diff");
@@ -225,16 +226,16 @@ export function repositorySnapshot(cwd: string, budgetMs = SNAPSHOT_BUDGET_MS): 
   return sha256(canonicalJson([head, patch, untracked, hashes]));
 }
 
-export function validateReviewBinding(cwd: string, binding: ReviewSnapshotBinding, enforceCurrentHead = true): ReviewContext {
+export function validateReviewBinding(cwd: string, binding: ReviewSnapshotBinding, enforceCurrentHead = true, options: ReviewContextOptions = {}): ReviewContext {
   if (!binding || typeof binding.snapshot !== "string" || !/^[0-9a-f]{64}$/.test(binding.snapshot)) throw new Error("review_context_invalid");
   let current: ReviewContext;
   try {
     current = binding.workingTree === "included"
-      ? workspaceReviewContext(cwd, binding.base, binding.head)
-      : reviewContext(cwd, binding.base, binding.head);
+      ? workspaceReviewContext(cwd, binding.base, binding.head, options)
+      : reviewContext(cwd, binding.base, binding.head, options);
     if (enforceCurrentHead && reviewContext(cwd, "HEAD", "HEAD").head !== binding.head) throw new Error("review_context_stale");
   } catch (error) {
-    if (error instanceof Error && error.message === "review_context_stale") throw error;
+    if (error instanceof Error && (error.message === "review_context_stale" || error.message === "review_base_rewritten")) throw error;
     throw new Error("review_context_stale");
   }
   if (canonicalJson(reviewContextPins(binding)) !== canonicalJson(reviewContextPins(current))) throw new Error("review_context_stale");
@@ -242,16 +243,16 @@ export function validateReviewBinding(cwd: string, binding: ReviewSnapshotBindin
   return current;
 }
 
-export function bindReviewContext(cwd: string, baseRef: string, headRef = "HEAD"): BoundReviewContext {
-  const context = reviewContext(cwd, baseRef, headRef);
+export function bindReviewContext(cwd: string, baseRef: string, headRef = "HEAD", options: ReviewContextOptions = {}): BoundReviewContext {
+  const context = reviewContext(cwd, baseRef, headRef, options);
   const binding = { ...context, snapshot: repositorySnapshot(cwd) };
-  validateReviewBinding(cwd, binding, false);
+  validateReviewBinding(cwd, binding, false, options);
   return binding;
 }
 
-export function bindWorkspaceReviewContext(cwd: string, baseRef: string, headRef = "HEAD"): BoundReviewContext {
-  const context = workspaceReviewContext(cwd, baseRef, headRef);
+export function bindWorkspaceReviewContext(cwd: string, baseRef: string, headRef = "HEAD", options: ReviewContextOptions = {}): BoundReviewContext {
+  const context = workspaceReviewContext(cwd, baseRef, headRef, options);
   const binding = { ...context, snapshot: repositorySnapshot(cwd) };
-  validateReviewBinding(cwd, binding);
+  validateReviewBinding(cwd, binding, true, options);
   return binding;
 }

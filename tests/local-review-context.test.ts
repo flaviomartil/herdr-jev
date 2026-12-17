@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { assertBaseOnHeadHistory, bindWorkspaceReviewContext, gitEnvironment, gitExecutable, headCommit, repositorySnapshot, reviewSourcePaths, workspaceReviewContext } from "../src/harness/backend/local/review-context.js";
+import { assertBaseOnHeadHistory, bindWorkspaceReviewContext, gitEnvironment, gitExecutable, headCommit, repositorySnapshot, reviewSourcePaths, validateReviewBinding, workspaceReviewContext } from "../src/harness/backend/local/review-context.js";
 import { POSIX_MODES, createTestStateDir } from "./helpers.js";
 import { localBackend } from "../src/harness/backend/local/index.js";
 import { installFakeClients, type FakeClients } from "./fake-clients.js";
@@ -45,6 +45,9 @@ function git(cwd: string, ...args: string[]): string {
   return result.stdout.trim();
 }
 
+const RECORDED = { baseOnHistory: true };
+const onHistory = (repo: string, base: string) => workspaceReviewContext(repo, base, "HEAD", RECORDED);
+
 function guardedRepository(): { repo: string; base: string } {
   fixture.commit("guard.ts", "export function check() { return true; }\n");
   return { repo: fixture.repo, base: headCommit(fixture.repo) };
@@ -53,11 +56,11 @@ function guardedRepository(): { repo: string; base: string } {
 describe("recorded review base", () => {
   it("accepts a base the head still descends from, with or without uncommitted work", () => {
     const { repo, base } = guardedRepository();
-    expect(() => assertBaseOnHeadHistory(repo, base)).not.toThrow();
+    expect(() => onHistory(repo, base)).not.toThrow();
     writeFileSync(join(repo, "a.txt"), "uncommitted\n");
-    expect(() => assertBaseOnHeadHistory(repo, base)).not.toThrow();
+    expect(() => onHistory(repo, base)).not.toThrow();
     fixture.commit("b.ts", "export const b = 1;\n");
-    expect(() => assertBaseOnHeadHistory(repo, base)).not.toThrow();
+    expect(() => onHistory(repo, base)).not.toThrow();
     expect(workspaceReviewContext(repo, base).files.map((file) => file.path)).toEqual(["a.txt", "b.ts"]);
   });
 
@@ -66,7 +69,7 @@ describe("recorded review base", () => {
     git(repo, "reset", "-q", "--hard", "HEAD~1");
     writeFileSync(join(repo, "a.txt"), "edited\n");
     expect(existsSync(join(repo, "guard.ts"))).toBe(false);
-    expect(() => assertBaseOnHeadHistory(repo, base)).toThrow("review_base_rewritten");
+    expect(() => onHistory(repo, base)).toThrow("review_base_rewritten");
   });
 
   it("refuses a base that was amended away, which would otherwise show the weakened rule as an addition", () => {
@@ -74,22 +77,50 @@ describe("recorded review base", () => {
     writeFileSync(join(repo, "guard.ts"), "export function check() { return false; }\n");
     git(repo, "commit", "-qa", "--amend", "-m", "security fix");
     expect(workspaceReviewContext(repo, base).files).toEqual([{ status: "A", path: "guard.ts" }]);
-    expect(() => assertBaseOnHeadHistory(repo, base)).toThrow("review_base_rewritten");
+    expect(() => onHistory(repo, base)).toThrow("review_base_rewritten");
   });
 
   it("refuses a base removed by a rebase and a base on another root", () => {
     const { repo, base } = guardedRepository();
     fixture.commit("b.ts", "export const b = 1;\n");
     git(repo, "rebase", "-q", "--onto", "HEAD~2", "HEAD~1");
-    expect(() => assertBaseOnHeadHistory(repo, base)).toThrow("review_base_rewritten");
+    expect(() => onHistory(repo, base)).toThrow("review_base_rewritten");
     git(repo, "checkout", "-q", "--orphan", "other");
     git(repo, "commit", "-qm", "other root");
-    expect(() => assertBaseOnHeadHistory(repo, base)).toThrow("review_base_rewritten");
+    expect(() => onHistory(repo, base)).toThrow("review_base_rewritten");
   });
 
   it("fails closed when the base no longer exists", () => {
     const { repo } = guardedRepository();
-    expect(() => assertBaseOnHeadHistory(repo, "0".repeat(40))).toThrow("review_context_git_failed");
+    expect(() => onHistory(repo, "0".repeat(40))).toThrow("review_context_git_failed");
+  });
+
+  it("checks the base against the head that goes into the context, not against a head read earlier", () => {
+    const { repo, base } = guardedRepository();
+    writeFileSync(join(repo, "guard.ts"), "export function check() { return false; }\n");
+    git(repo, "commit", "-qa", "--amend", "-m", "security fix");
+    const amended = headCommit(repo);
+    git(repo, "reset", "-q", "--hard", base);
+    expect(onHistory(repo, base).head).toBe(base);
+    expect(() => workspaceReviewContext(repo, base, amended, RECORDED)).toThrow("review_base_rewritten");
+    expect(() => bindWorkspaceReviewContext(repo, base, amended, RECORDED)).toThrow("review_base_rewritten");
+    expect(workspaceReviewContext(repo, base, amended).files).toEqual([{ status: "A", path: "guard.ts" }]);
+  });
+
+  it("keeps the standalone check consistent with the one inside the context", () => {
+    const { repo, base } = guardedRepository();
+    expect(() => assertBaseOnHeadHistory(repo, base)).not.toThrow();
+    git(repo, "reset", "-q", "--hard", "HEAD~1");
+    expect(() => assertBaseOnHeadHistory(repo, base)).toThrow("review_base_rewritten");
+  });
+
+  it("refuses to validate a binding whose head left the history of its base", () => {
+    const { repo, base } = guardedRepository();
+    fixture.commit("b.ts", "export const b = 1;\n");
+    const bound = bindWorkspaceReviewContext(repo, base, "HEAD", RECORDED);
+    expect(() => validateReviewBinding(repo, bound, true, RECORDED)).not.toThrow();
+    const rewritten = { ...bound, base: headCommit(repo) };
+    expect(() => validateReviewBinding(repo, rewritten, true, RECORDED)).toThrow("review_context_stale");
   });
 
   it("has no base to record in a repository without commits", () => {
