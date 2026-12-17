@@ -92,7 +92,7 @@ export function planExecution(
   const attempts = availableClients.length + 1;
   let routing = { complexity: triage.complexity, effort: triage.effort, availableClients };
   const decide = () => resolveHarnessDelegation(client, wantsDelegation, { ...options?.delegation, ...routing,
-    availableClients: peersConfigured ? availableClients : undefined, execution: true });
+    availableClients: peersConfigured ? availableClients : undefined });
   let delegation = decide();
   for (let attempt = 1; attempt < attempts && delegation.mode === "delegate"; attempt++) {
     const peers: string[] = availableClients;

@@ -1,16 +1,15 @@
 import type { Command } from "commander";
-import { isHarnessAvailable, resolveHarnessDelegation } from "../harness/bridge.js";
+import { resolveHarnessDelegation } from "../harness/bridge.js";
+import { selectExecutionBackend } from "../harness/backend/select.js";
+import type { BackendId } from "../harness/backend/types.js";
 import { createDeterministicFallback, triageTaskWithJev } from "../triage/client.js";
-import { DELEGATION_PRESETS, activeDelegationSelection, explicitDelegationSelection, localDelegationClients, writeDelegationSelection } from "./presets.js";
+import { DELEGATION_PRESETS, activeDelegationSelection, localDelegationClients, writeDelegationSelection } from "./presets.js";
 
-function executionNote(): { execution: "ai-harness" | "unavailable"; note: string } {
-  return isHarnessAvailable()
-    ? { execution: "ai-harness", note: "Execution: while ai-harness is installed, route, plan and mod-route follow its own decision; a chosen preset only changes delegation plan and review." }
-    : { execution: "unavailable", note: "Execution: without ai-harness a preset produces a plan, but route and mod-route cannot launch its stages." };
-}
-
-export function explicitPresetNote(): string | undefined {
-  return explicitDelegationSelection() ? executionNote().note : undefined;
+function executionNote(): { execution: BackendId; note: string } {
+  const execution = selectExecutionBackend().id;
+  return { execution, note: execution === "local"
+    ? "Execution: runs locally in herdr-jev."
+    : "Execution: runs on ai-harness; choose a preset with `delegation use` to run it locally." };
 }
 
 export function registerDelegationCommands(program: Command) {

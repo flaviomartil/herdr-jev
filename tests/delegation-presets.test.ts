@@ -233,13 +233,13 @@ describe("delegation consumers", () => {
     }
   });
 
-  it("the planner follows the AI Harness for execution even when the user chose a preset", () => {
+  it("the planner honors the chosen preset even when the AI Harness is installed", () => {
     installClients(["claude", "codex"]);
     harness = createFakeHarness("contract", { FAKE_PROFILE: "1" });
     process.env.HERDR_JEV_DELEGATION_PRESET = "solo";
     const plan = planExecution("add retry with backoff", "claude", moderate, { requestDelegation: true });
-    expect(plan.delegation).toMatchObject({ mode: "delegate", profile: { id: "fake-profile" } });
-    expect(harness.callsFor("delegation-plan")).toHaveLength(1);
+    expect(plan.delegation).toMatchObject({ mode: "delegate", profile: { id: "preset:solo" } });
+    expect(harness.callsFor("delegation-plan")).toHaveLength(0);
   });
 
   it("the planner honors the chosen preset when the AI Harness is not installed", () => {
@@ -248,16 +248,6 @@ describe("delegation consumers", () => {
     const plan = planExecution("add retry with backoff", "claude", moderate, { requestDelegation: true });
     expect(plan.delegation).toMatchObject({ mode: "delegate", profile: { id: "preset:solo" } });
     expect(stageClients(plan)).toEqual(["implementer:claude", "reviewer:claude"]);
-  });
-
-  it("runPipeline answers direct instead of throwing when a local plan has no AI Harness to execute it", async () => {
-    installClients(["claude", "codex"]);
-    process.env.HERDR_ENV = "1";
-    const plan = planExecution("add retry with backoff", "claude", moderate, { requestDelegation: true });
-    expect(plan.delegation?.mode).toBe("delegate");
-    const result = await runPipeline(plan, { delegation: {}, timeoutMs: 5000 });
-    expect(result).toMatchObject({ mode: "direct", reason: "local_plan_requires_ai_harness" });
-    expect((result as { stages: unknown[] }).stages).toEqual(plan.executionStages!);
   });
 
   it("the reviewer stage keeps the client asked for and its own catalog model", () => {
@@ -365,16 +355,17 @@ describe("delegation CLI", () => {
     expect(JSON.parse(readFileSync(stateFile(), "utf8"))).toEqual({ preset: "solo", source: "user" });
   });
 
-  it("states whether execution follows the AI Harness or cannot launch the local plan", () => {
-    const without = runCli(["delegation", "show", "--json"], ["claude", "codex"]);
-    expect(JSON.parse(without.stdout).execution).toBe("unavailable");
-    const withoutPlan = runCli(["delegation", "plan", "add retry with backoff", "--complexity", "moderate"], ["claude", "codex"]);
-    expect(withoutPlan.stdout).toContain("cannot launch its stages");
+  it("states which backend executes the plan", () => {
+    const local = runCli(["delegation", "show", "--json"], ["claude", "codex"]);
+    expect(JSON.parse(local.stdout).execution).toBe("local");
+    expect(runCli(["delegation", "plan", "add retry with backoff", "--complexity", "moderate"], ["claude", "codex"]).stdout).toContain("runs locally");
 
     harness = createFakeHarness("contract", { FAKE_PROFILE: "1" });
-    const withHarness = runCli(["delegation", "show", "--json"], ["claude", "codex"], harness.bin);
-    expect(JSON.parse(withHarness.stdout).execution).toBe("ai-harness");
-    const planText = runCli(["delegation", "plan", "add retry with backoff", "--complexity", "moderate"], ["claude", "codex"], harness.bin);
-    expect(planText.stdout).toContain("follow its own decision");
+    const delegated = runCli(["delegation", "show", "--json"], ["claude", "codex"], harness.bin);
+    expect(JSON.parse(delegated.stdout).execution).toBe("ai-harness");
+    expect(runCli(["delegation", "plan", "add retry with backoff", "--complexity", "moderate"], ["claude", "codex"], harness.bin).stdout).toContain("runs on ai-harness");
+
+    expect(runCli(["delegation", "use", "solo"], ["claude", "codex"], harness.bin).status).toBe(0);
+    expect(JSON.parse(runCli(["delegation", "show", "--json"], ["claude", "codex"], harness.bin).stdout).execution).toBe("local");
   });
 });

@@ -30,7 +30,8 @@ import {
 import { resolveStageSpec } from "./pipelines/matrix.js";
 import { resolveRoleMatrix } from "./pipelines/roles.js";
 import { createHerdrClient, readHerdrObservedState } from "./herdr/client.js";
-import { checkHarnessStatus, externalRun, harnessCommand, harnessModelCatalog, listHarnessRuns, readUsageQuota, resolveHarnessDelegation } from "./harness/bridge.js";
+import { checkHarnessStatus, harnessCommand, harnessModelCatalog, listHarnessRuns, readUsageQuota, resolveHarnessDelegation } from "./harness/bridge.js";
+import { backendForObservation, backendForRun } from "./harness/backend/select.js";
 import { detectVerifyCommand, formatReviewReport, runReview } from "./harness/review.js";
 import { DEFAULT_PROVE_TIMEOUT_MS, formatProveReport, readCommandJson, runProve } from "./harness/prove.js";
 import { exitAfterFlush, parsePipelineCouncilMode, parseReviewCouncilMode, renderReview, runCouncilCommand, startAutoCouncilAlongside, startCouncilAlongside, trackShutdownSignals, type CouncilAlongside, type ShutdownTracker } from "./council/command.js";
@@ -176,7 +177,7 @@ loadEnvFile(join(homedir(), ".config/herdr/.env"));
 if (!isTestGuardActive()) loadEnvFile(join(import.meta.dir, "../.env"));
 
 import { registerReviewCommands } from "./orchestration/review-commands.js";
-import { explicitPresetNote, registerDelegationCommands } from "./delegation/commands.js";
+import { registerDelegationCommands } from "./delegation/commands.js";
 
 const program = new Command();
 registerReviewCommands(program);
@@ -977,8 +978,6 @@ program
     console.log(`Root Client: ${plan.client.toUpperCase()}`);
     console.log(`Triage: ${plan.triage.complexity.toUpperCase()} (effort: ${plan.triage.effort}, research: ${plan.spawnResearchSubagent})`);
     console.log(`Harness: ${JSON.stringify(plan.delegation)}`);
-    const presetNote = explicitPresetNote();
-    if (presetNote) console.log(presetNote);
     console.log(`Executable stages: ${plan.executionStages?.map((stage) => `${stage.role}:${stage.client ?? plan.client}/${stage.model}`).join(", ") || "direct in current session"}`);
     if (plan.consultStage) console.log(`Consult first (read-only, advisor decides): ${plan.consultStage.client ?? plan.client}/${plan.consultStage.model} (effort: ${plan.consultStage.effort})`);
     console.log(`Advisory stages (${plan.stages.length}, not launch authorization):`);
@@ -1111,7 +1110,7 @@ program.command("mod-collect <id>", { hidden: true })
   .option("--cwd <path>", "Original repository", process.cwd())
   .option("--wait", "Run checks and independent review after collection")
   .action(async (id: string, options: { cwd: string; wait?: boolean }) => {
-    const run = externalRun("status", { id });
+    const run = backendForRun(id).run("status", { id });
     if (realpathSync(resolve(options.cwd)) !== realpathSync(resolve(run.cwd))) throw new Error("resume_repository_mismatch");
     const crossHarness = parseCrossHarnessConfig(process.env.HERDR_JEV_CROSS_HARNESS ?? "auto");
     const pending = run.stages[0]?.state === "queued" ? run.stages : run.stages.filter((stage: any, index: number) => stage.state === "queued"
@@ -1136,7 +1135,7 @@ program.command("mod-collect <id>", { hidden: true })
         verifyTimeoutMs: 540000,
         verifyCommandJson: options.wait ? modVerifyCommand(options.cwd, id) : undefined });
     const implementation = result.run.stages.find((stage: any) => stage.role === "implementer");
-    const report = implementation?.handoffPath ? externalRun("handoff", { path: implementation.handoffPath }) : null;
+    const report = implementation?.handoffPath ? backendForRun(result.run.id).run("handoff", { path: implementation.handoffPath }) : null;
     if (report && report.digest === implementation?.handoffDigest) await closeVerifiedModWorker(result.run);
     console.log(JSON.stringify({ ...result, ...(report && report.digest === implementation?.handoffDigest ? { handoff: report.text } : {}) }));
   });
@@ -1147,11 +1146,11 @@ program.command("mod-status", { hidden: true })
   .requiredOption("--turn <id>", "Stable turn identity")
   .option("--consult-reviewed", "The advisor already accepted the recorded consult")
   .action((options: { session: string; turn: string; consultReviewed?: boolean }) => {
-    const observation = harnessCommand<any>(["mod-delegation", "--action", "status", "--request-json", JSON.stringify(options)]);
+    const observation = backendForObservation(options.session, options.turn).modDelegation(options, "status");
     if (!observation) { console.log(JSON.stringify({ mode: "unknown", recorded: false })); return; }
     if (observation.activation === "shadow") { console.log(JSON.stringify({ id: observation.id, mode: "direct", reason: "shadow" })); return; }
     let run: any;
-    try { run = externalRun("status", { id: observation.id }); }
+    try { run = backendForRun(observation.id).run("status", { id: observation.id }); }
     catch (error) { if (!(error instanceof Error) || error.message !== "external_run_missing") throw error; }
     if (!run && !options.consultReviewed && observation.decision.mode === "delegate" && observation.decision.consult) {
       const target = observation.decision.consult;
@@ -1168,7 +1167,7 @@ program.command("mod-status", { hidden: true })
 program
   .command("run-status <id>", { hidden: true })
   .description("Reconcile deadlines and refresh the sanitized Dagr projection without redispatch")
-  .action((id: string) => console.log(JSON.stringify({ run: externalRun("status", { id }), projection: projectRun(id) }, null, 2)));
+  .action((id: string) => console.log(JSON.stringify({ run: backendForRun(id).run("status", { id }), projection: projectRun(id) }, null, 2)));
 
 program
   .command("run-resume <id>", { hidden: true })
@@ -1210,7 +1209,7 @@ runsCommand
   .description("Alias of run-status")
   .action((id: string) => {
     assertRunId(id);
-    console.log(JSON.stringify({ run: externalRun("status", { id }), projection: projectRun(id) }, null, 2));
+    console.log(JSON.stringify({ run: backendForRun(id).run("status", { id }), projection: projectRun(id) }, null, 2));
   });
 
 runsCommand

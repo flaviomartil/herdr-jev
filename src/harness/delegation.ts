@@ -1,10 +1,10 @@
-import { harnessCommand, isHarnessAvailable } from "./binary.js";
+import { harnessCommand } from "./binary.js";
 import { parseDecision, type DelegationInput, type HarnessDecision } from "./decision.js";
 import { explicitDelegationSelection, resolveLocalDelegation } from "../delegation/presets.js";
 
 export function resolveHarnessDelegation(client: string, substantive: boolean, input: DelegationInput = {}): HarnessDecision {
   const explicit = explicitDelegationSelection();
-  if (explicit && !(input.execution && isHarnessAvailable())) return resolveLocalDelegation(client, substantive, input, explicit);
+  if (explicit) return resolveLocalDelegation(client, substantive, input, explicit);
   try {
     const decision = parseDecision(harnessCommand<unknown>(["delegation-plan", "--client", client,
       "--work", substantive ? "substantive" : "simple", "--role", input.role ?? "advisor",

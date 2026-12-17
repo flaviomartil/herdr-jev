@@ -8,7 +8,8 @@ import { resolveStageSpec } from "../pipelines/matrix.js";
 import { resolveStateDir } from "../herdr/state-dir.js";
 import type { StageSpec } from "../types/index.js";
 import { withoutKeys } from "../config/env-file.js";
-import { createHarnessProcessScope, harnessProbeAsync, interruptHarnessProcesses, resolveHarnessDelegation, terminateHarnessProcesses, type HarnessProbe, type HarnessProcessScope } from "./bridge.js";
+import { createHarnessProcessScope, interruptHarnessProcesses, resolveHarnessDelegation, terminateHarnessProcesses, type HarnessProbe, type HarnessProcessScope } from "./bridge.js";
+import { backendForReview } from "./backend/select.js";
 import { printable, singleLine } from "./printable.js";
 
 export { printable };
@@ -501,7 +502,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewReport> {
   const reviewerClient = reviewer.stage.client ?? options.client;
   const deleted = files.filter((file) => !existsSync(join(changed.root, file)));
   const reference = base && changed.mergeBase ? `${promptRef(base, changed.mergeBase)} (merge base ${changed.mergeBase.slice(0, 12)})` : base;
-  const binding = changed.mergeBase ? ["--review-base", changed.mergeBase, "--review-workspace"] : [];
+  const binding = changed.mergeBase ? { reviewBase: changed.mergeBase } : {};
   const commands = scopes.map((scope) => reviewerCommand(reviewerClient, reviewer.stage, judgePrompt(scope, reference, ranges, deleted)));
   report.reviewer = { source: reviewer.source, client: reviewerClient, model: launchedModel(commands[0]!, reviewer.stage.cliModel ?? reviewer.stage.model), effort: reviewer.stage.effort };
 
@@ -615,7 +616,7 @@ interface Execution {
   reference: string | null;
   ranges: LineRanges;
   deleted: string[];
-  binding: string[];
+  binding: { reviewBase?: string };
   processes: HarnessProcessScope;
 }
 
@@ -624,18 +625,19 @@ async function execute(run: Execution): Promise<ReviewReport> {
   let { scopes } = run;
   const verifyFile = join(dir, "verify-command.json");
   writeSecret(verifyFile, JSON.stringify(verifyArgv));
-  const identity = ["--client", options.client, "--session", report.session, "--cwd", options.cwd];
+  const identity = { client: options.client, session: report.session, cwd: options.cwd };
+  const backend = backendForReview(identity.session, identity.cwd, identity.client);
 
   let scoped = true;
-  let verify = await harnessProbeAsync<{ status?: string }>(["review-verify", ...identity, "--command-json", verifyFile,
-    "--scopes", scopes.map((scope) => scope.name).join(","), ...binding], { timeout: 11 * 60_000, acceptNonZeroJson: true, env, scope: processes });
+  let verify: HarnessProbe<{ status?: string }> = await backend.reviewVerify({ ...identity, commandJson: verifyFile,
+    scopes: scopes.map((scope) => scope.name), ...binding }, { timeout: 11 * 60_000, acceptNonZeroJson: true, env, scope: processes });
   if (!verify.ok && SCOPE_OPTION_UNSUPPORTED.test(verify.error ?? "")) {
     scoped = false;
     scopes = [{ name: "default", files: [...new Set(scopes.flatMap((scope) => scope.files))], changed: [...new Set(scopes.flatMap((scope) => scope.changed ?? scope.files))] }];
     report.degraded = "scopes_unsupported";
     report.scopes = scopes.map((scope) => ({ name: scope.name, fileCount: scope.files.length }));
     if (chunkFiles(scopes[0]!.files, ranges).length > 1) return { ...report, error: "too_many_files_without_scopes" };
-    verify = await harnessProbeAsync(["review-verify", ...identity, "--command-json", verifyFile], { timeout: 11 * 60_000, acceptNonZeroJson: true, env, scope: processes });
+    verify = await backend.reviewVerify({ ...identity, commandJson: verifyFile }, { timeout: 11 * 60_000, acceptNonZeroJson: true, env, scope: processes });
   }
   report.scopes = scopes.map((scope) => ({ name: scope.name, fileCount: scope.files.length }));
   if (!verify.ok) return { ...report, verify: { status: null, error: failedProbe(verify) }, error: failedProbe(verify) };
@@ -645,12 +647,12 @@ async function execute(run: Execution): Promise<ReviewReport> {
   const judgeScope = async (scope: ReviewScope, command: string[], index: number) => {
     const commandFile = join(dir, `judge-${index}.json`);
     writeSecret(commandFile, JSON.stringify(command));
-    const judged = await harnessProbeAsync<{ status?: string }>(["review-judge", ...identity, "--command-json", commandFile,
-      ...(scoped ? ["--scope", scope.name, "--timeout-ms", String(timeoutMs)] : [])], { timeout: judgeTimeout, acceptNonZeroJson: true, env, scope: processes });
+    const judged: HarnessProbe<{ status?: string }> = await backend.reviewJudge({ ...identity, commandJson: commandFile,
+      ...(scoped ? { scope: scope.name, timeoutMs } : {}) }, { timeout: judgeTimeout, acceptNonZeroJson: true, env, scope: processes });
     return judged.ok ? { scope: scope.name, status: statusOf(judged.value) } : { scope: scope.name, status: null, error: failedProbe(judged) };
   };
   const fetchFindings = async (): Promise<HarnessProbe<StoredFindings>> => {
-    const probe = await harnessProbeAsync<unknown>(["review-findings", ...identity], { acceptNonZeroJson: true, env, scope: processes });
+    const probe: HarnessProbe<unknown> = await backend.reviewFindings(identity, { acceptNonZeroJson: true, env, scope: processes });
     if (!probe.ok) return { ok: false, error: probe.error, unsupported: probe.unsupported };
     return validFindings(probe.value) ? { ok: true, value: probe.value } : { ok: false, error: "invalid_findings" };
   };
@@ -677,7 +679,7 @@ async function execute(run: Execution): Promise<ReviewReport> {
     report.status = findings.value?.status ?? null;
     return report;
   }
-  const status = await harnessProbeAsync<{ status?: unknown }>(["review-status", ...identity], { acceptNonZeroJson: true, env, scope: processes });
+  const status: HarnessProbe<{ status?: unknown }> = await backend.reviewStatus(identity, { acceptNonZeroJson: true, env, scope: processes });
   if (status.ok) report.status = typeof status.value?.status === "string" ? status.value.status : null;
   else report.error = failedProbe(status);
   return report;

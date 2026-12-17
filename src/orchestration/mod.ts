@@ -7,7 +7,8 @@ import { detectInstalledHarnesses } from "../discovery/harness-detector.js";
 import { parseCrossHarnessConfig } from "../delegation/cross-harness.js";
 import { isModelExhausted } from "../config/catalog.js";
 import { clientTierHealth } from "../config/quota-health.js";
-import { harnessCommand, harnessModelCatalog, type HarnessDecision } from "../harness/bridge.js";
+import { harnessModelCatalog, type HarnessDecision } from "../harness/bridge.js";
+import { selectExecutionBackend } from "../harness/backend/select.js";
 import { detectVerifyCommand } from "../harness/review.js";
 import { defaultRun } from "../harness/prove.js";
 import { resolveHerdrContext } from "../herdr/context.js";
@@ -63,7 +64,7 @@ export async function dispatchModTask(input: ModRequest, deps: {
   detect?: typeof detectInstalledHarnesses;
   catalog?: typeof harnessModelCatalog;
   plan?: typeof planExecution;
-  command?: typeof harnessCommand;
+  command?: (request: Record<string, unknown>) => any;
   probe?: typeof probeModStage;
   pipeline?: typeof runPipeline;
 } = {}) {
@@ -137,14 +138,14 @@ export async function dispatchModTask(input: ModRequest, deps: {
     if (target.client && target.client !== "claude") crossHarness.allowedPeers.claude = crossHarness.allowedPeers.claude.filter((client) => client !== target.client);
     for (let index = availableModels.length - 1; index >= 0; index--) if (names.has(availableModels[index])) availableModels.splice(index, 1);
   }
-  const command = deps.command ?? harnessCommand;
-  const observation = command<{ id: string; decision: HarnessDecision; activation: "active" | "shadow" }>(["mod-delegation", "--request-json", JSON.stringify({
+  const command = deps.command ?? ((request: Record<string, unknown>) => selectExecutionBackend().modDelegation(request));
+  const observation: { id: string; decision: HarnessDecision; activation: "active" | "shadow" } = command({
     session: input.session, turn: input.turn, client: "claude", role: "advisor", model,
     work: substantive ? "substantive" : "simple", availableModels,
     complexity: triage.complexity, effort: triage.effort, availableClients: plan.routing?.availableClients,
     objectiveDigest: digest(input.task), repositoryDigest: digest(cwd),
     shadow: input.shadow === true || process.env.HERDR_ENV !== "1",
-  })]);
+  });
   if (observation.decision.mode === "direct") return { mode: "direct", reason: observation.decision.reason, id: observation.id };
   if (unavailable) return { mode: "direct", reason: "models_unavailable", id: observation.id };
   if (decisionKey(observation.decision) !== decisionKey(plan.delegation)) {

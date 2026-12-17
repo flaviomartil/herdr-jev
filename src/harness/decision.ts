@@ -8,7 +8,6 @@ export interface DelegationInput {
   complexity?: string;
   effort?: string;
   availableClients?: string[];
-  execution?: boolean;
 }
 
 export type HarnessStage = { model: string; client?: string; cliModel?: string; effort?: StageEffort };

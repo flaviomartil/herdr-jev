@@ -246,12 +246,12 @@ describe("review through the harness", () => {
     for (const file of ["src/a.ts", "docs/x.md", "herdr-plugin/p.mjs"]) expect(prompt).toContain(`- "${file}"`);
   });
 
-  it("never invents a status when the harness is unavailable", async () => {
+  it("never invents a status when no reviewer can run without the harness", async () => {
     const report = await runReview({ cwd: repo, client: "codex", session: "s-9" });
     expect(report.status).toBeNull();
-    expect(report.error).toBe("harness_unavailable");
+    expect(report.error).toBe("test_guard_blocked_command");
     expect(report.judges).toEqual([]);
-    expect(formatReviewReport(report)).toContain("Status: unavailable (harness_unavailable)");
+    expect(formatReviewReport(report)).toContain("Status: unavailable (test_guard_blocked_command)");
   });
 
   it("never invents a status when the harness answers unknown_command for the review gate", async () => {
