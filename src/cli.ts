@@ -37,7 +37,7 @@ import { detectVerifyCommand, formatReviewReport, runReview } from "./harness/re
 import { DEFAULT_PROVE_TIMEOUT_MS, formatProveReport, readCommandJson, runProve } from "./harness/prove.js";
 import { exitAfterFlush, parsePipelineCouncilMode, parseReviewCouncilMode, renderReview, runCouncilCommand, startAutoCouncilAlongside, startCouncilAlongside, trackShutdownSignals, type CouncilAlongside, type ShutdownTracker } from "./council/command.js";
 import { readRunObjective } from "./council/auto.js";
-import { describeRun, refusedRun, runPipeline, resumePipeline, projectRun } from "./orchestration/pipeline.js";
+import { describeRun, refusedRun, runPipeline, resumePipeline, projectRun, withVerificationNotice } from "./orchestration/pipeline.js";
 import { refreshStageHeartbeats } from "./orchestration/stage-events.js";
 import { closeVerifiedModWorker, dispatchModTask, modVerifyCommand, probeModStage } from "./orchestration/mod.js";
 import { resolveHerdrContext } from "./herdr/context.js";
@@ -1073,7 +1073,7 @@ program
       verifyCommandJson: options.verifyCommandJson, council,
       ...(capabilitySelection.plan ? { capabilityPlan: capabilitySelection.plan } : {}),
     });
-    console.log(JSON.stringify(result, null, 2));
+    console.log(JSON.stringify(withVerificationNotice(result), null, 2));
     if ("error" in result || ("mode" in result && result.mode === "direct") ||
       ("run" in result && result.run.stages.some((stage: any) => ["failed", "unknown", "blocked"].includes(stage.state)))) process.exitCode = 1;
   });
@@ -1198,7 +1198,7 @@ program.command("mod-status", { hidden: true })
 program
   .command("run-status <id>", { hidden: true })
   .description("Reconcile deadlines and refresh the sanitized Dagr projection without redispatch")
-  .action((id: string) => console.log(JSON.stringify(describeRun(id), null, 2)));
+  .action((id: string) => console.log(JSON.stringify(withVerificationNotice(describeRun(id)), null, 2)));
 
 program
   .command("run-resume <id>", { hidden: true })
@@ -1212,7 +1212,7 @@ program
     const result = await resumePipeline(id, { delegation: {}, wait: true, council: parsePipelineCouncilMode(options.council),
       timeoutMs: Number(options.timeoutMs), verifyCommandJson: options.verifyCommandJson, cwd: options.cwd,
       crossHarness: options.crossHarness ? parseCrossHarnessConfig(options.crossHarness) : undefined });
-    console.log(JSON.stringify(result, null, 2));
+    console.log(JSON.stringify(withVerificationNotice(result), null, 2));
     if ("error" in result || result.run.stages.some((stage: any) => ["failed", "unknown", "blocked"].includes(stage.state))) process.exitCode = 1;
   });
 
@@ -1240,7 +1240,7 @@ runsCommand
   .description("Alias of run-status")
   .action((id: string) => {
     assertRunId(id);
-    console.log(JSON.stringify(describeRun(id), null, 2));
+    console.log(JSON.stringify(withVerificationNotice(describeRun(id)), null, 2));
   });
 
 runsCommand
@@ -1257,7 +1257,7 @@ runsCommand
     const result = await resumePipeline(id, { delegation: {}, wait: true, fromFailed: true,
       timeoutMs: Number(options.timeoutMs), verifyCommandJson: options.verifyCommandJson, cwd: options.cwd,
       crossHarness: options.crossHarness ? parseCrossHarnessConfig(options.crossHarness) : undefined });
-    console.log(JSON.stringify(result, null, 2));
+    console.log(JSON.stringify(withVerificationNotice(result), null, 2));
     if ("error" in result || result.run.stages.some((stage: any) => ["failed", "unknown", "blocked"].includes(stage.state))) process.exitCode = 1;
   });
 

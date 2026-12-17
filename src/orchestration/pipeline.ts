@@ -90,6 +90,27 @@ export function describeRun(id: string) {
   return { run, projection: projectRun(id) };
 }
 
+export interface AwaitingVerification {
+  reason: "verification_command_missing";
+  stage: "reviewer";
+  resume: string;
+}
+
+export function awaitingVerification(result: { run?: { id?: string; stages?: Array<{ state?: string }> }; error?: unknown }): AwaitingVerification | undefined {
+  const run = result?.run;
+  if (!run || typeof run.id !== "string" || result.error !== undefined) return undefined;
+  const [implementer, reviewer] = run.stages ?? [];
+  if (implementer?.state !== "reported" || reviewer?.state !== "queued") return undefined;
+  return { reason: "verification_command_missing", stage: "reviewer", resume: `herdr-jev run-resume ${run.id} --verify-command-json <path>` };
+}
+
+export function withVerificationNotice<T extends object>(result: T, write: (text: string) => void = (text) => process.stderr.write(text)): T | (T & { awaitingVerification: AwaitingVerification }) {
+  const waiting = awaitingVerification(result as any);
+  if (!waiting) return result;
+  write(`[herdr-jev] Stopped before the review: the implementer reported and no verification command was given. Resume with: ${waiting.resume}\n`);
+  return { ...result, awaitingVerification: waiting };
+}
+
 export function reviewerCommand(client: string, stage: StageSpec, prompt: string): string[] {
   const reviewStage: StageSpec = { ...stage, role: "reviewer" };
   if (!readonlyReviewerArgs(client, reviewStage).length) throw new Error("readonly_reviewer_adapter_unavailable");
