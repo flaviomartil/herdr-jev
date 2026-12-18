@@ -1,7 +1,13 @@
 import { setDefaultTimeout } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+// On macOS os.tmpdir() is /var/..., a symlink to /private/var/.... Production code
+// resolves paths with realpathSync, so pin tests to the same canonical temp root.
+const configuredTmpdir = tmpdir();
+const canonicalTmpdir = realpathSync(configuredTmpdir);
+if (canonicalTmpdir !== configuredTmpdir) process.env.TMPDIR = canonicalTmpdir; // NOSONAR: test-only mkdtempSync root, not a shared file destination.
 
 const AMBIENT = new Set(["HERDR_PANE_ID", "HERDR_TERMINAL_ID", "HERDR_ENV", "HERDR_SOCKET_PATH"]);
 
