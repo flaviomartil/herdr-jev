@@ -201,7 +201,14 @@ const ZOOM_ARG = ([...argv].find((a) => a.startsWith('--zoom=')) || '').slice(7)
 // you can already see is never sent.
 const OWN_PANE = process.env.HERDR_PANE_ID || '';
 const herdrJevBin = process.env.HERDR_JEV_BIN || 'herdr-jev';
-const JEV_POLL_MS = Number(process.env.HERDR_JEV_POLL_MS) || 3000;
+const MIN_INTERVAL_MS = 250;
+const MAX_INTERVAL_MS = 2147483647;
+function intervalMs(raw, fallback) {
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) return fallback;
+  return Math.min(Math.max(Math.floor(value), MIN_INTERVAL_MS), MAX_INTERVAL_MS);
+}
+const JEV_POLL_MS = intervalMs(process.env.HERDR_JEV_POLL_MS, 3000);
 let jevCache = new Map();
 let classifyCache = new Map();
 let classifyTimestamps = new Map();
@@ -540,7 +547,7 @@ async function pollJevOverview(force = false) {
     let activeChild = null;
     let settled = false;
     let overviewDone = false;
-    const timeoutMs = Number(process.env.HERDR_JEV_TIMEOUT_MS) || 5000;
+    const timeoutMs = intervalMs(process.env.HERDR_JEV_TIMEOUT_MS, 5000);
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
@@ -2634,6 +2641,12 @@ if (process.env.HERDR_OFFICE_TEST_UNIT === '1') {
   clearInterval(poll);
 }
 
+async function jevTick() {
+  await pollJevOverview(true).catch(() => jevCache);
+  applyJevData();
+  draw();
+}
+
 async function main() {
   if (!DEMO && !ROSTER_ARG) {
     try {
@@ -2727,11 +2740,7 @@ async function main() {
     // The office should not be the reason a terminal will not close.
     saveTimer.unref?.();
   }
-  const jevTimer = setInterval(async () => {
-    await pollJevOverview(true).catch(() => jevCache);
-    applyJevData();
-    draw();
-  }, JEV_POLL_MS);
+  const jevTimer = setInterval(jevTick, JEV_POLL_MS);
   jevTimer.unref?.();
   // Asked once before the first frame, so the office either knows the cell size or
   // knows it is a text-only terminal by the time it has anything to draw. A pane id
@@ -2904,6 +2913,9 @@ export const _testHooks = {
   deliverCompose,
   get jevCache() { return jevCache; },
   pollJevOverview,
+  jevTick,
+  intervalMs,
+  get jevPollMs() { return JEV_POLL_MS; },
   pollJevClassify,
   get classifyCache() { return classifyCache; },
   get classifyHashes() { return classifyHashes; },
