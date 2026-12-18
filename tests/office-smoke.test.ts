@@ -319,7 +319,8 @@ function runOfficeProbe(source: string, mock: string | null, env: Record<string,
       mockEnv.HERDR_JEV_BIN = mockBin;
       mockEnv.ATTEMPT_LOG = join(tempDir, "attempts.log");
     }
-    const result = spawnSync("node", [probePath], { encoding: "utf8", timeout: 20000, env: { ...process.env, HERDR_OFFICE_TEST_UNIT: "1", OFFICE_URL: officeUrl, ...mockEnv, ...env } });
+    const { HERDR_JEV_POLL_MS: _poll, HERDR_JEV_TIMEOUT_MS: _timeout, ...inherited } = process.env;
+    const result = spawnSync("node", [probePath], { encoding: "utf8", timeout: 20000, env: { ...inherited, HERDR_OFFICE_TEST_UNIT: "1", OFFICE_URL: officeUrl, ...mockEnv, ...env } });
     return { status: result.status, stdout: result.stdout, stderr: result.stderr };
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
