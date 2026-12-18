@@ -6,6 +6,8 @@ import { listRunHistory, type RunHistoryEntry } from "../orchestration/run-histo
 import { createHerdrClient, type HerdrClient } from "./client.js";
 import { isTestGuardActive } from "./state-dir.js";
 import { listHarnessRunsAsync, type HarnessWorkerRun } from "../harness/bridge.js";
+import type { SocketInstanceReader } from "./server-identity.js";
+import { classifyRecord, type LivePane, type PaneListing } from "./stale-records.js";
 
 export type AgentState = "blocked" | "working" | "idle" | "done" | "unknown";
 
@@ -26,6 +28,7 @@ export interface AgentRow {
   runState?: string;
   role?: string;
   effort?: string;
+  dead?: true;
 }
 
 export interface AgentProjectGroup {
@@ -50,6 +53,13 @@ export interface AgentsViewDeps {
   client?: HerdrClient;
   herdrClient?: HerdrClient;
   harnessRuns?: readonly HarnessWorkerRun[] | null;
+  showDead?: boolean;
+  instanceReader?: SocketInstanceReader;
+}
+
+export interface AgentsView {
+  groups: AgentProjectGroup[];
+  hiddenDead: number;
 }
 
 const HARNESS_RUNS_TIMEOUT_MS = 3_000;
@@ -101,7 +111,7 @@ function stageAgentState(state: string): AgentState {
   return "unknown";
 }
 
-function parseLivePanes(stdout: string): Array<{ paneId: string; terminalId?: string }> | null {
+export function parseLivePanes(stdout: string): LivePane[] | null {
   if (!stdout || !stdout.trim()) return null;
   let parsed: any = null;
   try {
@@ -141,6 +151,13 @@ export async function buildAgentsView(
   callerPaneId?: string,
   deps?: AgentsViewDeps,
 ): Promise<AgentProjectGroup[]> {
+  return (await buildAgentsViewDetailed(callerPaneId, deps)).groups;
+}
+
+export async function buildAgentsViewDetailed(
+  callerPaneId?: string,
+  deps?: AgentsViewDeps,
+): Promise<AgentsView> {
   const git = deps?.git ?? deps?.gitRunner ?? defaultGitRunner;
   let workers: GridWorkerRecord[] = [];
   if (deps?.workers) {
@@ -154,7 +171,7 @@ export async function buildAgentsView(
   }
 
   const herdr = deps?.client ?? deps?.herdrClient ?? (deps?.workers || deps?.stateDir ? undefined : createHerdrClient());
-  let livePanes: Array<{ paneId: string; terminalId?: string }> | null = null;
+  let livePanes: LivePane[] | null = null;
   let liveScope: "all" | "tab" = "all";
   const fallbackCaller = callerPaneId ?? process.env.HERDR_PANE_ID;
   if (herdr) {
@@ -228,6 +245,14 @@ export async function buildAgentsView(
       } catch {
       }
     }
+  }
+
+  const listing: PaneListing | null = livePanes ? { scope: liveScope, panes: livePanes } : null;
+  const provenDead = new Set(workers.filter((worker) => classifyRecord(worker, listing, deps?.instanceReader).kind === "dead"));
+  let hiddenDead = 0;
+  if (provenDead.size > 0 && !deps?.showDead) {
+    hiddenDead = provenDead.size;
+    workers = workers.filter((worker) => !provenDead.has(worker));
   }
 
   let overviewData: any[] = [];
@@ -363,6 +388,7 @@ export async function buildAgentsView(
       ...(worker.runId && runState ? { runState } : {}),
       ...(role ? { role } : {}),
       ...(effort ? { effort } : {}),
+      ...(provenDead.has(worker) ? { dead: true as const } : {}),
     };
 
     const groupRows = groupsMap.get(project) ?? [];
@@ -412,7 +438,7 @@ export async function buildAgentsView(
     result.push({ project, rows });
   }
 
-  return result;
+  return { groups: result, hiddenDead };
 }
 
 export function formatAgentsTable(groups: AgentProjectGroup[]): string {
@@ -435,7 +461,7 @@ export function formatAgentsTable(groups: AgentProjectGroup[]): string {
     lines.push(header);
     for (const r of group.rows) {
       const slotStr = String(r.slot).padEnd(3);
-      const stateText = r.state.padEnd(8);
+      const stateText = (r.dead ? "dead" : r.state).padEnd(8);
       const stateStr = r.loud ? `\x1b[7m\x1b[31m${stateText}\x1b[0m` : stateText;
       const counts = countsOf(r).padEnd(countsWidth);
       const handle = (r.handle ?? "-").padEnd(handleWidth);

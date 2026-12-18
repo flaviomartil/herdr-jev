@@ -292,7 +292,8 @@ A child opened with `subagent --tab|--split` (or MCP `herdr_spawn_subagent` with
 | Command | Purpose |
 | :--- | :--- |
 | `overview [--json] [--attention] [--watch]` | Live project, pane, branch, state, model, quota, and run overview without model calls. |
-| `agents [--caller <pane>] [--all] [--json]` | Tracked swarm agents grouped by project with commit/uncommitted counts (`C/U`). |
+| `agents [--caller <pane>] [--all] [--json]` | Tracked swarm agents grouped by project with commit/uncommitted counts (`C/U`). Records proven dead are hidden unless `--all` is given, which lists them with `dead` in the `STATE` column (`"dead": true` in `--json`). |
+| `agents prune [--apply] [--dry-run] [--json]` | Lists, and with `--apply` removes, the tracked worker records proven dead. A dry run is the default, `--apply` together with `--dry-run` is rejected. See [Stale worker records](#stale-worker-records). |
 | `hud [--once] [--json] [--tab agents\|evidence\|health] [--interval <ms>]` | Shared cross-harness terminal HUD for Agents, Evidence, and Health. |
 | `statusline [--width <cols>]` | Renders the Arc-calm 1–2 line status line for Claude Code and Antigravity (`agy`) from stdin JSON and local Jev state. |
 | `statusline install [--target claude\|agy\|all] [--dry-run] [--uninstall]` | Installs or restores `statusLine.command` in Claude Code and/or Antigravity `settings.json` with backup. |
@@ -300,6 +301,22 @@ A child opened with `subagent --tab|--split` (or MCP `herdr_spawn_subagent` with
 | `theme install [--target pi,opencode,kimi,codex] [--mode dark\|light] [--activate] [--dry-run]` | Adds the Arc palette as `arc` and `arc-light` themes (Pi, OpenCode, Kimi, Codex syntax). Only new files unless `--activate`, which sets just the client's active-theme key. Kiro and Antigravity have no custom theme support. See [themes.md](themes.md). |
 | `theme status [--json]` / `theme uninstall [--target <list>] [--dry-run]` | Shows theme files and active-theme state; uninstall restores the previous value (if unchanged) and removes only the files install created. |
 | `daily [--json] [--md] [--plain] [--project <name>] [--since <iso>] [--write]` | Deterministic end-of-day summary per agent (`<stateDir>/daily/YYYY-MM-DD.md`, mode `0600`). See [daily.md](daily.md). |
+
+#### Stale worker records
+
+Every worker record written to `<stateDir>/grid/<callerPane>.json` when a worker pane is launched carries `server`: the Herdr socket the pane was created on (`HERDR_SOCKET_PATH`, else the session socket under `~/.config/herdr`) and the instance of that socket file (`<inode>:<birth time in ns>`, `ctime` when the filesystem has no birth time). A restart of the Herdr server binds a new socket file, so a record whose `server` no longer matches the file at its socket was made by a server that is gone. Herdr exposes no server id or pid, which is why the socket file is the identity. When the socket cannot be inspected (for example a named pipe path on Windows) no `server` is recorded.
+
+A record is **provably dead** only when all of these hold:
+
+1. It has a `server`. Records written before this field existed (legacy records) are never dead: they stay in `agents --all` and are never removed.
+2. A server-wide `herdr pane list` succeeded and lists neither the record's pane id nor its terminal id. A listing limited to one tab, or no listing at all, proves nothing.
+3. The socket recorded in `server` is now absent, or holds a different instance. If it still holds the same instance, or cannot be inspected, the record is kept.
+
+A pane that survives a server restart (for example a live handoff) stays listed, so its record is alive whatever its `server` says.
+
+`agents` hides provably dead records and prints how many it hid. `agents --all` shows every record and marks the dead ones. Neither command writes anything for this classification; the older cleanup of records whose own caller pane is listed but whose pane is gone is unchanged.
+
+`agents prune` is the only command that removes them. It prints the count of provably dead, legacy (kept), unverifiable (kept, with a `server` that is still present or unreadable, or without a server-wide listing) and alive records, then one line per record it would remove. Without `--apply` nothing changes. With `--apply` it settles the worker run of each record as `closed` and removes exactly the listed records, matching the caller file, the pane id and the recorded `server` under the grid lock, so a record rewritten in the meantime is left alone.
 
 #### HUD Agents tab: project groups, run ladder, and keys
 

@@ -9,6 +9,7 @@ import { ANSI_PATTERN } from "./pane-text.js";
 import { safeSpawnArgv } from "./win-argv.js";
 import type { DecideMode } from "./decide-mode.js";
 import { isTestGuardActive, resolveStateDir } from "./state-dir.js";
+import { currentServerIdentity, parseServerIdentity, type HerdrServerIdentity } from "./server-identity.js";
 import { reserveHerdrHandle, claimHerdrSpawn, releaseHerdrSpawn } from "./reservation.js";
 import { takeOverStale } from "./notify.js";
 import { autoTrustEnabled, confirmWorkspaceTrust, type TrustOutcome } from "./trust.js";
@@ -221,6 +222,7 @@ export interface GridWorkerRecord {
   settleAttempts?: number;
   decide?: DecideMode;
   objective?: string;
+  server?: HerdrServerIdentity;
   /** Slim temp dir still needed by a pane whose prompt is pending; removed when the pane closes. */
   slimCleanup?: string;
 }
@@ -303,6 +305,7 @@ function parseGridFile(filePath: string): ParsedGridFile {
           ...(Number.isInteger(rec.settleAttempts) && (rec.settleAttempts as number) > 0 ? { settleAttempts: rec.settleAttempts as number } : {}),
           ...(workerDecideMode(rec.decide) ? { decide: workerDecideMode(rec.decide) } : {}),
           ...(typeof rec.objective === "string" && rec.objective ? { objective: rec.objective } : {}),
+          ...(parseServerIdentity(rec.server) ? { server: parseServerIdentity(rec.server)! } : {}),
           ...(typeof rec.slimCleanup === "string" && rec.slimCleanup ? { slimCleanup: rec.slimCleanup } : {}),
         });
       }
@@ -329,6 +332,19 @@ export function readAllGridWorkerRecords(stateDir?: string): GridWorkerRecord[] 
     }
   }
   return records;
+}
+
+export interface GridCallerRecords {
+  callerPaneId: string;
+  records: GridWorkerRecord[];
+}
+
+export function readGridRecordsByCaller(stateDir?: string): GridCallerRecords[] {
+  const dir = gridStateDir(stateDir);
+  return gridFiles(dir).map((file) => {
+    const parsed = parseGridFile(join(dir, file));
+    return { callerPaneId: parsed.callerPaneId ?? file.slice(0, -5), records: parsed.records };
+  });
 }
 
 export function readGridWorkers(callerPaneId: string, stateDir?: string): string[] {
@@ -430,6 +446,7 @@ function toGridRecords(workers: ReadonlyArray<string | GridWorkerRecord>): GridW
               ...(item.settleAttempts && item.settleAttempts > 0 ? { settleAttempts: item.settleAttempts } : {}),
               ...(workerDecideMode(item.decide) ? { decide: workerDecideMode(item.decide) } : {}),
               ...(item.objective ? { objective: item.objective } : {}),
+              ...(parseServerIdentity(item.server) ? { server: parseServerIdentity(item.server)! } : {}),
               ...(typeof item.slimCleanup === "string" && item.slimCleanup ? { slimCleanup: item.slimCleanup } : {}),
             },
       );
@@ -583,6 +600,14 @@ export function pruneGridWorkers(
   options: { failures?: PruneFailure[]; kept?: ReadonlyMap<string, GridWorkerRecord> } = {},
 ): GridWorkerRecord[] {
   const closedSet = new Set(closedPaneIds);
+  return pruneGridRecordsWhere((record) => closedSet.has(record.paneId), stateDir, options);
+}
+
+export function pruneGridRecordsWhere(
+  matches: (record: GridWorkerRecord, callerPaneId: string) => boolean,
+  stateDir?: string,
+  options: { failures?: PruneFailure[]; kept?: ReadonlyMap<string, GridWorkerRecord> } = {},
+): GridWorkerRecord[] {
   const dir = gridStateDir(stateDir);
   const removed: GridWorkerRecord[] = [];
   for (const file of gridFiles(dir, options.failures)) {
@@ -592,12 +617,14 @@ export function pruneGridWorkers(
         const current = parseGridFile(filePath);
         if (current.unreadable) throw new Error(`grid_state_unreadable: ${current.unreadable}`);
         if (current.corrupt) return;
-        const closing = current.records.filter((r) => closedSet.has(r.paneId));
+        const callerPaneId = current.callerPaneId ?? file.slice(0, -5);
+        const closing = current.records.filter((r) => matches(r, callerPaneId));
         if (closing.length === 0) return;
-        const remaining = current.records.flatMap((r) => !closedSet.has(r.paneId) ? [r] : options.kept?.has(r.paneId) ? [options.kept.get(r.paneId)!] : []);
+        const closingSet = new Set(closing);
+        const remaining = current.records.flatMap((r) => !closingSet.has(r) ? [r] : options.kept?.has(r.paneId) ? [options.kept.get(r.paneId)!] : []);
         removed.push(...closing.filter((r) => !options.kept?.has(r.paneId)));
         if (remaining.length === 0) rmSync(filePath, { force: true });
-        else writeGridFile(filePath, current.callerPaneId ?? file.slice(0, -5), remaining);
+        else writeGridFile(filePath, callerPaneId, remaining);
       });
     } catch (error) {
       options.failures?.push({ file: filePath, error: errorText(error) });
@@ -1570,6 +1597,7 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
 
   if (callerPaneId) {
     const gitInfo = resolveGitBranchAndForkSha(workerCwd);
+    const serverIdentity = currentServerIdentity();
     const newRecord: GridWorkerRecord = {
       paneId,
       ...(expectedTerminalId ? { terminalId: expectedTerminalId } : {}),
@@ -1583,6 +1611,7 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
       ...(effectiveClient ? { client: effectiveClient } : {}),
       ...(input.stage.model ? { model: input.stage.model } : {}),
       ...(input.stage.role ? { role: input.stage.role } : {}),
+      ...(serverIdentity ? { server: serverIdentity } : {}),
       layout: input.layout === "tab" ? "tab" : splitLayout === "grid" ? "grid" : "split",
       ...(input.stage.capabilityLaunch?.slimCleanup ? { slimCleanup: input.stage.capabilityLaunch.slimCleanup } : {}),
     };
