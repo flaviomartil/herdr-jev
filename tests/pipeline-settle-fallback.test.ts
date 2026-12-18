@@ -15,6 +15,7 @@ let waitOutput = '{"state":"done"}';
 let waitOk = true;
 let replyOutput: string | undefined;
 let waitCalls = 0;
+let waitBlocks = false;
 let finalReply = "final worker reply";
 let onRead: () => void = () => {};
 let readThrows = false;
@@ -29,8 +30,9 @@ beforeAll(async () => {
   mock.module("../src/herdr/client.js", () => ({
     ...originalClient,
     createHerdrClient: () => ({
-      waitFor: async (input: { waitForReply?: boolean }) => {
+      waitFor: async (input: { waitForReply?: boolean; timeoutMs?: number }) => {
         waitCalls += 1;
+        if (waitBlocks && !input.waitForReply) await Bun.sleep(input.timeoutMs ?? 0);
         if (input.waitForReply && replyOutput !== undefined) return { ok: true, stdout: replyOutput, stderr: "", code: 0 };
         return { ok: waitOk, stdout: waitOutput, stderr: "", code: waitOk ? 0 : 1 };
       },
@@ -79,6 +81,7 @@ describe("delegated run without implementer handoff", () => {
     waitOk = true;
     replyOutput = undefined;
     waitCalls = 0;
+    waitBlocks = false;
     finalReply = "final worker reply";
     onRead = () => {};
     readThrows = false;
@@ -155,6 +158,23 @@ describe("delegated run without implementer handoff", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0].state).toBe("done");
     expect(readFileSync(calls[0].handoff as string, "utf8")).toBe("worker wrote this\n");
+  }, 30_000);
+
+  it("settles as done before the deadline when the completion wait blocks for its whole timeout", async () => {
+    waitBlocks = true;
+    waitOutput = '{"error":{"code":"timeout","message":"timed out waiting for agent status"}}';
+    replyOutput = '{"result":{"agent":{"agent_status":"idle"}}}';
+    onRead = () => { throw new Error("the screen fallback must not run"); };
+    const write = setInterval(() => {
+      const dir = join(resolveStateDir(), "00000000-0000-4000-8000-0000000000aa");
+      if (existsSync(dir) && !existsSync(join(dir, "implementer.md"))) writeFileSync(join(dir, "implementer.md"), "worker wrote this\n");
+    }, 20);
+    const started = Date.now();
+    try { await run(20_000); } finally { clearInterval(write); }
+    expect(Date.now() - started).toBeLessThan(15_000);
+    const calls = settles();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].state).toBe("done");
   }, 30_000);
 
   it("does not settle as done while the worker that wrote a handoff is still working", async () => {
