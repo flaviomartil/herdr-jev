@@ -280,6 +280,7 @@ test.skipIf(process.platform === "win32")("F-09: JEV poll timer survives a faili
       ...process.env,
       HERDR_JEV_BIN: mockBin,
       HERDR_JEV_TIMEOUT_MS: "500",
+      HERDR_JEV_POLL_MS: "250",
       ATTEMPT_LOG: attemptLog,
       COLUMNS: "120",
       LINES: "40",
@@ -302,6 +303,81 @@ test.skipIf(process.platform === "win32")("F-09: JEV poll timer survives a faili
     proc.kill("SIGKILL");
     rmSync(tempDir, { recursive: true, force: true });
   }
+}, 20000);
+
+function runOfficeProbe(source: string, mock: string | null, env: Record<string, string>): { status: number | null; stdout: string; stderr: string } {
+  const tempDir = mkdtempSync(join(tmpdir(), "herdr-jev-office-probe-"));
+  try {
+    const probePath = join(tempDir, "probe.mjs");
+    writeFileSync(probePath, source);
+    const officeUrl = pathToFileURL(resolve(import.meta.dir, "../herdr-plugin/office/office.mjs")).href;
+    const mockEnv: Record<string, string> = {};
+    if (mock !== null) {
+      const mockBin = join(tempDir, "mock-jev.sh");
+      writeFileSync(mockBin, mock);
+      chmodSync(mockBin, 0o755);
+      mockEnv.HERDR_JEV_BIN = mockBin;
+      mockEnv.ATTEMPT_LOG = join(tempDir, "attempts.log");
+    }
+    const { HERDR_JEV_POLL_MS: _poll, HERDR_JEV_TIMEOUT_MS: _timeout, ...inherited } = process.env;
+    const result = spawnSync("node", [probePath], { encoding: "utf8", timeout: 20000, env: { ...inherited, HERDR_OFFICE_TEST_UNIT: "1", OFFICE_URL: officeUrl, ...mockEnv, ...env } });
+    return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+test.skipIf(process.platform === "win32")("F-09: a poll tick that lands just before the throttle still polls", () => {
+  const probe = `import fs from "node:fs";
+const hooks = (await import(process.env.OFFICE_URL))._testHooks;
+process.stdout.write = () => true;
+const realNow = Date.now;
+let fake = 1700000000000;
+Date.now = () => fake;
+await hooks.jevTick();
+fake += hooks.jevPollMs - 1;
+await hooks.jevTick();
+Date.now = realNow;
+const attempts = fs.readFileSync(process.env.ATTEMPT_LOG, "utf8").split("\\n").filter(Boolean).length;
+fs.writeSync(1, JSON.stringify({ attempts }));
+process.exit(0);
+`;
+  const mock = `#!/bin/sh\necho attempt >> "$ATTEMPT_LOG"\nexit 1\n`;
+  const result = runOfficeProbe(probe, mock, { HERDR_JEV_TIMEOUT_MS: "5000" });
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout).attempts, result.stderr).toBe(2);
+});
+
+test.skipIf(process.platform === "win32")("poll interval and timeout env values are bounded", () => {
+  const probe = `import fs from "node:fs";
+const hooks = (await import(process.env.OFFICE_URL))._testHooks;
+const cases = [undefined, "", "abc", "NaN", "0", "-5", "Infinity", "-Infinity", "1", "249", "250", "1500", "1500.9", "2147483647", "99999999999"];
+fs.writeSync(1, JSON.stringify({ parsed: cases.map((raw) => hooks.intervalMs(raw, 3000)), pollMs: hooks.jevPollMs }));
+process.exit(0);
+`;
+  const run = (value: string | undefined) => {
+    const result = runOfficeProbe(probe, null, value === undefined ? {} : { HERDR_JEV_POLL_MS: value });
+    expect(result.status, result.stderr).toBe(0);
+    return JSON.parse(result.stdout) as { parsed: number[]; pollMs: number };
+  };
+  expect(run(undefined).parsed).toEqual([3000, 3000, 3000, 3000, 3000, 3000, 3000, 3000, 250, 250, 250, 1500, 1500, 2147483647, 2147483647]);
+  expect(run(undefined).pollMs).toBe(3000);
+  for (const [raw, expected] of [["-5", 3000], ["0", 3000], ["Infinity", 3000], ["abc", 3000], ["1", 250], ["1500", 1500], ["99999999999", 2147483647]] as const) {
+    expect(run(raw).pollMs, raw).toBe(expected);
+  }
+});
+
+test.skipIf(process.platform === "win32")("a negative HERDR_JEV_TIMEOUT_MS does not time the overview out immediately", () => {
+  const probe = `import fs from "node:fs";
+const hooks = (await import(process.env.OFFICE_URL))._testHooks;
+const outcome = await hooks.pollJevOverview(true).then((cache) => ({ model: cache.get("w1:p1")?.model ?? null }), (error) => ({ error: error.message }));
+fs.writeSync(1, JSON.stringify(outcome));
+process.exit(0);
+`;
+  const mock = `#!/bin/sh\nif [ "$1" = "overview" ]; then\n  sleep 1\n  printf '%s' '[{"pane":"w1:p1","model":"claude","state":"working"}]'\n  exit 0\nfi\nprintf '[]'\nexit 0\n`;
+  const result = runOfficeProbe(probe, mock, { HERDR_JEV_TIMEOUT_MS: "-1" });
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({ model: "claude" });
 });
 
 test("narrow-width shows hint and wide does not", () => {

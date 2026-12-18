@@ -489,7 +489,7 @@ export async function readOverview(
       state,
       report: report ? { ...report, expiresAt: report.reportedAt + PROGRESS_TTL_MS } : null,
       ...attentionInfo,
-      agent: agent.agent,
+      agent: agent.agent ?? null,
       model: cleanModel(tokens.quota_model || tokens.jev_model) || cleanModel(matchedModelRun?.model),
       parent: tokens.jev_parent || null,
       role: tokens.jev_role || null,

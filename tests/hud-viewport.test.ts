@@ -25,13 +25,28 @@ test("HUD clips whole emoji across ANSI color changes", () => {
   const emoji = "👩‍\x1b[31m💻";
   expect(clipTerminalLine(emoji + "abc", 3)).toBe(emoji + "\x1b[0m…");
   expect(clipTerminalLine(emoji + "abc", 2)).toBe("…");
-  const narrow = clipTerminalLine("x".repeat(37) + emoji + "\u200b\ufe0fx", 40);
+  const narrow = clipTerminalLine("x".repeat(37) + emoji + "\u200b\ufe0fxx", 40);
   expect(Bun.stringWidth(narrow)).toBeLessThanOrEqual(40);
   expect(narrow.startsWith("x".repeat(37))).toBe(true);
-  const colored = clipTerminalLine("\x1b[31m" + "x".repeat(37) + emoji + "\u200b\ufe0fx", 40);
+  const colored = clipTerminalLine("\x1b[31m" + "x".repeat(37) + emoji + "\u200b\ufe0fxx", 40);
   expect(colored.startsWith("\x1b[31m")).toBe(true);
   expect(colored.endsWith("\x1b[0m…")).toBe(true);
   expect(Bun.stringWidth(colored)).toBeLessThanOrEqual(40);
+});
+
+test("HUD backs off whole graphemes when the joined width exceeds the per-grapheme width", () => {
+  const joinedQuirk = (text: string) => Bun.stringWidth(text) + (text.includes("\u200b\ufe0f") ? 2 : 0);
+  const emoji = "👩‍\x1b[31m💻";
+  const input = "x".repeat(37) + emoji + "\u200b\ufe0fxx";
+  expect(joinedQuirk("\u200b")).toBe(0);
+  expect(joinedQuirk("\ufe0f")).toBe(0);
+  expect(joinedQuirk(input)).toBeGreaterThan(40);
+  const clipped = clipTerminalLine(input, 40, "…", joinedQuirk);
+  expect(joinedQuirk(clipped)).toBeLessThanOrEqual(40);
+  expect(clipped).toBe("x".repeat(37) + emoji + "\u200b\x1b[0m…");
+  const colored = clipTerminalLine("\x1b[31m" + input, 40, "…", joinedQuirk);
+  expect(joinedQuirk(colored)).toBeLessThanOrEqual(40);
+  expect(colored).toBe("\x1b[31m" + "x".repeat(37) + emoji + "\u200b\x1b[0m…");
 });
 
 test("HUD keeps multiline output on one receipt row and fits small panes", () => {

@@ -120,6 +120,19 @@ test("focus refuses a stale or unverified pane", async () => {
   expect(calls).toBe(1);
 });
 
+test("focus verifies a pane herdr reports without an agent", async () => {
+  const bare = { workspace_id: "w1", pane_id: "plain", terminal_id: "t1", cwd: "/tmp/plain", agent_status: "unknown", tokens: {} };
+  const calls: string[][] = [];
+  const bareRun = async (argv: readonly string[]) => {
+    calls.push([...argv]);
+    return { ok: true, code: 0, stderr: "", stdout: JSON.stringify({ result: { snapshot: { workspaces: [{ workspace_id: "w1" }], agents: [bare] } } }) };
+  };
+  const [row] = await readOverview(bareRun, [], now, { radar: true });
+  expect(row!.agent).toBeNull();
+  expect(await focusVerifiedRadarAgent(row!, bareRun)).toBe("Focused plain");
+  expect(calls.at(-1)).toContain("focus");
+});
+
 withHarness(`session actions refuse duplicate aliases and changed pane identity, and resume exact canonical session in its workspace${skippedWithoutHarness}`, async () => {
   const { openSession } = await import("../src/herdr/sessions.js");
   const source = { ...session, origin_account: "work" };
