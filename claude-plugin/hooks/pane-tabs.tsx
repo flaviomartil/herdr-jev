@@ -701,15 +701,24 @@ function TasksBody(kit: TabKit, props: TasksTabProps) {
 
     return (
       <Box key="tab-tasks-body" flexDirection="column" rowGap={1}>
-        <Box key="plan-empty-card" flexDirection="column" borderStyle="round" borderDimColor paddingX={1} rowGap={1}>
-          <Text dimColor wrap="truncate-end">No plan yet. Ask the advisor for one.</Text>
-          {(runButton !== null || refreshButton !== null) && (
-            <Box flexDirection="row" columnGap={1}>
+        {(props.plans ?? []).length > 0 ? (
+          (runButton !== null || refreshButton !== null) && (
+            <Box key="plan-empty-actions" flexDirection="row" columnGap={1}>
               {runButton}
               {refreshButton}
             </Box>
-          )}
-        </Box>
+          )
+        ) : (
+          <Box key="plan-empty-card" flexDirection="column" borderStyle="round" borderDimColor paddingX={1} rowGap={1}>
+            <Text dimColor wrap="truncate-end">No plan yet. Ask the advisor for one.</Text>
+            {(runButton !== null || refreshButton !== null) && (
+              <Box flexDirection="row" columnGap={1}>
+                {runButton}
+                {refreshButton}
+              </Box>
+            )}
+          </Box>
+        )}
         {externalBlock}
         {automaticBlock}
         {usageBlock !== null && <Box marginTop={1}>{usageBlock}</Box>}
