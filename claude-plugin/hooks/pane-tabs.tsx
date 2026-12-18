@@ -32,7 +32,7 @@ import {
   shortModel,
 } from './plan'
 import type { Hue, ReviewPhase } from './plan'
-import { PLAN_BLOCK_MAX, PlansList } from './pane-plans'
+import { PlansList } from './pane-plans'
 import type { PlanView } from './pane-plans'
 import { EVIDENCE_KINDS, formatReceiptTaints, latestByKind, redactSecrets } from './receipts'
 import { scopeHeading } from './scope'
@@ -601,7 +601,7 @@ export function TasksTab(kit: TabKit, props: TasksTabProps) {
   if (plans.length === 0) return body
   return (
     <Box key="tab-tasks-wrap" flexDirection="column" rowGap={1}>
-      {PlansList({ Box, Text }, { plans, width: Math.max(20, props.columns - 2), barFrom: PLAN_BLOCK_MAX })}
+      {PlansList({ Box, Text }, { plans, width: Math.max(20, props.columns - 2) })}
       {body}
     </Box>
   )

@@ -19,7 +19,8 @@ import {
 } from '../hooks/pane-plans'
 import type { PlanView } from '../hooks/pane-plans'
 import { PROGRESS_BAR_MAX, PROGRESS_BAR_MIN, progressLayout } from '../hooks/pane-swarm-grid'
-import { CWD, PANE_PROPS, wire } from './support'
+import { clampLines } from '../hooks/pane-text'
+import { CWD, PANE_PROPS, makePlan, wire } from './support'
 
 const NOW = 1_000_000
 
@@ -389,7 +390,7 @@ const drawnTexts = (node: unknown): string[] =>
 
 const livePane = () => ({ id: 'jev', title: 'Jev', isPlaced: true, isShown: true, isFocused: false })
 
-test('the compact plan block stays pinned under the tab bar on every tab', { options: { delegation: true }, timeoutMs: 30_000 }, async ($, on) => {
+test('every tab shows the plan progress once: the pinned block on three tabs and the full list on Tasks', { options: { delegation: true }, timeoutMs: 30_000 }, async ($, on) => {
   const plans = { value: [rawPlan('a', { title: 'Ship the pane' })] as unknown }
   setup(on, plans)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
@@ -397,15 +398,25 @@ test('the compact plan block stays pinned under the tab bar on every tab', { opt
   const ui = await jevUi($)
   for (const tab of ['agents', 'evidence', 'tasks', 'doctor']) {
     await ui.press({ key: `tab-${tab}` })
-    expect(await ui.findAll({ type: 'Box', key: 'plans-block' }), tab).toHaveLength(1)
-    expect(await ui.find({ type: 'Text', text: 'Plan · Ship the pane' }), tab).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'Stage 2/3 · Build' }), tab).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'Plan (2/5)' }), tab).toBeDefined()
+    expect(await ui.findAll({ type: 'Text', text: 'Plan (2/5)' }), tab).toHaveLength(1)
+    expect(await ui.findAll({ type: 'Text', text: 'Plan · Ship the pane' }), tab).toHaveLength(1)
+    expect(await ui.findAll({ type: 'Text', text: '40%' }), tab).toHaveLength(1)
     const header = await ui.find({ type: 'Box', key: 'pane-header' })
-    expect(drawnTexts(header), tab).toContain('Plan · Ship the pane')
-    expect(drawnTexts(header), tab).toContain('Plan (2/5)')
     const scroll = await ui.find({ type: 'Box', key: 'pane-scroll' })
-    if (tab !== 'tasks') expect(drawnTexts(scroll), tab).not.toContain('Plan · Ship the pane')
+    if (tab === 'tasks') {
+      expect(await ui.find({ type: 'Box', key: 'pane-top' }), tab).toBeUndefined()
+      expect(await ui.find({ type: 'Box', key: 'plans-block' }), tab).toBeUndefined()
+      expect(await ui.find({ type: 'Box', key: 'plans-list' }), tab).toBeDefined()
+      expect(drawnTexts(header), tab).not.toContain('Plan · Ship the pane')
+      expect(drawnTexts(scroll), tab).toContain('Plan · Ship the pane')
+      expect(drawnTexts(scroll), tab).toContain('Plan (2/5)')
+    } else {
+      expect(await ui.findAll({ type: 'Box', key: 'plans-block' }), tab).toHaveLength(1)
+      expect(await ui.find({ type: 'Box', key: 'plans-list' }), tab).toBeUndefined()
+      expect(drawnTexts(header), tab).toContain('Plan · Ship the pane')
+      expect(drawnTexts(header), tab).toContain('Plan (2/5)')
+      expect(drawnTexts(scroll), tab).not.toContain('Plan · Ship the pane')
+    }
   }
   await ui.unmount()
 
@@ -415,8 +426,75 @@ test('the compact plan block stays pinned under the tab bar on every tab', { opt
     await empty.press({ key: `tab-${tab}` })
     expect(await empty.find({ type: 'Box', key: 'pane-top' }), tab).toBeUndefined()
     expect(await empty.find({ type: 'Box', key: 'plans-block' }), tab).toBeUndefined()
+    expect(await empty.find({ type: 'Box', key: 'plans-list' }), tab).toBeUndefined()
   }
   await empty.unmount()
+})
+
+test('the plan block wraps long titles, stages, steps and notes into at most two lines inside the pane width', { options: { delegation: true }, timeoutMs: 30_000 }, async ($, on) => {
+  const longTitle = 'Ship the plan bars into the Jev pane without breaking layout'
+  const longStep = 'Rewrite the progress line so it keeps fitting when the pane is only forty columns wide'
+  const longNote = 'Waiting for your approval before the migration touches production data'
+  const plans = {
+    value: [
+      rawPlan('a', {
+        title: longTitle,
+        stages: [{ name: 'Research and design of the compact block for narrow panes', steps: [step(longStep, 'active')] }],
+      }),
+      rawPlan('b', { title: 'Needs input right now', state: 'needs_input', note: longNote, stages: [{ name: 'Only', steps: [step('Ask', 'active')] }] }),
+    ] as unknown,
+  }
+  setup(on, plans)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  const ui = await jevUi($, { bodyColumns: 40 })
+  const top = await ui.find({ type: 'Box', key: 'pane-top' })
+  const texts = drawnTexts(top)
+  expect(texts.length).toBeGreaterThan(0)
+  for (const text of texts) expect(text.length, text).toBeLessThanOrEqual(38)
+  const titleLines = clampLines(`Plan · ${longTitle}`, 38, 2)
+  expect(titleLines).toHaveLength(2)
+  for (const line of titleLines) expect(texts, line).toContain(line)
+  expect(titleLines[1]?.endsWith('…')).toBe(false)
+  const noteLines = clampLines(longNote, 38, 2)
+  for (const line of noteLines) expect(texts, line).toContain(line)
+  expect(noteLines[1]?.endsWith('…')).toBe(false)
+  const stepLines = clampLines(longStep, 36, 2)
+  expect(stepLines).toHaveLength(2)
+  for (const line of stepLines) expect(texts, line).toContain(line)
+  const stageLines = clampLines('Stage 1/1 · Research and design of the compact block for narrow panes', 38, 2)
+  for (const line of stageLines) expect(texts, line).toContain(line)
+  const headRoom = 38 - ('needs you'.length + 1)
+  for (const line of clampLines('Plan · Needs input right now', headRoom, 2)) expect(texts, line).toContain(line)
+
+  await ui.press({ key: 'tab-tasks' })
+  const listTexts = drawnTexts(await ui.find({ type: 'Box', key: 'plans-list' }))
+  for (const text of listTexts) expect(text.length, text).toBeLessThanOrEqual(38)
+  for (const line of titleLines) expect(listTexts, line).toContain(line)
+  for (const line of noteLines) expect(listTexts, line).toContain(line)
+  expect(await ui.findAll({ type: 'Text', text: 'Plan (0/1)' })).toHaveLength(2)
+  await ui.unmount()
+})
+
+test('tab labels join their badges with a single space', { options: { delegation: true }, timeoutMs: 30_000 }, async ($, on) => {
+  const plans = { value: [rawPlan('a'), rawPlan('b')] as unknown }
+  setup(on, plans)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  let ui = await jevUi($)
+  expect(drawnTexts(await ui.find({ type: 'Button', key: 'tab-tasks' })).join('')).toBe('Tasks · 2')
+  expect(drawnTexts(await ui.find({ type: 'Button', key: 'tab-agents' })).join('')).toBe('Agents')
+  await ui.unmount()
+
+  await makePlan($, { objective: 'Badge plan', tasks: [{ title: 'One', checks: ['bun test'] }, { title: 'Two', deps: ['One'], checks: ['bun test'] }] })
+  ui = await jevUi($)
+  expect(drawnTexts(await ui.find({ type: 'Button', key: 'tab-tasks' })).join('')).toBe('Tasks 0/2 · 2')
+  await ui.unmount()
+
+  plans.value = []
+  ui = await jevUi($)
+  expect(drawnTexts(await ui.find({ type: 'Button', key: 'tab-tasks' })).join('')).toBe('Tasks 0/2')
+  await ui.unmount()
 })
 
 test('a fourth plan collapses into a single line that leads to the tasks tab', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {

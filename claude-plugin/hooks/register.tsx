@@ -76,7 +76,7 @@ import {
 } from './delegation'
 import { persistClaudeUsage } from './routing-config'
 import { MOD_PANE_ID, crewModelNow, readModData, readPaneHeaderData, registerModPane } from './mod-pane'
-import { PlanBlock, notePaneGone, notePaneRender, readPlans, schedulePlanFade, visiblePlans } from './pane-plans'
+import { notePaneGone, notePaneRender, readPlans, schedulePlanFade, visiblePlans } from './pane-plans'
 import { PaneShell, TasksTab, tasksFallbackText } from './pane-tabs'
 import { attentionLines, bandText, isReapedLine } from './pane-rows'
 import { paneSessionStart, paneSpawned, paneToolCall, registerPaneVisual, registerProgressTool } from './pane-hooks'
@@ -2020,7 +2020,6 @@ export const register: Register = (on, options) => {
       headerLine: headerData.headerLine,
       isFocused: e.props.isFocused === true,
       onSelectTab: tab => update($, jevTabAtom, () => tab),
-      top: PlanBlock({ Box, Button, Text }, { plans: shownPlans, width: innerW, hideMore: true }),
       body: TasksTab({ Box, Button, Text }, {
         plans: shownPlans,
         plan: data.plan,

@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Timer } from 'claude-code'
 import { progressLine, sanitizeSwarmText } from './pane-swarm-grid'
 import type { SwarmGridKit } from './pane-swarm-grid'
+import { clampLines } from './pane-text'
 
 export type PlanStepStatus = 'pending' | 'active' | 'done' | 'error' | 'skipped'
 export type PlanStateName = 'running' | 'needs_input' | 'error' | 'done'
@@ -42,6 +43,7 @@ export const planMoreText = (count: number): string => `+${count} ${count === 1 
 
 export const PLAN_LINGER_MS = 5000
 export const PLAN_BLOCK_MAX = 3
+export const PLAN_TEXT_LINES = 2
 
 const PLAN_PARSE_MAX = 32
 const STAGE_MAX = 24
@@ -225,34 +227,56 @@ export function planLook(plan: PlanView, progress: PlanProgress): PlanLook {
   return { ...LOOK[plan.state], label: `${PLAN_TEXT.heading} (${count})`, shortLabel: count }
 }
 
+function wrappedText(kit: Pick<SwarmGridKit, 'Box' | 'Text'>, props: { keyBase: string; text: string; width: number } & Record<string, unknown>) {
+  const { Box, Text } = kit
+  const { keyBase, text, width, ...style } = props
+  const lines = clampLines(text, Math.max(4, width), PLAN_TEXT_LINES)
+  return lines.map((line, idx) => (
+    <Box key={`${keyBase}-${idx}`} width={width}>
+      <Text {...style} wrap="truncate-end">
+        {line}
+      </Text>
+    </Box>
+  ))
+}
+
+const TAG_INLINE_MIN = 20
+
 function planHeader(kit: Pick<SwarmGridKit, 'Box' | 'Text'>, plan: PlanView, look: PlanLook, width: number) {
   const { Box, Text } = kit
+  const tagRoom = look.tag === null ? 0 : look.tag.length + 1
+  const inlineTag = look.tag !== null && width - tagRoom >= TAG_INLINE_MIN
+  const lines = clampLines(`${PLAN_TEXT.heading} · ${plan.title}`, Math.max(8, inlineTag ? width - tagRoom : width), PLAN_TEXT_LINES)
+  const tagText = look.tag === null ? null : (
+    <Text color={look.color === 'success' ? undefined : look.color} dimColor={look.color === 'success'} tabular wrap="truncate-end">
+      {look.tag}
+    </Text>
+  )
   return (
-    <Box key={`plan-head-${plan.id}`} flexDirection="row" justifyContent="space-between" columnGap={1} width={width}>
-      <Box flexShrink={1} overflow="hidden">
-        <Text weight="semibold" color="suggestion" wrap="truncate-end">
-          {`${PLAN_TEXT.heading} · ${plan.title}`}
-        </Text>
-      </Box>
-      {look.tag !== null && (
-        <Box flexShrink={0}>
-          <Text color={look.color === 'success' ? undefined : look.color} dimColor={look.color === 'success'} tabular>
-            {look.tag}
-          </Text>
+    <Box key={`plan-head-${plan.id}`} flexDirection="column" width={width}>
+      {lines.map((line, idx) => (
+        <Box key={`plan-head-${plan.id}-${idx}`} flexDirection="row" justifyContent="space-between" columnGap={1} width={width}>
+          <Box flexShrink={1} overflow="hidden">
+            <Text weight="semibold" color="suggestion" wrap="truncate-end">
+              {line}
+            </Text>
+          </Box>
+          {idx === 0 && inlineTag && <Box flexShrink={0}>{tagText}</Box>}
         </Box>
-      )}
+      ))}
+      {!inlineTag && tagText !== null && <Box key={`plan-tag-${plan.id}`} width={width}>{tagText}</Box>}
     </Box>
   )
 }
 
 export function PlanBlock(
   kit: Pick<SwarmGridKit, 'Box' | 'Button' | 'Text'>,
-  props: { plans: readonly PlanView[]; width: number; onMore?: () => void | Promise<unknown>; hideMore?: boolean },
+  props: { plans: readonly PlanView[]; width: number; onMore?: () => void | Promise<unknown> },
 ) {
   const { Box, Button, Text } = kit
   const { width } = props
   const plans = props.plans.slice(0, PLAN_BLOCK_MAX)
-  const hidden = props.hideMore === true ? 0 : props.plans.length - plans.length
+  const hidden = props.plans.length - plans.length
   if (plans.length === 0) return null
   return (
     <Box key="plans-block" flexDirection="column" rowGap={1} width={width}>
@@ -265,26 +289,25 @@ export function PlanBlock(
         return (
           <Box key={`plan-${plan.id}`} flexDirection="column" width={width}>
             {planHeader({ Box, Text }, plan, look, width)}
-            {stage !== null && (
-              <Text key={`plan-stage-${plan.id}`} dimColor wrap="truncate-end">
-                {stage}
-              </Text>
-            )}
+            {stage !== null &&
+              wrappedText({ Box, Text }, { keyBase: `plan-stage-${plan.id}`, text: stage, width, dimColor: true })}
             {progress.active !== null && (
               <Box key={`plan-active-${plan.id}`} flexDirection="row" columnGap={1} width={width}>
                 <Box flexShrink={0}>
                   <Text color={alert ? look.color : activeMark.color}>{activeMark.glyph}</Text>
                 </Box>
-                <Box flexShrink={1} overflow="hidden">
-                  <Text wrap="truncate-end">{progress.active}</Text>
+                <Box flexDirection="column" flexShrink={1} overflow="hidden">
+                  {clampLines(progress.active, Math.max(4, width - 2), PLAN_TEXT_LINES).map((line, idx) => (
+                    <Text key={`plan-active-${plan.id}-${idx}`} wrap="truncate-end">
+                      {line}
+                    </Text>
+                  ))}
                 </Box>
               </Box>
             )}
-            {alert && plan.note !== null && (
-              <Text key={`plan-note-${plan.id}`} color={look.color} wrap="truncate-end">
-                {plan.note}
-              </Text>
-            )}
+            {alert &&
+              plan.note !== null &&
+              wrappedText({ Box, Text }, { keyBase: `plan-note-${plan.id}`, text: plan.note, width, color: look.color })}
             {(progress.total > 0 || plan.state === 'done') &&
               progressLine(
                 { Box, Text },
@@ -313,22 +336,23 @@ export function PlanBlock(
   )
 }
 
-export function PlansList(kit: Pick<SwarmGridKit, 'Box' | 'Text'>, props: { plans: readonly PlanView[]; width: number; barFrom?: number }) {
+export function PlansList(kit: Pick<SwarmGridKit, 'Box' | 'Text'>, props: { plans: readonly PlanView[]; width: number }) {
   const { Box, Text } = kit
   const { plans, width } = props
-  const barFrom = props.barFrom ?? 0
   if (plans.length === 0) return null
   const room = Math.max(12, width - 6)
   return (
     <Box key="plans-list" flexDirection="column" rowGap={1} width={width}>
-      {plans.map((plan, planIdx) => {
+      {plans.map(plan => {
         const progress = planProgress(plan)
         const look = planLook(plan, progress)
         return (
           <Box key={`plist-${plan.id}`} flexDirection="column" width={width}>
             {planHeader({ Box, Text }, plan, look, width)}
-            {planIdx >= barFrom &&
-              (progress.total > 0 || plan.state === 'done') &&
+            {(plan.state === 'needs_input' || plan.state === 'error') &&
+              plan.note !== null &&
+              wrappedText({ Box, Text }, { keyBase: `plist-note-${plan.id}`, text: plan.note, width, color: look.color })}
+            {(progress.total > 0 || plan.state === 'done') &&
               progressLine(
                 { Box, Text },
                 {
@@ -345,9 +369,16 @@ export function PlansList(kit: Pick<SwarmGridKit, 'Box' | 'Text'>, props: { plan
               const stageSettled = stage.steps.length > 0 && stage.steps.every(step => isSettled(step.status))
               return (
                 <Box key={`plist-${plan.id}-s${stageIdx}`} flexDirection="column" width={width}>
-                  <Text weight="medium" dimColor={stageSettled} wrap="truncate-end">
-                    {`${PLAN_TEXT.stage} ${stageIdx + 1}/${plan.stages.length} · ${stage.name}`}
-                  </Text>
+                  {wrappedText(
+                    { Box, Text },
+                    {
+                      keyBase: `plist-${plan.id}-s${stageIdx}-name`,
+                      text: `${PLAN_TEXT.stage} ${stageIdx + 1}/${plan.stages.length} · ${stage.name}`,
+                      width,
+                      weight: 'medium',
+                      dimColor: stageSettled,
+                    },
+                  )}
                   {stage.steps.map((step, stepIdx) => {
                     const mark = STEP_MARK[step.status]
                     const showSubs = step.status === 'active' || step.status === 'error'

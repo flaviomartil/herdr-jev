@@ -121,6 +121,8 @@ test('a 90% weekly quota is the only coloured figure in the pane header and the 
   expect((await ui.find({ type: 'Text', text: '↓1.9M' }))?.props.dimColor).toBe(true)
   expect(await ui.find({ type: 'Text', text: 'Progress' })).toBeUndefined()
   expect((await ui.find({ type: 'Text', text: '1/1' }))?.props.dimColor).toBe(true)
+  await ui.press({ key: 'tab-tasks' })
+  expect((await ui.find({ type: 'Text', text: 'week 90%' }))?.props.color).toBe('warning')
   await ui.unmount()
 })
 
@@ -128,6 +130,8 @@ test('a 96% weekly quota turns red', { options: { delegation: true }, timeoutMs:
   await finishOne($, on, 'All good', 90_000, [{ kind: 'seven_day', percentUsed: 96 }])
   const ui = await jevUi($)
   expect((await ui.find({ type: 'Text', text: '7d 96%' }))?.props.color).toBe('error')
+  await ui.press({ key: 'tab-tasks' })
+  expect((await ui.find({ type: 'Text', text: 'week 96%' }))?.props.color).toBe('error')
   await ui.unmount()
 })
 

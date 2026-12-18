@@ -77,7 +77,7 @@ import {
   setRoutingPin,
   unsetRoutingPin,
 } from './routing-config'
-import { costText } from './visual'
+import { costText, levelHue } from './visual'
 
 export const MOD_PANE_ID = 'jev'
 const ROSTER_FILE = '.config/jev/roster.json'
@@ -614,8 +614,10 @@ const PHASE_WORD = { explore: 'exploring', implement: 'implementing', verify: 'v
 const EXPAND_LINES = 8
 const LIMIT_LABEL: Record<string, string> = { five_hour: '5h', seven_day: '7d' }
 const limitLabel = (kind: string): string => LIMIT_LABEL[kind] ?? kind.replace(/_/g, ' ')
-const limitTone = (pct: number): { color?: string; dimColor?: boolean } =>
-  pct >= 95 ? { color: 'error' } : pct >= 85 ? { color: 'warning' } : { dimColor: true }
+export const limitTone = (pct: number): { color?: string; dimColor?: boolean } => {
+  const hue = levelHue(pct)
+  return hue === 'dim' ? { dimColor: true } : { color: hue }
+}
 
 function sleekBar(kit: { Box: any; Text: any }, key: string, percent: number, color: string, width = 12) {
   const { Box, Text } = kit

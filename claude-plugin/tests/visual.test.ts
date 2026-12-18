@@ -55,12 +55,13 @@ test('token counts are compact', () => {
   expect(compact(1_200_000)).toBe('1.2M')
 })
 
-test('thresholds colour 70 as warning and 90 as error and leave the rest dim', () => {
+test('thresholds colour 85 as warning and 95 as error and leave the rest dim', () => {
   expect(levelHue(0)).toBe('dim')
-  expect(levelHue(69.9)).toBe('dim')
-  expect(levelHue(70)).toBe('warning')
-  expect(levelHue(89.9)).toBe('warning')
-  expect(levelHue(90)).toBe('error')
+  expect(levelHue(70)).toBe('dim')
+  expect(levelHue(84.9)).toBe('dim')
+  expect(levelHue(85)).toBe('warning')
+  expect(levelHue(94.9)).toBe('warning')
+  expect(levelHue(95)).toBe('error')
   expect(levelHue(100)).toBe('error')
 })
 
@@ -78,10 +79,10 @@ test('usage keeps only what the engine reported and never invents a zero', () =>
 
 test('usage parts are a context bar with tokens over window and the two quota windows', () => {
   const parts = usageParts(usageOf({ tokens: 120_000, window: 200_000, percent: 60 }, [
-    { kind: 'seven_day', percentUsed: 81.2 },
+    { kind: 'seven_day', percentUsed: 88.2 },
     { kind: 'five_hour', percentUsed: 23.4 },
   ]))
-  expect(parts.map(one => one.text)).toEqual(['ctx ██████░░░░ 120k/200k', '5h 23%', 'week 81%'])
+  expect(parts.map(one => one.text)).toEqual(['ctx ██████░░░░ 120k/200k', '5h 23%', 'week 88%'])
   expect(parts.map(one => one.hue)).toEqual(['dim', 'dim', 'warning'])
   expect(usageParts(null)).toEqual([])
   expect(usageParts(usageOf({}, [{ kind: 'seven_day', percentUsed: 3 }])).map(one => one.key)).toEqual(['seven_day'])
@@ -233,20 +234,20 @@ test('session.measure pushes new figures and the footer colours them by threshol
   seen.usage.context = { tokens: 20_000, window: 200_000, percent: 10 }
   await start($)
   await $.session.measure({
-    context: { tokens: 185_000, window: 200_000, percent: 92.5 },
+    context: { tokens: 195_000, window: 200_000, percent: 97.5 },
     rateLimits: [
-      { kind: 'five_hour', percentUsed: 71 },
+      { kind: 'five_hour', percentUsed: 88 },
       { kind: 'seven_day', percentUsed: 95.2 },
     ],
     changed: ['context', 'rateLimits'],
   })
   const ui = await paneUi($)
   const ctx = await ui.find({ type: 'Text', text: /^ctx / })
-  expect(ctx?.text).toBe('ctx █████████░ 185k/200k')
+  expect(ctx?.text).toBe('ctx ██████████ 195k/200k')
   expect(ctx?.props.color).toBe('error')
-  expect((await ui.find({ type: 'Text', text: '5h 71%' }))?.props.color).toBe('warning')
+  expect((await ui.find({ type: 'Text', text: '5h 88%' }))?.props.color).toBe('warning')
   expect((await ui.find({ type: 'Text', text: 'week 95%' }))?.props.color).toBe('error')
-  expect(seen.state.get('herdr-jev.usage')).toMatchObject({ tokens: 185_000, window: 200_000, percent: 92.5 })
+  expect(seen.state.get('herdr-jev.usage')).toMatchObject({ tokens: 195_000, window: 200_000, percent: 97.5 })
   await ui.unmount()
 })
 
