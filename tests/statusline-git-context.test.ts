@@ -191,7 +191,8 @@ const CLEAN_ENV = Object.fromEntries(Object.entries(process.env).filter(([key]) 
 
 function git(cwd: string, ...args: string[]): string {
   const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
-  return execFileSync("git", [...identity, ...args], { cwd, env: CLEAN_ENV, encoding: "utf8" }).trim();
+  const env = { ...CLEAN_ENV, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  return execFileSync("git", [...identity, ...args], { cwd, env, encoding: "utf8" }).trim();
 }
 
 function readStatuses(cwds: string[], env: NodeJS.ProcessEnv = CLEAN_ENV): Array<StatusLineGitInfo | null> {
