@@ -1,11 +1,14 @@
 import { basename, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
-import { readGridWorkerRecords, readAllGridWorkerRecords, pruneGridWorkers, settleDeadRecords, updateGridWorkers, type GridWorkerRecord } from "./launcher.js";
+import { readGridWorkerRecords, readAllGridWorkerRecords, pruneGridWorkers, settleDeadRecords, updateGridWorkers, gridFileMtimeMs, type GridWorkerRecord } from "./launcher.js";
 import { readOverview, matchRunForPane, formatOverviewRun } from "./overview.js";
 import { listRunHistory, type RunHistoryEntry } from "../orchestration/run-history.js";
-import { createHerdrClient, type HerdrClient } from "./client.js";
+import { createHerdrClient, createProcessCommandAdapter, type HerdrClient } from "./client.js";
 import { isTestGuardActive } from "./state-dir.js";
 import { listHarnessRunsAsync, type HarnessWorkerRun } from "../harness/bridge.js";
+import { canonicalSocketPath, probeSocket, readSocketInstance } from "./server-identity.js";
+import { resolveHerdrSocketPath } from "./socket.js";
+import { classifyRecord, observeQuiet, sameListingSource, type ListingSource, type LivePane, type PaneListing, type QuietObservation, type RecordVerdict, type ServerAccess } from "./stale-records.js";
 
 export type AgentState = "blocked" | "working" | "idle" | "done" | "unknown";
 
@@ -26,6 +29,8 @@ export interface AgentRow {
   runState?: string;
   role?: string;
   effort?: string;
+  dead?: true;
+  stale?: true;
 }
 
 export interface AgentProjectGroup {
@@ -50,6 +55,14 @@ export interface AgentsViewDeps {
   client?: HerdrClient;
   herdrClient?: HerdrClient;
   harnessRuns?: readonly HarnessWorkerRun[] | null;
+  showAll?: boolean;
+  access?: ServerAccess;
+}
+
+export interface AgentsView {
+  groups: AgentProjectGroup[];
+  hiddenDead: number;
+  hiddenStale: number;
 }
 
 const HARNESS_RUNS_TIMEOUT_MS = 3_000;
@@ -101,7 +114,7 @@ function stageAgentState(state: string): AgentState {
   return "unknown";
 }
 
-function parseLivePanes(stdout: string): Array<{ paneId: string; terminalId?: string }> | null {
+export function parseLivePanes(stdout: string): LivePane[] | null {
   if (!stdout || !stdout.trim()) return null;
   let parsed: any = null;
   try {
@@ -137,10 +150,87 @@ function parseLivePanes(stdout: string): Array<{ paneId: string; terminalId?: st
   return null;
 }
 
+export async function readServerListing(client: HerdrClient): Promise<PaneListing | null> {
+  try {
+    if (!client.listPanes) return null;
+    const res = await client.listPanes();
+    if (!res.ok) return null;
+    const panes = parseLivePanes(res.stdout);
+    return panes ? { scope: "all", panes } : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function readBoundListing(client: HerdrClient, access: Pick<ServerAccess, "listingSource">): Promise<PaneListing | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const before = access.listingSource();
+    const listing = await readServerListing(client);
+    if (!listing) return null;
+    if (sameListingSource(before, access.listingSource())) return { ...listing, source: before };
+  }
+  return null;
+}
+
+const REMOTE_LISTING_TIMEOUT_MS = 10_000;
+const DEFAULT_PROBE_RECHECK_MS = 1_000;
+const MAX_PROBE_RECHECK_MS = 30_000;
+
+export function probeRecheckDelayMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.HERDR_JEV_PROBE_RECHECK_MS?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return DEFAULT_PROBE_RECHECK_MS;
+  return Math.min(Number(raw), MAX_PROBE_RECHECK_MS);
+}
+
+export function createServerAccess(env: NodeJS.ProcessEnv = process.env, overrides: Partial<ServerAccess> = {}): ServerAccess {
+  const listings = new Map<string, Promise<PaneListing | null>>();
+  const observations = new Map<string, Promise<QuietObservation>>();
+  const access: ServerAccess = {
+    listingSource: () => {
+      const resolved = resolveHerdrSocketPath(env);
+      if (!resolved) return null;
+      const socket = canonicalSocketPath(resolved);
+      const found = readSocketInstance(socket);
+      return found.kind === "present" && !found.weak ? { socket, instance: found.instance } : null;
+    },
+    listAt: (socket, fresh) => {
+      let found = fresh ? undefined : listings.get(socket);
+      if (!found) {
+        const scoped: NodeJS.ProcessEnv = { ...env, HERDR_SOCKET_PATH: socket };
+        delete scoped.HERDR_SESSION;
+        found = readServerListing(createHerdrClient(createProcessCommandAdapter({ env: scoped, timeoutMs: REMOTE_LISTING_TIMEOUT_MS })));
+        listings.set(socket, found);
+      }
+      return found;
+    },
+    probe: (socket) => probeSocket(socket),
+    settle: () => new Promise((done) => setTimeout(done, probeRecheckDelayMs(env))),
+    quiet: (socket) => {
+      let found = observations.get(socket);
+      if (!found) {
+        found = observeQuiet(access, socket);
+        observations.set(socket, found);
+      }
+      return found;
+    },
+    readInstance: readSocketInstance,
+    canonical: (socket) => canonicalSocketPath(socket),
+    ...overrides,
+  };
+  return access;
+}
+
 export async function buildAgentsView(
   callerPaneId?: string,
   deps?: AgentsViewDeps,
 ): Promise<AgentProjectGroup[]> {
+  return (await buildAgentsViewDetailed(callerPaneId, deps)).groups;
+}
+
+export async function buildAgentsViewDetailed(
+  callerPaneId?: string,
+  deps?: AgentsViewDeps,
+): Promise<AgentsView> {
   const git = deps?.git ?? deps?.gitRunner ?? defaultGitRunner;
   let workers: GridWorkerRecord[] = [];
   if (deps?.workers) {
@@ -154,15 +244,22 @@ export async function buildAgentsView(
   }
 
   const herdr = deps?.client ?? deps?.herdrClient ?? (deps?.workers || deps?.stateDir ? undefined : createHerdrClient());
-  let livePanes: Array<{ paneId: string; terminalId?: string }> | null = null;
+  const access = deps?.access ?? createServerAccess(process.env, deps?.client || deps?.herdrClient ? { listAt: async () => null } : {});
+  let livePanes: LivePane[] | null = null;
   let liveScope: "all" | "tab" = "all";
+  let liveSource: ListingSource | null = null;
+  let liveSourceStable = true;
   const fallbackCaller = callerPaneId ?? process.env.HERDR_PANE_ID;
   if (herdr) {
     try {
       if (herdr.listPanes) {
-        const res = await herdr.listPanes();
-        if (res.ok) {
-          livePanes = parseLivePanes(res.stdout);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const before = access.listingSource();
+          const res = await herdr.listPanes();
+          livePanes = res.ok ? parseLivePanes(res.stdout) : null;
+          liveSourceStable = sameListingSource(before, access.listingSource());
+          liveSource = before;
+          if (liveSourceStable || !livePanes) break;
         }
       }
       if (!livePanes && herdr.paneLayout && fallbackCaller) {
@@ -228,6 +325,27 @@ export async function buildAgentsView(
       } catch {
       }
     }
+  }
+
+  const listing: PaneListing | null = livePanes && liveSourceStable ? { scope: liveScope, panes: livePanes, source: liveSource } : null;
+  const now = deps?.now ?? Date.now();
+  const fileAgeOf = (worker: GridWorkerRecord): number | null => {
+    const owner = worker.callerPaneId ?? fallbackCaller;
+    const modified = owner ? gridFileMtimeMs(owner, deps?.stateDir) : null;
+    return modified === null ? null : now - modified;
+  };
+  const verdicts = new Map<GridWorkerRecord, RecordVerdict["kind"]>();
+  for (const worker of workers) {
+    verdicts.set(worker, (await classifyRecord(worker, listing, access, { fileAgeMs: worker.server ? null : fileAgeOf(worker) })).kind);
+  }
+  const provenDead = new Set(workers.filter((worker) => verdicts.get(worker) === "dead"));
+  const staleLegacy = new Set(workers.filter((worker) => verdicts.get(worker) === "stale"));
+  let hiddenDead = 0;
+  let hiddenStale = 0;
+  if (!deps?.showAll && (provenDead.size > 0 || staleLegacy.size > 0)) {
+    hiddenDead = provenDead.size;
+    hiddenStale = staleLegacy.size;
+    workers = workers.filter((worker) => !provenDead.has(worker) && !staleLegacy.has(worker));
   }
 
   let overviewData: any[] = [];
@@ -363,6 +481,8 @@ export async function buildAgentsView(
       ...(worker.runId && runState ? { runState } : {}),
       ...(role ? { role } : {}),
       ...(effort ? { effort } : {}),
+      ...(provenDead.has(worker) ? { dead: true as const } : {}),
+      ...(staleLegacy.has(worker) ? { stale: true as const } : {}),
     };
 
     const groupRows = groupsMap.get(project) ?? [];
@@ -412,7 +532,7 @@ export async function buildAgentsView(
     result.push({ project, rows });
   }
 
-  return result;
+  return { groups: result, hiddenDead, hiddenStale };
 }
 
 export function formatAgentsTable(groups: AgentProjectGroup[]): string {
@@ -435,7 +555,7 @@ export function formatAgentsTable(groups: AgentProjectGroup[]): string {
     lines.push(header);
     for (const r of group.rows) {
       const slotStr = String(r.slot).padEnd(3);
-      const stateText = r.state.padEnd(8);
+      const stateText = (r.dead ? "dead" : r.stale ? "stale" : r.state).padEnd(8);
       const stateStr = r.loud ? `\x1b[7m\x1b[31m${stateText}\x1b[0m` : stateText;
       const counts = countsOf(r).padEnd(countsWidth);
       const handle = (r.handle ?? "-").padEnd(handleWidth);

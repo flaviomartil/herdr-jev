@@ -79,7 +79,8 @@ import { systemPromptParts } from "./routing/prompt.js";
 import { readOverview } from "./herdr/overview.js";
 import { runRadar } from "./herdr/radar.js";
 import { buildDailyReport, formatDailyText, formatDailyMarkdown, writeDailyMarkdown } from "./herdr/daily.js";
-import { buildAgentsView, formatAgentsTable } from "./herdr/agents.js";
+import { buildAgentsViewDetailed, formatAgentsTable } from "./herdr/agents.js";
+import { agentsPruneJson, applyAgentsPrune, describeAgentsPrune, planAgentsPrune } from "./herdr/agents-prune.js";
 import { assertRunId, formatRunHistory, listRunHistory, mergeRunHistory } from "./orchestration/run-history.js";
 import { parseListLimit, peerBroadcastFailed } from "./cli-support.js";
 import { studio, studioEventPane } from "./herdr/studio.js";
@@ -631,20 +632,45 @@ program
     await runOverviewCommand(options, false);
   });
 
-program
+const agentsCommand = program
   .command("agents", { hidden: true })
   .description("Show tracked swarm agents grouped by project with live state, git change counts, and run history")
   .option("--caller <pane>", "Caller pane ID")
-  .option("--all", "Show agents for all callers")
+  .option("--all", "Show agents for all callers, including records proven dead or stale")
   .option("--json", "Output compact JSON")
-  .action(async (options: { caller?: string; all?: boolean; json?: boolean }) => {
+  .option("--with-hidden", "With --json, output {groups, hidden: {total, dead, stale}} instead of the bare groups array")
+  .action(async (options: { caller?: string; all?: boolean; json?: boolean; withHidden?: boolean }) => {
     const callerPaneId = options.all ? undefined : (options.caller ?? process.env.HERDR_PANE_ID);
-    const groups = await buildAgentsView(callerPaneId);
+    const { groups, hiddenDead, hiddenStale } = await buildAgentsViewDetailed(callerPaneId, { showAll: !!options.all });
     if (options.json) {
-      console.log(JSON.stringify(groups));
+      console.log(JSON.stringify(options.withHidden ? { groups, hidden: { total: hiddenDead + hiddenStale, dead: hiddenDead, stale: hiddenStale } } : groups));
       return;
     }
     console.log(formatAgentsTable(groups));
+    const hidden = hiddenDead + hiddenStale;
+    if (hidden > 0) {
+      const parts = [...(hiddenDead > 0 ? [`${hiddenDead} proven dead`] : []), ...(hiddenStale > 0 ? [`${hiddenStale} stale`] : [])];
+      console.log(`\n${hidden} hidden (${parts.join(", ")}) · agents --all shows them`);
+    }
+  });
+
+agentsCommand
+  .command("prune")
+  .description("Remove tracked worker records proven dead (their Herdr server is gone and their pane does not exist). Dry run unless --apply")
+  .option("--apply", "Remove the records instead of only listing them")
+  .option("--dry-run", "List what would be removed without changing anything (default)")
+  .option("--json", "Output JSON")
+  .action(async (_options: unknown, command: Command) => {
+    const options = command.optsWithGlobals<{ apply?: boolean; dryRun?: boolean; json?: boolean }>();
+    if (options.apply && options.dryRun) {
+      console.error("agents prune: --apply and --dry-run cannot be combined");
+      process.exitCode = 2;
+      return;
+    }
+    const plan = await planAgentsPrune();
+    const result = options.apply ? applyAgentsPrune(plan) : undefined;
+    console.log(options.json ? JSON.stringify(agentsPruneJson(plan, result)) : describeAgentsPrune(plan, result));
+    if (result && result.failures.length > 0) process.exitCode = 1;
   });
 
 program
