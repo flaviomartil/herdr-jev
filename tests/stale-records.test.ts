@@ -9,9 +9,9 @@ import { applyAgentsPrune, describeAgentsPrune, planAgentsPrune } from "../src/h
 import type { HerdrClient } from "../src/herdr/client.js";
 import { gridStatePath, launchStageInHerdr, readGridWorkerRecords, updateGridWorkers, writeGridWorkers, type GridWorkerRecord } from "../src/herdr/launcher.js";
 import { currentServerIdentity, readSocketInstance, serverInstanceState, type HerdrServerIdentity, type SocketInstance, type SocketProbeResult } from "../src/herdr/server-identity.js";
-import { classifyRecord, observeQuiet, STALE_AFTER_MS, type PaneListing, type ServerAccess } from "../src/herdr/stale-records.js";
+import { classifyRecord, observeQuiet, STALE_AFTER_MS, type ListingSource, type PaneListing, type ServerAccess } from "../src/herdr/stale-records.js";
 import { localBackend } from "../src/harness/backend/local/index.js";
-import { assertNoRealHomeStateLeaks, createTestStateDir, writeFakeBin } from "./helpers.js";
+import { assertNoRealHomeStateLeaks, createTempHome, createTestStateDir, homeEnv, writeFakeBin } from "./helpers.js";
 
 const REPO_DIR = resolve(import.meta.dir, "..");
 const HOUR_MS = 60 * 60 * 1000;
@@ -44,6 +44,16 @@ const oldServer = (path: string): HerdrServerIdentity => ({ socket: path, instan
 
 const listingOf = (...paneIds: string[]): PaneListing => ({ scope: "all", panes: paneIds.map((paneId) => ({ paneId })) });
 
+function sourceAt(socket: string | null): () => ListingSource | null {
+  return () => {
+    if (!socket) return null;
+    const found = readSocketInstance(socket);
+    return found.kind === "present" && !found.weak ? { socket, instance: found.instance } : null;
+  };
+}
+
+const listingFrom = (socket: string, ...paneIds: string[]): PaneListing => ({ ...listingOf(...paneIds), source: sourceAt(socket)() });
+
 const clientListing = (...paneIds: string[]): HerdrClient => ({
   listPanes: async () => ({ ok: true, code: 0, stderr: "", stdout: JSON.stringify({ result: { panes: paneIds.map((pane_id) => ({ pane_id })) } }) }),
 }) as unknown as HerdrClient;
@@ -53,7 +63,7 @@ const failingClient = (): HerdrClient => ({
 }) as unknown as HerdrClient;
 
 function accessFor(overrides: Partial<ServerAccess> = {}): ServerAccess {
-  return createServerAccess({ ...process.env }, { currentSocket: null, listAt: async () => null, probe: async () => "unknown", settle: async () => {}, ...overrides });
+  return createServerAccess({ ...process.env }, { listingSource: () => null, listAt: async () => null, probe: async () => "unknown", settle: async () => {}, ...overrides });
 }
 
 function probeSequence(...results: SocketProbeResult[]): { probe: (socket: string) => Promise<SocketProbeResult>; calls: () => number } {
@@ -131,7 +141,6 @@ describe("server identity", () => {
 
 describe("classifyRecord", () => {
   const unreachable = accessFor();
-  const sameEndpoint = (socket: string) => accessFor({ currentSocket: socket });
 
   test("a pane that is listed is alive even when its server identity no longer matches", async () => {
     const path = socketFile();
@@ -163,18 +172,18 @@ describe("classifyRecord", () => {
 
   test("a server that is replaced, with the pane missing from the listing of that same server, is dead", async () => {
     const path = socketFile();
-    expect(await classifyRecord({ paneId: "w1:p2", server: oldServer(path) }, listingOf("w9:p1"), sameEndpoint(path))).toEqual({ kind: "dead", server: oldServer(path), serverState: "replaced" });
+    expect(await classifyRecord({ paneId: "w1:p2", server: oldServer(path) }, listingFrom(path, "w9:p1"), unreachable)).toEqual({ kind: "dead", server: oldServer(path), serverState: "replaced" });
   });
 
   test("is not dead while the server that created it is still the one at its socket", async () => {
     const path = socketFile();
-    expect(await classifyRecord({ paneId: "w1:p2", server: identityOf(path) }, listingOf("w9:p1"), sameEndpoint(path))).toEqual({ kind: "unverifiable", reason: "server_still_present" });
+    expect(await classifyRecord({ paneId: "w1:p2", server: identityOf(path) }, listingFrom(path, "w9:p1"), unreachable)).toEqual({ kind: "unverifiable", reason: "server_still_present" });
   });
 
   test("is not dead when the socket cannot be inspected", async () => {
     const path = socketFile();
-    const access = accessFor({ currentSocket: path, readInstance: () => ({ kind: "unknown" }) });
-    expect(await classifyRecord({ paneId: "w1:p2", server: oldServer(path) }, listingOf("w9:p1"), access)).toEqual({ kind: "unverifiable", reason: "server_unknown" });
+    const access = accessFor({ readInstance: () => ({ kind: "unknown" }) });
+    expect(await classifyRecord({ paneId: "w1:p2", server: oldServer(path) }, listingFrom(path, "w9:p1"), access)).toEqual({ kind: "unverifiable", reason: "other_server_unreachable" });
   });
 
   test("is not dead without a server-wide listing", async () => {
@@ -186,49 +195,48 @@ describe("classifyRecord", () => {
   test("a weak identity is never used to call a record dead", async () => {
     const path = socketFile();
     const record = { paneId: "w1:p2", server: { ...oldServer(path), weak: true as const } };
-    expect(await classifyRecord(record, listingOf("w9:p1"), sameEndpoint(path))).toEqual({ kind: "unverifiable", reason: "weak_identity" });
+    expect(await classifyRecord(record, listingFrom(path, "w9:p1"), unreachable)).toEqual({ kind: "unverifiable", reason: "weak_identity" });
     expect(await classifyRecord(record, listingOf("w9:p1"), accessFor({ probe: async () => "nothing_listening" }))).toEqual({ kind: "unverifiable", reason: "weak_identity" });
   });
 
   describe("a record of server A seen from the listing of server B", () => {
     const record = (socket: string): GridWorkerRecord => ({ paneId: "wA:p2", server: oldServer(socket) });
-    const listingOfB = listingOf("wB:p1");
 
     test("is never dead while something still listens at the socket of A", async () => {
       const a = socketFile("a.sock");
       const b = socketFile("b.sock");
       for (const probe of ["listening", "unknown"] as const) {
-        expect(await classifyRecord(record(a), listingOfB, accessFor({ currentSocket: b, probe: async () => probe }))).toEqual({ kind: "unverifiable", reason: "other_server_unreachable" });
+        expect(await classifyRecord(record(a), listingFrom(b, "wB:p1"), accessFor({ listingSource: sourceAt(b), probe: async () => probe }))).toEqual({ kind: "unverifiable", reason: "other_server_unreachable" });
       }
     });
 
     test("is never dead after a handoff that recreated the socket of A and kept the pane", async () => {
       const a = socketFile("a.sock");
       const b = socketFile("b.sock");
-      const access = accessFor({ currentSocket: b, listAt: async (socket) => (socket === a ? listingOf("wA:p2") : null) });
-      expect(await classifyRecord(record(a), listingOfB, access)).toEqual({ kind: "alive" });
+      const access = accessFor({ listingSource: sourceAt(b), listAt: async (socket) => (socket === a ? listingOf("wA:p2") : null) });
+      expect(await classifyRecord(record(a), listingFrom(b, "wB:p1"), access)).toEqual({ kind: "alive" });
     });
 
     test("is dead when the listing of A itself lacks the pane and A was replaced", async () => {
       const a = socketFile("a.sock");
       const b = socketFile("b.sock");
-      const access = accessFor({ currentSocket: b, listAt: async () => listingOf("wA:p9") });
-      expect(await classifyRecord(record(a), listingOfB, access)).toEqual({ kind: "dead", server: oldServer(a), serverState: "replaced" });
+      const access = accessFor({ listingSource: sourceAt(b), listAt: async () => listingOf("wA:p9") });
+      expect(await classifyRecord(record(a), listingFrom(b, "wB:p1"), access)).toEqual({ kind: "dead", server: oldServer(a), serverState: "replaced" });
     });
 
     test("is kept when the listing of A lacks the pane but A is still the same instance", async () => {
       const a = socketFile("a.sock");
       const b = socketFile("b.sock");
       const server = identityOf(a);
-      const access = accessFor({ currentSocket: b, listAt: async () => listingOf("wA:p9") });
-      expect(await classifyRecord({ paneId: "wA:p2", server }, listingOfB, access)).toEqual({ kind: "unverifiable", reason: "server_still_present" });
+      const access = accessFor({ listingSource: sourceAt(b), listAt: async () => listingOf("wA:p9") });
+      expect(await classifyRecord({ paneId: "wA:p2", server }, listingFrom(b, "wB:p1"), access)).toEqual({ kind: "unverifiable", reason: "server_still_present" });
     });
 
     test("is dead only when nothing listens at the recorded socket path", async () => {
       const a = join(sandbox, "gone-a.sock");
       const b = socketFile("b.sock");
-      const access = accessFor({ currentSocket: b, probe: async (socket) => (socket === a ? "nothing_listening" : "listening") });
-      expect(await classifyRecord(record(a), listingOfB, access)).toEqual({ kind: "dead", server: oldServer(a), serverState: "gone" });
+      const access = accessFor({ listingSource: sourceAt(b), probe: async (socket) => (socket === a ? "nothing_listening" : "listening") });
+      expect(await classifyRecord(record(a), listingFrom(b, "wB:p1"), access)).toEqual({ kind: "dead", server: oldServer(a), serverState: "gone" });
     });
 
     test("is dead only after the socket was seen without a listener twice, a pause apart", async () => {
@@ -236,8 +244,8 @@ describe("classifyRecord", () => {
       const b = socketFile("b.sock");
       const sequence = probeSequence("nothing_listening", "nothing_listening");
       let pauses = 0;
-      const access = accessFor({ currentSocket: b, probe: sequence.probe, settle: async () => { pauses += 1; } });
-      expect(await classifyRecord(record(a), listingOfB, access)).toEqual({ kind: "dead", server: oldServer(a), serverState: "gone" });
+      const access = accessFor({ listingSource: sourceAt(b), probe: sequence.probe, settle: async () => { pauses += 1; } });
+      expect(await classifyRecord(record(a), listingFrom(b, "wB:p1"), access)).toEqual({ kind: "dead", server: oldServer(a), serverState: "gone" });
       expect(sequence.calls()).toBe(2);
       expect(pauses).toBe(1);
     });
@@ -247,8 +255,8 @@ describe("classifyRecord", () => {
       const b = socketFile("b.sock");
       const sequence = probeSequence("listening", "nothing_listening");
       let pauses = 0;
-      const access = accessFor({ currentSocket: b, probe: sequence.probe, settle: async () => { pauses += 1; } });
-      expect(await classifyRecord(record(a), listingOfB, access)).toEqual({ kind: "unverifiable", reason: "other_server_unreachable" });
+      const access = accessFor({ listingSource: sourceAt(b), probe: sequence.probe, settle: async () => { pauses += 1; } });
+      expect(await classifyRecord(record(a), listingFrom(b, "wB:p1"), access)).toEqual({ kind: "unverifiable", reason: "other_server_unreachable" });
       expect(sequence.calls()).toBe(1);
       expect(pauses).toBe(0);
     });
@@ -258,24 +266,24 @@ describe("classifyRecord", () => {
       const b = socketFile("b.sock");
       const sequence = probeSequence("nothing_listening", "listening");
       const asked: boolean[] = [];
-      const access = accessFor({ currentSocket: b, probe: sequence.probe, listAt: async (_socket, fresh) => { asked.push(!!fresh); return fresh ? listingOf("wA:p2") : null; } });
-      expect(await classifyRecord(record(a), listingOfB, access)).toEqual({ kind: "alive" });
+      const access = accessFor({ listingSource: sourceAt(b), probe: sequence.probe, listAt: async (_socket, fresh) => { asked.push(!!fresh); return fresh ? listingOf("wA:p2") : null; } });
+      expect(await classifyRecord(record(a), listingFrom(b, "wB:p1"), access)).toEqual({ kind: "alive" });
       expect(asked).toEqual([false, true]);
     });
 
     test("a socket that comes back without the pane is judged by the new listing and instance", async () => {
       const a = socketFile("a.sock");
       const b = socketFile("b.sock");
-      const come = (probe: ReturnType<typeof probeSequence>) => accessFor({ currentSocket: b, probe: probe.probe, listAt: async (_socket, fresh) => (fresh ? listingOf("wA:p9") : null) });
-      expect(await classifyRecord(record(a), listingOfB, come(probeSequence("nothing_listening", "listening")))).toEqual({ kind: "dead", server: oldServer(a), serverState: "replaced" });
-      expect(await classifyRecord({ paneId: "wA:p2", server: identityOf(a) }, listingOfB, come(probeSequence("nothing_listening", "listening")))).toEqual({ kind: "unverifiable", reason: "server_still_present" });
+      const come = (probe: ReturnType<typeof probeSequence>) => accessFor({ listingSource: sourceAt(b), probe: probe.probe, listAt: async (_socket, fresh) => (fresh ? listingOf("wA:p9") : null) });
+      expect(await classifyRecord(record(a), listingFrom(b, "wB:p1"), come(probeSequence("nothing_listening", "listening")))).toEqual({ kind: "dead", server: oldServer(a), serverState: "replaced" });
+      expect(await classifyRecord({ paneId: "wA:p2", server: identityOf(a) }, listingFrom(b, "wB:p1"), come(probeSequence("nothing_listening", "listening")))).toEqual({ kind: "unverifiable", reason: "server_still_present" });
     });
 
     test("a socket that comes back but cannot be listed is kept", async () => {
       const a = socketFile("a.sock");
       const b = socketFile("b.sock");
-      const access = accessFor({ currentSocket: b, probe: probeSequence("nothing_listening", "unknown").probe });
-      expect(await classifyRecord(record(a), listingOfB, access)).toEqual({ kind: "unverifiable", reason: "other_server_unreachable" });
+      const access = accessFor({ listingSource: sourceAt(b), probe: probeSequence("nothing_listening", "unknown").probe });
+      expect(await classifyRecord(record(a), listingFrom(b, "wB:p1"), access)).toEqual({ kind: "unverifiable", reason: "other_server_unreachable" });
     });
 
     test("a socket symlink that now points at another server does not make the record dead", async () => {
@@ -291,8 +299,8 @@ describe("classifyRecord", () => {
       unlinkSync(link);
       symlinkSync(b, link);
       const access = createServerAccess({ ...process.env, HERDR_SOCKET_PATH: link }, { listAt: async () => null, probe: async () => "listening" });
-      expect(access.currentSocket).toBe(b);
-      expect(await classifyRecord({ paneId: "wA:p2", server }, listingOf("wB:p1"), access)).toEqual({ kind: "unverifiable", reason: "other_server_unreachable" });
+      expect(access.listingSource()?.socket).toBe(b);
+      expect(await classifyRecord({ paneId: "wA:p2", server }, listingFrom(b, "wB:p1"), access)).toEqual({ kind: "unverifiable", reason: "other_server_unreachable" });
     });
   });
 });
@@ -313,7 +321,7 @@ describe("observing that nothing listens at a socket", () => {
   test("is observed once per socket however many records share it", async () => {
     const sequence = probeSequence("nothing_listening");
     let pauses = 0;
-    const access = createServerAccess({ ...process.env }, { currentSocket: null, probe: sequence.probe, settle: async () => { pauses += 1; } });
+    const access = createServerAccess({ ...process.env }, { listingSource: sourceAt(null), probe: sequence.probe, settle: async () => { pauses += 1; } });
     const record = (paneId: string) => ({ paneId, server: oldServer(join(sandbox, "old.sock")) });
     const verdicts = await Promise.all(["w:p1", "w:p2", "w:p3"].map((paneId) => classifyRecord(record(paneId), listingOf("w9:p1"), access)));
     expect(verdicts.map((verdict) => verdict.kind)).toEqual(["dead", "dead", "dead"]);
@@ -328,6 +336,90 @@ describe("observing that nothing listens at a socket", () => {
     expect(probeRecheckDelayMs({ HERDR_JEV_PROBE_RECHECK_MS: "soon" })).toBe(1000);
     expect(probeRecheckDelayMs({ HERDR_JEV_PROBE_RECHECK_MS: "-5" })).toBe(1000);
     expect(probeRecheckDelayMs({ HERDR_JEV_PROBE_RECHECK_MS: "999999999" })).toBe(30000);
+  });
+});
+
+describe("a listing is only trusted for the socket and instance it came from", () => {
+  const stepping = (...values: Array<ListingSource | null>) => {
+    let calls = 0;
+    return { source: () => values[Math.min(calls++, values.length - 1)]!, calls: () => calls };
+  };
+  const clientSequence = (...lists: string[][]) => {
+    let calls = 0;
+    const client = {
+      listPanes: async () => {
+        const ids = lists[Math.min(calls++, lists.length - 1)]!;
+        return { ok: true, code: 0, stderr: "", stdout: JSON.stringify({ result: { panes: ids.map((pane_id) => ({ pane_id })) } }) };
+      },
+    } as unknown as HerdrClient;
+    return { client, calls: () => calls };
+  };
+
+  test("a listing of B says nothing about a record of A, whatever the configured socket leads to now", async () => {
+    const a = socketFile("a.sock");
+    const b = socketFile("b.sock");
+    const asked: string[] = [];
+    const access = accessFor({ listingSource: sourceAt(a), listAt: async (socket) => { asked.push(socket); return listingOf("wA:p2"); } });
+    const verdict = await classifyRecord({ paneId: "wA:p2", server: oldServer(a) }, listingFrom(b, "wB:p1"), access);
+    expect(verdict).toEqual({ kind: "alive" });
+    expect(asked).toEqual([a]);
+  });
+
+  test("a listing from the recorded socket is not trusted once that socket holds another instance", async () => {
+    const a = socketFile("a.sock");
+    const stale: PaneListing = { ...listingOf("wB:p1"), source: { socket: a, instance: "9:9" } };
+    const access = accessFor({ listAt: async () => listingOf("wA:p2") });
+    expect(await classifyRecord({ paneId: "wA:p2", server: oldServer(a) }, stale, access)).toEqual({ kind: "alive" });
+    expect(await classifyRecord({ paneId: "wA:p2", server: oldServer(a) }, stale, accessFor())).toEqual({ kind: "unverifiable", reason: "other_server_unreachable" });
+  });
+
+  test("a listing without a known source is only good for finding a pane alive", async () => {
+    const a = socketFile("a.sock");
+    expect(await classifyRecord({ paneId: "wA:p2", server: oldServer(a) }, listingOf("wA:p2"), accessFor())).toEqual({ kind: "alive" });
+    expect(await classifyRecord({ paneId: "wA:p2", server: oldServer(a) }, listingOf("wB:p1"), accessFor())).toEqual({ kind: "unverifiable", reason: "other_server_unreachable" });
+  });
+
+  test("prune fetches the listing again when the socket changes while it is being read, and trusts only the stable one", async () => {
+    const a = socketFile("a.sock");
+    const b = socketFile("b.sock");
+    writeGridWorkers("wA:p1", [{ paneId: "wA:p2", handle: "on-a", server: oldServer(a) }], testEnv.stateDir);
+    const steps = stepping(sourceAt(b)()!, sourceAt(a)()!, sourceAt(a)()!, sourceAt(a)()!);
+    const sequence = clientSequence(["wB:p1"], ["wA:p2"]);
+    const plan = await planAgentsPrune({ stateDir: testEnv.stateDir, client: sequence.client, access: accessFor({ listingSource: steps.source, probe: async () => "listening" }) });
+    expect(sequence.calls()).toBe(2);
+    expect(plan).toMatchObject({ listing: "available", alive: 1, unverifiable: 0 });
+    expect(plan.dead).toEqual([]);
+  });
+
+  test("prune drops a listing whose socket changes twice and removes nothing", async () => {
+    const a = socketFile("a.sock");
+    const b = socketFile("b.sock");
+    const worker = localBackend.createWorker({ client: "claude", model: "claude-sonnet-5-5", role: "implementer", cwd: sandbox, branch: "main", forkSha: null,
+      pane: "wA:p2", handle: "on-a", objectiveDigest: createHash("sha256").update("swap").digest("hex") })!;
+    writeGridWorkers("wA:p1", [{ paneId: "wA:p2", handle: "on-a", cwd: sandbox, runId: worker.id, server: oldServer(a) }], testEnv.stateDir);
+    const before = snapshot();
+    const steps = stepping(sourceAt(b)()!, sourceAt(a)()!, sourceAt(b)()!, sourceAt(a)()!);
+    const sequence = clientSequence(["wB:p1"]);
+    const plan = await planAgentsPrune({ stateDir: testEnv.stateDir, client: sequence.client, access: accessFor({ listingSource: steps.source, probe: async () => "nothing_listening" }) });
+    expect(sequence.calls()).toBe(2);
+    expect(plan.listing).toBe("unavailable");
+    expect(plan.dead).toEqual([]);
+    expect(applyAgentsPrune(plan, testEnv.stateDir).removed).toEqual([]);
+    expect(snapshot()).toEqual(before);
+    expect(localBackend.list({ limit: 100, kind: "all" })?.find((run) => run.id === worker.id)?.stages?.[0]?.state).toBe("working");
+  });
+
+  test("the agents view does not hide a record when the socket changes twice while it is listed", async () => {
+    const a = socketFile("a.sock");
+    const b = socketFile("b.sock");
+    writeGridWorkers("wA:p1", [{ paneId: "wA:p2", handle: "on-a", server: oldServer(a) }], testEnv.stateDir);
+    const steps = stepping(sourceAt(b)()!, sourceAt(a)()!, sourceAt(b)()!, sourceAt(a)()!);
+    const { groups, hiddenDead } = await buildAgentsViewDetailed(undefined, {
+      stateDir: testEnv.stateDir, git: async () => ({ ok: false, stdout: "", stderr: "" }), client: clientListing("wB:p1"), overviewData: [], runs: [], harnessRuns: [],
+      access: accessFor({ listingSource: steps.source, probe: async () => "nothing_listening" }),
+    });
+    expect(groups.flatMap((group) => group.rows.map((row) => row.handle))).toEqual(["on-a"]);
+    expect(hiddenDead).toBe(0);
   });
 });
 
@@ -426,7 +518,7 @@ function seedState(): { live: GridWorkerRecord; dead: GridWorkerRecord; legacy: 
 }
 
 const nothingListensAtOld = (socket: string) => Promise.resolve(socket.endsWith("old.sock") ? "nothing_listening" as const : "listening" as const);
-const accessAt = (currentSocket: string | null) => accessFor({ currentSocket, probe: nothingListensAtOld });
+const accessAt = (currentSocket: string | null) => accessFor({ listingSource: sourceAt(currentSocket), probe: nothingListensAtOld });
 
 const gridFileNames = () => readdirSync(join(testEnv.stateDir, "grid")).filter((name) => name.endsWith(".json")).sort();
 const snapshot = () => Object.fromEntries(gridFileNames().map((name) => [name, readFileSync(join(testEnv.stateDir, "grid", name), "utf8")]));
@@ -480,7 +572,7 @@ describe("agents prune", () => {
     const b = socketFile("b.sock");
     writeGridWorkers("wA:p1", [{ paneId: "wA:p2", handle: "alive-on-a", server: oldServer(a) }], testEnv.stateDir);
     const before = snapshot();
-    const plan = await planAgentsPrune({ stateDir: testEnv.stateDir, client: clientListing("wB:p1"), access: accessFor({ currentSocket: b, probe: async () => "listening" }) });
+    const plan = await planAgentsPrune({ stateDir: testEnv.stateDir, client: clientListing("wB:p1"), access: accessFor({ listingSource: sourceAt(b), probe: async () => "listening" }) });
     expect(plan.dead).toEqual([]);
     expect(plan.unverifiable).toBe(1);
     expect(applyAgentsPrune(plan, testEnv.stateDir).removed).toEqual([]);
@@ -629,7 +721,7 @@ describe("agents view, dead and stale records", () => {
     const a = socketFile("a.sock");
     const b = socketFile("b.sock");
     writeGridWorkers("wA:p1", [{ paneId: "wA:p2", handle: "on-a", server: oldServer(a) }], testEnv.stateDir);
-    const { groups, hiddenDead } = await buildAgentsViewDetailed(undefined, deps({ access: accessFor({ currentSocket: b, probe: async () => "listening" }) }));
+    const { groups, hiddenDead } = await buildAgentsViewDetailed(undefined, deps({ access: accessFor({ listingSource: sourceAt(b), probe: async () => "listening" }) }));
     expect(handles(groups)).toEqual(["on-a"]);
     expect(hiddenDead).toBe(0);
   });
@@ -667,7 +759,7 @@ if (args[0] === "pane" && args[1] === "list") console.log(JSON.stringify({ resul
 else process.exit(1);
 `);
     const state = join(root, "state");
-    const env: NodeJS.ProcessEnv = { ...process.env, HOME: join(root, "home"), HERDR_JEV_CONFIG_DIR: join(root, "config"), HERDR_JEV_STATE_DIR: state, HERDR_JEV_TEST_GUARD: "1",
+    const env: NodeJS.ProcessEnv = { ...process.env, ...homeEnv(createTempHome()), HERDR_JEV_CONFIG_DIR: join(root, "config"), HERDR_JEV_STATE_DIR: state, HERDR_JEV_TEST_GUARD: "1",
       AI_HARNESS_TEST_GUARD: "1", HERDR_BIN_PATH: bin, HERDR_JEV_PROBE_RECHECK_MS: "0", NO_COLOR: "1" };
     delete env.HERDR_PANE_ID;
     delete env.HERDR_SOCKET_PATH;

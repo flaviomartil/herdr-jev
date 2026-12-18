@@ -8,7 +8,7 @@ import { isTestGuardActive } from "./state-dir.js";
 import { listHarnessRunsAsync, type HarnessWorkerRun } from "../harness/bridge.js";
 import { canonicalSocketPath, probeSocket, readSocketInstance } from "./server-identity.js";
 import { resolveHerdrSocketPath } from "./socket.js";
-import { classifyRecord, observeQuiet, type LivePane, type PaneListing, type QuietObservation, type RecordVerdict, type ServerAccess } from "./stale-records.js";
+import { classifyRecord, observeQuiet, sameListingSource, type ListingSource, type LivePane, type PaneListing, type QuietObservation, type RecordVerdict, type ServerAccess } from "./stale-records.js";
 
 export type AgentState = "blocked" | "working" | "idle" | "done" | "unknown";
 
@@ -162,6 +162,16 @@ export async function readServerListing(client: HerdrClient): Promise<PaneListin
   }
 }
 
+export async function readBoundListing(client: HerdrClient, access: Pick<ServerAccess, "listingSource">): Promise<PaneListing | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const before = access.listingSource();
+    const listing = await readServerListing(client);
+    if (!listing) return null;
+    if (sameListingSource(before, access.listingSource())) return { ...listing, source: before };
+  }
+  return null;
+}
+
 const REMOTE_LISTING_TIMEOUT_MS = 10_000;
 const DEFAULT_PROBE_RECHECK_MS = 1_000;
 const MAX_PROBE_RECHECK_MS = 30_000;
@@ -173,11 +183,16 @@ export function probeRecheckDelayMs(env: NodeJS.ProcessEnv = process.env): numbe
 }
 
 export function createServerAccess(env: NodeJS.ProcessEnv = process.env, overrides: Partial<ServerAccess> = {}): ServerAccess {
-  const resolved = resolveHerdrSocketPath(env);
   const listings = new Map<string, Promise<PaneListing | null>>();
   const observations = new Map<string, Promise<QuietObservation>>();
   const access: ServerAccess = {
-    currentSocket: resolved ? canonicalSocketPath(resolved) : null,
+    listingSource: () => {
+      const resolved = resolveHerdrSocketPath(env);
+      if (!resolved) return null;
+      const socket = canonicalSocketPath(resolved);
+      const found = readSocketInstance(socket);
+      return found.kind === "present" && !found.weak ? { socket, instance: found.instance } : null;
+    },
     listAt: (socket, fresh) => {
       let found = fresh ? undefined : listings.get(socket);
       if (!found) {
@@ -229,15 +244,22 @@ export async function buildAgentsViewDetailed(
   }
 
   const herdr = deps?.client ?? deps?.herdrClient ?? (deps?.workers || deps?.stateDir ? undefined : createHerdrClient());
+  const access = deps?.access ?? createServerAccess(process.env, deps?.client || deps?.herdrClient ? { listAt: async () => null } : {});
   let livePanes: LivePane[] | null = null;
   let liveScope: "all" | "tab" = "all";
+  let liveSource: ListingSource | null = null;
+  let liveSourceStable = true;
   const fallbackCaller = callerPaneId ?? process.env.HERDR_PANE_ID;
   if (herdr) {
     try {
       if (herdr.listPanes) {
-        const res = await herdr.listPanes();
-        if (res.ok) {
-          livePanes = parseLivePanes(res.stdout);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const before = access.listingSource();
+          const res = await herdr.listPanes();
+          livePanes = res.ok ? parseLivePanes(res.stdout) : null;
+          liveSourceStable = sameListingSource(before, access.listingSource());
+          liveSource = before;
+          if (liveSourceStable || !livePanes) break;
         }
       }
       if (!livePanes && herdr.paneLayout && fallbackCaller) {
@@ -305,8 +327,7 @@ export async function buildAgentsViewDetailed(
     }
   }
 
-  const listing: PaneListing | null = livePanes ? { scope: liveScope, panes: livePanes } : null;
-  const access = deps?.access ?? createServerAccess(process.env, deps?.client || deps?.herdrClient ? { listAt: async () => null } : {});
+  const listing: PaneListing | null = livePanes && liveSourceStable ? { scope: liveScope, panes: livePanes, source: liveSource } : null;
   const now = deps?.now ?? Date.now();
   const fileAgeOf = (worker: GridWorkerRecord): number | null => {
     const owner = worker.callerPaneId ?? fallbackCaller;

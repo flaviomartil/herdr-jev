@@ -1,5 +1,5 @@
 import { createHerdrClient, type HerdrClient } from "./client.js";
-import { createServerAccess, readServerListing } from "./agents.js";
+import { createServerAccess, readBoundListing } from "./agents.js";
 import {
   gridStatePath,
   pruneGridRecordsWhere,
@@ -41,8 +41,8 @@ export interface AgentsPruneResult {
 }
 
 export async function planAgentsPrune(deps: AgentsPruneDeps = {}): Promise<AgentsPrunePlan> {
-  const listing = await readServerListing(deps.client ?? createHerdrClient());
   const access = deps.access ?? createServerAccess(process.env, deps.client ? { listAt: async () => null } : {});
+  const listing = await readBoundListing(deps.client ?? createHerdrClient(), access);
   const plan: AgentsPrunePlan = { listing: listing ? "available" : "unavailable", dead: [], alive: 0, legacy: 0, unverifiable: 0 };
   for (const { callerPaneId, records } of readGridRecordsByCaller(deps.stateDir)) {
     for (const record of records) {

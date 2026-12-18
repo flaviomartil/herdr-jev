@@ -6,13 +6,24 @@ export interface LivePane {
   terminalId?: string;
 }
 
+export interface ListingSource {
+  socket: string;
+  instance: string;
+}
+
 export interface PaneListing {
   scope: "all" | "tab";
   panes: readonly LivePane[];
+  source?: ListingSource | null;
+}
+
+export function sameListingSource(left: ListingSource | null, right: ListingSource | null): boolean {
+  if (!left || !right) return left === right;
+  return left.socket === right.socket && left.instance === right.instance;
 }
 
 export interface ServerAccess {
-  currentSocket: string | null;
+  listingSource(): ListingSource | null;
   listAt(socket: string, fresh?: boolean): Promise<PaneListing | null>;
   probe(socket: string): Promise<SocketProbeResult>;
   settle(): Promise<void>;
@@ -53,11 +64,15 @@ export function paneIsListed(record: GridWorkerRecord, listing: PaneListing): bo
   return listing.panes.some((pane) => pane.paneId === record.paneId || (!!record.terminalId && pane.terminalId === record.terminalId));
 }
 
-function verdictFromInstance(server: HerdrServerIdentity, socket: string, access: ServerAccess, allowGone: boolean): RecordVerdict {
+function verdictFromInstance(server: HerdrServerIdentity, socket: string, access: ServerAccess): RecordVerdict {
   const state = serverInstanceState({ ...server, socket }, access.readInstance);
   if (state === "replaced") return { kind: "dead", server, serverState: "replaced" };
-  if (state === "gone" && allowGone) return { kind: "dead", server, serverState: "gone" };
   return { kind: "unverifiable", reason: state === "same" ? "server_still_present" : "server_unknown" };
+}
+
+function listingStillFromSameInstance(source: ListingSource, access: ServerAccess): boolean {
+  const found = access.readInstance(source.socket);
+  return found.kind === "present" && !found.weak && found.instance === source.instance;
 }
 
 export async function classifyRecord(
@@ -75,10 +90,11 @@ export async function classifyRecord(
   if (!listing || listing.scope !== "all") return { kind: "unverifiable", reason: "no_server_listing" };
   if (server.weak) return { kind: "unverifiable", reason: "weak_identity" };
   const target = access.canonical(server.socket);
-  if (access.currentSocket && access.canonical(access.currentSocket) === target) {
-    return verdictFromInstance(server, target, access, true);
+  const source = listing.source;
+  if (source && access.canonical(source.socket) === target && listingStillFromSameInstance(source, access)) {
+    return verdictFromInstance(server, target, access);
   }
-  const fromListing = (remote: PaneListing): RecordVerdict => paneIsListed(record, remote) ? { kind: "alive" } : verdictFromInstance(server, target, access, false);
+  const fromListing = (remote: PaneListing): RecordVerdict => paneIsListed(record, remote) ? { kind: "alive" } : verdictFromInstance(server, target, access);
   const remote = await access.listAt(target);
   if (remote) return fromListing(remote);
   const observed = await access.quiet(target);
