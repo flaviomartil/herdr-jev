@@ -1,13 +1,14 @@
 import { basename, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
-import { readGridWorkerRecords, readAllGridWorkerRecords, pruneGridWorkers, settleDeadRecords, updateGridWorkers, type GridWorkerRecord } from "./launcher.js";
+import { readGridWorkerRecords, readAllGridWorkerRecords, pruneGridWorkers, settleDeadRecords, updateGridWorkers, gridFileMtimeMs, type GridWorkerRecord } from "./launcher.js";
 import { readOverview, matchRunForPane, formatOverviewRun } from "./overview.js";
 import { listRunHistory, type RunHistoryEntry } from "../orchestration/run-history.js";
-import { createHerdrClient, type HerdrClient } from "./client.js";
+import { createHerdrClient, createProcessCommandAdapter, type HerdrClient } from "./client.js";
 import { isTestGuardActive } from "./state-dir.js";
 import { listHarnessRunsAsync, type HarnessWorkerRun } from "../harness/bridge.js";
-import type { SocketInstanceReader } from "./server-identity.js";
-import { classifyRecord, type LivePane, type PaneListing } from "./stale-records.js";
+import { canonicalSocketPath, probeSocket, readSocketInstance } from "./server-identity.js";
+import { resolveHerdrSocketPath } from "./socket.js";
+import { classifyRecord, type LivePane, type PaneListing, type RecordVerdict, type ServerAccess } from "./stale-records.js";
 
 export type AgentState = "blocked" | "working" | "idle" | "done" | "unknown";
 
@@ -29,6 +30,7 @@ export interface AgentRow {
   role?: string;
   effort?: string;
   dead?: true;
+  stale?: true;
 }
 
 export interface AgentProjectGroup {
@@ -53,13 +55,14 @@ export interface AgentsViewDeps {
   client?: HerdrClient;
   herdrClient?: HerdrClient;
   harnessRuns?: readonly HarnessWorkerRun[] | null;
-  showDead?: boolean;
-  instanceReader?: SocketInstanceReader;
+  showAll?: boolean;
+  access?: ServerAccess;
 }
 
 export interface AgentsView {
   groups: AgentProjectGroup[];
   hiddenDead: number;
+  hiddenStale: number;
 }
 
 const HARNESS_RUNS_TIMEOUT_MS = 3_000;
@@ -145,6 +148,42 @@ export function parseLivePanes(stdout: string): LivePane[] | null {
     return items.length > 0 ? items : null;
   }
   return null;
+}
+
+export async function readServerListing(client: HerdrClient): Promise<PaneListing | null> {
+  try {
+    if (!client.listPanes) return null;
+    const res = await client.listPanes();
+    if (!res.ok) return null;
+    const panes = parseLivePanes(res.stdout);
+    return panes ? { scope: "all", panes } : null;
+  } catch {
+    return null;
+  }
+}
+
+const REMOTE_LISTING_TIMEOUT_MS = 10_000;
+
+export function createServerAccess(env: NodeJS.ProcessEnv = process.env, overrides: Partial<ServerAccess> = {}): ServerAccess {
+  const resolved = resolveHerdrSocketPath(env);
+  const listings = new Map<string, Promise<PaneListing | null>>();
+  return {
+    currentSocket: resolved ? canonicalSocketPath(resolved) : null,
+    listAt: (socket) => {
+      let found = listings.get(socket);
+      if (!found) {
+        const scoped: NodeJS.ProcessEnv = { ...env, HERDR_SOCKET_PATH: socket };
+        delete scoped.HERDR_SESSION;
+        found = readServerListing(createHerdrClient(createProcessCommandAdapter({ env: scoped, timeoutMs: REMOTE_LISTING_TIMEOUT_MS })));
+        listings.set(socket, found);
+      }
+      return found;
+    },
+    probe: (socket) => probeSocket(socket),
+    readInstance: readSocketInstance,
+    canonical: (socket) => canonicalSocketPath(socket),
+    ...overrides,
+  };
 }
 
 export async function buildAgentsView(
@@ -248,11 +287,25 @@ export async function buildAgentsViewDetailed(
   }
 
   const listing: PaneListing | null = livePanes ? { scope: liveScope, panes: livePanes } : null;
-  const provenDead = new Set(workers.filter((worker) => classifyRecord(worker, listing, deps?.instanceReader).kind === "dead"));
+  const access = deps?.access ?? createServerAccess(process.env, deps?.client || deps?.herdrClient ? { listAt: async () => null } : {});
+  const now = deps?.now ?? Date.now();
+  const fileAgeOf = (worker: GridWorkerRecord): number | null => {
+    const owner = worker.callerPaneId ?? fallbackCaller;
+    const modified = owner ? gridFileMtimeMs(owner, deps?.stateDir) : null;
+    return modified === null ? null : now - modified;
+  };
+  const verdicts = new Map<GridWorkerRecord, RecordVerdict["kind"]>();
+  for (const worker of workers) {
+    verdicts.set(worker, (await classifyRecord(worker, listing, access, { fileAgeMs: worker.server ? null : fileAgeOf(worker) })).kind);
+  }
+  const provenDead = new Set(workers.filter((worker) => verdicts.get(worker) === "dead"));
+  const staleLegacy = new Set(workers.filter((worker) => verdicts.get(worker) === "stale"));
   let hiddenDead = 0;
-  if (provenDead.size > 0 && !deps?.showDead) {
+  let hiddenStale = 0;
+  if (!deps?.showAll && (provenDead.size > 0 || staleLegacy.size > 0)) {
     hiddenDead = provenDead.size;
-    workers = workers.filter((worker) => !provenDead.has(worker));
+    hiddenStale = staleLegacy.size;
+    workers = workers.filter((worker) => !provenDead.has(worker) && !staleLegacy.has(worker));
   }
 
   let overviewData: any[] = [];
@@ -389,6 +442,7 @@ export async function buildAgentsViewDetailed(
       ...(role ? { role } : {}),
       ...(effort ? { effort } : {}),
       ...(provenDead.has(worker) ? { dead: true as const } : {}),
+      ...(staleLegacy.has(worker) ? { stale: true as const } : {}),
     };
 
     const groupRows = groupsMap.get(project) ?? [];
@@ -438,7 +492,7 @@ export async function buildAgentsViewDetailed(
     result.push({ project, rows });
   }
 
-  return { groups: result, hiddenDead };
+  return { groups: result, hiddenDead, hiddenStale };
 }
 
 export function formatAgentsTable(groups: AgentProjectGroup[]): string {
@@ -461,7 +515,7 @@ export function formatAgentsTable(groups: AgentProjectGroup[]): string {
     lines.push(header);
     for (const r of group.rows) {
       const slotStr = String(r.slot).padEnd(3);
-      const stateText = (r.dead ? "dead" : r.state).padEnd(8);
+      const stateText = (r.dead ? "dead" : r.stale ? "stale" : r.state).padEnd(8);
       const stateStr = r.loud ? `\x1b[7m\x1b[31m${stateText}\x1b[0m` : stateText;
       const counts = countsOf(r).padEnd(countsWidth);
       const handle = (r.handle ?? "-").padEnd(handleWidth);

@@ -1,5 +1,5 @@
 import type { GridWorkerRecord } from "./launcher.js";
-import { readSocketInstance, serverInstanceState, type HerdrServerIdentity, type SocketInstanceReader } from "./server-identity.js";
+import { serverInstanceState, type HerdrServerIdentity, type SocketInstanceReader, type SocketProbeResult } from "./server-identity.js";
 
 export interface LivePane {
   paneId: string;
@@ -11,26 +11,68 @@ export interface PaneListing {
   panes: readonly LivePane[];
 }
 
+export interface ServerAccess {
+  currentSocket: string | null;
+  listAt(socket: string): Promise<PaneListing | null>;
+  probe(socket: string): Promise<SocketProbeResult>;
+  readInstance: SocketInstanceReader;
+  canonical(socket: string): string;
+}
+
+export const STALE_AFTER_MS = 24 * 60 * 60 * 1000;
+
+export type UnverifiableReason =
+  | "no_server_listing"
+  | "weak_identity"
+  | "server_still_present"
+  | "server_unknown"
+  | "other_server_unreachable";
+
 export type RecordVerdict =
   | { kind: "alive" }
   | { kind: "legacy" }
-  | { kind: "unverifiable"; reason: "no_server_listing" | "server_still_present" | "server_unknown" }
+  | { kind: "stale" }
+  | { kind: "unverifiable"; reason: UnverifiableReason }
   | { kind: "dead"; server: HerdrServerIdentity; serverState: "replaced" | "gone" };
+
+export interface RecordContext {
+  fileAgeMs?: number | null;
+}
 
 export function paneIsListed(record: GridWorkerRecord, listing: PaneListing): boolean {
   return listing.panes.some((pane) => pane.paneId === record.paneId || (!!record.terminalId && pane.terminalId === record.terminalId));
 }
 
-export function classifyRecord(
+function verdictFromInstance(server: HerdrServerIdentity, socket: string, access: ServerAccess, allowGone: boolean): RecordVerdict {
+  const state = serverInstanceState({ ...server, socket }, access.readInstance);
+  if (state === "replaced") return { kind: "dead", server, serverState: "replaced" };
+  if (state === "gone" && allowGone) return { kind: "dead", server, serverState: "gone" };
+  return { kind: "unverifiable", reason: state === "same" ? "server_still_present" : "server_unknown" };
+}
+
+export async function classifyRecord(
   record: GridWorkerRecord,
   listing: PaneListing | null,
-  read: SocketInstanceReader = readSocketInstance,
-): RecordVerdict {
+  access: ServerAccess,
+  context: RecordContext = {},
+): Promise<RecordVerdict> {
   if (listing && paneIsListed(record, listing)) return { kind: "alive" };
-  if (!record.server) return { kind: "legacy" };
+  const server = record.server;
+  if (!server) {
+    const idle = context.fileAgeMs !== undefined && context.fileAgeMs !== null && context.fileAgeMs > STALE_AFTER_MS;
+    return listing?.scope === "all" && idle ? { kind: "stale" } : { kind: "legacy" };
+  }
   if (!listing || listing.scope !== "all") return { kind: "unverifiable", reason: "no_server_listing" };
-  const state = serverInstanceState(record.server, read);
-  if (state === "same") return { kind: "unverifiable", reason: "server_still_present" };
-  if (state === "unknown") return { kind: "unverifiable", reason: "server_unknown" };
-  return { kind: "dead", server: record.server, serverState: state };
+  if (server.weak) return { kind: "unverifiable", reason: "weak_identity" };
+  const target = access.canonical(server.socket);
+  if (access.currentSocket && access.canonical(access.currentSocket) === target) {
+    return verdictFromInstance(server, target, access, true);
+  }
+  const remote = await access.listAt(target);
+  if (remote) {
+    if (paneIsListed(record, remote)) return { kind: "alive" };
+    return verdictFromInstance(server, target, access, false);
+  }
+  if ((await access.probe(target)) === "nothing_listening") return { kind: "dead", server, serverState: "gone" };
+  return { kind: "unverifiable", reason: "other_server_unreachable" };
 }

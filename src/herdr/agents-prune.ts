@@ -1,5 +1,5 @@
 import { createHerdrClient, type HerdrClient } from "./client.js";
-import { parseLivePanes } from "./agents.js";
+import { createServerAccess, readServerListing } from "./agents.js";
 import {
   pruneGridRecordsWhere,
   readGridRecordsByCaller,
@@ -8,8 +8,8 @@ import {
   type PruneFailure,
   type WorkerSettlement,
 } from "./launcher.js";
-import { sameServerIdentity, type HerdrServerIdentity, type SocketInstanceReader } from "./server-identity.js";
-import { classifyRecord, type PaneListing } from "./stale-records.js";
+import { sameServerIdentity, type HerdrServerIdentity } from "./server-identity.js";
+import { classifyRecord, type ServerAccess } from "./stale-records.js";
 
 export interface PruneCandidate {
   callerPaneId: string;
@@ -29,7 +29,7 @@ export interface AgentsPrunePlan {
 export interface AgentsPruneDeps {
   stateDir?: string;
   client?: HerdrClient;
-  instanceReader?: SocketInstanceReader;
+  access?: ServerAccess;
 }
 
 export interface AgentsPruneResult {
@@ -38,27 +38,16 @@ export interface AgentsPruneResult {
   failures: PruneFailure[];
 }
 
-async function readServerListing(client: HerdrClient): Promise<PaneListing | null> {
-  try {
-    if (!client.listPanes) return null;
-    const res = await client.listPanes();
-    if (!res.ok) return null;
-    const panes = parseLivePanes(res.stdout);
-    return panes ? { scope: "all", panes } : null;
-  } catch {
-    return null;
-  }
-}
-
 export async function planAgentsPrune(deps: AgentsPruneDeps = {}): Promise<AgentsPrunePlan> {
   const listing = await readServerListing(deps.client ?? createHerdrClient());
+  const access = deps.access ?? createServerAccess(process.env, deps.client ? { listAt: async () => null } : {});
   const plan: AgentsPrunePlan = { listing: listing ? "available" : "unavailable", dead: [], alive: 0, legacy: 0, unverifiable: 0 };
   for (const { callerPaneId, records } of readGridRecordsByCaller(deps.stateDir)) {
     for (const record of records) {
-      const verdict = classifyRecord(record, listing, deps.instanceReader);
+      const verdict = await classifyRecord(record, listing, access);
       if (verdict.kind === "dead") plan.dead.push({ callerPaneId, record, server: verdict.server, serverState: verdict.serverState });
       else if (verdict.kind === "alive") plan.alive += 1;
-      else if (verdict.kind === "legacy") plan.legacy += 1;
+      else if (verdict.kind === "legacy" || verdict.kind === "stale") plan.legacy += 1;
       else plan.unverifiable += 1;
     }
   }

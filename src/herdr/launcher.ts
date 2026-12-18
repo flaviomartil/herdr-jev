@@ -334,6 +334,14 @@ export function readAllGridWorkerRecords(stateDir?: string): GridWorkerRecord[] 
   return records;
 }
 
+export function gridFileMtimeMs(callerPaneId: string, stateDir?: string): number | null {
+  try {
+    return statSync(gridStatePath(callerPaneId, stateDir)).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
 export interface GridCallerRecords {
   callerPaneId: string;
   records: GridWorkerRecord[];

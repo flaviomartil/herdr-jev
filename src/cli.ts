@@ -636,17 +636,21 @@ const agentsCommand = program
   .command("agents", { hidden: true })
   .description("Show tracked swarm agents grouped by project with live state, git change counts, and run history")
   .option("--caller <pane>", "Caller pane ID")
-  .option("--all", "Show agents for all callers, including records proven dead")
+  .option("--all", "Show agents for all callers, including records proven dead or stale")
   .option("--json", "Output compact JSON")
   .action(async (options: { caller?: string; all?: boolean; json?: boolean }) => {
     const callerPaneId = options.all ? undefined : (options.caller ?? process.env.HERDR_PANE_ID);
-    const { groups, hiddenDead } = await buildAgentsViewDetailed(callerPaneId, { showDead: !!options.all });
+    const { groups, hiddenDead, hiddenStale } = await buildAgentsViewDetailed(callerPaneId, { showAll: !!options.all });
     if (options.json) {
       console.log(JSON.stringify(groups));
       return;
     }
     console.log(formatAgentsTable(groups));
-    if (hiddenDead > 0) console.log(`\n${hiddenDead} record${hiddenDead === 1 ? "" : "s"} proven dead hidden. "agents --all" lists them, "agents prune" removes them.`);
+    const hidden = hiddenDead + hiddenStale;
+    if (hidden > 0) {
+      const parts = [...(hiddenDead > 0 ? [`${hiddenDead} proven dead`] : []), ...(hiddenStale > 0 ? [`${hiddenStale} stale`] : [])];
+      console.log(`\n${hidden} hidden (${parts.join(", ")}) · agents --all shows them`);
+    }
   });
 
 agentsCommand
