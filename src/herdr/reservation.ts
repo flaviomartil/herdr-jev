@@ -35,9 +35,6 @@ function alreadyReserved(scope: "pane" | "state"): string {
 
 export async function reserveHerdrHandle(key: string, scope: "pane" | "state" = "pane") {
   const lockPath = reservationPath(key, scope);
-  // Keep flock where it exists: an older CLI holds this same path through flock,
-  // while the fence cannot see that holder. Without flock (macOS, Windows) the
-  // older CLI could never reserve the path, so the portable fence is safe.
   if (Bun.which("flock")) {
     const reservation = Bun.spawn(["flock", "--nonblock", lockPath, "sh", "-c", "printf ready; cat >/dev/null"], {
       stdin: "pipe", stdout: "pipe", stderr: "ignore",
