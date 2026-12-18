@@ -358,6 +358,8 @@ async function continueRun(run: any, task: string, options: RunOptions) {
           while (Date.now() < claim.deadline) {
             const waited = await herdr.waitFor({ target: claim.agent, timeoutMs: Math.min(options.poll ? 1000 : 30_000, claim.deadline - Date.now()) });
             observed = readHerdrObservedState(waited) ?? "unknown";
+            if (observed !== "done" && observed !== "blocked" && existsSync(handoff)
+              && readHerdrObservedState(await herdr.waitFor({ target: claim.agent, waitForReply: true, timeoutMs: 1000 })) === "idle") observed = "done";
             if (options.poll && observed !== "blocked" && (observed !== "done" || !existsSync(handoff))) break;
             if (observed === "done" && !existsSync(handoff)) { if (++missingHandoffChecks > 4) break; await Bun.sleep(250); continue; }
             if (!["pending", "timeout", "working", "idle"].includes(observed)) break;
