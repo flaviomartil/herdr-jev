@@ -27,16 +27,37 @@ export function releaseHerdrSpawn(key: string) {
   claimedSpawnNonces.delete(lockPath);
 }
 
+function alreadyReserved(scope: "pane" | "state"): string {
+  return scope === "state"
+    ? "Pull request watch is already reserved in this state directory"
+    : "Peer turn already reserved; inspect the existing peer before retrying";
+}
+
 export async function reserveHerdrHandle(key: string, scope: "pane" | "state" = "pane") {
-  const lock = reservationPath(key, scope);
-  const reservation = Bun.spawn(["flock", "--nonblock", lock, "sh", "-c", "printf ready; cat >/dev/null"], {
-    stdin: "pipe", stdout: "pipe", stderr: "ignore",
-  });
-  const ready = await reservation.stdout.getReader().read();
-  if (ready.done) {
-    reservation.stdin.end();
-    await reservation.exited;
-    throw new Error(scope === "state" ? "Pull request watch is already reserved in this state directory" : "Peer turn already reserved; inspect the existing peer before retrying");
+  const lockPath = reservationPath(key, scope);
+  // Keep flock where it exists: an older CLI holds this same path through flock,
+  // while the fence cannot see that holder. Without flock (macOS, Windows) the
+  // older CLI could never reserve the path, so the portable fence is safe.
+  if (Bun.which("flock")) {
+    const reservation = Bun.spawn(["flock", "--nonblock", lockPath, "sh", "-c", "printf ready; cat >/dev/null"], {
+      stdin: "pipe", stdout: "pipe", stderr: "ignore",
+    });
+    const ready = await reservation.stdout.getReader().read();
+    if (ready.done) {
+      reservation.stdin.end();
+      await reservation.exited;
+      throw new Error(alreadyReserved(scope));
+    }
+    return async () => { reservation.stdin.end(); await reservation.exited; };
   }
-  return async () => { reservation.stdin.end(); await reservation.exited; };
+  let handle: ReturnType<typeof claimFence>;
+  try {
+    handle = claimFence(lockPath);
+  } catch (error) {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "EEXIST") {
+      throw new Error(alreadyReserved(scope));
+    }
+    throw error;
+  }
+  return async () => { handle.release(); };
 }
