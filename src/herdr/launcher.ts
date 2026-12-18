@@ -1318,10 +1318,12 @@ function compactPaneText(value: string): string {
 
 const PROMPT_START_GRACE_MS = 20000;
 const PROMPT_START_POLL_MS = 500;
+const PROMPT_START_GRACE_MAX_MS = 120000;
 
 function promptStartGraceMs(): number {
-  const parsed = Number.parseInt(process.env.HERDR_JEV_PROMPT_START_GRACE_MS ?? "", 10);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : PROMPT_START_GRACE_MS;
+  const raw = process.env.HERDR_JEV_PROMPT_START_GRACE_MS?.trim() ?? "";
+  if (!/^\d+$/.test(raw)) return PROMPT_START_GRACE_MS;
+  return Math.min(Number(raw), PROMPT_START_GRACE_MAX_MS);
 }
 
 async function awaitStalledPromptStart(
@@ -1337,7 +1339,7 @@ async function awaitStalledPromptStart(
     const agentRes = await herdr.getAgent(agentName);
     if (agentRes?.ok) {
       const state = readHerdrStructuredState(agentRes);
-      if (state === "working" || state === "blocked") return true;
+      if (state === "working" || state === "blocked" || state === "done") return true;
     }
     const remaining = deadline - clock.now();
     if (remaining <= 0) break;

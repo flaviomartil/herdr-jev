@@ -6,8 +6,10 @@ const stage: StageSpec = { role: "implementer", model: "fake-model", effort: "hi
 
 let savedEnv: Record<string, string | undefined>;
 beforeEach(() => {
-  savedEnv = { HERDR_ENV: process.env.HERDR_ENV, HERDR_JEV_READY_TIMEOUT_MS: process.env.HERDR_JEV_READY_TIMEOUT_MS };
+  savedEnv = { HERDR_ENV: process.env.HERDR_ENV, HERDR_JEV_READY_TIMEOUT_MS: process.env.HERDR_JEV_READY_TIMEOUT_MS,
+    HERDR_JEV_PROMPT_START_GRACE_MS: process.env.HERDR_JEV_PROMPT_START_GRACE_MS };
   process.env.HERDR_ENV = "1";
+  delete process.env.HERDR_JEV_PROMPT_START_GRACE_MS;
 });
 afterEach(() => {
   for (const [key, value] of Object.entries(savedEnv)) {
@@ -262,7 +264,7 @@ describe("a slow prompt start does not fail the launch", () => {
   const idle = '{"result":{"agent":{"agent_status":"idle"}}}';
   const working = '{"result":{"agent":{"agent_status":"working"}}}';
 
-  function slowStartClient(options: { startsAfterMs: number; screenAfterPrompt: string }) {
+  function slowStartClient(options: { startsAfterMs: number; screenAfterPrompt: string; startedState?: string }) {
     let mockNow = 1000000;
     let stalledAt: number | null = null;
     const prompts: string[] = [];
@@ -271,7 +273,9 @@ describe("a slow prompt start does not fail the launch", () => {
       splitCurrent: async () => commandResult(true, '{"result":{"pane":{"pane_id":"pane-42"}}}'),
       startAgent: async () => commandResult(true),
       closePane: async () => commandResult(true),
-      getAgent: async () => commandResult(true, stalledAt !== null && mockNow - stalledAt >= options.startsAfterMs ? working : idle),
+      getAgent: async () => commandResult(true, stalledAt !== null && mockNow - stalledAt >= options.startsAfterMs
+        ? options.startedState ? JSON.stringify({ result: { agent: { agent_status: options.startedState } } }) : working
+        : idle),
       readAgent: async () => commandResult(true, prompts.length === 0 ? "\n>\n" : options.screenAfterPrompt),
       readPane: async () => commandResult(true, prompts.length === 0 ? "\n>\n" : options.screenAfterPrompt),
       prompt: async (input: { text: string }) => {
@@ -307,7 +311,27 @@ describe("a slow prompt start does not fail the launch", () => {
     expect(run.prompts).toEqual([PROMPT]);
   });
 
+  it("treats the prompt as delivered when the worker already finished a short turn when first checked", async () => {
+    const run = slowStartClient({ startsAfterMs: 0, screenAfterPrompt: "\n>\n", startedState: "done" });
+    const res = await launchStageInHerdr({ client: "antigravity", stage, layout: "split", herdr: run.client, handoffPrompt: PROMPT, clock: run.clock } as any);
+    expect(res.ok).toBe(true);
+    expect(run.prompts).toEqual([PROMPT]);
+  });
+
+  it.each([["20s"], ["1e5"], ["-5"], ["abc"]])("ignores an invalid HERDR_JEV_PROMPT_START_GRACE_MS (%s)", async (value) => {
+    const previous = process.env.HERDR_JEV_PROMPT_START_GRACE_MS;
+    process.env.HERDR_JEV_PROMPT_START_GRACE_MS = value;
+    try {
+      const run = slowStartClient({ startsAfterMs: 12000, screenAfterPrompt: `\n>\n${PROMPT}` });
+      const res = await launchStageInHerdr({ client: "antigravity", stage, layout: "split", herdr: run.client, handoffPrompt: PROMPT, clock: run.clock } as any);
+      expect(res.ok).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.HERDR_JEV_PROMPT_START_GRACE_MS; else process.env.HERDR_JEV_PROMPT_START_GRACE_MS = previous;
+    }
+  });
+
   it("lets HERDR_JEV_PROMPT_START_GRACE_MS shorten the window", async () => {
+    const previous = process.env.HERDR_JEV_PROMPT_START_GRACE_MS;
     process.env.HERDR_JEV_PROMPT_START_GRACE_MS = "1000";
     try {
       const run = slowStartClient({ startsAfterMs: 12000, screenAfterPrompt: `\n>\n${PROMPT}` });
@@ -315,7 +339,7 @@ describe("a slow prompt start does not fail the launch", () => {
       expect(res.ok).toBe(false);
       expect(res.promptPending).toBe(true);
     } finally {
-      delete process.env.HERDR_JEV_PROMPT_START_GRACE_MS;
+      if (previous === undefined) delete process.env.HERDR_JEV_PROMPT_START_GRACE_MS; else process.env.HERDR_JEV_PROMPT_START_GRACE_MS = previous;
     }
   });
 });
