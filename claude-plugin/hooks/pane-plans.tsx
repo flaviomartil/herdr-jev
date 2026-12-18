@@ -30,13 +30,15 @@ export type PlanProgress = {
 }
 
 export const PLAN_TEXT = {
-  heading: 'Plano',
-  stage: 'Etapa',
-  untitled: 'Sem título',
-  needsInput: 'precisa de você',
-  failed: 'falhou',
-  finished: 'concluído',
+  heading: 'Plan',
+  stage: 'Stage',
+  untitled: 'Untitled',
+  needsInput: 'needs you',
+  failed: 'failed',
+  finished: 'done',
 } as const
+
+export const planMoreText = (count: number): string => `+${count} ${count === 1 ? 'plan' : 'plans'} · Tasks tab`
 
 export const PLAN_LINGER_MS = 5000
 export const PLAN_BLOCK_MAX = 3
@@ -209,7 +211,7 @@ export const STEP_MARK: Record<PlanStepStatus, Mark> = {
   skipped: { glyph: '–', dimColor: true },
 }
 
-type PlanLook = { glyph: string; color: string; tag: string | null; label: string }
+type PlanLook = { glyph: string; color: string; tag: string | null; label: string; shortLabel: string }
 
 const LOOK: Record<PlanStateName, { glyph: string; color: string; tag: string | null }> = {
   running: { glyph: '●', color: 'success', tag: null },
@@ -219,7 +221,8 @@ const LOOK: Record<PlanStateName, { glyph: string; color: string; tag: string | 
 }
 
 export function planLook(plan: PlanView, progress: PlanProgress): PlanLook {
-  return { ...LOOK[plan.state], label: `${PLAN_TEXT.heading} (${progress.done}/${progress.total})` }
+  const count = `${progress.done}/${progress.total}`
+  return { ...LOOK[plan.state], label: `${PLAN_TEXT.heading} (${count})`, shortLabel: count }
 }
 
 function planHeader(kit: Pick<SwarmGridKit, 'Box' | 'Text'>, plan: PlanView, look: PlanLook, width: number) {
@@ -242,10 +245,14 @@ function planHeader(kit: Pick<SwarmGridKit, 'Box' | 'Text'>, plan: PlanView, loo
   )
 }
 
-export function PlanBlock(kit: Pick<SwarmGridKit, 'Box' | 'Text'>, props: { plans: readonly PlanView[]; width: number }) {
-  const { Box, Text } = kit
+export function PlanBlock(
+  kit: Pick<SwarmGridKit, 'Box' | 'Button' | 'Text'>,
+  props: { plans: readonly PlanView[]; width: number; onMore?: () => void | Promise<unknown>; hideMore?: boolean },
+) {
+  const { Box, Button, Text } = kit
   const { width } = props
   const plans = props.plans.slice(0, PLAN_BLOCK_MAX)
+  const hidden = props.hideMore === true ? 0 : props.plans.length - plans.length
   if (plans.length === 0) return null
   return (
     <Box key="plans-block" flexDirection="column" rowGap={1} width={width}>
@@ -281,32 +288,58 @@ export function PlanBlock(kit: Pick<SwarmGridKit, 'Box' | 'Text'>, props: { plan
             {(progress.total > 0 || plan.state === 'done') &&
               progressLine(
                 { Box, Text },
-                { key: `plan-bar-${plan.id}`, glyph: look.glyph, color: look.color, label: look.label, percent: progress.percent, width },
+                {
+                  key: `plan-bar-${plan.id}`,
+                  glyph: look.glyph,
+                  color: look.color,
+                  label: look.label,
+                  shortLabel: look.shortLabel,
+                  percent: progress.percent,
+                  width,
+                },
               )}
           </Box>
         )
       })}
+      {hidden > 0 &&
+        (props.onMore === undefined ? (
+          <Text key="plans-more" dimColor wrap="truncate-end">
+            {planMoreText(hidden)}
+          </Text>
+        ) : (
+          <Button key="plans-more" plain dimColor label={planMoreText(hidden)} onPress={props.onMore} />
+        ))}
     </Box>
   )
 }
 
-export function PlansList(kit: Pick<SwarmGridKit, 'Box' | 'Text'>, props: { plans: readonly PlanView[]; width: number }) {
+export function PlansList(kit: Pick<SwarmGridKit, 'Box' | 'Text'>, props: { plans: readonly PlanView[]; width: number; barFrom?: number }) {
   const { Box, Text } = kit
   const { plans, width } = props
+  const barFrom = props.barFrom ?? 0
   if (plans.length === 0) return null
   const room = Math.max(12, width - 6)
   return (
     <Box key="plans-list" flexDirection="column" rowGap={1} width={width}>
-      {plans.map(plan => {
+      {plans.map((plan, planIdx) => {
         const progress = planProgress(plan)
         const look = planLook(plan, progress)
         return (
           <Box key={`plist-${plan.id}`} flexDirection="column" width={width}>
             {planHeader({ Box, Text }, plan, look, width)}
-            {(progress.total > 0 || plan.state === 'done') &&
+            {planIdx >= barFrom &&
+              (progress.total > 0 || plan.state === 'done') &&
               progressLine(
                 { Box, Text },
-                { key: `plist-bar-${plan.id}`, glyph: look.glyph, color: look.color, label: look.label, percent: progress.percent, width },
+                {
+                  key: `plist-bar-${plan.id}`,
+                  glyph: look.glyph,
+                  color: look.color,
+                  label: look.label,
+                  shortLabel: look.shortLabel,
+                  percent: progress.percent,
+                  width,
+                },
               )}
             {plan.stages.map((stage, stageIdx) => {
               const stageSettled = stage.steps.length > 0 && stage.steps.every(step => isSettled(step.status))
@@ -373,9 +406,13 @@ export const HOSTED_CHECK_MS = 2000
 
 let placement: string | null = null
 let watchedPane: string | null = null
-let wanted = false
+let generation = 0
+let pollSeq = 0
+let appliedSeq = 0
+let inFlightGen: number | null = null
 let published: boolean | null = null
-let publishTimer: Timer | null = null
+let writeChain: Promise<void> = Promise.resolve()
+let armTimer: Timer | null = null
 let checkTimer: Timer | null = null
 let fadeTimer: Timer | null = null
 let fadeAt: number | null = null
@@ -385,67 +422,88 @@ function unwatchHosted(): void {
   checkTimer = null
 }
 
+function cancelArm(): void {
+  armTimer?.cancel()
+  armTimer = null
+}
+
 export function resetPlanHosting(): void {
   placement = null
   watchedPane = null
-  wanted = false
+  generation += 1
+  pollSeq = 0
+  appliedSeq = 0
+  inFlightGen = null
   published = null
-  publishTimer?.cancel()
-  publishTimer = null
+  cancelArm()
   unwatchHosted()
   fadeTimer?.cancel()
   fadeTimer = null
   fadeAt = null
 }
 
-async function writeHosted($: EngineInterface, value: boolean): Promise<void> {
-  try {
-    if ((await read($, plansHostedAtom)) !== value) await update($, plansHostedAtom, () => value)
-    published = value
-  } catch {
-    return
+function writeHosted($: EngineInterface, value: boolean, gen: number): Promise<void> {
+  const run = async (): Promise<void> => {
+    if (gen !== generation) return
+    try {
+      const current = await read($, plansHostedAtom)
+      if (gen !== generation) return
+      if (current !== value) await update($, plansHostedAtom, () => value)
+      if (gen === generation) published = value
+    } catch {
+      return
+    }
   }
+  writeChain = writeChain.then(run, run)
+  return writeChain
 }
 
-async function publishHosted($: EngineInterface, value: boolean): Promise<void> {
-  wanted = value
-  publishTimer?.cancel()
-  publishTimer = null
-  if (!value) unwatchHosted()
-  await writeHosted($, value)
-}
-
-export async function resyncPlansHosted($: EngineInterface): Promise<void> {
-  let panes: readonly { id: string; isPlaced: boolean; isShown: boolean }[]
+async function pollHosted($: EngineInterface): Promise<void> {
+  const gen = generation
+  const seq = ++pollSeq
+  inFlightGen = gen
+  let value = false
+  let failed = false
   try {
-    panes = await $.ui.panes()
+    const panes = await $.ui.panes()
+    const pane = panes.find(one => one.id === watchedPane)
+    value = pane !== undefined && pane.isPlaced && pane.isShown && placement !== null && placement !== 'widget'
   } catch {
-    return
+    failed = true
+  } finally {
+    if (inFlightGen === gen) inFlightGen = null
   }
-  const pane = panes.find(one => one.id === watchedPane)
-  await publishHosted($, pane !== undefined && pane.isPlaced && pane.isShown && placement !== 'widget')
+  if (gen !== generation || seq < appliedSeq) return
+  appliedSeq = seq
+  if (!value && !failed) unwatchHosted()
+  await writeHosted($, value, gen)
 }
 
 export function notePaneRender($: EngineInterface, paneId: string, where: string | undefined): void {
-  placement = where ?? null
+  const next = where ?? 'inline'
+  if (placement !== next || watchedPane !== paneId) generation += 1
+  placement = next
   watchedPane = paneId
-  wanted = where !== 'widget'
-  if (!wanted) unwatchHosted()
+  if (next === 'widget') unwatchHosted()
   else if (checkTimer === null) {
     checkTimer = $.clock.every(HOSTED_CHECK_MS, () => {
-      void resyncPlansHosted($)
+      void pollHosted($)
     })
   }
-  if (publishTimer !== null || published === wanted) return
-  publishTimer = $.clock.after(1, () => {
-    publishTimer = null
-    void writeHosted($, wanted)
+  const settled = next === 'widget' ? published === false : published === true
+  if (settled || armTimer !== null || inFlightGen === generation) return
+  armTimer = $.clock.after(1, () => {
+    armTimer = null
+    void pollHosted($)
   })
 }
 
 export async function notePaneGone($: EngineInterface): Promise<void> {
+  generation += 1
   placement = null
-  await publishHosted($, false)
+  cancelArm()
+  unwatchHosted()
+  await writeHosted($, false, generation)
 }
 
 export function schedulePlanFade($: EngineInterface, plans: readonly PlanView[], now: number): void {

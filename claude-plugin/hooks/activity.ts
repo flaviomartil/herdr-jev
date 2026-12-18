@@ -902,7 +902,11 @@ export function elapsedWord(ms: number): string {
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`
 }
 
-export const tokensDown = (n: number): string => `↓${n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : n}`
+export const tokensDown = (n: number): string => {
+  if (n < 1000) return `↓${n}`
+  if (n >= 999_500) return `↓${(n / 1_000_000).toFixed(n >= 9_950_000 ? 0 : 1)}M`
+  return `↓${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k`
+}
 
 export const tokenWord = (n: number): string => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k ctx` : `${n} ctx`)
 

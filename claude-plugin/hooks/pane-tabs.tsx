@@ -32,7 +32,7 @@ import {
   shortModel,
 } from './plan'
 import type { Hue, ReviewPhase } from './plan'
-import { PlansList } from './pane-plans'
+import { PLAN_BLOCK_MAX, PlansList } from './pane-plans'
 import type { PlanView } from './pane-plans'
 import { EVIDENCE_KINDS, formatReceiptTaints, latestByKind, redactSecrets } from './receipts'
 import { scopeHeading } from './scope'
@@ -331,11 +331,12 @@ export function PaneShell(
     onSelectTab: (tab: JevTab) => void | Promise<unknown>
     /** @deprecated Native Pane frame already renders the close button and fires ui.close. */
     onClose?: () => void | Promise<unknown>
+    top?: unknown
     body: unknown
   },
 ) {
   const { Box, Text } = kit
-  const { activeTab, columns, innerW, badges, headerLine, isFocused, palette, onSelectTab, body } = props
+  const { activeTab, columns, innerW, badges, headerLine, isFocused, palette, onSelectTab, top, body } = props
   return (
     <Box flexDirection="column" paddingX={1} width={columns}>
       <Box key="pane-header" flexDirection="column" width={innerW}>
@@ -344,6 +345,11 @@ export function PaneShell(
           <Text key="flow-header" size="caption" color={palette?.textMuted} dimColor={palette === undefined} wrap="truncate-end">
             {headerLine}
           </Text>
+        )}
+        {top != null && (
+          <Box key="pane-top" flexDirection="column" marginTop={1} marginBottom={1} width={innerW}>
+            {top}
+          </Box>
         )}
       </Box>
       <Box key="pane-scroll" flexDirection="column" overflowY="scroll" rowGap={1} width={innerW}>
@@ -595,7 +601,7 @@ export function TasksTab(kit: TabKit, props: TasksTabProps) {
   if (plans.length === 0) return body
   return (
     <Box key="tab-tasks-wrap" flexDirection="column" rowGap={1}>
-      {PlansList({ Box, Text }, { plans, width: Math.max(20, props.columns - 2) })}
+      {PlansList({ Box, Text }, { plans, width: Math.max(20, props.columns - 2), barFrom: PLAN_BLOCK_MAX })}
       {body}
     </Box>
   )

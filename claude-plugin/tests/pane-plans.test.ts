@@ -10,6 +10,7 @@ import {
   isOpenPlan,
   nextFadeAt,
   parsePlans,
+  planMoreText,
   planProgress,
   resetPlanHosting,
   schedulePlanFade,
@@ -17,6 +18,7 @@ import {
   visiblePlans,
 } from '../hooks/pane-plans'
 import type { PlanView } from '../hooks/pane-plans'
+import { PROGRESS_BAR_MAX, PROGRESS_BAR_MIN, progressLayout } from '../hooks/pane-swarm-grid'
 import { CWD, PANE_PROPS, wire } from './support'
 
 const NOW = 1_000_000
@@ -102,13 +104,13 @@ test('parsePlans keeps only well-formed plans and normalises what is left', () =
   expect(parsed.map(plan => plan.id)).toEqual(['a', 'b', 'plan-3'])
   expect(parsed[0]?.title).toBe('Plan a')
   expect(parsed[1]).toMatchObject({ title: 'Odd one', state: 'running', kind: 'plan', note: null, startedAt: 0, endedAt: null })
-  expect(parsed[1]?.stages.map(stage => stage.name)).toEqual(['Etapa 1', 'S'])
+  expect(parsed[1]?.stages.map(stage => stage.name)).toEqual(['Stage 1', 'S'])
   expect(parsed[1]?.stages[0]?.steps).toEqual([])
   expect(parsed[1]?.stages[1]?.steps).toEqual([
     { title: 'ok', status: 'pending', substeps: [] },
     { title: 'failed one', status: 'error', substeps: [] },
   ])
-  expect(parsed[2]).toMatchObject({ id: 'plan-3', title: 'Sem título' })
+  expect(parsed[2]).toMatchObject({ id: 'plan-3', title: 'Untitled' })
 })
 
 test('parsePlans strips control sequences, redacts secrets and bounds sizes', () => {
@@ -132,7 +134,7 @@ test('planProgress reports stage, active step and percentage from the steps', ()
   const [plan] = parsePlans([rawPlan('a')])
   const progress = planProgress(plan as PlanView)
   expect(progress).toMatchObject({ total: 5, done: 2, percent: 40, stageIndex: 2, stageCount: 3, stageName: 'Build', active: 'Write the module › Render', activeStatus: 'active' })
-  expect(stageLine(progress)).toBe('Etapa 2/3 · Build')
+  expect(stageLine(progress)).toBe('Stage 2/3 · Build')
 
   expect(planProgress(view())).toMatchObject({ total: 0, done: 0, percent: 0, stageIndex: 0, stageCount: 0, active: null })
   expect(stageLine(planProgress(view()))).toBeNull()
@@ -168,14 +170,14 @@ test('agents tab shows a compact plan block with stage, active step and a progre
 
   const ui = await jevUi($)
   expect(await ui.find({ type: 'Box', key: 'plans-block' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Plano · Ship the pane' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Etapa 2/3 · Build' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Plan · Ship the pane' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Stage 2/3 · Build' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Write the module › Render' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Plano (2/5)' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Plan (2/5)' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '40%' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^━+$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^─+$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'precisa de você' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'needs you' })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -192,10 +194,10 @@ test('agents tab limits the block to three plans and colours blocked plans with 
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
 
   const ui = await jevUi($)
-  expect(await ui.findAll({ type: 'Text', text: /^Plano · / })).toHaveLength(3)
-  expect(await ui.find({ type: 'Text', text: 'Plano · Fourth' })).toBeUndefined()
-  expect((await ui.find({ type: 'Text', text: 'precisa de você' }))?.props.color).toBe('warning')
-  expect((await ui.find({ type: 'Text', text: 'falhou' }))?.props.color).toBe('error')
+  expect(await ui.findAll({ type: 'Text', text: /^Plan · / })).toHaveLength(3)
+  expect(await ui.find({ type: 'Text', text: 'Plan · Fourth' })).toBeUndefined()
+  expect((await ui.find({ type: 'Text', text: 'needs you' }))?.props.color).toBe('warning')
+  expect((await ui.find({ type: 'Text', text: 'failed' }))?.props.color).toBe('error')
   expect((await ui.find({ type: 'Text', text: 'Waiting for your approval' }))?.props.color).toBe('warning')
   expect((await ui.find({ type: 'Text', text: 'Build failed' }))?.props.color).toBe('error')
   await ui.unmount()
@@ -229,11 +231,11 @@ test('a finished plan fades from the pane a few seconds after it ends', { option
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
 
   const ui = await jevUi($)
-  expect(await ui.find({ type: 'Text', text: 'Plano · Wrap up' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'concluído' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Plano (2/2)' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Plan · Wrap up' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'done' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Plan (2/2)' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '100%' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Etapa 2/2 · Verify' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Stage 2/2 · Verify' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: ' · 1' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: ' · 2' })).toBeUndefined()
 
@@ -241,9 +243,9 @@ test('a finished plan fades from the pane a few seconds after it ends', { option
 
   await seen.clock.advance(PLAN_LINGER_MS + 500)
   const later = await jevUi($)
-  expect(await later.find({ type: 'Text', text: 'Plano · Wrap up' })).toBeUndefined()
-  expect(await later.find({ type: 'Text', text: 'concluído' })).toBeUndefined()
-  expect(await later.find({ type: 'Text', text: 'Plano · Still going' })).toBeDefined()
+  expect(await later.find({ type: 'Text', text: 'Plan · Wrap up' })).toBeUndefined()
+  expect(await later.find({ type: 'Text', text: 'done' })).toBeUndefined()
+  expect(await later.find({ type: 'Text', text: 'Plan · Still going' })).toBeDefined()
   await later.unmount()
 })
 
@@ -307,9 +309,9 @@ test('tasks tab lists every stage and step with status icons before the harness 
   const ui = await jevUi($)
   await ui.press({ key: 'tab-tasks' })
   expect(await ui.find({ type: 'Box', key: 'plans-list' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Plano · Ship the pane' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Etapa 1/2 · Research' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Etapa 2/2 · Build' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Plan · Ship the pane' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Stage 1/2 · Research' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Stage 2/2 · Build' })).toBeDefined()
   for (const title of ['Read the code', 'Write the module', 'Wire the pane', 'Broken step', 'Skipped step', 'Types', 'Render']) {
     expect(await ui.find({ type: 'Text', text: title })).toBeDefined()
   }
@@ -373,9 +375,112 @@ test('tasks tab badge counts open plans and ignores finished ones', { options: {
   await ui.unmount()
 })
 
-test('plansHosted is true while the pane draws and false once it closes or turns into a widget', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+type Drawn = { type?: string; key?: string; props?: Record<string, unknown>; children?: unknown[] }
+
+const drawnChildren = (node: unknown): Drawn[] =>
+  typeof node === 'object' && node !== null && Array.isArray((node as Drawn).children)
+    ? ((node as Drawn).children as unknown[]).filter((child): child is Drawn => typeof child === 'object' && child !== null)
+    : []
+
+const drawnTexts = (node: unknown): string[] =>
+  drawnChildren(node).flatMap(child =>
+    child.type === 'Text' ? [(child.children ?? []).filter(part => typeof part === 'string').join('')] : drawnTexts(child),
+  )
+
+const livePane = () => ({ id: 'jev', title: 'Jev', isPlaced: true, isShown: true, isFocused: false })
+
+test('the compact plan block stays pinned under the tab bar on every tab', { options: { delegation: true }, timeoutMs: 30_000 }, async ($, on) => {
+  const plans = { value: [rawPlan('a', { title: 'Ship the pane' })] as unknown }
+  setup(on, plans)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  const ui = await jevUi($)
+  for (const tab of ['agents', 'evidence', 'tasks', 'doctor']) {
+    await ui.press({ key: `tab-${tab}` })
+    expect(await ui.findAll({ type: 'Box', key: 'plans-block' }), tab).toHaveLength(1)
+    expect(await ui.find({ type: 'Text', text: 'Plan · Ship the pane' }), tab).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Stage 2/3 · Build' }), tab).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'Plan (2/5)' }), tab).toBeDefined()
+    const header = await ui.find({ type: 'Box', key: 'pane-header' })
+    expect(drawnTexts(header), tab).toContain('Plan · Ship the pane')
+    expect(drawnTexts(header), tab).toContain('Plan (2/5)')
+    const scroll = await ui.find({ type: 'Box', key: 'pane-scroll' })
+    if (tab !== 'tasks') expect(drawnTexts(scroll), tab).not.toContain('Plan · Ship the pane')
+  }
+  await ui.unmount()
+
+  plans.value = []
+  const empty = await jevUi($)
+  for (const tab of ['agents', 'evidence', 'tasks', 'doctor']) {
+    await empty.press({ key: `tab-${tab}` })
+    expect(await empty.find({ type: 'Box', key: 'pane-top' }), tab).toBeUndefined()
+    expect(await empty.find({ type: 'Box', key: 'plans-block' }), tab).toBeUndefined()
+  }
+  await empty.unmount()
+})
+
+test('a fourth plan collapses into a single line that leads to the tasks tab', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+  const plans = { value: ['a', 'b', 'c', 'd', 'e'].map(id => rawPlan(id, { title: `Plan ${id}` })) as unknown }
+  setup(on, plans)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  expect(planMoreText(1)).toBe('+1 plan · Tasks tab')
+  expect(planMoreText(2)).toBe('+2 plans · Tasks tab')
+
+  const ui = await jevUi($)
+  expect(await ui.findAll({ type: 'Text', text: /^Plan · Plan [a-e]$/ })).toHaveLength(PLAN_BLOCK_MAX)
+  expect(await ui.find({ type: 'Text', text: 'Plan · Plan d' })).toBeUndefined()
+  expect((await ui.find({ type: 'Button', key: 'plans-more' }))?.props.label).toBe('+2 plans · Tasks tab')
+  await ui.press({ key: 'plans-more' })
+  expect(await ui.find({ type: 'Box', key: 'plans-list' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Plan · Plan d' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Plan · Plan e' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'plans-more' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the progress line sheds its bar before it wraps and shortens the label when space runs out', () => {
+  expect(progressLayout(50, 'Plan (2/5)', '2/5', '40%')).toEqual({ label: 'Plan (2/5)', barWidth: PROGRESS_BAR_MAX })
+  expect(progressLayout(30, 'Plan (2/5)', '2/5', '40%')).toEqual({ label: 'Plan (2/5)', barWidth: 30 - (1 + 10 + 3 + 3) })
+  expect(progressLayout(23, 'Plan (2/5)', '2/5', '40%')).toEqual({ label: 'Plan (2/5)', barWidth: PROGRESS_BAR_MIN })
+  expect(progressLayout(22, 'Plan (2/5)', '2/5', '40%')).toEqual({ label: '2/5', barWidth: 12 })
+  expect(progressLayout(16, 'Plan (2/5)', '2/5', '40%')).toEqual({ label: '2/5', barWidth: PROGRESS_BAR_MIN })
+  expect(progressLayout(15, 'Plan (2/5)', '2/5', '40%')).toEqual({ label: '2/5', barWidth: 0 })
+  expect(progressLayout(8, 'Plan (2/5)', '2/5', '40%')).toEqual({ label: '2/5', barWidth: 0 })
+  expect(progressLayout(4, 'Working (6/8)', undefined, '75%')).toEqual({ label: 'Working (6/8)', barWidth: 0 })
+  expect(progressLayout(20, 'Working (6/8)', '6/8', '75%')).toEqual({ label: '6/8', barWidth: 20 - (1 + 3 + 3 + 3) })
+  for (let width = 1; width <= 60; width += 1) {
+    const layout = progressLayout(width, 'Working (12/20)', '12/20', '100%')
+    const used = 1 + layout.label.length + 4 + (layout.barWidth > 0 ? layout.barWidth + 3 : 2)
+    expect(layout.barWidth === 0 || layout.barWidth >= PROGRESS_BAR_MIN, `bar at ${width}`).toBe(true)
+    expect(layout.barWidth === 0 || used <= width, `fits at ${width}`).toBe(true)
+  }
+})
+
+test('at the narrowest pane the plan bar line uses the short label and never overflows', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+  const plans = { value: [rawPlan('a', { title: 'Ship the pane' })] as unknown }
+  setup(on, plans)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  const ui = await jevUi($, { bodyColumns: 24 })
+  expect(await ui.find({ type: 'Text', text: 'Plan (2/5)' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: '2/5' })).toBeDefined()
+  const row = await ui.find({ type: 'Box', key: 'plan-bar-a' })
+  expect(row?.props.width).toBe(22)
+  const texts = drawnTexts(row)
+  expect(texts).toContain('2/5')
+  const bars = texts.filter(text => /^[━─]+$/.test(text)).reduce((sum, text) => sum + text.length, 0)
+  expect(bars).toBeGreaterThanOrEqual(PROGRESS_BAR_MIN)
+  const used = 1 + '2/5'.length + bars + '40%'.length + 3
+  expect(used).toBeLessThanOrEqual(22)
+  await ui.unmount()
+})
+
+test('plansHosted turns true only once the pane list confirms the pane is visible, and false when it closes', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
   const plans = { value: [rawPlan('a')] as unknown }
   const seen = setup(on, plans)
+  const pane = livePane()
+  on('ui.panes', () => ({ value: [pane] as never }))
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
   expect(seen.state.get('herdr-jev.plansHosted')).toBeUndefined()
 
@@ -406,10 +511,56 @@ test('plansHosted is true while the pane draws and false once it closes or turns
   expect(seen.state.get('herdr-jev.plansHosted')).toBe(false)
 })
 
+test('a render alone never turns plansHosted on: no pane in the list, an unshown pane or no answer all stay off', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+  const plans = { value: [rawPlan('a')] as unknown }
+  const seen = setup(on, plans)
+  let listing: unknown[] = []
+  on('ui.panes', () => ({ value: listing as never }))
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  let ui = await jevUi($)
+  await seen.clock.advance(5)
+  await seen.clock.advance(HOSTED_CHECK_MS * 2)
+  expect(seen.state.get('herdr-jev.plansHosted')).not.toBe(true)
+  await ui.unmount()
+
+  listing = [{ ...livePane(), isShown: false }]
+  ui = await jevUi($)
+  await seen.clock.advance(5)
+  await seen.clock.advance(HOSTED_CHECK_MS * 2)
+  expect(seen.state.get('herdr-jev.plansHosted')).not.toBe(true)
+  await ui.unmount()
+
+  listing = [{ ...livePane(), isPlaced: false }]
+  ui = await jevUi($)
+  await seen.clock.advance(5)
+  await seen.clock.advance(HOSTED_CHECK_MS * 2)
+  expect(seen.state.get('herdr-jev.plansHosted')).not.toBe(true)
+  await ui.unmount()
+
+  listing = [livePane()]
+  ui = await jevUi($)
+  await seen.clock.advance(5)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
+  await ui.unmount()
+})
+
+test('plansHosted stays off when nothing answers the pane list', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+  const plans = { value: [rawPlan('a')] as unknown }
+  const seen = setup(on, plans)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  const ui = await jevUi($)
+  await seen.clock.advance(5)
+  await seen.clock.advance(HOSTED_CHECK_MS * 2)
+  expect(seen.state.get('herdr-jev.plansHosted')).not.toBe(true)
+  await ui.unmount()
+})
+
 test('plansHosted follows the pane when it is hidden behind another tab, unplaced or gone from the pane list', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
   const plans = { value: [rawPlan('a')] as unknown }
   const seen = setup(on, plans)
-  const pane = { id: 'jev', title: 'Jev', isPlaced: true, isShown: true, isFocused: false }
+  const pane = livePane()
   let listing: unknown[] | 'throws' = [pane]
   on('ui.panes', () => {
     if (listing === 'throws') throw new Error('panes down')
@@ -453,6 +604,103 @@ test('plansHosted follows the pane when it is hidden behind another tab, unplace
   expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
   listing = 'throws'
   await seen.clock.advance(HOSTED_CHECK_MS)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(false)
+  listing = [pane]
+  await seen.clock.advance(HOSTED_CHECK_MS)
   expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
   await ui.unmount()
+})
+
+test('a late pane list answer never turns plansHosted back on after the pane closed', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+  const plans = { value: [rawPlan('a')] as unknown }
+  const seen = setup(on, plans)
+  let release: () => void = () => {}
+  const gate = new Promise<void>(resolve => {
+    release = resolve
+  })
+  let calls = 0
+  on('ui.panes', async () => {
+    calls += 1
+    if (calls === 1) await gate
+    return { value: [livePane()] as never }
+  })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  const ui = await jevUi($)
+  await seen.clock.advance(5)
+  expect(calls).toBe(1)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBeUndefined()
+  await ui.unmount()
+
+  expect(await runJev($, 'close')).toEqual({ text: 'Jev pane closed.' })
+  expect(seen.state.get('herdr-jev.plansHosted')).not.toBe(true)
+
+  release()
+  await seen.clock.advance(5)
+  expect(seen.state.get('herdr-jev.plansHosted')).not.toBe(true)
+  await seen.clock.advance(HOSTED_CHECK_MS * 3)
+  expect(seen.state.get('herdr-jev.plansHosted')).not.toBe(true)
+  expect(calls).toBe(1)
+})
+
+test('an older pane list answer never overwrites the verdict of a newer one', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+  const plans = { value: [rawPlan('a')] as unknown }
+  const seen = setup(on, plans)
+  let release: () => void = () => {}
+  const gate = new Promise<void>(resolve => {
+    release = resolve
+  })
+  let calls = 0
+  on('ui.panes', async () => {
+    calls += 1
+    if (calls === 1) {
+      await gate
+      return { value: [livePane()] as never }
+    }
+    return { value: [{ ...livePane(), isShown: false }] as never }
+  })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  const ui = await jevUi($)
+  await seen.clock.advance(5)
+  expect(calls).toBe(1)
+  await seen.clock.advance(HOSTED_CHECK_MS)
+  expect(calls).toBeGreaterThanOrEqual(2)
+  expect(seen.state.get('herdr-jev.plansHosted')).not.toBe(true)
+
+  release()
+  await seen.clock.advance(5)
+  expect(seen.state.get('herdr-jev.plansHosted')).not.toBe(true)
+  await ui.unmount()
+})
+
+test('turning into a widget while a check is still in flight turns plansHosted off anyway', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+  const plans = { value: [rawPlan('a')] as unknown }
+  const seen = setup(on, plans)
+  let release: () => void = () => {}
+  const gate = new Promise<void>(resolve => {
+    release = resolve
+  })
+  let calls = 0
+  on('ui.panes', async () => {
+    calls += 1
+    if (calls === 2) await gate
+    return { value: [livePane()] as never }
+  })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  const ui = await jevUi($)
+  await seen.clock.advance(5)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
+  await seen.clock.advance(HOSTED_CHECK_MS)
+  expect(calls).toBe(2)
+  await ui.unmount()
+
+  const widget = await jevUi($, { placement: 'widget' })
+  await seen.clock.advance(5)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(false)
+  release()
+  await seen.clock.advance(5)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(false)
+  await widget.unmount()
 })

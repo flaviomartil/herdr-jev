@@ -201,15 +201,16 @@ test('mod pane: Hero Arc cards open directly for 1..3 active agents with single 
   expect(scroll?.props.overflowY).toBe('scroll')
   expect(await ui.find({ type: 'Box', key: 'pane-footer' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /1-4 tabs · Enter expand · Esc close/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /2 active · 1 done/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '2 active' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '· 1 done' })).toBeDefined()
   // No triple-stacked headers: Working (2) and ◆ lead are omitted when 1..3 Hero Arc Cards are shown
   expect(await ui.find({ type: 'Text', text: /^Working \(/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /^◆ lead/ })).toBeUndefined()
-  // overall-progress renders all 4 elements as direct horizontal row siblings (no JSX Fragment wrapper!)
+  // overall-progress renders the bar and the count as direct horizontal row siblings (no JSX Fragment wrapper!)
   const overallProgress = await ui.find({ type: 'Box', key: 'overall-progress' })
   expect(overallProgress?.props.flexDirection).toBe('row')
-  expect(overallProgress?.children).toHaveLength(4)
-  expect(await ui.find({ type: 'Text', text: 'Progress' })).toBeDefined()
+  expect(overallProgress?.children).toHaveLength(2)
+  expect(await ui.find({ type: 'Text', text: 'Progress' })).toBeUndefined()
   const quota = await ui.find({ type: 'Text', text: '7d 53%' })
   expect(quota?.props.dimColor).toBe(true)
   expect(await ui.find({ type: 'Text', text: /━/ })).toBeDefined()
@@ -264,7 +265,7 @@ test('mod pane: kill-gone and per-card Stop buttons terminate missing agents, ca
   let ui = await jevUi($)
   expect((await ui.find({ type: 'Button', key: 'kill-gone' }))?.props.label).toBe('Stop missing (2)')
   expect((await ui.find({ type: 'Button', key: 'kill-sub-a' }))?.props.label).toBe('× Stop')
-  expect(await ui.find({ type: 'Text', text: /0 active · 0 done/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '0 active' })).toBeDefined()
 
   await ui.press({ key: 'kill-sub-a' })
   expect(stopped).toContain('sub-a')
@@ -405,14 +406,15 @@ test('mod pane shows warm model badges and task titles on active Hero cards and 
   await seen.clock.advance(300)
 
   ui = await jevUi($)
-  expect(await ui.find({ type: 'Text', text: '[sonnet·xhigh]' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: '[opus-5.5]' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^sonnet·xhigh · \d+s$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^opus-5\.5 · \d+s$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^\[/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: 'Fix auth parser' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: '» Found 2 bugs in parser' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Found 2 bugs in parser' })).toBeDefined()
   expect(await ui.findAll({ type: 'Text', text: 'Audit routes' })).toHaveLength(1)
-  expect(await ui.find({ type: 'Text', text: '» Audit routes' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^»/ })).toBeUndefined()
   await ui.press({ key: 'reaped-toggle' })
-  expect(await ui.find({ type: 'Text', text: '[haiku·xhigh]' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /haiku·xhigh/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'Stale job' })).toBeDefined()
   await ui.unmount()
 
@@ -470,7 +472,7 @@ test('waiting and unchanged activity flushes are suppressed cleanly', { ...deleg
   expect(seen.sets['herdr-jev.activity']).toBe(actSetsAfterStart)
 })
 
-test('0.8.2 regression: no duplicate close button and 48-col pane shows unclipped timer + ↓99k on Hero Arc Card and 1m05s · ↓99k on recent rows', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
+test('0.8.2 regression: no duplicate close button and 48-col pane shows unclipped timer + ↓99k on Hero Arc Card and a compact 1m · ↓99k footer on recent rows', { ...delegating, timeoutMs: 20_000 }, async ($, on) => {
   resetDelegation()
   resetModPane()
   resetActivity()
@@ -516,7 +518,7 @@ test('0.8.2 regression: no duplicate close button and 48-col pane shows unclippe
   expect(rowBox?.props.paddingLeft).toBe(0)
   await ui.unmount()
 
-  // Complete the agent and verify Recent row at 48 cols also shows full 1m05s · ↓99k unclipped
+  // Complete the agent and verify Recent row at 48 cols also shows the compact 1m · ↓99k footer unclipped
   await $.turn.complete({ turnId: 't-a1', reason: 'answer', answer: 'Done auditing billing routes', agentId: 'agent-1' } as never)
   await seen.clock.advance(300)
   const recentUi = await $.ui.mount({
@@ -527,7 +529,7 @@ test('0.8.2 regression: no duplicate close button and 48-col pane shows unclippe
     props: { ...PANE_PROPS, title: 'Jev', bodyColumns: 48 },
   })
   expect(await recentUi.find({ type: 'Button', key: 'close' })).toBeUndefined()
-  expect(await recentUi.find({ type: 'Text', text: '1m05s · ↓99k' })).toBeDefined()
+  expect(await recentUi.find({ type: 'Text', text: /^(.+ · )?1m · ↓99k$/ })).toBeDefined()
   await recentUi.unmount()
 })
 

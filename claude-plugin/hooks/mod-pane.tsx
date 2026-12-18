@@ -43,6 +43,7 @@ import type { RoleMark } from './art-core'
 import { formatDoctorSummary, formatDoctorText, runDoctorChecks } from './doctor'
 import type { DoctorPorts } from './doctor'
 import { Art } from './pane-art'
+import { FinishedEntry } from './pane-finished'
 import {
   PlanBlock,
   isOpenPlan,
@@ -56,6 +57,7 @@ import {
 import { buildCrew, headerText, isReapedLine, reportLines } from './pane-rows'
 import type { CrewInput, CrewModel, CrewRow } from './pane-rows'
 import { SWARM_GRID_THRESHOLD, SwarmGridView } from './pane-swarm-grid'
+import { compactElapsed } from './pane-text'
 import type { SwarmGridItem } from './pane-swarm-grid'
 import {
   DoctorTab,
@@ -613,7 +615,7 @@ const EXPAND_LINES = 8
 const LIMIT_LABEL: Record<string, string> = { five_hour: '5h', seven_day: '7d' }
 const limitLabel = (kind: string): string => LIMIT_LABEL[kind] ?? kind.replace(/_/g, ' ')
 const limitTone = (pct: number): { color?: string; dimColor?: boolean } =>
-  pct >= 90 ? { color: 'error' } : pct >= 75 ? { color: 'warning' } : { dimColor: true }
+  pct >= 95 ? { color: 'error' } : pct >= 85 ? { color: 'warning' } : { dimColor: true }
 
 function sleekBar(kit: { Box: any; Text: any }, key: string, percent: number, color: string, width = 12) {
   const { Box, Text } = kit
@@ -938,6 +940,8 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const share = featureShare(data.plan)
     const needs = needsRows(data, rows)
     const now = await $.clock.now()
+    const shownPlans = visiblePlans(planViews, now)
+    schedulePlanFade($, planViews, now)
     const [routingCfg, names] = await Promise.all([readRoutingConfig($), personalNames($)])
     const pinnedLine = formatPinnedLine(routingCfg, 'claude')
 
@@ -1022,6 +1026,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
         isFocused: e.props.isFocused === true,
         palette: shellPalette,
         onSelectTab: tab => update($, jevTabAtom, () => tab),
+        top: PlanBlock(tabKit, { plans: shownPlans, width: innerW, onMore: () => update($, jevTabAtom, () => 'tasks') }),
         body,
       })
 
@@ -1938,15 +1943,10 @@ export function registerModPane(on: On, options: PluginOptions): void {
       const row = byId.get(view.id) as AgentRow
       const extModelLabel = row.cli !== 'claude' ? formatExternalModelLabel(row.cli, row.model, row.effort) : ''
       const name = extModelLabel !== '' ? extModelLabel : view.name
-      const color = CLI_THEME[row.kind]
       const act = row.act
       const isOpen = expanded[row.id] === true
-      const elapsed = act === null ? '' : elapsedWord((act.endedAt ?? now) - act.startedAt)
-      const toolsStr = row.cli !== 'claude' ? formatToolsCount(act) : ''
-      const rightMetric = [elapsed, toolsStr, act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''].filter(Boolean).join(' · ')
       const finishedW = Math.max(18, innerW - 1)
-      const mark = row.status === 'idle' ? '○' : row.state === 'done' ? '✓' : '✗'
-      const chip = row.effort === null || row.effort === '' ? row.model : `${row.model}·${row.effort}`
+      const skinned = arcSkin.mode !== 'off' && options.pixelCrew !== true
       const title = row.title ? cleanSnippet(row.title) : ''
       const snippet = act?.snippet && act.snippet !== '' ? cleanSnippet(act.snippet) : ''
       const extAction = row.cli !== 'claude' ? externalActionSummary(act, row.detail) : ''
@@ -1958,44 +1958,33 @@ export function registerModPane(on: On, options: PluginOptions): void {
             : act?.line && act.line !== '' && !isGenericHeartbeat(act.line)
               ? cleanSnippet(act.line)
               : cleanSnippet(row.detail)
-      const headerSummary = title !== '' ? title : rawSummary
-      const result = clip(headerSummary, Math.max(10, finishedW - 26))
-      const showSubSnippet = !isOpen && title !== '' && snippet !== '' && snippet !== title
-      const showFinishedChip = finishedW >= 58 && extModelLabel === ''
-      const showFinishedName = title === '' || arcSkin.mode === 'off' || options.pixelCrew === true
-      const toggle = () => update($, expandedAtom, cur => ({ ...cur, [row.id]: !cur[row.id] }))
+      const headline = title !== '' ? title : name
+      const detailText = title !== '' ? (snippet !== '' && snippet !== title ? snippet : '') : rawSummary !== name ? rawSummary : ''
+      const modelPart = row.cli !== 'claude' ? row.cli : row.model !== '?' && row.model !== '' ? row.model : ''
+      const effortPart = row.cli === 'claude' && row.effort !== null && row.effort !== '' && finishedW >= 40 ? `·${row.effort}` : ''
+      const elapsed = act === null ? '' : compactElapsed((act.endedAt ?? now) - act.startedAt)
+      const toolsStr = row.cli !== 'claude' ? formatToolsCount(act) : ''
+      const tokens = act !== null && act.tokens > 0 ? tokensDown(act.tokens) : ''
       return (
         <Box key={row.id} flexDirection="column" width={innerW}>
-          <Button key={`tg-${row.id}`} plain label={`${title || name} ${STATE_WORD[row.state]}`} onPress={toggle}>
-            <Box flexDirection="column" width={finishedW}>
-              <Box flexDirection="row" columnGap={1} width={finishedW}>
-                <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
-                  <Box flexShrink={0}><Text color={STATE_COLOR[row.state]}>{mark}</Text></Box>
-                  {showFinishedName && <Box flexShrink={0}><Text weight="semibold" color={color}>{name}</Text></Box>}
-                  {row.cli !== 'claude' && <Box flexShrink={0}><Text dimColor>{row.cli}</Text></Box>}
-                  {showFinishedChip && row.model !== '?' && row.model !== '' && <Box flexShrink={0}><Text dimColor>{`[${chip}]`}</Text></Box>}
-                  {row.state !== 'done' && <Box flexShrink={0}><Text color={STATE_COLOR[row.state]}>{STATE_WORD[row.state]}</Text></Box>}
-                  <Box flexGrow={1} flexShrink={1} overflow="hidden">
-                    <Text
-                      color={arcSkin.mode !== 'off' && options.pixelCrew !== true ? (row.state === 'failed' ? arcPaletteColors.textPrimary : arcPaletteColors.textSecondary) : undefined}
-                      dimColor={(arcSkin.mode === 'off' || options.pixelCrew === true) && (row.state === 'done' || title === '')}
-                      wrap="truncate-end"
-                    >
-                      {result}
-                    </Text>
-                  </Box>
-                </Box>
-                {rightMetric !== '' && (
-                  <Box flexShrink={0}><Text dimColor tabular wrap="truncate-end">{rightMetric}</Text></Box>
-                )}
-              </Box>
-              {showSubSnippet && (
-                <Box paddingLeft={2}>
-                  <Text dimColor wrap="truncate-end">{`» ${clip(snippet, Math.max(10, finishedW - 4))}`}</Text>
-                </Box>
-              )}
-            </Box>
-          </Button>
+          {FinishedEntry(
+            { Box, Button, Text },
+            {
+              id: row.id,
+              label: `${headline} ${STATE_WORD[row.state]}`,
+              width: finishedW,
+              mark: row.status === 'idle' ? '○' : row.state === 'done' ? '✓' : '✗',
+              markColor: STATE_COLOR[row.state],
+              headline,
+              summary: isOpen && title !== '' ? '' : detailText,
+              stateWord: row.state === 'done' ? null : STATE_WORD[row.state],
+              stateColor: STATE_COLOR[row.state],
+              meta: [`${modelPart}${effortPart}`, row.cli !== 'claude' ? extModelLabel : '', elapsed, toolsStr, tokens],
+              headlineColor: skinned ? (row.state === 'failed' ? arcPaletteColors.textPrimary : arcPaletteColors.textSecondary) : undefined,
+              mutedColor: skinned ? arcPaletteColors.textMuted : undefined,
+              onToggle: () => update($, expandedAtom, cur => ({ ...cur, [row.id]: !cur[row.id] })),
+            },
+          )}
           {isOpen && renderDetailDrawer(row, false, view)}
         </Box>
       )
@@ -2004,17 +1993,11 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const visibleHistory = showAllHistory ? finishedModel.rows : finishedModel.rows.slice(0, HISTORY_PREVIEW)
     const showInlineReaped = realFinishedRows.length === 0 && reapedModel.rows.length <= 3
     const useNativeProgress = !isTerminal && table.Progress !== undefined
-    const kpiPrimaryText =
-      activeCount > 0 && doneCount === 0
-        ? `${activeCount} active`
-        : `${activeCount} active · ${doneCount} done`
-
-    const shownPlans = visiblePlans(planViews, now)
-    schedulePlanFade($, planViews, now)
+    const kpiActiveText = activeCount > 0 || doneCount === 0 ? `${activeCount} active` : null
+    const kpiDoneText = doneCount === 0 ? null : activeCount > 0 ? `· ${doneCount} done` : `${doneCount} done`
 
     return wrapPane(
       <Box key="agents-root" flexDirection="column" rowGap={1} width={innerW}>
-        {PlanBlock({ Box, Text }, { plans: shownPlans, width: innerW })}
         {hasNeeds ? (
           <Box key="needs" flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1} width={innerW}>
             <Text key="needs-h" weight="semibold" color="warning" wrap="truncate-end">Needs you</Text>
@@ -2025,11 +2008,18 @@ export function registerModPane(on: On, options: PluginOptions): void {
           <Box key="summary" flexDirection="column" width={innerW}>
             <Box key="kpi-strip" flexDirection="row" columnGap={1} width={innerW}>
               <Box flexDirection="row" columnGap={1} flexGrow={1} flexShrink={1} overflow="hidden">
-                <Box flexShrink={0}>
-                  <Text weight="semibold" color={shellPalette?.textPrimary} tabular>
-                    {kpiPrimaryText}
-                  </Text>
-                </Box>
+                {kpiActiveText !== null && (
+                  <Box flexShrink={0}>
+                    <Text weight={activeCount > 0 ? 'semibold' : undefined} color={activeCount > 0 ? shellPalette?.textPrimary : undefined} dimColor={activeCount === 0} tabular>
+                      {kpiActiveText}
+                    </Text>
+                  </Box>
+                )}
+                {kpiDoneText !== null && (
+                  <Box flexShrink={0}>
+                    <Text dimColor tabular>{kpiDoneText}</Text>
+                  </Box>
+                )}
                 {goneRows.length > 0 && <Box flexShrink={0}><Text dimColor tabular>{`· ${goneRows.length} missing`}</Text></Box>}
                 {realFailedCount > 0 && <Box flexShrink={0}><Text color="error" tabular>{`· ${realFailedCount} failed`}</Text></Box>}
                 {reapedCount > 0 && <Box flexShrink={0}><Text dimColor tabular>{`· ${reapedCount} reaped`}</Text></Box>}
@@ -2086,9 +2076,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
                     color={realFailedCount > 0 && share === null ? 'warning' : 'success'}
                   />
                 )}
-                {!useNativeProgress && <Box width={9} flexShrink={0}><Text dimColor>Progress</Text></Box>}
                 {!useNativeProgress && sleekBar(kit, 'feature-bar', overallPercent, realFailedCount > 0 && share === null ? 'warning' : 'success', barW)}
-                {!useNativeProgress && <Box flexShrink={0}><Text dimColor>·</Text></Box>}
                 {!useNativeProgress && <Box flexShrink={0}><Text dimColor tabular>{`${overallDone}/${overallTotal}`}</Text></Box>}
               </Box>
             )}

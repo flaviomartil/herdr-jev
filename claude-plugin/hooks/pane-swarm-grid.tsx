@@ -174,6 +174,26 @@ export function aggregateProgressLabel(activeCount: number, doneCount: number, f
   }
 }
 
+export const PROGRESS_BAR_MIN = 6
+export const PROGRESS_BAR_MAX = 28
+
+export type ProgressLayout = { label: string; barWidth: number }
+
+export function progressLayout(width: number, label: string, shortLabel: string | undefined, percentText: string): ProgressLayout {
+  const room = Math.max(0, width)
+  const withBar = (text: string): number => room - (1 + text.length + percentText.length + 3)
+  const bare = (text: string): number => 1 + text.length + percentText.length + 2
+  const short = shortLabel !== undefined && shortLabel.length < label.length ? shortLabel : undefined
+  const fullBar = withBar(label)
+  if (fullBar >= PROGRESS_BAR_MIN) return { label, barWidth: Math.min(PROGRESS_BAR_MAX, fullBar) }
+  if (short !== undefined) {
+    const shortBar = withBar(short)
+    if (shortBar >= PROGRESS_BAR_MIN) return { label: short, barWidth: Math.min(PROGRESS_BAR_MAX, shortBar) }
+  }
+  if (bare(label) <= room) return { label, barWidth: 0 }
+  return { label: short ?? label, barWidth: 0 }
+}
+
 export function progressLine(
   kit: Pick<SwarmGridKit, 'Box' | 'Text'>,
   props: {
@@ -181,32 +201,37 @@ export function progressLine(
     glyph: string
     color: string
     label: string
+    shortLabel?: string
     percent: number
     width: number
     marginTop?: number
   },
 ) {
   const { Box, Text } = kit
-  const { glyph, color, label, percent, width } = props
-  const barW = Math.max(8, Math.min(28, width - (label.length + 8)))
-  const filled = Math.round((Math.max(0, Math.min(100, percent)) / 100) * barW)
-  const free = Math.max(0, barW - filled)
+  const { glyph, color, percent, width } = props
+  const clamped = Math.max(0, Math.min(100, percent))
+  const percentText = `${Math.round(clamped)}%`
+  const layout = progressLayout(width, props.label, props.shortLabel, percentText)
+  const filled = Math.round((clamped / 100) * layout.barWidth)
+  const free = Math.max(0, layout.barWidth - filled)
   return (
     <Box key={props.key} flexDirection="row" columnGap={1} marginTop={props.marginTop ?? 0} width={width}>
       <Box flexShrink={0}>
         <Text color={color}>{glyph}</Text>
       </Box>
-      <Box flexShrink={0}>
-        <Text weight="semibold" color={color === 'warning' || color === 'error' ? color : undefined} tabular>
-          {label}
+      <Box flexShrink={1} overflow="hidden">
+        <Text weight="semibold" color={color === 'warning' || color === 'error' ? color : undefined} tabular wrap="truncate-end">
+          {layout.label}
         </Text>
       </Box>
-      <Box flexDirection="row" flexShrink={0}>
-        {filled > 0 && <Text color={color}>{'━'.repeat(filled)}</Text>}
-        {free > 0 && <Text dimColor>{'─'.repeat(free)}</Text>}
-      </Box>
+      {layout.barWidth > 0 && (
+        <Box flexDirection="row" flexShrink={0}>
+          {filled > 0 && <Text color={color}>{'━'.repeat(filled)}</Text>}
+          {free > 0 && <Text dimColor>{'─'.repeat(free)}</Text>}
+        </Box>
+      )}
       <Box flexShrink={0}>
-        <Text dimColor tabular>{`${Math.round(Math.max(0, Math.min(100, percent)))}%`}</Text>
+        <Text dimColor tabular>{percentText}</Text>
       </Box>
     </Box>
   )
@@ -649,7 +674,16 @@ export function SwarmGridView(
 
       {progressLine(
         { Box, Text },
-        { key: 'swarm-footer', glyph: agg.glyph, color: agg.color, label: agg.label, percent: agg.percent, width, marginTop: 1 },
+        {
+          key: 'swarm-footer',
+          glyph: agg.glyph,
+          color: agg.color,
+          label: agg.label,
+          shortLabel: `${doneCount}/${totalCount}`,
+          percent: agg.percent,
+          width,
+          marginTop: 1,
+        },
       )}
     </Box>
   )
