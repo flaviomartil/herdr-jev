@@ -169,6 +169,7 @@ Placeholders like `<CLIENT>` are upper-cased client names with non-alphanumeric 
 | `HERDR_JEV_SPLIT_DIRECTION` | `auto` | `right` or `down` forces split direction unless `HERDR_JEV_LAYOUT=grid`. |
 | `HERDR_JEV_LAYOUT` | `grid` | `grid` tiles workers as a balanced grid; `role` uses role-based directions (`down` for reviewers, `right` otherwise). |
 | `HERDR_JEV_READY_TIMEOUT_MS` | `45000` | Wait deadline for a newly launched worker pane to show its native prompt. |
+| `HERDR_JEV_PROMPT_START_GRACE_MS` | `20000` | How long a launch keeps watching a worker after `herdr agent prompt` reports `agent_prompt_stalled` (herdr's own 5 s start window) before it treats the prompt as unsent. Whole milliseconds, capped at 120000; any other value uses the default. A worker that reaches `working`, `blocked` or `done` inside the window counts as delivered and the prompt is never resent. `0` checks once. |
 | `HERDR_JEV_SOURCE_PANE_ID` | unset | Source pane override set by the plugin pane launcher. |
 | `HERDR_JEV_STATE_DIR` | `~/.local/state/herdr-jev` | State root for runs, HUD events, grid workers, `review/`, `daily/`, `standup/`, and `notify/`. Resolution order: `HERDR_JEV_STATE_DIR` -> `HERDR_PLUGIN_STATE_DIR` -> Harness `tool-env.json` -> `~/.local/state/herdr-jev`. |
 | `HERDR_JEV_CONFIG_DIR` | `~/.config/herdr-jev` | Directory for user-scoped `routing.json`, `models.local.json`, overrides, and quota state. |
@@ -269,6 +270,7 @@ herdr-jev peer-read <agent> [--wait] [--lines <n>] [--timeout-ms <ms>]
 
 - **Worktree (`--worktree [name]`)**: Creates sibling directory `<repository>-wt-<slug>` on branch `wt/<slug>` from `HEAD` (slug regex `^[A-Za-z0-9][A-Za-z0-9._-]*$`, no `/`, `..`, trailing `.`/`.lock`, or `codex/`). Existing worktrees on `wt/<slug>` are reused; Herdr-Jev never deletes worktrees.
 - **Readiness wait**: Polls every 500 ms up to `HERDR_JEV_READY_TIMEOUT_MS` (45 s) until `idle` and native prompt visible (`›` Codex, `❯`/`>` Claude, lone `>` Antigravity).
+- **Slow prompt start**: When `herdr agent prompt --wait` fails with `agent_prompt_stalled` (no `working` or `blocked` state within herdr's 5 s), the launch polls the agent every 500 ms up to `HERDR_JEV_PROMPT_START_GRACE_MS` (20 s). If the worker starts or already finished a short turn, the prompt counts as delivered; otherwise the previous behaviour applies (one resend when the prompt is not visible, `promptPending` when it is).
 - **Peer turns**: `peer-message` accepts turns only when `idle` or `done`; `--lines` defaults to 2000 (1..100000); `--timeout-ms` defaults to 900000 (1..3600000).
 
 ### Child supervision (`--decide`, `supervise`)

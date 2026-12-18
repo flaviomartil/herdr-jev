@@ -1316,6 +1316,38 @@ function compactPaneText(value: string): string {
   return value.replace(ANSI_PATTERN, "").replace(PANE_DECORATION, "");
 }
 
+const PROMPT_START_GRACE_MS = 20000;
+const PROMPT_START_POLL_MS = 500;
+const PROMPT_START_GRACE_MAX_MS = 120000;
+
+function promptStartGraceMs(): number {
+  const raw = process.env.HERDR_JEV_PROMPT_START_GRACE_MS?.trim() ?? "";
+  if (!/^\d+$/.test(raw)) return PROMPT_START_GRACE_MS;
+  return Math.min(Number(raw), PROMPT_START_GRACE_MAX_MS);
+}
+
+async function awaitStalledPromptStart(
+  herdr: Pick<HerdrClient, "getAgent">,
+  agentName: string,
+  clock: { now: () => number; sleep: (ms: number) => Promise<void> },
+): Promise<boolean> {
+  if (!herdr.getAgent) return false;
+  const graceMs = promptStartGraceMs();
+  const deadline = clock.now() + graceMs;
+  const maxPolls = Math.ceil(graceMs / PROMPT_START_POLL_MS) + 1;
+  for (let poll = 0; poll < maxPolls; poll++) {
+    const agentRes = await herdr.getAgent(agentName);
+    if (agentRes?.ok) {
+      const state = readHerdrStructuredState(agentRes);
+      if (state === "working" || state === "blocked" || state === "done") return true;
+    }
+    const remaining = deadline - clock.now();
+    if (remaining <= 0) break;
+    await clock.sleep(Math.min(PROMPT_START_POLL_MS, remaining));
+  }
+  return false;
+}
+
 const AGENT_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 type LaunchInput = {
@@ -1743,7 +1775,13 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
       waitForStart: true,
     });
 
-    if (!prompted.ok && `${prompted.stdout}\n${prompted.stderr}`.includes("agent_prompt_stalled")) {
+    const stalled = !prompted.ok && `${prompted.stdout}\n${prompted.stderr}`.includes("agent_prompt_stalled");
+    if (stalled && await awaitStalledPromptStart(herdr, agentName, clock)) {
+      prompted = { ok: true, code: 0, stdout: "", stderr: "" };
+      promptDelivered = true;
+    }
+
+    if (!prompted.ok && stalled) {
       if (herdr.getAgent && herdr.readAgent) {
         const [agentRes, screenRes] = await Promise.all([
           herdr.getAgent(agentName),
@@ -1761,6 +1799,11 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
               wait: true,
               waitForStart: true,
             });
+            if (!prompted.ok && `${prompted.stdout}\n${prompted.stderr}`.includes("agent_prompt_stalled")
+              && await awaitStalledPromptStart(herdr, agentName, clock)) {
+              prompted = { ok: true, code: 0, stdout: "", stderr: "" };
+              promptDelivered = true;
+            }
           }
         }
       }
