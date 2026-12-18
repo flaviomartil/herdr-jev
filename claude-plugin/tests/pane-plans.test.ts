@@ -325,7 +325,10 @@ test('tasks tab lists every stage and step with status icons before the harness 
   expect(byGlyph('●')).toBeGreaterThanOrEqual(2)
   expect((await ui.find({ type: 'Text', text: 'Read the code' }))?.props.dimColor).toBe(true)
   expect((await ui.find({ type: 'Text', text: 'Wire the pane' }))?.props.dimColor).toBeFalsy()
-  expect(await ui.find({ type: 'Text', text: 'No plan yet. Ask the advisor for one.' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'No plan yet. Ask the advisor for one.' })).toBeUndefined()
+  expect(await ui.find({ type: 'Box', key: 'plan-empty-card' })).toBeUndefined()
+  expect(await ui.find({ key: 'run-ready' })).toBeDefined()
+  expect(await ui.find({ key: 'refresh-review' })).toBeDefined()
   await ui.unmount()
 })
 
