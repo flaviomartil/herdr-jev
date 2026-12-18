@@ -341,5 +341,8 @@ declare module 'claude-code' {
       proposalDiffTab: Record<string, number>
       plansHosted: boolean
     }
+    'plan-progress': {
+      plans: unknown
+    }
   }
 }

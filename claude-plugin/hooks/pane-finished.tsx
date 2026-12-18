@@ -1,4 +1,4 @@
-import { clampLines } from './pane-text'
+import { clampLines, clipCells } from './pane-text'
 import type { SwarmGridKit } from './pane-swarm-grid'
 
 export const FINISHED_TITLE_LINES = 2
@@ -21,8 +21,7 @@ export type FinishedEntryProps = {
 }
 
 export function finishedMeta(parts: readonly string[], room: number): string {
-  const line = parts.filter(part => part !== '').join(' · ')
-  return line.length > room ? `${line.slice(0, Math.max(0, room - 1))}…` : line
+  return clipCells(parts.filter(part => part !== '').join(' · '), room)
 }
 
 export function FinishedEntry(kit: Pick<SwarmGridKit, 'Box' | 'Button' | 'Text'>, props: FinishedEntryProps) {

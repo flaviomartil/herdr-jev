@@ -5,13 +5,16 @@ import { resetDelegation } from '../hooks/delegation'
 import { resetModPane } from '../hooks/mod-pane'
 import {
   HOSTED_CHECK_MS,
+  HOSTED_TTL_MS,
   PLAN_BLOCK_MAX,
   PLAN_LINGER_MS,
   isOpenPlan,
   nextFadeAt,
   parsePlans,
+  planBlockLayout,
   planMoreText,
   planProgress,
+  planRowBudget,
   resetPlanHosting,
   schedulePlanFade,
   stageLine,
@@ -20,7 +23,7 @@ import {
 import type { PlanView } from '../hooks/pane-plans'
 import { PROGRESS_BAR_MAX, PROGRESS_BAR_MIN, progressLayout } from '../hooks/pane-swarm-grid'
 import { clampLines } from '../hooks/pane-text'
-import { CWD, PANE_PROPS, makePlan, wire } from './support'
+import { CWD, makePlan, mountJevPane, wire } from './support'
 
 const NOW = 1_000_000
 
@@ -62,17 +65,16 @@ function setup(on: Parameters<typeof wire>[0], plans: { value: unknown }) {
   return seen
 }
 
+async function startPane($: Engine, on: Parameters<typeof wire>[0], plans: unknown[]) {
+  const seen = setup(on, { value: plans })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  return seen
+}
+
 const runJev = ($: Engine, args: string) =>
   $.command.run({ command: 'jev', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as never)
 
-const jevUi = ($: Engine, props: Record<string, unknown> = {}) =>
-  $.ui.mount({
-    plugin: 'herdr-jev',
-    surface: 'terminal',
-    component: 'Pane',
-    requestId: 'jev',
-    props: { ...PANE_PROPS, title: 'Jev', ...props },
-  })
+const jevUi = mountJevPane
 
 test('parsePlans keeps only well-formed plans and normalises what is left', () => {
   expect(parsePlans(undefined)).toEqual([])
@@ -165,9 +167,7 @@ test('visiblePlans keeps open plans and drops finished ones after the linger win
 })
 
 test('agents tab shows a compact plan block with stage, active step and a progress bar', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
-  const plans = { value: [rawPlan('a', { title: 'Ship the pane' })] as unknown }
-  setup(on, plans)
-  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await startPane($, on, [rawPlan('a', { title: 'Ship the pane' })])
 
   const ui = await jevUi($)
   expect(await ui.find({ type: 'Box', key: 'plans-block' })).toBeDefined()
@@ -183,31 +183,35 @@ test('agents tab shows a compact plan block with stage, active step and a progre
 })
 
 test('agents tab limits the block to three plans and colours blocked plans with the alert tone', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
-  const plans = {
-    value: [
-      rawPlan('a', { title: 'First' }),
-      rawPlan('b', { title: 'Needs input', state: 'needs_input', note: 'Waiting for your approval' }),
-      rawPlan('c', { title: 'Broken', state: 'error', note: 'Build failed' }),
-      rawPlan('d', { title: 'Fourth' }),
-    ] as unknown,
-  }
-  setup(on, plans)
-  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await startPane($, on, [
+    rawPlan('a', { title: 'First' }),
+    rawPlan('b', { title: 'Needs input', state: 'needs_input', note: 'Waiting for your approval' }),
+    rawPlan('c', { title: 'Broken', state: 'error', note: 'Build failed' }),
+    rawPlan('d', { title: 'Fourth' }),
+  ])
 
   const ui = await jevUi($)
   expect(await ui.findAll({ type: 'Text', text: /^Plan · / })).toHaveLength(3)
   expect(await ui.find({ type: 'Text', text: 'Plan · Fourth' })).toBeUndefined()
   expect((await ui.find({ type: 'Text', text: 'needs you' }))?.props.color).toBe('warning')
   expect((await ui.find({ type: 'Text', text: 'failed' }))?.props.color).toBe('error')
+  await ui.unmount()
+})
+
+test('two plans keep their stage, active step and alert note in the full block', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+  await startPane($, on, [
+    rawPlan('a', { title: 'First' }),
+    rawPlan('b', { title: 'Needs input', state: 'needs_input', note: 'Waiting for your approval' }),
+  ])
+
+  const ui = await jevUi($)
+  expect(await ui.findAll({ type: 'Text', text: 'Stage 2/3 · Build' })).toHaveLength(2)
   expect((await ui.find({ type: 'Text', text: 'Waiting for your approval' }))?.props.color).toBe('warning')
-  expect((await ui.find({ type: 'Text', text: 'Build failed' }))?.props.color).toBe('error')
   await ui.unmount()
 })
 
 test('agents tab marks a failed step with the failure glyph instead of the active one', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
-  const plans = { value: [rawPlan('a', { stages: [{ name: 'Build', steps: [step('Read', 'done'), step('Compile', 'error')] }] })] as unknown }
-  setup(on, plans)
-  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await startPane($, on, [rawPlan('a', { stages: [{ name: 'Build', steps: [step('Read', 'done'), step('Compile', 'error')] }] })])
 
   const ui = await jevUi($)
   expect(await ui.find({ type: 'Text', text: 'Compile' })).toBeDefined()
@@ -293,8 +297,7 @@ test('schedulePlanFade arms one timer for the next expiry, replaces it and clear
 })
 
 test('tasks tab lists every stage and step with status icons before the harness plan', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
-  const plans = {
-    value: [
+  await startPane($, on, [
       rawPlan('a', {
         title: 'Ship the pane',
         stages: [
@@ -302,10 +305,7 @@ test('tasks tab lists every stage and step with status icons before the harness 
           { name: 'Build', steps: [step('Write the module', 'active', [{ title: 'Types', status: 'done' }, { title: 'Render', status: 'active' }]), step('Wire the pane', 'pending'), step('Broken step', 'error'), step('Skipped step', 'skipped')] },
         ],
       }),
-    ] as unknown,
-  }
-  setup(on, plans)
-  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+    ])
 
   const ui = await jevUi($)
   await ui.press({ key: 'tab-tasks' })
@@ -383,12 +383,49 @@ const drawnChildren = (node: unknown): Drawn[] =>
     ? ((node as Drawn).children as unknown[]).filter((child): child is Drawn => typeof child === 'object' && child !== null)
     : []
 
+const drawnRows = (node: Drawn | undefined): number => {
+  if (node === undefined) return 0
+  if (node.type === 'Text') return 1
+  const kids = drawnChildren(node)
+  if (kids.length === 0) return node.type === 'Button' ? 1 : 0
+  const rows = kids.map(drawnRows).filter(count => count > 0)
+  if (node.props?.flexDirection === 'row') return Math.max(0, ...rows)
+  const gap = typeof node.props?.rowGap === 'number' ? node.props.rowGap : 0
+  return rows.reduce((sum, count) => sum + count, 0) + gap * Math.max(0, rows.length - 1)
+}
+
 const drawnTexts = (node: unknown): string[] =>
   drawnChildren(node).flatMap(child =>
     child.type === 'Text' ? [(child.children ?? []).filter(part => typeof part === 'string').join('')] : drawnTexts(child),
   )
 
+function gatedPanes(on: Parameters<typeof wire>[0], gatedCall: number, answer: (call: number) => unknown[]) {
+  let release: () => void = () => {}
+  const gate = new Promise<void>(resolve => {
+    release = resolve
+  })
+  const seen = { calls: 0, release: () => release() }
+  on('ui.panes', async () => {
+    seen.calls += 1
+    const call = seen.calls
+    if (call === gatedCall) await gate
+    return { value: answer(call) as never }
+  })
+  return seen
+}
+
 const livePane = () => ({ id: 'jev', title: 'Jev', isPlaced: true, isShown: true, isFocused: false })
+
+const hostedValue = (seen: ReturnType<typeof wire>) => seen.state.get('herdr-jev.plansHosted')
+
+async function openHosted($: Engine, on: Parameters<typeof wire>[0], gatedCall: number, answer: (call: number) => unknown[] = () => [livePane()]) {
+  const seen = setup(on, { value: [rawPlan('a')] })
+  const panes = gatedPanes(on, gatedCall, answer)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  const ui = await jevUi($)
+  await seen.clock.advance(5)
+  return { seen, panes, ui }
+}
 
 test('every tab shows the plan progress once: the pinned block on three tabs and the full list on Tasks', { options: { delegation: true }, timeoutMs: 30_000 }, async ($, on) => {
   const plans = { value: [rawPlan('a', { title: 'Ship the pane' })] as unknown }
@@ -435,43 +472,46 @@ test('the plan block wraps long titles, stages, steps and notes into at most two
   const longTitle = 'Ship the plan bars into the Jev pane without breaking layout'
   const longStep = 'Rewrite the progress line so it keeps fitting when the pane is only forty columns wide'
   const longNote = 'Waiting for your approval before the migration touches production data'
-  const plans = {
-    value: [
-      rawPlan('a', {
-        title: longTitle,
-        stages: [{ name: 'Research and design of the compact block for narrow panes', steps: [step(longStep, 'active')] }],
-      }),
-      rawPlan('b', { title: 'Needs input right now', state: 'needs_input', note: longNote, stages: [{ name: 'Only', steps: [step('Ask', 'active')] }] }),
-    ] as unknown,
-  }
+  const planA = rawPlan('a', {
+    title: longTitle,
+    stages: [{ name: 'Research and design of the compact block for narrow panes', steps: [step(longStep, 'active')] }],
+  })
+  const planB = rawPlan('b', { title: 'Needs input right now', state: 'needs_input', note: longNote, stages: [{ name: 'Only', steps: [step('Ask', 'active')] }] })
+  const plans = { value: [planA] as unknown }
   setup(on, plans)
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
 
-  const ui = await jevUi($, { bodyColumns: 40 })
-  const top = await ui.find({ type: 'Box', key: 'pane-top' })
-  const texts = drawnTexts(top)
-  expect(texts.length).toBeGreaterThan(0)
+  let ui = await jevUi($, { bodyColumns: 40 })
+  let texts = drawnTexts(await ui.find({ type: 'Box', key: 'pane-top' }))
   for (const text of texts) expect(text.length, text).toBeLessThanOrEqual(38)
   const titleLines = clampLines(`Plan · ${longTitle}`, 38, 2)
   expect(titleLines).toHaveLength(2)
   for (const line of titleLines) expect(texts, line).toContain(line)
   expect(titleLines[1]?.endsWith('…')).toBe(false)
-  const noteLines = clampLines(longNote, 38, 2)
-  for (const line of noteLines) expect(texts, line).toContain(line)
-  expect(noteLines[1]?.endsWith('…')).toBe(false)
   const stepLines = clampLines(longStep, 36, 2)
   expect(stepLines).toHaveLength(2)
   for (const line of stepLines) expect(texts, line).toContain(line)
   const stageLines = clampLines('Stage 1/1 · Research and design of the compact block for narrow panes', 38, 2)
   for (const line of stageLines) expect(texts, line).toContain(line)
-  const headRoom = 38 - ('needs you'.length + 1)
-  for (const line of clampLines('Plan · Needs input right now', headRoom, 2)) expect(texts, line).toContain(line)
+  await ui.unmount()
 
+  plans.value = [planB]
+  ui = await jevUi($, { bodyColumns: 40 })
+  texts = drawnTexts(await ui.find({ type: 'Box', key: 'pane-top' }))
+  for (const text of texts) expect(text.length, text).toBeLessThanOrEqual(38)
+  const noteLines = clampLines(longNote, 38, 2)
+  expect(noteLines).toHaveLength(2)
+  expect(noteLines[1]?.endsWith('…')).toBe(false)
+  for (const line of noteLines) expect(texts, line).toContain(line)
+  for (const line of clampLines('Plan · Needs input right now', 38 - ('needs you'.length + 1), 2)) expect(texts, line).toContain(line)
+  await ui.unmount()
+
+  plans.value = [planA, planB]
+  ui = await jevUi($, { bodyColumns: 40 })
   await ui.press({ key: 'tab-tasks' })
   const listTexts = drawnTexts(await ui.find({ type: 'Box', key: 'plans-list' }))
   for (const text of listTexts) expect(text.length, text).toBeLessThanOrEqual(38)
-  for (const line of titleLines) expect(listTexts, line).toContain(line)
-  for (const line of noteLines) expect(listTexts, line).toContain(line)
+  for (const line of [...titleLines, ...noteLines]) expect(listTexts, line).toContain(line)
   expect(await ui.findAll({ type: 'Text', text: 'Plan (0/1)' })).toHaveLength(2)
   await ui.unmount()
 })
@@ -536,9 +576,7 @@ test('the progress line sheds its bar before it wraps and shortens the label whe
 })
 
 test('at the narrowest pane the plan bar line uses the short label and never overflows', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
-  const plans = { value: [rawPlan('a', { title: 'Ship the pane' })] as unknown }
-  setup(on, plans)
-  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  await startPane($, on, [rawPlan('a', { title: 'Ship the pane' })])
 
   const ui = await jevUi($, { bodyColumns: 24 })
   expect(await ui.find({ type: 'Text', text: 'Plan (2/5)' })).toBeUndefined()
@@ -590,36 +628,24 @@ test('plansHosted turns true only once the pane list confirms the pane is visibl
 })
 
 test('a render alone never turns plansHosted on: no pane in the list, an unshown pane or no answer all stay off', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
-  const plans = { value: [rawPlan('a')] as unknown }
-  const seen = setup(on, plans)
+  const seen = setup(on, { value: [rawPlan('a')] })
   let listing: unknown[] = []
   on('ui.panes', () => ({ value: listing as never }))
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
 
-  let ui = await jevUi($)
-  await seen.clock.advance(5)
-  await seen.clock.advance(HOSTED_CHECK_MS * 2)
-  expect(seen.state.get('herdr-jev.plansHosted')).not.toBe(true)
-  await ui.unmount()
-
-  listing = [{ ...livePane(), isShown: false }]
-  ui = await jevUi($)
-  await seen.clock.advance(5)
-  await seen.clock.advance(HOSTED_CHECK_MS * 2)
-  expect(seen.state.get('herdr-jev.plansHosted')).not.toBe(true)
-  await ui.unmount()
-
-  listing = [{ ...livePane(), isPlaced: false }]
-  ui = await jevUi($)
-  await seen.clock.advance(5)
-  await seen.clock.advance(HOSTED_CHECK_MS * 2)
-  expect(seen.state.get('herdr-jev.plansHosted')).not.toBe(true)
-  await ui.unmount()
+  for (const hidden of [[], [{ ...livePane(), isShown: false }], [{ ...livePane(), isPlaced: false }]]) {
+    listing = hidden
+    const ui = await jevUi($)
+    await seen.clock.advance(5)
+    await seen.clock.advance(HOSTED_CHECK_MS * 2)
+    expect(hostedValue(seen)).not.toBe(true)
+    await ui.unmount()
+  }
 
   listing = [livePane()]
-  ui = await jevUi($)
+  const ui = await jevUi($)
   await seen.clock.advance(5)
-  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
+  expect(hostedValue(seen)).toBe(true)
   await ui.unmount()
 })
 
@@ -636,8 +662,7 @@ test('plansHosted stays off when nothing answers the pane list', { options: { de
 })
 
 test('plansHosted follows the pane when it is hidden behind another tab, unplaced or gone from the pane list', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
-  const plans = { value: [rawPlan('a')] as unknown }
-  const seen = setup(on, plans)
+  const seen = setup(on, { value: [rawPlan('a')] })
   const pane = livePane()
   let listing: unknown[] | 'throws' = [pane]
   on('ui.panes', () => {
@@ -646,123 +671,92 @@ test('plansHosted follows the pane when it is hidden behind another tab, unplace
   })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
 
-  let ui = await jevUi($)
-  await seen.clock.advance(5)
-  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
-  await seen.clock.advance(HOSTED_CHECK_MS)
-  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
-
-  pane.isShown = false
-  await seen.clock.advance(HOSTED_CHECK_MS)
-  expect(seen.state.get('herdr-jev.plansHosted')).toBe(false)
-  await ui.unmount()
-
-  pane.isShown = true
-  ui = await jevUi($)
-  await seen.clock.advance(5)
-  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
-
-  pane.isPlaced = false
-  await seen.clock.advance(HOSTED_CHECK_MS)
-  expect(seen.state.get('herdr-jev.plansHosted')).toBe(false)
-  await ui.unmount()
-
-  pane.isPlaced = true
-  ui = await jevUi($)
-  await seen.clock.advance(5)
-  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
-  listing = []
-  await seen.clock.advance(HOSTED_CHECK_MS)
-  expect(seen.state.get('herdr-jev.plansHosted')).toBe(false)
-  await ui.unmount()
-
-  listing = [pane]
-  ui = await jevUi($)
-  await seen.clock.advance(5)
-  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
-  listing = 'throws'
-  await seen.clock.advance(HOSTED_CHECK_MS)
-  expect(seen.state.get('herdr-jev.plansHosted')).toBe(false)
-  listing = [pane]
-  await seen.clock.advance(HOSTED_CHECK_MS)
-  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
-  await ui.unmount()
+  const breaks: Record<string, () => void> = {
+    hidden: () => {
+      pane.isShown = false
+    },
+    unplaced: () => {
+      pane.isPlaced = false
+    },
+    gone: () => {
+      listing = []
+    },
+    failing: () => {
+      listing = 'throws'
+    },
+  }
+  for (const [name, breakIt] of Object.entries(breaks)) {
+    Object.assign(pane, livePane())
+    listing = [pane]
+    const ui = await jevUi($)
+    await seen.clock.advance(5)
+    expect(hostedValue(seen), name).toBe(true)
+    await seen.clock.advance(HOSTED_CHECK_MS)
+    expect(hostedValue(seen), name).toBe(true)
+    breakIt()
+    await seen.clock.advance(HOSTED_CHECK_MS)
+    expect(hostedValue(seen), name).toBe(false)
+    if (name === 'failing') {
+      listing = [pane]
+      await seen.clock.advance(HOSTED_CHECK_MS)
+      expect(hostedValue(seen), name).toBe(true)
+    }
+    await ui.unmount()
+  }
 })
 
 test('a late pane list answer never turns plansHosted back on after the pane closed', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
-  const plans = { value: [rawPlan('a')] as unknown }
-  const seen = setup(on, plans)
-  let release: () => void = () => {}
-  const gate = new Promise<void>(resolve => {
-    release = resolve
-  })
-  let calls = 0
-  on('ui.panes', async () => {
-    calls += 1
-    if (calls === 1) await gate
-    return { value: [livePane()] as never }
-  })
-  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-
-  const ui = await jevUi($)
-  await seen.clock.advance(5)
-  expect(calls).toBe(1)
-  expect(seen.state.get('herdr-jev.plansHosted')).toBeUndefined()
+  const { seen, panes, ui } = await openHosted($, on, 1)
+  expect(panes.calls).toBe(1)
+  expect(hostedValue(seen)).toBeUndefined()
   await ui.unmount()
 
   expect(await runJev($, 'close')).toEqual({ text: 'Jev pane closed.' })
-  expect(seen.state.get('herdr-jev.plansHosted')).not.toBe(true)
-
-  release()
+  panes.release()
   await seen.clock.advance(5)
-  expect(seen.state.get('herdr-jev.plansHosted')).not.toBe(true)
+  expect(hostedValue(seen)).not.toBe(true)
   await seen.clock.advance(HOSTED_CHECK_MS * 3)
-  expect(seen.state.get('herdr-jev.plansHosted')).not.toBe(true)
-  expect(calls).toBe(1)
+  expect(hostedValue(seen)).not.toBe(true)
+  expect(panes.calls).toBe(1)
 })
 
 test('an older pane list answer never overwrites the verdict of a newer one', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
-  const plans = { value: [rawPlan('a')] as unknown }
-  const seen = setup(on, plans)
-  let release: () => void = () => {}
-  const gate = new Promise<void>(resolve => {
-    release = resolve
-  })
-  let calls = 0
-  on('ui.panes', async () => {
-    calls += 1
-    if (calls === 1) {
-      await gate
-      return { value: [livePane()] as never }
-    }
-    return { value: [{ ...livePane(), isShown: false }] as never }
-  })
-  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
-
-  const ui = await jevUi($)
-  await seen.clock.advance(5)
-  expect(calls).toBe(1)
+  const { seen, panes, ui } = await openHosted($, on, 1, call => [call === 1 ? livePane() : { ...livePane(), isShown: false }])
+  expect(panes.calls).toBe(1)
   await seen.clock.advance(HOSTED_CHECK_MS)
-  expect(calls).toBeGreaterThanOrEqual(2)
-  expect(seen.state.get('herdr-jev.plansHosted')).not.toBe(true)
+  expect(panes.calls).toBeGreaterThanOrEqual(2)
+  expect(hostedValue(seen)).not.toBe(true)
 
-  release()
+  panes.release()
   await seen.clock.advance(5)
-  expect(seen.state.get('herdr-jev.plansHosted')).not.toBe(true)
+  expect(hostedValue(seen)).not.toBe(true)
   await ui.unmount()
 })
 
-test('turning into a widget while a check is still in flight turns plansHosted off anyway', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+test('a widget turns plansHosted off at once, without waiting for a check still in flight', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+  const { seen, panes, ui } = await openHosted($, on, 2)
+  expect(hostedValue(seen)).toBe(true)
+  await seen.clock.advance(HOSTED_CHECK_MS)
+  expect(panes.calls).toBe(2)
+  await ui.unmount()
+
+  const widget = await jevUi($, { placement: 'widget' })
+  await seen.clock.advance(1)
+  expect(hostedValue(seen)).toBe(false)
+  expect(panes.calls).toBe(2)
+  panes.release()
+  await seen.clock.advance(HOSTED_CHECK_MS * 3)
+  expect(hostedValue(seen)).toBe(false)
+  expect(panes.calls).toBe(2)
+  await widget.unmount()
+})
+
+test('a confirmation expires: when the pane list stops answering plansHosted falls back to false and recovers', { options: { delegation: true }, timeoutMs: 30_000 }, async ($, on) => {
   const plans = { value: [rawPlan('a')] as unknown }
   const seen = setup(on, plans)
-  let release: () => void = () => {}
-  const gate = new Promise<void>(resolve => {
-    release = resolve
-  })
-  let calls = 0
+  let mode: 'ok' | 'hang' = 'ok'
   on('ui.panes', async () => {
-    calls += 1
-    if (calls === 2) await gate
+    if (mode === 'hang') return new Promise<never>(() => {})
     return { value: [livePane()] as never }
   })
   await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
@@ -771,14 +765,123 @@ test('turning into a widget while a check is still in flight turns plansHosted o
   await seen.clock.advance(5)
   expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
   await seen.clock.advance(HOSTED_CHECK_MS)
-  expect(calls).toBe(2)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
+
+  mode = 'hang'
+  await seen.clock.advance(HOSTED_CHECK_MS)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
+  await seen.clock.advance(HOSTED_TTL_MS)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(false)
+  await seen.clock.advance(HOSTED_CHECK_MS * 3)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(false)
+
+  mode = 'ok'
+  await seen.clock.advance(HOSTED_CHECK_MS)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
+  await ui.unmount()
+})
+
+test('a pane list that keeps answering keeps renewing the confirmation past the expiry window', { options: { delegation: true }, timeoutMs: 30_000 }, async ($, on) => {
+  const plans = { value: [rawPlan('a')] as unknown }
+  const seen = setup(on, plans)
+  on('ui.panes', () => ({ value: [livePane()] as never }))
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  const ui = await jevUi($)
+  await seen.clock.advance(5)
+  for (let i = 0; i < 6; i += 1) {
+    await seen.clock.advance(HOSTED_CHECK_MS)
+    expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
+  }
+  await ui.unmount()
+})
+
+test('the row budget follows the pane height and never goes below four or above ten rows', () => {
+  expect(planRowBudget(undefined)).toBe(10)
+  expect(planRowBudget(Number.NaN)).toBe(10)
+  expect(planRowBudget(0)).toBe(10)
+  expect(planRowBudget(-5)).toBe(10)
+  expect(planRowBudget(6)).toBe(4)
+  expect(planRowBudget(18)).toBe(6)
+  expect(planRowBudget(27)).toBe(9)
+  expect(planRowBudget(40)).toBe(10)
+  expect(planRowBudget(200)).toBe(10)
+})
+
+test('the pinned block shrinks to title and bar, then to one plan and a "+N plans" line, when the pane is short', { options: { delegation: true }, timeoutMs: 30_000 }, async ($, on) => {
+  const three = [
+    rawPlan('a', { title: 'First' }),
+    rawPlan('b', { title: 'Second', state: 'needs_input', note: 'Waiting for your approval' }),
+    rawPlan('c', { title: 'Third', state: 'error', note: 'Build failed' }),
+  ]
+  const plans = { value: three.slice(0, 2) as unknown }
+  setup(on, plans)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  const rowsOf = async (ui: Awaited<ReturnType<typeof jevUi>>) => drawnRows((await ui.find({ type: 'Box', key: 'plans-block' })) as Drawn | undefined)
+  const parsed = (list: unknown[]) => parsePlans(list)
+
+  let ui = await jevUi($, { scroll: { offset: 0, bodyRows: 40 } })
+  expect(planBlockLayout(parsed(three.slice(0, 2)), 98, planRowBudget(40))).toMatchObject({ detail: 'full', more: 0, rows: 10 })
+  expect(await rowsOf(ui)).toBe(10)
+  expect(await ui.findAll({ type: 'Text', text: 'Stage 2/3 · Build' })).toHaveLength(2)
+  expect(await ui.find({ type: 'Text', text: 'Waiting for your approval' })).toBeDefined()
   await ui.unmount()
 
-  const widget = await jevUi($, { placement: 'widget' })
-  await seen.clock.advance(5)
-  expect(seen.state.get('herdr-jev.plansHosted')).toBe(false)
-  release()
-  await seen.clock.advance(5)
-  expect(seen.state.get('herdr-jev.plansHosted')).toBe(false)
-  await widget.unmount()
+  plans.value = three
+  ui = await jevUi($, { scroll: { offset: 0, bodyRows: 40 } })
+  const compact = planBlockLayout(parsed(three), 98, planRowBudget(40))
+  expect(compact).toMatchObject({ detail: 'title', more: 0, rows: 8 })
+  expect(compact.shown.map(plan => plan.id)).toEqual(['a', 'b', 'c'])
+  expect(await rowsOf(ui)).toBe(8)
+  expect(await ui.findAll({ type: 'Text', text: /^Plan · (First|Second|Third)$/ })).toHaveLength(3)
+  expect(await ui.findAll({ type: 'Text', text: /^Plan \(\d\/\d\)$/ })).toHaveLength(3)
+  for (const hidden of [/^Stage /, 'Write the module › Render', 'Waiting for your approval', 'Build failed']) {
+    expect(await ui.find({ type: 'Text', text: hidden })).toBeUndefined()
+  }
+  expect((await ui.find({ type: 'Text', text: 'needs you' }))?.props.color).toBe('warning')
+  expect(await ui.find({ type: 'Button', key: 'plans-more' })).toBeUndefined()
+  await ui.unmount()
+
+  ui = await jevUi($, { scroll: { offset: 0, bodyRows: 18 } })
+  const single = planBlockLayout(parsed(three), 98, planRowBudget(18))
+  expect(single).toMatchObject({ detail: 'title', more: 2, rows: 4 })
+  expect(single.shown.map(plan => plan.id)).toEqual(['a'])
+  expect(await rowsOf(ui)).toBe(4)
+  expect(await ui.findAll({ type: 'Text', text: /^Plan · / })).toHaveLength(1)
+  expect(await ui.find({ type: 'Text', text: 'Plan (2/5)' })).toBeDefined()
+  expect((await ui.find({ type: 'Button', key: 'plans-more' }))?.props.label).toBe('+2 plans · Tasks tab')
+  await ui.press({ key: 'plans-more' })
+  expect(await ui.findAll({ type: 'Text', text: /^Plan · / })).toHaveLength(3)
+  await ui.unmount()
+
+  plans.value = [...three, rawPlan('d', { title: 'Fourth' })]
+  ui = await jevUi($, { scroll: { offset: 0, bodyRows: 9 } })
+  await ui.press({ key: 'tab-agents' })
+  expect((await ui.find({ type: 'Button', key: 'plans-more' }))?.props.label).toBe('+3 plans · Tasks tab')
+  expect(await rowsOf(ui)).toBe(4)
+  await ui.unmount()
+})
+
+test('the measured rows of the block match what is drawn for every pane size and width', { options: { delegation: true }, timeoutMs: 40_000 }, async ($, on) => {
+  const list = [
+    rawPlan('a', { title: 'Ship the plan bars into the Jev pane without breaking layout' }),
+    rawPlan('b', { title: 'Needs input right now', state: 'needs_input', note: 'Waiting for your approval before the migration touches production data' }),
+    rawPlan('c', { title: 'Third', state: 'done', endedAt: NOW - 100, stages: [{ name: 'One', steps: [step('Only', 'done')] }] }),
+  ]
+  const plans = { value: list as unknown }
+  setup(on, plans)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  for (const bodyRows of [9, 18, 27, 40]) {
+    for (const bodyColumns of [24, 40, 100]) {
+      const ui = await jevUi($, { scroll: { offset: 0, bodyRows }, bodyColumns })
+      const width = Math.max(24, bodyColumns) - 2
+      const layout = planBlockLayout(parsePlans(list), width, planRowBudget(bodyRows))
+      const drawn = drawnRows((await ui.find({ type: 'Box', key: 'plans-block' })) as Drawn | undefined)
+      expect(drawn, `rows ${bodyRows}x${bodyColumns}`).toBe(layout.rows)
+      if (layout.shown.length > 1) expect(layout.rows, `budget ${bodyRows}x${bodyColumns}`).toBeLessThanOrEqual(planRowBudget(bodyRows))
+      await ui.unmount()
+    }
+  }
 })

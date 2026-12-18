@@ -49,6 +49,7 @@ import {
   isOpenPlan,
   notePaneGone,
   notePaneRender,
+  planRowBudget,
   readPlans,
   resetPlanHosting,
   schedulePlanFade,
@@ -1028,7 +1029,12 @@ export function registerModPane(on: On, options: PluginOptions): void {
         isFocused: e.props.isFocused === true,
         palette: shellPalette,
         onSelectTab: tab => update($, jevTabAtom, () => tab),
-        top: PlanBlock(tabKit, { plans: shownPlans, width: innerW, onMore: () => update($, jevTabAtom, () => 'tasks') }),
+        top: PlanBlock(tabKit, {
+          plans: shownPlans,
+          width: innerW,
+          maxRows: planRowBudget(e.props.scroll?.bodyRows),
+          onMore: () => update($, jevTabAtom, () => 'tasks'),
+        }),
         body,
       })
 

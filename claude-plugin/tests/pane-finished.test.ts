@@ -5,7 +5,7 @@ import { resetDelegation } from '../hooks/delegation'
 import { resetModPane } from '../hooks/mod-pane'
 import { finishedMeta } from '../hooks/pane-finished'
 import { clampLines, compactElapsed } from '../hooks/pane-text'
-import { CWD, PANE_PROPS, wire } from './support'
+import { CWD, mountJevPane, wire } from './support'
 
 const TITLE = 'Audit billing routes and report every handler that skips the auth middleware on the export webhook and the legacy invoice endpoints'
 const ANSWER =
@@ -14,14 +14,7 @@ const ANSWER =
 const isMuted = (node: { props: Record<string, unknown> } | undefined): boolean =>
   node !== undefined && (node.props.dimColor === true || (typeof node.props.color === 'string' && node.props.color !== ''))
 
-const jevUi = ($: Engine, props: Record<string, unknown> = {}) =>
-  $.ui.mount({
-    plugin: 'herdr-jev',
-    surface: 'terminal',
-    component: 'Pane',
-    requestId: 'jev',
-    props: { ...PANE_PROPS, title: 'Jev', ...props },
-  })
+const jevUi = mountJevPane
 
 async function finishOne($: Engine, on: Parameters<typeof wire>[0], answer: string, runMs: number, limits: { kind: string; percentUsed: number }[] = []) {
   resetDelegation()

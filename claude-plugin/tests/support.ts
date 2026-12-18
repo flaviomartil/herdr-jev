@@ -399,3 +399,12 @@ export const PANE_PROPS = {
   scroll: { offset: 0, bodyRows: 40 },
   view: {},
 }
+
+export const mountJevPane = ($: Engine, props: Record<string, unknown> = {}) =>
+  $.ui.mount({
+    plugin: 'herdr-jev',
+    surface: 'terminal',
+    component: 'Pane',
+    requestId: 'jev',
+    props: { ...PANE_PROPS, ...props },
+  })
