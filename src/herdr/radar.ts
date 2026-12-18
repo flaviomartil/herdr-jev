@@ -337,7 +337,7 @@ export async function focusVerifiedRadarAgent(agent: Agent, run: RunCommand): Pr
     if (!result.ok) return "Foco indisponível: snapshot não disponível";
     const live = JSON.parse(result.stdout).result?.snapshot?.agents;
     if (!Array.isArray(live)) return "Foco indisponível: snapshot inválido";
-    const match = live.filter((item: any) => item.pane_id === agent.pane && item.terminal_id === agent.terminalId && item.workspace_id === agent.workspaceId && item.agent === agent.agent
+    const match = live.filter((item: any) => item.pane_id === agent.pane && item.terminal_id === agent.terminalId && item.workspace_id === agent.workspaceId && (item.agent ?? null) === agent.agent
       && (!agent.nativeSession || item.agent_session?.kind === "id" && `${item.agent}:${item.agent_session.value}` === agent.nativeSession));
     if (match.length !== 1) return "Foco indisponível: identidade mudou";
     if (agent.nativeSession) {

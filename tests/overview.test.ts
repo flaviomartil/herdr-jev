@@ -31,6 +31,19 @@ test("overview joins projects, deduplicates branch reads and excludes transcript
   await expect(readOverview(async () => ({ ok: false, code: 1, stderr: "offline", stdout: "" }))).rejects.toThrow("offline");
 });
 
+test("overview keeps the agent key as null for a pane herdr reports without an agent", async () => {
+  const run = async () => ({ ok: true, code: 0, stderr: "", stdout: JSON.stringify({ result: { snapshot: {
+    workspaces: [{ workspace_id: "w1", label: "API" }],
+    agents: [
+      { workspace_id: "w1", pane_id: "plain", cwd: "/tmp/api", agent_status: "unknown", tokens: {} },
+      { workspace_id: "w1", pane_id: "coder", cwd: "/tmp/api", agent: "codex", agent_status: "idle", tokens: {} },
+    ],
+  } } }) });
+  const rows = JSON.parse(JSON.stringify(await readOverview(run, []))) as Array<Record<string, unknown>>;
+  expect(rows.map((row) => row.agent).sort()).toEqual(["codex", null]);
+  for (const row of rows) for (const key of ["pane", "agent", "state", "cwd"]) expect(key in row).toBe(true);
+});
+
 test("overview matches runs by pane id, agent handle, or cwd fallback and formats summary with age", async () => {
   const now = 1_000_000;
   const runs = [
