@@ -264,7 +264,7 @@ describe("a slow prompt start does not fail the launch", () => {
   const idle = '{"result":{"agent":{"agent_status":"idle"}}}';
   const working = '{"result":{"agent":{"agent_status":"working"}}}';
 
-  function slowStartClient(options: { startsAfterMs: number; screenAfterPrompt: string; startedState?: string }) {
+  function slowStartClient(options: { startsAfterMs: number; screenAfterPrompt: string; startedState?: string; startsOnPrompt?: number }) {
     let mockNow = 1000000;
     let stalledAt: number | null = null;
     const prompts: string[] = [];
@@ -273,7 +273,7 @@ describe("a slow prompt start does not fail the launch", () => {
       splitCurrent: async () => commandResult(true, '{"result":{"pane":{"pane_id":"pane-42"}}}'),
       startAgent: async () => commandResult(true),
       closePane: async () => commandResult(true),
-      getAgent: async () => commandResult(true, stalledAt !== null && mockNow - stalledAt >= options.startsAfterMs
+      getAgent: async () => commandResult(true, stalledAt !== null && prompts.length >= (options.startsOnPrompt ?? 1) && mockNow - stalledAt >= options.startsAfterMs
         ? options.startedState ? JSON.stringify({ result: { agent: { agent_status: options.startedState } } }) : working
         : idle),
       readAgent: async () => commandResult(true, prompts.length === 0 ? "\n>\n" : options.screenAfterPrompt),
@@ -309,6 +309,14 @@ describe("a slow prompt start does not fail the launch", () => {
     expect(res.ok).toBe(false);
     expect(res.promptPending).toBe(true);
     expect(run.prompts).toEqual([PROMPT]);
+  });
+
+  it("watches a stalled resend too and does not send a third time when the worker starts late", async () => {
+    const run = slowStartClient({ startsAfterMs: 12000, screenAfterPrompt: "\n>\n", startsOnPrompt: 2 });
+    const res = await launchStageInHerdr({ client: "antigravity", stage, layout: "split", herdr: run.client, handoffPrompt: PROMPT, clock: run.clock } as any);
+    expect(res.ok).toBe(true);
+    expect(res.promptDelivered).toBe(true);
+    expect(run.prompts).toEqual([PROMPT, PROMPT]);
   });
 
   it("treats the prompt as delivered when the worker already finished a short turn when first checked", async () => {

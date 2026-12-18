@@ -1799,6 +1799,11 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
               wait: true,
               waitForStart: true,
             });
+            if (!prompted.ok && `${prompted.stdout}\n${prompted.stderr}`.includes("agent_prompt_stalled")
+              && await awaitStalledPromptStart(herdr, agentName, clock)) {
+              prompted = { ok: true, code: 0, stdout: "", stderr: "" };
+              promptDelivered = true;
+            }
           }
         }
       }
