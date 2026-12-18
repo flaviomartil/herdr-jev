@@ -256,3 +256,66 @@ describe("launcher prompt readiness and retry", () => {
 
 
 
+
+describe("a slow prompt start does not fail the launch", () => {
+  const PROMPT = "implement the billing export for the quarterly report";
+  const idle = '{"result":{"agent":{"agent_status":"idle"}}}';
+  const working = '{"result":{"agent":{"agent_status":"working"}}}';
+
+  function slowStartClient(options: { startsAfterMs: number; screenAfterPrompt: string }) {
+    let mockNow = 1000000;
+    let stalledAt: number | null = null;
+    const prompts: string[] = [];
+    const clock = { now: () => mockNow, sleep: async (ms: number) => { mockNow += ms; } };
+    const client = {
+      splitCurrent: async () => commandResult(true, '{"result":{"pane":{"pane_id":"pane-42"}}}'),
+      startAgent: async () => commandResult(true),
+      closePane: async () => commandResult(true),
+      getAgent: async () => commandResult(true, stalledAt !== null && mockNow - stalledAt >= options.startsAfterMs ? working : idle),
+      readAgent: async () => commandResult(true, prompts.length === 0 ? "\n>\n" : options.screenAfterPrompt),
+      readPane: async () => commandResult(true, prompts.length === 0 ? "\n>\n" : options.screenAfterPrompt),
+      prompt: async (input: { text: string }) => {
+        prompts.push(input.text);
+        stalledAt = mockNow;
+        return commandResult(false, "", '{"error":{"code":"agent_prompt_stalled","message":"agent prompt produced no observed working or blocked state within 5000 ms; current status is idle"},"id":"cli:agent:prompt"}');
+      },
+    } as unknown as HerdrClient;
+    return { client, clock, prompts };
+  }
+
+  it("treats the prompt as delivered when the worker starts working after the herdr stall window", async () => {
+    const run = slowStartClient({ startsAfterMs: 12000, screenAfterPrompt: `\n>\n${PROMPT}` });
+    const res = await launchStageInHerdr({ client: "antigravity", stage, layout: "split", herdr: run.client, handoffPrompt: PROMPT, clock: run.clock } as any);
+    expect(res.ok).toBe(true);
+    expect(res.promptDelivered).toBe(true);
+    expect(res.error).toBeUndefined();
+    expect(run.prompts).toEqual([PROMPT]);
+  });
+
+  it("does not resend the prompt when it is not yet visible but the worker starts working late", async () => {
+    const run = slowStartClient({ startsAfterMs: 12000, screenAfterPrompt: "\n>\n" });
+    const res = await launchStageInHerdr({ client: "antigravity", stage, layout: "split", herdr: run.client, handoffPrompt: PROMPT, clock: run.clock } as any);
+    expect(res.ok).toBe(true);
+    expect(run.prompts).toEqual([PROMPT]);
+  });
+
+  it("still reports a pending prompt when the worker never starts within the grace window", async () => {
+    const run = slowStartClient({ startsAfterMs: Number.MAX_SAFE_INTEGER, screenAfterPrompt: `\n>\n${PROMPT}` });
+    const res = await launchStageInHerdr({ client: "antigravity", stage, layout: "split", herdr: run.client, handoffPrompt: PROMPT, clock: run.clock } as any);
+    expect(res.ok).toBe(false);
+    expect(res.promptPending).toBe(true);
+    expect(run.prompts).toEqual([PROMPT]);
+  });
+
+  it("lets HERDR_JEV_PROMPT_START_GRACE_MS shorten the window", async () => {
+    process.env.HERDR_JEV_PROMPT_START_GRACE_MS = "1000";
+    try {
+      const run = slowStartClient({ startsAfterMs: 12000, screenAfterPrompt: `\n>\n${PROMPT}` });
+      const res = await launchStageInHerdr({ client: "antigravity", stage, layout: "split", herdr: run.client, handoffPrompt: PROMPT, clock: run.clock } as any);
+      expect(res.ok).toBe(false);
+      expect(res.promptPending).toBe(true);
+    } finally {
+      delete process.env.HERDR_JEV_PROMPT_START_GRACE_MS;
+    }
+  });
+});
