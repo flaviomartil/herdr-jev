@@ -1,0 +1,458 @@
+import type { EngineInterface } from 'claude-code'
+import { expect, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+import { resetDelegation } from '../hooks/delegation'
+import { resetModPane } from '../hooks/mod-pane'
+import {
+  HOSTED_CHECK_MS,
+  PLAN_BLOCK_MAX,
+  PLAN_LINGER_MS,
+  isOpenPlan,
+  nextFadeAt,
+  parsePlans,
+  planProgress,
+  resetPlanHosting,
+  schedulePlanFade,
+  stageLine,
+  visiblePlans,
+} from '../hooks/pane-plans'
+import type { PlanView } from '../hooks/pane-plans'
+import { CWD, PANE_PROPS, wire } from './support'
+
+const NOW = 1_000_000
+
+const step = (title: string, status: string, substeps: unknown[] = []) => ({ title, status, substeps })
+
+const rawPlan = (id: string, over: Record<string, unknown> = {}) => ({
+  id,
+  title: `Plan ${id}`,
+  kind: 'plan',
+  state: 'running',
+  note: null,
+  startedAt: NOW - 60_000,
+  stages: [
+    { name: 'Research', steps: [step('Read the code', 'done'), step('Map the callers', 'done')] },
+    { name: 'Build', steps: [step('Write the module', 'active', [{ title: 'Types', status: 'done' }, { title: 'Render', status: 'active' }]), step('Wire the pane', 'pending')] },
+    { name: 'Verify', steps: [step('Run the tests', 'pending')] },
+  ],
+  ...over,
+})
+
+const view = (over: Partial<PlanView> = {}): PlanView => ({
+  id: 'p1',
+  title: 'Plan',
+  kind: 'plan',
+  state: 'running',
+  note: null,
+  startedAt: NOW - 1000,
+  endedAt: null,
+  stages: [],
+  ...over,
+})
+
+function setup(on: Parameters<typeof wire>[0], plans: { value: unknown }) {
+  resetDelegation()
+  resetModPane()
+  const seen = wire(on)
+  on('fs.read', () => ({ value: '' }))
+  on('state.get', { plugin: 'plan-progress', key: 'plans' } as never, () => ({ value: { value: plans.value, version: 1 } }) as never)
+  return seen
+}
+
+const runJev = ($: Engine, args: string) =>
+  $.command.run({ command: 'jev', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as never)
+
+const jevUi = ($: Engine, props: Record<string, unknown> = {}) =>
+  $.ui.mount({
+    plugin: 'herdr-jev',
+    surface: 'terminal',
+    component: 'Pane',
+    requestId: 'jev',
+    props: { ...PANE_PROPS, title: 'Jev', ...props },
+  })
+
+test('parsePlans keeps only well-formed plans and normalises what is left', () => {
+  expect(parsePlans(undefined)).toEqual([])
+  expect(parsePlans(null)).toEqual([])
+  expect(parsePlans('plans')).toEqual([])
+  expect(parsePlans(42)).toEqual([])
+  expect(parsePlans({ id: 'a' })).toEqual([])
+  expect(parsePlans([])).toEqual([])
+  expect(parsePlans([null, 7, 'x', [], true])).toEqual([])
+
+  const parsed = parsePlans([
+    rawPlan('a'),
+    rawPlan('a', { title: 'duplicate id' }),
+    {
+      id: 'b',
+      title: 'Odd one',
+      state: 'weird',
+      kind: 'other',
+      note: 12,
+      startedAt: 'now',
+      endedAt: Number.NaN,
+      stages: [
+        null,
+        { name: 5, steps: 'nope' },
+        { name: 'S', steps: [null, { title: '' }, { title: 'ok', status: 'bogus', substeps: 'nope' }, { title: 'failed one', status: 'failed' }] },
+      ],
+    },
+    { stages: [{ name: 'only stage', steps: [step('t', 'done')] }] },
+  ])
+  expect(parsed.map(plan => plan.id)).toEqual(['a', 'b', 'plan-3'])
+  expect(parsed[0]?.title).toBe('Plan a')
+  expect(parsed[1]).toMatchObject({ title: 'Odd one', state: 'running', kind: 'plan', note: null, startedAt: 0, endedAt: null })
+  expect(parsed[1]?.stages.map(stage => stage.name)).toEqual(['Etapa 1', 'S'])
+  expect(parsed[1]?.stages[0]?.steps).toEqual([])
+  expect(parsed[1]?.stages[1]?.steps).toEqual([
+    { title: 'ok', status: 'pending', substeps: [] },
+    { title: 'failed one', status: 'error', substeps: [] },
+  ])
+  expect(parsed[2]).toMatchObject({ id: 'plan-3', title: 'Sem título' })
+})
+
+test('parsePlans strips control sequences, redacts secrets and bounds sizes', () => {
+  const secret = ['sk', 'abcdefghijklmnopqrstuvwxyz0123456789'].join('-')
+  const [plan] = parsePlans([
+    rawPlan('x', {
+      title: '\u001b[31mred\u001b[0m\u0007 title\u202e with  spaces\nand lines',
+      note: `token ${secret} leaked`,
+      stages: [{ name: 'S', steps: Array.from({ length: 200 }, (_, i) => step(`step ${i}`, 'pending')) }],
+    }),
+  ])
+  expect(plan?.title).toBe('red title with spaces and lines')
+  expect(plan?.note).not.toContain(secret)
+  expect(plan?.stages[0]?.steps.length).toBeLessThanOrEqual(64)
+  const many = parsePlans(Array.from({ length: 100 }, (_, i) => rawPlan(`p${i}`)))
+  expect(many.length).toBeLessThanOrEqual(32)
+  expect(parsePlans([rawPlan('long', { title: 'x'.repeat(500) })])[0]?.title.length).toBeLessThanOrEqual(120)
+})
+
+test('planProgress reports stage, active step and percentage from the steps', () => {
+  const [plan] = parsePlans([rawPlan('a')])
+  const progress = planProgress(plan as PlanView)
+  expect(progress).toMatchObject({ total: 5, done: 2, percent: 40, stageIndex: 2, stageCount: 3, stageName: 'Build', active: 'Write the module › Render', activeStatus: 'active' })
+  expect(stageLine(progress)).toBe('Etapa 2/3 · Build')
+
+  expect(planProgress(view())).toMatchObject({ total: 0, done: 0, percent: 0, stageIndex: 0, stageCount: 0, active: null })
+  expect(stageLine(planProgress(view()))).toBeNull()
+
+  const finished = parsePlans([rawPlan('d', { state: 'done', endedAt: NOW })])[0] as PlanView
+  expect(planProgress(finished)).toMatchObject({ total: 5, done: 5, percent: 100 })
+
+  const failing = parsePlans([rawPlan('e', { state: 'error', stages: [{ name: 'S', steps: [step('a', 'done'), step('broken', 'error'), step('c', 'pending')] }] })])[0] as PlanView
+  expect(planProgress(failing)).toMatchObject({ total: 3, done: 1, percent: 33, stageIndex: 1, active: 'broken', activeStatus: 'error' })
+
+  const skipped = parsePlans([rawPlan('f', { stages: [{ name: 'S', steps: [step('a', 'skipped'), step('b', 'done')] }] })])[0] as PlanView
+  expect(planProgress(skipped)).toMatchObject({ total: 2, done: 2, percent: 100, stageIndex: 1 })
+})
+
+test('visiblePlans keeps open plans and drops finished ones after the linger window', () => {
+  const open = view({ id: 'open' })
+  const failed = view({ id: 'failed', state: 'error' })
+  const justDone = view({ id: 'just', state: 'done', endedAt: NOW - 1000 })
+  const oldDone = view({ id: 'old', state: 'done', endedAt: NOW - PLAN_LINGER_MS - 1 })
+  const noEnd = view({ id: 'noend', state: 'done', startedAt: NOW - 90_000 })
+  const plans = [open, failed, justDone, oldDone, noEnd]
+  expect(visiblePlans(plans, NOW).map(plan => plan.id)).toEqual(['open', 'failed', 'just'])
+  expect(plans.filter(isOpenPlan).map(plan => plan.id)).toEqual(['open', 'failed'])
+  expect(nextFadeAt(plans, NOW)).toBe(NOW - 1000 + PLAN_LINGER_MS)
+  expect(nextFadeAt([open, oldDone], NOW)).toBeNull()
+  expect(PLAN_BLOCK_MAX).toBe(3)
+})
+
+test('agents tab shows a compact plan block with stage, active step and a progress bar', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+  const plans = { value: [rawPlan('a', { title: 'Ship the pane' })] as unknown }
+  setup(on, plans)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  const ui = await jevUi($)
+  expect(await ui.find({ type: 'Box', key: 'plans-block' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Plano · Ship the pane' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Etapa 2/3 · Build' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Write the module › Render' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Plano (2/5)' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '40%' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^━+$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^─+$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'precisa de você' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('agents tab limits the block to three plans and colours blocked plans with the alert tone', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+  const plans = {
+    value: [
+      rawPlan('a', { title: 'First' }),
+      rawPlan('b', { title: 'Needs input', state: 'needs_input', note: 'Waiting for your approval' }),
+      rawPlan('c', { title: 'Broken', state: 'error', note: 'Build failed' }),
+      rawPlan('d', { title: 'Fourth' }),
+    ] as unknown,
+  }
+  setup(on, plans)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  const ui = await jevUi($)
+  expect(await ui.findAll({ type: 'Text', text: /^Plano · / })).toHaveLength(3)
+  expect(await ui.find({ type: 'Text', text: 'Plano · Fourth' })).toBeUndefined()
+  expect((await ui.find({ type: 'Text', text: 'precisa de você' }))?.props.color).toBe('warning')
+  expect((await ui.find({ type: 'Text', text: 'falhou' }))?.props.color).toBe('error')
+  expect((await ui.find({ type: 'Text', text: 'Waiting for your approval' }))?.props.color).toBe('warning')
+  expect((await ui.find({ type: 'Text', text: 'Build failed' }))?.props.color).toBe('error')
+  await ui.unmount()
+})
+
+test('agents tab marks a failed step with the failure glyph instead of the active one', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+  const plans = { value: [rawPlan('a', { stages: [{ name: 'Build', steps: [step('Read', 'done'), step('Compile', 'error')] }] })] as unknown }
+  setup(on, plans)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  const ui = await jevUi($)
+  expect(await ui.find({ type: 'Text', text: 'Compile' })).toBeDefined()
+  const glyphs = (await ui.findAll({ type: 'Text', text: /^[✓●○✗!–]$/ })).map(node => String(node.text))
+  expect(glyphs.filter(glyph => glyph === '✗')).toHaveLength(1)
+  expect(glyphs.filter(glyph => glyph === '●')).toHaveLength(1)
+  await ui.unmount()
+})
+
+test('a finished plan fades from the pane a few seconds after it ends', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+  const allDone = [
+    { name: 'Research', steps: [step('Read the code', 'done')] },
+    { name: 'Verify', steps: [step('Run the tests', 'done')] },
+  ]
+  const plans = {
+    value: [
+      rawPlan('a', { title: 'Wrap up', state: 'done', endedAt: NOW - 1000, stages: allDone }),
+      rawPlan('b', { title: 'Still going' }),
+    ] as unknown,
+  }
+  const seen = setup(on, plans)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  const ui = await jevUi($)
+  expect(await ui.find({ type: 'Text', text: 'Plano · Wrap up' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'concluído' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Plano (2/2)' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '100%' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Etapa 2/2 · Verify' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: ' · 1' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: ' · 2' })).toBeUndefined()
+
+  await ui.unmount()
+
+  await seen.clock.advance(PLAN_LINGER_MS + 500)
+  const later = await jevUi($)
+  expect(await later.find({ type: 'Text', text: 'Plano · Wrap up' })).toBeUndefined()
+  expect(await later.find({ type: 'Text', text: 'concluído' })).toBeUndefined()
+  expect(await later.find({ type: 'Text', text: 'Plano · Still going' })).toBeDefined()
+  await later.unmount()
+})
+
+test('schedulePlanFade arms one timer for the next expiry, replaces it and clears it', () => {
+  resetPlanHosting()
+  const timers: { delay: number; run: () => void; isCancelled: boolean }[] = []
+  const invalidated: string[] = []
+  const fake = {
+    clock: {
+      after: (delay: number, run: () => void) => {
+        const timer = { delay, run, isCancelled: false }
+        timers.push(timer)
+        return { cancel: () => { timer.isCancelled = true } }
+      },
+    },
+    ui: { invalidate: (what: string) => { invalidated.push(what) } },
+  } as unknown as EngineInterface
+  const finished = (id: string, endedAt: number) => view({ id, state: 'done', endedAt })
+
+  schedulePlanFade(fake, [view({ id: 'open' })], NOW)
+  expect(timers).toHaveLength(0)
+
+  schedulePlanFade(fake, [finished('a', NOW - 1000)], NOW)
+  expect(timers).toHaveLength(1)
+  expect(timers[0]?.delay).toBe(PLAN_LINGER_MS - 1000 + 1)
+
+  schedulePlanFade(fake, [finished('a', NOW - 1000)], NOW + 100)
+  schedulePlanFade(fake, [finished('a', NOW - 1000), finished('b', NOW - 200)], NOW + 100)
+  expect(timers).toHaveLength(1)
+
+  schedulePlanFade(fake, [finished('b', NOW - 200)], NOW)
+  expect(timers).toHaveLength(2)
+  expect(timers[0]?.isCancelled).toBe(true)
+  expect(timers[1]?.delay).toBe(PLAN_LINGER_MS - 200 + 1)
+
+  timers[1]?.run()
+  expect(invalidated).toEqual(['ui.render'])
+  schedulePlanFade(fake, [finished('b', NOW - 200)], NOW)
+  expect(timers).toHaveLength(3)
+
+  schedulePlanFade(fake, [view({ id: 'open' })], NOW)
+  expect(timers[2]?.isCancelled).toBe(true)
+  resetPlanHosting()
+})
+
+test('tasks tab lists every stage and step with status icons before the harness plan', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+  const plans = {
+    value: [
+      rawPlan('a', {
+        title: 'Ship the pane',
+        stages: [
+          { name: 'Research', steps: [step('Read the code', 'done')] },
+          { name: 'Build', steps: [step('Write the module', 'active', [{ title: 'Types', status: 'done' }, { title: 'Render', status: 'active' }]), step('Wire the pane', 'pending'), step('Broken step', 'error'), step('Skipped step', 'skipped')] },
+        ],
+      }),
+    ] as unknown,
+  }
+  setup(on, plans)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  const ui = await jevUi($)
+  await ui.press({ key: 'tab-tasks' })
+  expect(await ui.find({ type: 'Box', key: 'plans-list' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Plano · Ship the pane' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Etapa 1/2 · Research' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Etapa 2/2 · Build' })).toBeDefined()
+  for (const title of ['Read the code', 'Write the module', 'Wire the pane', 'Broken step', 'Skipped step', 'Types', 'Render']) {
+    expect(await ui.find({ type: 'Text', text: title })).toBeDefined()
+  }
+  const glyphs = await ui.findAll({ type: 'Text', text: /^[✓●○✗–]$/ })
+  const byGlyph = (glyph: string) => glyphs.filter(node => String(node.text) === glyph).length
+  expect(byGlyph('✓')).toBe(2)
+  expect(byGlyph('○')).toBe(1)
+  expect(byGlyph('✗')).toBe(1)
+  expect(byGlyph('–')).toBe(1)
+  expect(byGlyph('●')).toBeGreaterThanOrEqual(2)
+  expect((await ui.find({ type: 'Text', text: 'Read the code' }))?.props.dimColor).toBe(true)
+  expect((await ui.find({ type: 'Text', text: 'Wire the pane' }))?.props.dimColor).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: 'No plan yet. Ask the advisor for one.' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('tasks tab keeps its original content when plan-progress has nothing to show', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+  const plans = { value: 'not a list' as unknown }
+  setup(on, plans)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  const ui = await jevUi($)
+  expect(await ui.find({ type: 'Box', key: 'plans-block' })).toBeUndefined()
+  await ui.press({ key: 'tab-tasks' })
+  expect(await ui.find({ type: 'Box', key: 'plans-list' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'No plan yet. Ask the advisor for one.' })).toBeDefined()
+  await ui.unmount()
+
+  plans.value = undefined
+  const again = await jevUi($)
+  expect(await again.find({ type: 'Box', key: 'plans-block' })).toBeUndefined()
+  await again.unmount()
+})
+
+test('tasks tab badge counts open plans and ignores finished ones', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+  const plans = {
+    value: [
+      rawPlan('a'),
+      rawPlan('b', { state: 'needs_input' }),
+      rawPlan('c', { state: 'done', endedAt: NOW - 1000 }),
+    ] as unknown,
+  }
+  setup(on, plans)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  let ui = await jevUi($)
+  expect(await ui.find({ type: 'Text', text: ' · 2' })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: ' · 2' }))?.props.color).toBe('success')
+  await ui.press({ key: 'tab-tasks' })
+  expect((await ui.find({ type: 'Text', text: ' · 2' }))?.props.color).toBe('claude')
+  await ui.unmount()
+
+  plans.value = [rawPlan('c', { state: 'done', endedAt: NOW - 1000 })]
+  ui = await jevUi($)
+  expect(await ui.find({ type: 'Text', text: / · \d$/ })).toBeUndefined()
+  await ui.unmount()
+
+  plans.value = []
+  ui = await jevUi($)
+  expect(await ui.find({ type: 'Text', text: / · \d$/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('plansHosted is true while the pane draws and false once it closes or turns into a widget', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+  const plans = { value: [rawPlan('a')] as unknown }
+  const seen = setup(on, plans)
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+  expect(seen.state.get('herdr-jev.plansHosted')).toBeUndefined()
+
+  const ui = await jevUi($)
+  await seen.clock.advance(5)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
+  await ui.unmount()
+
+  expect(await runJev($, 'close')).toEqual({ text: 'Jev pane closed.' })
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(false)
+
+  const again = await jevUi($)
+  await seen.clock.advance(5)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
+  await again.unmount()
+
+  const widget = await jevUi($, { placement: 'widget' })
+  await seen.clock.advance(5)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(false)
+  await widget.unmount()
+
+  const docked = await jevUi($, { placement: 'dock' })
+  await seen.clock.advance(5)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
+  await docked.unmount()
+
+  await $.session.end({ sessionId: 'sess-1', reason: 'other' } as never)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(false)
+})
+
+test('plansHosted follows the pane when it is hidden behind another tab, unplaced or gone from the pane list', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+  const plans = { value: [rawPlan('a')] as unknown }
+  const seen = setup(on, plans)
+  const pane = { id: 'jev', title: 'Jev', isPlaced: true, isShown: true, isFocused: false }
+  let listing: unknown[] | 'throws' = [pane]
+  on('ui.panes', () => {
+    if (listing === 'throws') throw new Error('panes down')
+    return { value: listing as never }
+  })
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: true })
+
+  let ui = await jevUi($)
+  await seen.clock.advance(5)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
+  await seen.clock.advance(HOSTED_CHECK_MS)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
+
+  pane.isShown = false
+  await seen.clock.advance(HOSTED_CHECK_MS)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(false)
+  await ui.unmount()
+
+  pane.isShown = true
+  ui = await jevUi($)
+  await seen.clock.advance(5)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
+
+  pane.isPlaced = false
+  await seen.clock.advance(HOSTED_CHECK_MS)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(false)
+  await ui.unmount()
+
+  pane.isPlaced = true
+  ui = await jevUi($)
+  await seen.clock.advance(5)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
+  listing = []
+  await seen.clock.advance(HOSTED_CHECK_MS)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(false)
+  await ui.unmount()
+
+  listing = [pane]
+  ui = await jevUi($)
+  await seen.clock.advance(5)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
+  listing = 'throws'
+  await seen.clock.advance(HOSTED_CHECK_MS)
+  expect(seen.state.get('herdr-jev.plansHosted')).toBe(true)
+  await ui.unmount()
+})

@@ -43,6 +43,16 @@ import type { RoleMark } from './art-core'
 import { formatDoctorSummary, formatDoctorText, runDoctorChecks } from './doctor'
 import type { DoctorPorts } from './doctor'
 import { Art } from './pane-art'
+import {
+  PlanBlock,
+  isOpenPlan,
+  notePaneGone,
+  notePaneRender,
+  readPlans,
+  resetPlanHosting,
+  schedulePlanFade,
+  visiblePlans,
+} from './pane-plans'
 import { buildCrew, headerText, isReapedLine, reportLines } from './pane-rows'
 import type { CrewInput, CrewModel, CrewRow } from './pane-rows'
 import { SWARM_GRID_THRESHOLD, SwarmGridView } from './pane-swarm-grid'
@@ -581,6 +591,7 @@ export function resetModPane(): void {
   resetActivity()
   resetCrew()
   resetAutoOpen()
+  resetPlanHosting()
 }
 
 export async function personalNames($: EngineInterface): Promise<string[]> {
@@ -679,13 +690,14 @@ export function evidenceHealth(evidence: readonly EvidenceEntry[]): boolean | nu
 }
 
 export async function readPaneHeaderData($: EngineInterface): Promise<{ badges: TabBadges; headerLine: string | null }> {
-  const [data, crew, evidence, doctorChecks, odd, flow] = await Promise.all([
+  const [data, crew, evidence, doctorChecks, odd, flow, planViews] = await Promise.all([
     readModData($),
     read($, crewAtom),
     read($, evidenceAtom),
     read($, doctorChecksAtom),
     read($, oddAtom),
     read($, progressAtom),
+    readPlans($),
   ])
   const rows = agentRows(data)
   const isGoneRow = (r: AgentRow) => !isExternalRow(r) && (crew.gone[r.act?.id ?? r.actId ?? r.id] === true || crew.gone[r.id] === true)
@@ -706,6 +718,7 @@ export async function readPaneHeaderData($: EngineInterface): Promise<{ badges: 
       tasksDone: share?.done ?? 0,
       tasksTotal: share?.total ?? data.delegations.length,
       doctorFailing: doctorChecks.filter(c => !c.ok).length,
+      openPlans: planViews.filter(isOpenPlan).length,
     },
     headerLine,
   }
@@ -727,6 +740,12 @@ export function registerModPane(on: On, options: PluginOptions): void {
     }
     return done
   })
+
+  on('ui.close', { id: MOD_PANE_ID }, async ($, e, next) => {
+    const result = await next(e)
+    await notePaneGone($)
+    return result
+  }).catch(($, e, next) => next(e))
 
   on('command.run', { command: 'jev' }, async ($, e, next) => {
     const rawArgs = e.args.trim()
@@ -892,12 +911,14 @@ export function registerModPane(on: On, options: PluginOptions): void {
     const columns = Math.max(24, e.props.bodyColumns)
     const innerW = Math.max(20, columns - 2)
     const barW = columns >= 52 ? 12 : columns >= 38 ? 10 : 8
+    notePaneRender($, MOD_PANE_ID, e.props.placement)
     const activeTab = await read($, jevTabAtom)
     const data = await readModData($)
     const odd = await read($, oddAtom)
     const flow = await read($, progressAtom)
     const evidence = await read($, evidenceAtom)
     const doctorChecks = await read($, doctorChecksAtom)
+    const planViews = await readPlans($)
     const rows = agentRows(data)
     const crew = await read($, crewAtom)
     const effectiveWaiting: Record<string, true> = { ...crew.waiting }
@@ -984,6 +1005,7 @@ export function registerModPane(on: On, options: PluginOptions): void {
       tasksDone: share?.done ?? 0,
       tasksTotal: share?.total ?? data.delegations.length,
       doctorFailing: doctorChecks.filter(c => !c.ok).length,
+      openPlans: planViews.filter(isOpenPlan).length,
     }
 
     const arcSkin = await resolveArcSkin($, options)
@@ -1987,8 +2009,12 @@ export function registerModPane(on: On, options: PluginOptions): void {
         ? `${activeCount} active`
         : `${activeCount} active · ${doneCount} done`
 
+    const shownPlans = visiblePlans(planViews, now)
+    schedulePlanFade($, planViews, now)
+
     return wrapPane(
       <Box key="agents-root" flexDirection="column" rowGap={1} width={innerW}>
+        {PlanBlock({ Box, Text }, { plans: shownPlans, width: innerW })}
         {hasNeeds ? (
           <Box key="needs" flexDirection="column" borderStyle="round" borderColor="warning" paddingX={1} width={innerW}>
             <Text key="needs-h" weight="semibold" color="warning" wrap="truncate-end">Needs you</Text>

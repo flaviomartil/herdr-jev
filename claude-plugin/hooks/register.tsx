@@ -76,6 +76,7 @@ import {
 } from './delegation'
 import { persistClaudeUsage } from './routing-config'
 import { MOD_PANE_ID, crewModelNow, readModData, readPaneHeaderData, registerModPane } from './mod-pane'
+import { notePaneGone, notePaneRender, readPlans, schedulePlanFade, visiblePlans } from './pane-plans'
 import { PaneShell, TasksTab, tasksFallbackText } from './pane-tabs'
 import { attentionLines, bandText, isReapedLine } from './pane-rows'
 import { paneSessionStart, paneSpawned, paneToolCall, registerPaneVisual, registerProgressTool } from './pane-hooks'
@@ -1939,7 +1940,8 @@ export const register: Register = (on, options) => {
     if (e.props.placement === 'widget' || activeTab !== 'tasks') return next(e)
 
     const resolved = $.ui.resolve(e) as unknown as { Box?: any; Button?: any; Text?: any }
-    const [data, headerData, advisor, review, isReviewing, stale, staleNote, folds, scope, automatic, now, cwd, usage] =
+    notePaneRender($, MOD_PANE_ID, e.props.placement)
+    const [data, headerData, advisor, review, isReviewing, stale, staleNote, folds, scope, automatic, now, cwd, usage, planViews] =
       await Promise.all([
         readModData($),
         readPaneHeaderData($),
@@ -1954,7 +1956,9 @@ export const register: Register = (on, options) => {
         $.clock.now(),
         $.session.cwd().catch(() => ''),
         liveUsage($),
+        readPlans($),
       ])
+    schedulePlanFade($, planViews, now)
 
     const { Box, Button, Text } = resolved
     if (Box === undefined || Button === undefined || Text === undefined) {
@@ -2015,6 +2019,7 @@ export const register: Register = (on, options) => {
       isFocused: e.props.isFocused === true,
       onSelectTab: tab => update($, jevTabAtom, () => tab),
       body: TasksTab({ Box, Button, Text }, {
+        plans: visiblePlans(planViews, now),
         plan: data.plan,
         delegations: data.delegations,
         workers: Object.values(data.workers),
@@ -2267,6 +2272,7 @@ export const register: Register = (on, options) => {
     automaticTimer?.cancel()
     automaticTimer = null
     await attempt('clear automatic prompt queue', $, () => update($, automaticPromptsAtom, () => []))
+    if (e.reason !== 'clear') await attempt('plans hosted reset', $, () => notePaneGone($))
     if (e.reason === 'clear') {
       await attempt('claims reset', $, async () => {
         await update($, claimWarningsAtom, () => [])

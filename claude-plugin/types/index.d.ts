@@ -339,6 +339,7 @@ declare module 'claude-code' {
       arcDiffCards: Record<string, ArcPlacedDiffState>
       expandedSteps: Record<string, boolean>
       proposalDiffTab: Record<string, number>
+      plansHosted: boolean
     }
   }
 }

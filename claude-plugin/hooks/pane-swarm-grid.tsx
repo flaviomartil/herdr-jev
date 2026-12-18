@@ -174,6 +174,44 @@ export function aggregateProgressLabel(activeCount: number, doneCount: number, f
   }
 }
 
+export function progressLine(
+  kit: Pick<SwarmGridKit, 'Box' | 'Text'>,
+  props: {
+    key: string
+    glyph: string
+    color: string
+    label: string
+    percent: number
+    width: number
+    marginTop?: number
+  },
+) {
+  const { Box, Text } = kit
+  const { glyph, color, label, percent, width } = props
+  const barW = Math.max(8, Math.min(28, width - (label.length + 8)))
+  const filled = Math.round((Math.max(0, Math.min(100, percent)) / 100) * barW)
+  const free = Math.max(0, barW - filled)
+  return (
+    <Box key={props.key} flexDirection="row" columnGap={1} marginTop={props.marginTop ?? 0} width={width}>
+      <Box flexShrink={0}>
+        <Text color={color}>{glyph}</Text>
+      </Box>
+      <Box flexShrink={0}>
+        <Text weight="semibold" color={color === 'warning' || color === 'error' ? color : undefined} tabular>
+          {label}
+        </Text>
+      </Box>
+      <Box flexDirection="row" flexShrink={0}>
+        {filled > 0 && <Text color={color}>{'━'.repeat(filled)}</Text>}
+        {free > 0 && <Text dimColor>{'─'.repeat(free)}</Text>}
+      </Box>
+      <Box flexShrink={0}>
+        <Text dimColor tabular>{`${Math.round(Math.max(0, Math.min(100, percent)))}%`}</Text>
+      </Box>
+    </Box>
+  )
+}
+
 export function partitionSwarmItems(items: readonly SwarmGridItem[]): {
   live: SwarmGridItem[]
   done: SwarmGridItem[]
@@ -278,10 +316,6 @@ export function SwarmGridView(
   const expandedEntries = [...liveIndexed, ...doneIndexed].filter(({ item }) => expanded[item.id] === true)
 
   const agg = aggregateProgressLabel(activeCount, doneCount, failedCount, totalCount)
-  const aggMetaLen = agg.label.length + 8
-  const aggBarW = Math.max(8, Math.min(28, width - aggMetaLen))
-  const aggFilled = Math.round((Math.max(0, Math.min(100, agg.percent)) / 100) * aggBarW)
-  const aggFree = Math.max(0, aggBarW - aggFilled)
 
   const renderLiveCell = (item: SwarmGridItem, index: number) => {
     const idxText = formatSwarmIndex(index)
@@ -613,23 +647,10 @@ export function SwarmGridView(
         </Box>
       )}
 
-      <Box key="swarm-footer" flexDirection="row" columnGap={1} marginTop={1} width={width}>
-        <Box flexShrink={0}>
-          <Text color={agg.color}>{agg.glyph}</Text>
-        </Box>
-        <Box flexShrink={0}>
-          <Text weight="semibold" color={agg.color === 'warning' ? 'warning' : undefined} tabular>
-            {agg.label}
-          </Text>
-        </Box>
-        <Box flexDirection="row" flexShrink={0}>
-          {aggFilled > 0 && <Text color={agg.color}>{'━'.repeat(aggFilled)}</Text>}
-          {aggFree > 0 && <Text dimColor>{'─'.repeat(aggFree)}</Text>}
-        </Box>
-        <Box flexShrink={0}>
-          <Text dimColor tabular>{`${agg.percent}%`}</Text>
-        </Box>
-      </Box>
+      {progressLine(
+        { Box, Text },
+        { key: 'swarm-footer', glyph: agg.glyph, color: agg.color, label: agg.label, percent: agg.percent, width, marginTop: 1 },
+      )}
     </Box>
   )
 }
