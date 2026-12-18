@@ -599,3 +599,20 @@ test("formatAgentsTable keeps long handles apart from the client and model colum
   expect(column(lines[3]!, "codex")).toBe(column(lines[1]!, "CLIENT"));
   expect(column(lines[2]!, "claude-sonnet-5-5")).toBe(column(lines[1]!, "MODEL"));
 });
+
+test("formatAgentsTable widens the C/U column for long counts and keeps it apart from the handle", () => {
+  const row = { slot: 1, state: "unknown" as const, loud: false, handle: "jev-impl-9269ad7e-638", client: "claude", model: "claude-sonnet-5-5", branch: "master", commitsAhead: 140, uncommitted: 13, run: "implementer/xhigh: verified" };
+  const lines = formatAgentsTable([{ project: "p", rows: [row, { ...row, slot: 2, handle: "h", commitsAhead: 0, uncommitted: 2 }] }]).split("\n");
+  expect(lines[2]).toContain("140/13  jev-impl-9269ad7e-638");
+  const column = (line: string, text: string) => line.indexOf(text);
+  expect(column(lines[1]!, "HANDLE")).toBe(column(lines[2]!, "jev-impl-9269ad7e-638"));
+  expect(column(lines[1]!, "HANDLE")).toBe(column(lines[3]!, "h "));
+  expect(column(lines[1]!, "C/U")).toBe(column(lines[2]!, "140/13"));
+});
+
+test("formatAgentsTable keeps the C/U column at its minimum width for short counts", () => {
+  const row = { slot: 1, state: "working" as const, loud: false, handle: "jev-a", client: "codex", model: "gpt-6.1-sol", branch: "main", commitsAhead: 1, uncommitted: 0, run: null };
+  const lines = formatAgentsTable([{ project: "p", rows: [row] }]).split("\n");
+  expect(lines[1]).toContain("C/U   HANDLE");
+  expect(lines[2]).toContain("1/0   jev-a");
+});

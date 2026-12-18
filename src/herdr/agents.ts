@@ -421,11 +421,13 @@ export function formatAgentsTable(groups: AgentProjectGroup[]): string {
     return "No tracked grid agents.";
   }
   const width = (minimum: number, values: string[]) => Math.max(minimum, ...values.map((value) => value.length + 2));
+  const countsOf = (r: AgentProjectGroup["rows"][number]) => `${r.commitsAhead ?? "-"}/${r.uncommitted ?? "-"}`;
+  const countsWidth = width(6, allRows.map(countsOf));
   const handleWidth = width(14, allRows.map((r) => r.handle ?? "-"));
   const clientWidth = width(13, allRows.map((r) => r.client ?? "-"));
   const modelWidth = width(13, allRows.map((r) => r.model ?? "-"));
   const branchWidth = width(18, allRows.map((r) => r.branch ?? "-"));
-  const header = `  #  STATE    C/U   ${"HANDLE".padEnd(handleWidth)}${"CLIENT".padEnd(clientWidth)}${"MODEL".padEnd(modelWidth)}${"BRANCH".padEnd(branchWidth)}RUN`;
+  const header = `  #  STATE    ${"C/U".padEnd(countsWidth)}${"HANDLE".padEnd(handleWidth)}${"CLIENT".padEnd(clientWidth)}${"MODEL".padEnd(modelWidth)}${"BRANCH".padEnd(branchWidth)}RUN`;
   const lines: string[] = [];
   for (const group of groups) {
     if (lines.length > 0) lines.push("");
@@ -435,7 +437,7 @@ export function formatAgentsTable(groups: AgentProjectGroup[]): string {
       const slotStr = String(r.slot).padEnd(3);
       const stateText = r.state.padEnd(8);
       const stateStr = r.loud ? `\x1b[7m\x1b[31m${stateText}\x1b[0m` : stateText;
-      const counts = `${r.commitsAhead ?? "-"}/${r.uncommitted ?? "-"}`.padEnd(6);
+      const counts = countsOf(r).padEnd(countsWidth);
       const handle = (r.handle ?? "-").padEnd(handleWidth);
       const client = (r.client ?? "-").padEnd(clientWidth);
       const model = (r.model ?? "-").padEnd(modelWidth);
