@@ -4,12 +4,12 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSyn
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
-import { buildAgentsView, buildAgentsViewDetailed, createServerAccess, formatAgentsTable, type GitRunner } from "../src/herdr/agents.js";
+import { buildAgentsView, buildAgentsViewDetailed, createServerAccess, formatAgentsTable, probeRecheckDelayMs, type GitRunner } from "../src/herdr/agents.js";
 import { applyAgentsPrune, describeAgentsPrune, planAgentsPrune } from "../src/herdr/agents-prune.js";
 import type { HerdrClient } from "../src/herdr/client.js";
 import { gridStatePath, launchStageInHerdr, readGridWorkerRecords, updateGridWorkers, writeGridWorkers, type GridWorkerRecord } from "../src/herdr/launcher.js";
-import { currentServerIdentity, readSocketInstance, serverInstanceState, type HerdrServerIdentity, type SocketInstance } from "../src/herdr/server-identity.js";
-import { classifyRecord, STALE_AFTER_MS, type PaneListing, type ServerAccess } from "../src/herdr/stale-records.js";
+import { currentServerIdentity, readSocketInstance, serverInstanceState, type HerdrServerIdentity, type SocketInstance, type SocketProbeResult } from "../src/herdr/server-identity.js";
+import { classifyRecord, observeQuiet, STALE_AFTER_MS, type PaneListing, type ServerAccess } from "../src/herdr/stale-records.js";
 import { localBackend } from "../src/harness/backend/local/index.js";
 import { assertNoRealHomeStateLeaks, createTestStateDir, writeFakeBin } from "./helpers.js";
 
@@ -53,7 +53,12 @@ const failingClient = (): HerdrClient => ({
 }) as unknown as HerdrClient;
 
 function accessFor(overrides: Partial<ServerAccess> = {}): ServerAccess {
-  return createServerAccess({ ...process.env }, { currentSocket: null, listAt: async () => null, probe: async () => "unknown", ...overrides });
+  return createServerAccess({ ...process.env }, { currentSocket: null, listAt: async () => null, probe: async () => "unknown", settle: async () => {}, ...overrides });
+}
+
+function probeSequence(...results: SocketProbeResult[]): { probe: (socket: string) => Promise<SocketProbeResult>; calls: () => number } {
+  let calls = 0;
+  return { probe: async () => results[Math.min(calls++, results.length - 1)]!, calls: () => calls };
 }
 
 function ageGridFile(callerPaneId: string, hours: number): void {
@@ -226,6 +231,53 @@ describe("classifyRecord", () => {
       expect(await classifyRecord(record(a), listingOfB, access)).toEqual({ kind: "dead", server: oldServer(a), serverState: "gone" });
     });
 
+    test("is dead only after the socket was seen without a listener twice, a pause apart", async () => {
+      const a = join(sandbox, "gone-a.sock");
+      const b = socketFile("b.sock");
+      const sequence = probeSequence("nothing_listening", "nothing_listening");
+      let pauses = 0;
+      const access = accessFor({ currentSocket: b, probe: sequence.probe, settle: async () => { pauses += 1; } });
+      expect(await classifyRecord(record(a), listingOfB, access)).toEqual({ kind: "dead", server: oldServer(a), serverState: "gone" });
+      expect(sequence.calls()).toBe(2);
+      expect(pauses).toBe(1);
+    });
+
+    test("does not pause or call the record dead when the first probe already finds a listener", async () => {
+      const a = socketFile("a.sock");
+      const b = socketFile("b.sock");
+      const sequence = probeSequence("listening", "nothing_listening");
+      let pauses = 0;
+      const access = accessFor({ currentSocket: b, probe: sequence.probe, settle: async () => { pauses += 1; } });
+      expect(await classifyRecord(record(a), listingOfB, access)).toEqual({ kind: "unverifiable", reason: "other_server_unreachable" });
+      expect(sequence.calls()).toBe(1);
+      expect(pauses).toBe(0);
+    });
+
+    test("a socket that comes back during a handoff is reclassified: the pane survived", async () => {
+      const a = socketFile("a.sock");
+      const b = socketFile("b.sock");
+      const sequence = probeSequence("nothing_listening", "listening");
+      const asked: boolean[] = [];
+      const access = accessFor({ currentSocket: b, probe: sequence.probe, listAt: async (_socket, fresh) => { asked.push(!!fresh); return fresh ? listingOf("wA:p2") : null; } });
+      expect(await classifyRecord(record(a), listingOfB, access)).toEqual({ kind: "alive" });
+      expect(asked).toEqual([false, true]);
+    });
+
+    test("a socket that comes back without the pane is judged by the new listing and instance", async () => {
+      const a = socketFile("a.sock");
+      const b = socketFile("b.sock");
+      const come = (probe: ReturnType<typeof probeSequence>) => accessFor({ currentSocket: b, probe: probe.probe, listAt: async (_socket, fresh) => (fresh ? listingOf("wA:p9") : null) });
+      expect(await classifyRecord(record(a), listingOfB, come(probeSequence("nothing_listening", "listening")))).toEqual({ kind: "dead", server: oldServer(a), serverState: "replaced" });
+      expect(await classifyRecord({ paneId: "wA:p2", server: identityOf(a) }, listingOfB, come(probeSequence("nothing_listening", "listening")))).toEqual({ kind: "unverifiable", reason: "server_still_present" });
+    });
+
+    test("a socket that comes back but cannot be listed is kept", async () => {
+      const a = socketFile("a.sock");
+      const b = socketFile("b.sock");
+      const access = accessFor({ currentSocket: b, probe: probeSequence("nothing_listening", "unknown").probe });
+      expect(await classifyRecord(record(a), listingOfB, access)).toEqual({ kind: "unverifiable", reason: "other_server_unreachable" });
+    });
+
     test("a socket symlink that now points at another server does not make the record dead", async () => {
       const a = socketFile("a.sock");
       const b = socketFile("b.sock");
@@ -242,6 +294,40 @@ describe("classifyRecord", () => {
       expect(access.currentSocket).toBe(b);
       expect(await classifyRecord({ paneId: "wA:p2", server }, listingOf("wB:p1"), access)).toEqual({ kind: "unverifiable", reason: "other_server_unreachable" });
     });
+  });
+});
+
+describe("observing that nothing listens at a socket", () => {
+  test("needs two observations with a pause between them", async () => {
+    const order: string[] = [];
+    const access = { probe: async () => { order.push("probe"); return "nothing_listening" as const; }, settle: async () => { order.push("pause"); } };
+    expect(await observeQuiet(access, "x.sock")).toBe("quiet");
+    expect(order).toEqual(["probe", "pause", "probe"]);
+  });
+
+  test("reports a listener that appears during the pause", async () => {
+    expect(await observeQuiet({ ...probeSequence("nothing_listening", "listening"), settle: async () => {} }, "x.sock")).toBe("stirred");
+    expect(await observeQuiet({ ...probeSequence("unknown"), settle: async () => {} }, "x.sock")).toBe("other");
+  });
+
+  test("is observed once per socket however many records share it", async () => {
+    const sequence = probeSequence("nothing_listening");
+    let pauses = 0;
+    const access = createServerAccess({ ...process.env }, { currentSocket: null, probe: sequence.probe, settle: async () => { pauses += 1; } });
+    const record = (paneId: string) => ({ paneId, server: oldServer(join(sandbox, "old.sock")) });
+    const verdicts = await Promise.all(["w:p1", "w:p2", "w:p3"].map((paneId) => classifyRecord(record(paneId), listingOf("w9:p1"), access)));
+    expect(verdicts.map((verdict) => verdict.kind)).toEqual(["dead", "dead", "dead"]);
+    expect(pauses).toBe(1);
+    expect(sequence.calls()).toBe(2);
+  });
+
+  test("pauses for one second unless HERDR_JEV_PROBE_RECHECK_MS says otherwise", () => {
+    expect(probeRecheckDelayMs({})).toBe(1000);
+    expect(probeRecheckDelayMs({ HERDR_JEV_PROBE_RECHECK_MS: "0" })).toBe(0);
+    expect(probeRecheckDelayMs({ HERDR_JEV_PROBE_RECHECK_MS: "250" })).toBe(250);
+    expect(probeRecheckDelayMs({ HERDR_JEV_PROBE_RECHECK_MS: "soon" })).toBe(1000);
+    expect(probeRecheckDelayMs({ HERDR_JEV_PROBE_RECHECK_MS: "-5" })).toBe(1000);
+    expect(probeRecheckDelayMs({ HERDR_JEV_PROBE_RECHECK_MS: "999999999" })).toBe(30000);
   });
 });
 
@@ -422,13 +508,39 @@ describe("agents prune", () => {
     expect(snapshot()).toEqual(before);
   });
 
-  test("does not remove a record that was replaced by a newer one after the plan", async () => {
-    writeGridWorkers("wD:p1", [{ paneId: "wD:p2", server: oldServer(join(sandbox, "old.sock")) }], testEnv.stateDir);
+  test("does not remove a record that was replaced by a newer one after the plan, nor close its run", async () => {
+    const worker = localBackend.createWorker({ client: "claude", model: "claude-sonnet-5-5", role: "implementer", cwd: sandbox, branch: "main", forkSha: null,
+      pane: "wD:p2", handle: "dead", objectiveDigest: createHash("sha256").update("replaced").digest("hex") })!;
+    writeGridWorkers("wD:p1", [{ paneId: "wD:p2", handle: "dead", cwd: sandbox, runId: worker.id, server: oldServer(join(sandbox, "old.sock")) }], testEnv.stateDir);
     const plan = await planAgentsPrune({ stateDir: testEnv.stateDir, client: clientListing("wZ:p1"), access: accessAt(null) });
     const fresh = identityOf(socketFile("fresh.sock"));
-    writeGridWorkers("wD:p1", [{ paneId: "wD:p2", server: fresh }], testEnv.stateDir);
-    expect(applyAgentsPrune(plan, testEnv.stateDir).removed).toEqual([]);
+    writeGridWorkers("wD:p1", [{ paneId: "wD:p2", handle: "dead", cwd: sandbox, runId: worker.id, server: fresh }], testEnv.stateDir);
+    expect(applyAgentsPrune(plan, testEnv.stateDir)).toMatchObject({ removed: [], settlements: [] });
     expect(readGridWorkerRecords("wD:p1", testEnv.stateDir)[0]!.server).toEqual(fresh);
+    expect(localBackend.list({ limit: 100, kind: "all" })?.find((run) => run.id === worker.id)?.stages?.[0]?.state).toBe("working");
+  });
+
+  test("closes the run only after the record is gone, and keeps the record to retry when the run cannot be closed", async () => {
+    const missingRun = "11111111-1111-4111-8111-111111111111";
+    writeGridWorkers("wD:p1", [{ paneId: "wD:p2", handle: "dead", cwd: sandbox, runId: missingRun, server: oldServer(join(sandbox, "old.sock")) }], testEnv.stateDir);
+    const plan = await planAgentsPrune({ stateDir: testEnv.stateDir, client: clientListing("wZ:p1"), access: accessAt(null) });
+    const result = applyAgentsPrune(plan, testEnv.stateDir);
+    expect(result.removed).toEqual([]);
+    expect(result.settlements).toEqual([{ paneId: "wD:p2", runId: missingRun, settled: false }]);
+    expect(readGridWorkerRecords("wD:p1", testEnv.stateDir)[0]).toMatchObject({ paneId: "wD:p2", runId: missingRun, settleAttempts: 1 });
+  });
+
+  test("a record that could not be removed is neither reported removed nor has its run closed", async () => {
+    const worker = localBackend.createWorker({ client: "claude", model: "claude-sonnet-5-5", role: "implementer", cwd: sandbox, branch: "main", forkSha: null,
+      pane: "wD:p2", handle: "dead", objectiveDigest: createHash("sha256").update("unwritable").digest("hex") })!;
+    writeGridWorkers("wD:p1", [{ paneId: "wD:p2", handle: "dead", cwd: sandbox, runId: worker.id, server: oldServer(join(sandbox, "old.sock")) }, { paneId: "wD:p3" }], testEnv.stateDir);
+    const plan = await planAgentsPrune({ stateDir: testEnv.stateDir, client: clientListing("wZ:p1"), access: accessAt(null) });
+    const file = gridStatePath("wD:p1", testEnv.stateDir);
+    writeFileSync(file, "{ not json");
+    const result = applyAgentsPrune(plan, testEnv.stateDir);
+    expect(result.removed).toEqual([]);
+    expect(result.settlements).toEqual([]);
+    expect(localBackend.list({ limit: 100, kind: "all" })?.find((run) => run.id === worker.id)?.stages?.[0]?.state).toBe("working");
   });
 
   test("closes the worker run of a removed record", async () => {
@@ -556,7 +668,7 @@ else process.exit(1);
 `);
     const state = join(root, "state");
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: join(root, "home"), HERDR_JEV_CONFIG_DIR: join(root, "config"), HERDR_JEV_STATE_DIR: state, HERDR_JEV_TEST_GUARD: "1",
-      AI_HARNESS_TEST_GUARD: "1", HERDR_BIN_PATH: bin, NO_COLOR: "1" };
+      AI_HARNESS_TEST_GUARD: "1", HERDR_BIN_PATH: bin, HERDR_JEV_PROBE_RECHECK_MS: "0", NO_COLOR: "1" };
     delete env.HERDR_PANE_ID;
     delete env.HERDR_SOCKET_PATH;
     delete env.HERDR_SESSION;
@@ -599,6 +711,22 @@ else process.exit(1);
       expect(hidden.stdout).not.toContain("legacy-worker");
       expect(hidden.stdout).toContain("2 hidden (1 proven dead, 1 stale) · agents --all shows them");
       expect(rowsOf(run(["--json"], env).stdout).map((row) => row.handle)).toEqual(["live-worker"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("--json stays a bare array and --with-hidden adds the hidden counts without dropping the groups", () => {
+    const { root, env } = setup();
+    try {
+      const plain = JSON.parse(run(["--json"], env).stdout);
+      expect(Array.isArray(plain)).toBe(true);
+      const withHidden = JSON.parse(run(["--json", "--with-hidden"], env).stdout);
+      expect(withHidden.hidden).toEqual({ total: 2, dead: 1, stale: 1 });
+      expect(withHidden.groups).toEqual(plain);
+      const all = JSON.parse(run(["--all", "--json", "--with-hidden"], env).stdout);
+      expect(all.hidden).toEqual({ total: 0, dead: 0, stale: 0 });
+      expect(all.groups.flatMap((group: { rows: unknown[] }) => group.rows)).toHaveLength(3);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -171,6 +171,7 @@ Placeholders like `<CLIENT>` are upper-cased client names with non-alphanumeric 
 | `HERDR_JEV_READY_TIMEOUT_MS` | `45000` | Wait deadline for a newly launched worker pane to show its native prompt. |
 | `HERDR_JEV_PROMPT_START_GRACE_MS` | `20000` | How long a launch keeps watching a worker after `herdr agent prompt` reports `agent_prompt_stalled` (herdr's own 5 s start window) before it treats the prompt as unsent. Whole milliseconds, capped at 120000; any other value uses the default. A worker that reaches `working`, `blocked` or `done` inside the window counts as delivered and the prompt is never resent. `0` checks once. |
 | `HERDR_JEV_SOURCE_PANE_ID` | unset | Source pane override set by the plugin pane launcher. |
+| `HERDR_JEV_PROBE_RECHECK_MS` | `1000` | Pause, in milliseconds (0 to 30000), between the two probes that `agents` and `agents prune` need to see that nothing listens at the socket of a record before calling it dead. |
 | `HERDR_JEV_STATE_DIR` | `~/.local/state/herdr-jev` | State root for runs, HUD events, grid workers, `review/`, `daily/`, `standup/`, and `notify/`. Resolution order: `HERDR_JEV_STATE_DIR` -> `HERDR_PLUGIN_STATE_DIR` -> Harness `tool-env.json` -> `~/.local/state/herdr-jev`. |
 | `HERDR_JEV_CONFIG_DIR` | `~/.config/herdr-jev` | Directory for user-scoped `routing.json`, `models.local.json`, overrides, and quota state. |
 | `HERDR_JEV_DECIDE` | unset | Default decide mode for supervised children (`yolo` or `permission`) when `--decide` is not given. |
@@ -292,7 +293,7 @@ A child opened with `subagent --tab|--split` (or MCP `herdr_spawn_subagent` with
 | Command | Purpose |
 | :--- | :--- |
 | `overview [--json] [--attention] [--watch]` | Live project, pane, branch, state, model, quota, and run overview without model calls. |
-| `agents [--caller <pane>] [--all] [--json]` | Tracked swarm agents grouped by project with commit/uncommitted counts (`C/U`). Records proven dead, and legacy records that are stale (absent from a server-wide listing and idle for over 24 hours), are hidden unless `--all` is given, which lists them with `dead` or `stale` in the `STATE` column (`"dead": true` or `"stale": true` in `--json`). |
+| `agents [--caller <pane>] [--all] [--json [--with-hidden]]` | Tracked swarm agents grouped by project with commit/uncommitted counts (`C/U`). Records proven dead, and legacy records that are stale (absent from a server-wide listing and idle for over 24 hours), are hidden unless `--all` is given, which lists them with `dead` or `stale` in the `STATE` column (`"dead": true` or `"stale": true` in `--json`). `--json` stays a bare array of project groups; `--json --with-hidden` prints `{"groups": [...], "hidden": {"total", "dead", "stale"}}` instead. |
 | `agents prune [--apply] [--dry-run] [--json]` | Lists, and with `--apply` removes, the tracked worker records proven dead. A dry run is the default, `--apply` together with `--dry-run` is rejected. See [Stale worker records](#stale-worker-records). |
 | `hud [--once] [--json] [--tab agents\|evidence\|health] [--interval <ms>]` | Shared cross-harness terminal HUD for Agents, Evidence, and Health. |
 | `statusline [--width <cols>]` | Renders the Arc-calm 1–2 line status line for Claude Code and Antigravity (`agy`) from stdin JSON and local Jev state. |
@@ -314,7 +315,7 @@ A record is **provably dead** only when all of these hold:
 2. A server-wide `herdr pane list` of the current environment succeeded and lists neither the record's pane id nor its terminal id. A listing limited to one tab, or no listing at all, proves nothing.
 3. Either the real path of the current socket equals the real path in `server` and that socket now holds a different instance (the server was replaced), or the current socket is another one and, for the recorded socket, one of these holds:
    - `herdr pane list` run explicitly against it (`HERDR_SOCKET_PATH=<recorded socket>`) answers, does not list the pane or its terminal, and the socket holds a different instance;
-   - no listing can be had and nothing listens at the recorded path (the file is absent or the connection is refused).
+   - no listing can be had and nothing listens at the recorded path (the file is absent or the connection is refused), seen twice with a pause between the two probes (one second, `HERDR_JEV_PROBE_RECHECK_MS`). A socket that answers the second probe is classified again from a fresh listing, because a server that is handing its panes over removes the socket for a moment before the new one binds it.
 
    Any other combination is kept: a server still answering at another socket, an unreadable socket, a socket still holding the same instance, a handoff that kept the pane.
 
@@ -324,7 +325,7 @@ A legacy record is **stale** when a server-wide `herdr pane list` succeeded and 
 
 `agents` hides provably dead records and stale legacy records and ends with `N hidden (D proven dead, S stale) · agents --all shows them`. `agents --all` shows every record, marking the dead ones `dead` and the stale legacy ones `stale` (two distinct marks, `"dead": true` and `"stale": true` in `--json`). Neither command writes anything for this classification; the older cleanup of records whose own caller pane is listed but whose pane is gone is unchanged.
 
-`agents prune` is the only command that removes records, and only the provably dead ones. It prints the count of provably dead, legacy (kept, stale or not), unverifiable (kept: a weak identity, a server that is still present, unreadable or answering elsewhere, or no server-wide listing) and alive records, then one line per record it would remove. Without `--apply` nothing changes. With `--apply` it settles the worker run of each record as `closed` and removes exactly the listed records, matching the caller file, the pane id and the recorded `server` under the grid lock, so a record rewritten in the meantime is left alone. Legacy records, stale or not, are never touched.
+`agents prune` is the only command that removes records, and only the provably dead ones. It prints the count of provably dead, legacy (kept, stale or not), unverifiable (kept: a weak identity, a server that is still present, unreadable or answering elsewhere, or no server-wide listing) and alive records, then one line per record it would remove. Without `--apply` nothing changes. With `--apply` it removes exactly the listed records, matching the caller file, the pane id and the recorded `server` under the grid lock, so a record rewritten in the meantime is left alone, and only then settles the worker run of each record it really removed as `closed`. A run that cannot be settled keeps its record in the file, with a retry count, for a later prune (three attempts at most). Legacy records, stale or not, are never touched.
 
 #### HUD Agents tab: project groups, run ladder, and keys
 

@@ -13,10 +13,20 @@ export interface PaneListing {
 
 export interface ServerAccess {
   currentSocket: string | null;
-  listAt(socket: string): Promise<PaneListing | null>;
+  listAt(socket: string, fresh?: boolean): Promise<PaneListing | null>;
   probe(socket: string): Promise<SocketProbeResult>;
+  settle(): Promise<void>;
+  quiet(socket: string): Promise<QuietObservation>;
   readInstance: SocketInstanceReader;
   canonical(socket: string): string;
+}
+
+export type QuietObservation = "quiet" | "stirred" | "other";
+
+export async function observeQuiet(access: Pick<ServerAccess, "probe" | "settle">, socket: string): Promise<QuietObservation> {
+  if ((await access.probe(socket)) !== "nothing_listening") return "other";
+  await access.settle();
+  return (await access.probe(socket)) === "nothing_listening" ? "quiet" : "stirred";
 }
 
 export const STALE_AFTER_MS = 24 * 60 * 60 * 1000;
@@ -68,11 +78,14 @@ export async function classifyRecord(
   if (access.currentSocket && access.canonical(access.currentSocket) === target) {
     return verdictFromInstance(server, target, access, true);
   }
+  const fromListing = (remote: PaneListing): RecordVerdict => paneIsListed(record, remote) ? { kind: "alive" } : verdictFromInstance(server, target, access, false);
   const remote = await access.listAt(target);
-  if (remote) {
-    if (paneIsListed(record, remote)) return { kind: "alive" };
-    return verdictFromInstance(server, target, access, false);
+  if (remote) return fromListing(remote);
+  const observed = await access.quiet(target);
+  if (observed === "quiet") return { kind: "dead", server, serverState: "gone" };
+  if (observed === "stirred") {
+    const again = await access.listAt(target, true);
+    if (again) return fromListing(again);
   }
-  if ((await access.probe(target)) === "nothing_listening") return { kind: "dead", server, serverState: "gone" };
   return { kind: "unverifiable", reason: "other_server_unreachable" };
 }

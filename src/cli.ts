@@ -638,11 +638,12 @@ const agentsCommand = program
   .option("--caller <pane>", "Caller pane ID")
   .option("--all", "Show agents for all callers, including records proven dead or stale")
   .option("--json", "Output compact JSON")
-  .action(async (options: { caller?: string; all?: boolean; json?: boolean }) => {
+  .option("--with-hidden", "With --json, output {groups, hidden: {total, dead, stale}} instead of the bare groups array")
+  .action(async (options: { caller?: string; all?: boolean; json?: boolean; withHidden?: boolean }) => {
     const callerPaneId = options.all ? undefined : (options.caller ?? process.env.HERDR_PANE_ID);
     const { groups, hiddenDead, hiddenStale } = await buildAgentsViewDetailed(callerPaneId, { showAll: !!options.all });
     if (options.json) {
-      console.log(JSON.stringify(groups));
+      console.log(JSON.stringify(options.withHidden ? { groups, hidden: { total: hiddenDead + hiddenStale, dead: hiddenDead, stale: hiddenStale } } : groups));
       return;
     }
     console.log(formatAgentsTable(groups));

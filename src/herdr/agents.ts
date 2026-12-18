@@ -8,7 +8,7 @@ import { isTestGuardActive } from "./state-dir.js";
 import { listHarnessRunsAsync, type HarnessWorkerRun } from "../harness/bridge.js";
 import { canonicalSocketPath, probeSocket, readSocketInstance } from "./server-identity.js";
 import { resolveHerdrSocketPath } from "./socket.js";
-import { classifyRecord, type LivePane, type PaneListing, type RecordVerdict, type ServerAccess } from "./stale-records.js";
+import { classifyRecord, observeQuiet, type LivePane, type PaneListing, type QuietObservation, type RecordVerdict, type ServerAccess } from "./stale-records.js";
 
 export type AgentState = "blocked" | "working" | "idle" | "done" | "unknown";
 
@@ -163,14 +163,23 @@ export async function readServerListing(client: HerdrClient): Promise<PaneListin
 }
 
 const REMOTE_LISTING_TIMEOUT_MS = 10_000;
+const DEFAULT_PROBE_RECHECK_MS = 1_000;
+const MAX_PROBE_RECHECK_MS = 30_000;
+
+export function probeRecheckDelayMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.HERDR_JEV_PROBE_RECHECK_MS?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return DEFAULT_PROBE_RECHECK_MS;
+  return Math.min(Number(raw), MAX_PROBE_RECHECK_MS);
+}
 
 export function createServerAccess(env: NodeJS.ProcessEnv = process.env, overrides: Partial<ServerAccess> = {}): ServerAccess {
   const resolved = resolveHerdrSocketPath(env);
   const listings = new Map<string, Promise<PaneListing | null>>();
-  return {
+  const observations = new Map<string, Promise<QuietObservation>>();
+  const access: ServerAccess = {
     currentSocket: resolved ? canonicalSocketPath(resolved) : null,
-    listAt: (socket) => {
-      let found = listings.get(socket);
+    listAt: (socket, fresh) => {
+      let found = fresh ? undefined : listings.get(socket);
       if (!found) {
         const scoped: NodeJS.ProcessEnv = { ...env, HERDR_SOCKET_PATH: socket };
         delete scoped.HERDR_SESSION;
@@ -180,10 +189,20 @@ export function createServerAccess(env: NodeJS.ProcessEnv = process.env, overrid
       return found;
     },
     probe: (socket) => probeSocket(socket),
+    settle: () => new Promise((done) => setTimeout(done, probeRecheckDelayMs(env))),
+    quiet: (socket) => {
+      let found = observations.get(socket);
+      if (!found) {
+        found = observeQuiet(access, socket);
+        observations.set(socket, found);
+      }
+      return found;
+    },
     readInstance: readSocketInstance,
     canonical: (socket) => canonicalSocketPath(socket),
     ...overrides,
   };
+  return access;
 }
 
 export async function buildAgentsView(

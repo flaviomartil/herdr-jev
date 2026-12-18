@@ -572,7 +572,7 @@ describe("a live worker of another caller", () => {
     writeGridWorkers("wA1:p1", [{ paneId: "wA1:p2", handle: "jev-a", cwd: repo }], root);
     writeGridWorkers("wB1:p1", [{ paneId: "wB1:p2", handle: "jev-b", cwd: repo, runId: worker.id }], root);
 
-    const groups = await buildAgentsView(undefined, { stateDir: root, git: gitByCwd({}), client: listing(["wA1:p1", "wA1:p2"]), overviewData: [], runs: [], harnessRuns: [], showAll: true });
+    const groups = await buildAgentsView(undefined, { stateDir: root, git: gitByCwd({}), client: listing(["wA1:p1", "wA1:p2"]), overviewData: [], runs: [], harnessRuns: [] });
 
     expect(groups.flatMap((group) => group.rows.map((row) => row.paneId)).sort()).toEqual(["wA1:p2", "wB1:p2"]);
     expect(listAllGridWorkers(root).map((record) => record.workerPaneId).sort()).toEqual(["wA1:p2", "wB1:p2"]);

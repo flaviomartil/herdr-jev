@@ -630,9 +630,9 @@ export function pruneGridRecordsWhere(
         if (closing.length === 0) return;
         const closingSet = new Set(closing);
         const remaining = current.records.flatMap((r) => !closingSet.has(r) ? [r] : options.kept?.has(r.paneId) ? [options.kept.get(r.paneId)!] : []);
-        removed.push(...closing.filter((r) => !options.kept?.has(r.paneId)));
         if (remaining.length === 0) rmSync(filePath, { force: true });
         else writeGridFile(filePath, callerPaneId, remaining);
+        removed.push(...closing.filter((r) => !options.kept?.has(r.paneId)));
       });
     } catch (error) {
       options.failures?.push({ file: filePath, error: errorText(error) });

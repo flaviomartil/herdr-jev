@@ -1,9 +1,11 @@
 import { createHerdrClient, type HerdrClient } from "./client.js";
 import { createServerAccess, readServerListing } from "./agents.js";
 import {
+  gridStatePath,
   pruneGridRecordsWhere,
   readGridRecordsByCaller,
   settleDeadRecords,
+  updateGridWorkers,
   type GridWorkerRecord,
   type PruneFailure,
   type WorkerSettlement,
@@ -57,14 +59,23 @@ export async function planAgentsPrune(deps: AgentsPruneDeps = {}): Promise<Agent
 export function applyAgentsPrune(plan: AgentsPrunePlan, stateDir?: string): AgentsPruneResult {
   if (plan.dead.length === 0) return { removed: [], settlements: [], failures: [] };
   const failures: PruneFailure[] = [];
-  const { settlements, kept } = settleDeadRecords(plan.dead.map((candidate) => candidate.record));
-  const removed = pruneGridRecordsWhere(
+  const gone = pruneGridRecordsWhere(
     (record, callerPaneId) => plan.dead.some((candidate) =>
       candidate.callerPaneId === callerPaneId && candidate.record.paneId === record.paneId && sameServerIdentity(candidate.server, record.server)),
     stateDir,
-    { failures, kept },
+    { failures },
   );
-  return { removed, settlements, failures };
+  const { settlements, kept } = settleDeadRecords(gone);
+  for (const record of kept.values()) {
+    const owner = plan.dead.find((candidate) => candidate.record.paneId === record.paneId && sameServerIdentity(candidate.server, record.server));
+    if (!owner) continue;
+    try {
+      updateGridWorkers(owner.callerPaneId, (records) => records.some((item) => item.paneId === record.paneId) ? null : [...records, record], stateDir);
+    } catch (error) {
+      failures.push({ file: gridStatePath(owner.callerPaneId, stateDir), error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { removed: gone.filter((record) => !kept.has(record.paneId)), settlements, failures };
 }
 
 export function describeAgentsPrune(plan: AgentsPrunePlan, result?: AgentsPruneResult): string {
