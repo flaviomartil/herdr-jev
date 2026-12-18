@@ -25,10 +25,10 @@ test("HUD clips whole emoji across ANSI color changes", () => {
   const emoji = "👩‍\x1b[31m💻";
   expect(clipTerminalLine(emoji + "abc", 3)).toBe(emoji + "\x1b[0m…");
   expect(clipTerminalLine(emoji + "abc", 2)).toBe("…");
-  const narrow = clipTerminalLine("x".repeat(37) + emoji + "\u200b\ufe0fx", 40);
+  const narrow = clipTerminalLine("x".repeat(37) + emoji + "\u200b\ufe0fxx", 40);
   expect(Bun.stringWidth(narrow)).toBeLessThanOrEqual(40);
   expect(narrow.startsWith("x".repeat(37))).toBe(true);
-  const colored = clipTerminalLine("\x1b[31m" + "x".repeat(37) + emoji + "\u200b\ufe0fx", 40);
+  const colored = clipTerminalLine("\x1b[31m" + "x".repeat(37) + emoji + "\u200b\ufe0fxx", 40);
   expect(colored.startsWith("\x1b[31m")).toBe(true);
   expect(colored.endsWith("\x1b[0m…")).toBe(true);
   expect(Bun.stringWidth(colored)).toBeLessThanOrEqual(40);
