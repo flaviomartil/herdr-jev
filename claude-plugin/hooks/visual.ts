@@ -73,9 +73,12 @@ export function usageOf(context: ContextInput, limits: readonly LimitInput[] | u
   return { tokens: hasContext ? tokens : null, window: hasContext ? window : null, percent, limits: seen }
 }
 
+export const LEVEL_WARN_PERCENT = 85
+export const LEVEL_ERROR_PERCENT = 95
+
 export function levelHue(percent: number): Hue {
-  if (percent >= 90) return 'error'
-  if (percent >= 70) return 'warning'
+  if (percent >= LEVEL_ERROR_PERCENT) return 'error'
+  if (percent >= LEVEL_WARN_PERCENT) return 'warning'
   return 'dim'
 }
 

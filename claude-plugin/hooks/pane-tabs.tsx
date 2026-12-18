@@ -32,6 +32,8 @@ import {
   shortModel,
 } from './plan'
 import type { Hue, ReviewPhase } from './plan'
+import { PlansList } from './pane-plans'
+import type { PlanView } from './pane-plans'
 import { EVIDENCE_KINDS, formatReceiptTaints, latestByKind, redactSecrets } from './receipts'
 import { scopeHeading } from './scope'
 import type { Receipt } from './scope'
@@ -54,6 +56,7 @@ export type TabBadges = {
   tasksDone: number
   tasksTotal: number
   doctorFailing: number
+  openPlans: number
 }
 
 export const JEV_TABS: readonly { id: JevTab; label: string; hotkey: string }[] = [
@@ -257,15 +260,22 @@ export function TabBar(
                   {badges.evidenceOk ? ' ✓' : ' ✗'}
                 </Text>
               )
-            } else if (tab.id === 'tasks' && badges.tasksTotal > 0) {
+            } else if (tab.id === 'tasks' && (badges.tasksTotal > 0 || badges.openPlans > 0)) {
               badgeNode = (
-                <Text
-                  dimColor={!isActive && palette === undefined}
-                  color={isActive ? 'claude' : palette?.textMuted}
-                  tabular
-                >
-                  {` ${badges.tasksDone}/${badges.tasksTotal}`}
-                </Text>
+                <Box flexDirection="row" flexShrink={0}>
+                  {badges.tasksTotal > 0 && (
+                    <Text
+                      dimColor={!isActive && palette === undefined}
+                      color={isActive ? 'claude' : palette?.textMuted}
+                      tabular
+                    >
+                      {` ${badges.tasksDone}/${badges.tasksTotal}`}
+                    </Text>
+                  )}
+                  {badges.openPlans > 0 && (
+                    <Text color={isActive ? 'claude' : 'success'} tabular>{` · ${badges.openPlans}`}</Text>
+                  )}
+                </Box>
               )
             } else if (tab.id === 'doctor' && badges.doctorFailing > 0) {
               badgeNode = <Text color="error" tabular>{` !${badges.doctorFailing}`}</Text>
@@ -321,11 +331,12 @@ export function PaneShell(
     onSelectTab: (tab: JevTab) => void | Promise<unknown>
     /** @deprecated Native Pane frame already renders the close button and fires ui.close. */
     onClose?: () => void | Promise<unknown>
+    top?: unknown
     body: unknown
   },
 ) {
   const { Box, Text } = kit
-  const { activeTab, columns, innerW, badges, headerLine, isFocused, palette, onSelectTab, body } = props
+  const { activeTab, columns, innerW, badges, headerLine, isFocused, palette, onSelectTab, top, body } = props
   return (
     <Box flexDirection="column" paddingX={1} width={columns}>
       <Box key="pane-header" flexDirection="column" width={innerW}>
@@ -334,6 +345,11 @@ export function PaneShell(
           <Text key="flow-header" size="caption" color={palette?.textMuted} dimColor={palette === undefined} wrap="truncate-end">
             {headerLine}
           </Text>
+        )}
+        {top != null && (
+          <Box key="pane-top" flexDirection="column" marginTop={1} marginBottom={1} width={innerW}>
+            {top}
+          </Box>
         )}
       </Box>
       <Box key="pane-scroll" flexDirection="column" overflowY="scroll" rowGap={1} width={innerW}>
@@ -548,6 +564,7 @@ export function EvidenceTab(
 }
 
 export type TasksTabProps = {
+  plans?: readonly PlanView[]
   plan: HarnessPlan | null
   delegations: readonly DelegationRow[]
   workers: readonly HarnessWorkerRow[]
@@ -578,6 +595,19 @@ export type TasksTabProps = {
 }
 
 export function TasksTab(kit: TabKit, props: TasksTabProps) {
+  const { Box, Text } = kit
+  const plans = props.plans ?? []
+  const body = TasksBody(kit, props)
+  if (plans.length === 0) return body
+  return (
+    <Box key="tab-tasks-wrap" flexDirection="column" rowGap={1}>
+      {PlansList({ Box, Text }, { plans, width: Math.max(20, props.columns - 2) })}
+      {body}
+    </Box>
+  )
+}
+
+function TasksBody(kit: TabKit, props: TasksTabProps) {
   const { Box, Button, Text } = kit
   const {
     plan,

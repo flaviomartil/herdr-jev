@@ -406,7 +406,8 @@ test('terminal status in agent.list closes Activity immediately without waiting 
   seen.alive[0]!.status = 'completed'
   await seen.clock.advance(2000)
   ui = await jevUi($)
-  expect(await ui.find({ type: 'Text', text: /0 active · 1 done/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '1 done' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /active/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /missing/ })).toBeUndefined()
   await ui.unmount()
 })
@@ -428,7 +429,7 @@ test('gone agent stays tracked past missing and auto-reaps after 30s calling Tas
   let ui = await jevUi($)
   expect(await ui.find({ type: 'Text', text: /missing/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /ATIVOS/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /0 active · 0 done/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '0 active' })).toBeDefined()
   expect(stopped).toEqual([])
   await ui.unmount()
 
@@ -437,7 +438,7 @@ test('gone agent stays tracked past missing and auto-reaps after 30s calling Tas
   ui = await jevUi($)
   expect(await ui.find({ type: 'Text', text: /○ missing/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /failed/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /0 active · 0 done/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '0 active' })).toBeDefined()
   await ui.unmount()
 })
 
