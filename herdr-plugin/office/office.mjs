@@ -201,7 +201,7 @@ const ZOOM_ARG = ([...argv].find((a) => a.startsWith('--zoom=')) || '').slice(7)
 // you can already see is never sent.
 const OWN_PANE = process.env.HERDR_PANE_ID || '';
 const herdrJevBin = process.env.HERDR_JEV_BIN || 'herdr-jev';
-const JEV_POLL_MS = 3000;
+const JEV_POLL_MS = Number(process.env.HERDR_JEV_POLL_MS) || 3000;
 let jevCache = new Map();
 let classifyCache = new Map();
 let classifyTimestamps = new Map();
@@ -2728,7 +2728,7 @@ async function main() {
     saveTimer.unref?.();
   }
   const jevTimer = setInterval(async () => {
-    await pollJevOverview().catch(() => jevCache);
+    await pollJevOverview(true).catch(() => jevCache);
     applyJevData();
     draw();
   }, JEV_POLL_MS);

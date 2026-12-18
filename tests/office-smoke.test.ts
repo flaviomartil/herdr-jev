@@ -280,6 +280,7 @@ test.skipIf(process.platform === "win32")("F-09: JEV poll timer survives a faili
       ...process.env,
       HERDR_JEV_BIN: mockBin,
       HERDR_JEV_TIMEOUT_MS: "500",
+      HERDR_JEV_POLL_MS: "150",
       ATTEMPT_LOG: attemptLog,
       COLUMNS: "120",
       LINES: "40",
@@ -302,7 +303,7 @@ test.skipIf(process.platform === "win32")("F-09: JEV poll timer survives a faili
     proc.kill("SIGKILL");
     rmSync(tempDir, { recursive: true, force: true });
   }
-});
+}, 20000);
 
 test("narrow-width shows hint and wide does not", () => {
   const officeScript = resolve(import.meta.dir, "../herdr-plugin/office/office.mjs");

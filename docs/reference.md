@@ -182,6 +182,7 @@ Placeholders like `<CLIENT>` are upper-cased client names with non-alphanumeric 
 | `HERDR_JEV_ESCALATE_BLOCKED` | off | `1` lets `notify` and Office report high-confidence blocked agents to Herdr. |
 | `HERDR_JEV_OFFICE_JEV` | enabled | `0`, `false`, or `off` disables the Jev classification layer in Jev Office. |
 | `HERDR_JEV_TIMEOUT_MS` | `5000` | Timeout of the `overview --json` poll in Jev Office. |
+| `HERDR_JEV_POLL_MS` | `3000` | Interval of the `overview --json` poll in Jev Office. |
 | `HERDR_JEV_BIN` | `herdr-jev` | Executable used by plugin scripts and Jev Office. |
 | `HERDR_JEV_PLACEMENT` | `overlay` | Placement used by `herdr-plugin/open-pane.sh`; manifest actions set `tab`. |
 | `HERDR_JEV_RESUME_CLIENT`, `HERDR_JEV_RESUME_SESSION` | unset | Set by session picker for resume pane (`claude`, `codex`, `kimi`, `opencode`). |
