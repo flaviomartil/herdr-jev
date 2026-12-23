@@ -1,15 +1,87 @@
 import { triageTaskWithJev } from "../triage/client.js";
 import { resolveStageSpec } from "../pipelines/matrix.js";
-import { configuredPeers, resolveDelegatedClient, parseCrossHarnessConfig } from "../delegation/cross-harness.js";
+import { configuredPeers, resolveDelegatedClient, parseCrossHarnessConfig, type CrossHarnessConfig } from "../delegation/cross-harness.js";
 import { resolveBaseClientKind, BASE_CLIENTS, loadClientAliases } from "../config/aliases.js";
+import { isClientExhausted } from "../config/catalog.js";
+import { canRunModel, capableClients, listsModelExactly, modelFit, namedAfterFamily } from "../config/model-owner.js";
+import { defaultInstalledClients } from "../config/quota-health.js";
 import { classifyPaneBlock, createHerdrClient, readHerdrObservedState, type HerdrClient } from "./client.js";
 import { classifyHerdrError } from "./errors.js";
 import { inspectPromptBoxAnsi } from "./prompt-box.js";
-import type { ClientKind, HerdrCommandResult, RoleKind, ReasoningEffort, StageSpec } from "../types/index.js";
+import type { BaseClientKind, ClientKind, HerdrCommandResult, RoleKind, ReasoningEffort, StageSpec, TriageDecision } from "../types/index.js";
 import { reserveHerdrHandle } from "./reservation.js";
 import { hasExhaustedUsageQuota } from "../harness/quota.js";
 import { readGridWorkerRecords } from "./launcher.js";
 import { resolveHerdrContext } from "./context.js";
+
+function assertModelFitsTarget(model: string, target: ClientKind): void {
+  if (!BASE_CLIENTS.includes(target as BaseClientKind) || target === "opencode" || canRunModel(target, model)) return;
+  const capable = capableClients(model);
+  if (capable.length > 0) throw new Error(`Model ${model.trim()} belongs to ${capable.join(" or ")}, not ${target}`);
+}
+
+function installedBases(source: ClientKind): ReadonlySet<BaseClientKind> | undefined {
+  const installed = defaultInstalledClients();
+  if (!installed?.length) return undefined;
+  return new Set([resolveBaseClientKind(source), ...installed.map((client) => resolveBaseClientKind(client))]);
+}
+
+function quotaRefusal(model: string, base: BaseClientKind, role: RoleKind): Error {
+  return new Error(`Model ${model} must run on ${base}, which is quota exhausted for role ${role}`);
+}
+
+function placeOnOwnCli(label: ClientKind, role: RoleKind, triage: TriageDecision): { client: ClientKind; account?: string; usable: boolean } {
+  const own = resolveDelegatedClient(label, role, { triage, config: parseCrossHarnessConfig("disabled") });
+  const usable = own.account !== undefined || resolveBaseClientKind(own.client) === "kiro" || !isClientExhausted(own.client, role);
+  return { client: own.client, ...(own.account ? { account: own.account } : {}), usable };
+}
+
+function permittedLabel(cli: BaseClientKind, source: ClientKind, config: CrossHarnessConfig, allowed: readonly ClientKind[]): ClientKind {
+  const refused = () => new Error(`Peer target ${cli} is disallowed by cross-harness configuration for ${source}`);
+  if (config.mode === "disabled") throw refused();
+  if (config.mode === "auto") return cli;
+  const aliases = loadClientAliases();
+  const label = allowed.includes(cli)
+    ? cli
+    : allowed.find((peer) => (BASE_CLIENTS.includes(peer as BaseClientKind) || Object.hasOwn(aliases, peer)) && resolveBaseClientKind(peer) === cli);
+  if (!label) throw refused();
+  return label;
+}
+
+function namedChoice(candidates: readonly BaseClientKind[], model: string): BaseClientKind | undefined {
+  const named = candidates.filter((base) => namedAfterFamily(base, model));
+  const exact = named.filter((base) => listsModelExactly(base, model));
+  const pool = exact.length > 0 ? exact : named;
+  return pool.length === 1 ? pool[0] : undefined;
+}
+
+function placeExplicitModel(input: { source: ClientKind; model: string }, role: RoleKind, triage: TriageDecision, config: CrossHarnessConfig, allowed: readonly ClientKind[], delegated: { client: ClientKind }): { client: ClientKind; account?: string } | undefined {
+  const model = input.model.trim();
+  if (listsModelExactly(delegated.client, model)) return undefined;
+  const sourceBase = resolveBaseClientKind(input.source);
+  const own = modelFit(input.source, model) === "yes" ? placeOnOwnCli(input.source, role, triage) : undefined;
+  if (own?.usable) return { client: own.client, ...(own.account ? { account: own.account } : {}) };
+  if (canRunModel(delegated.client, model)) return undefined;
+  const capable = capableClients(model);
+  const installed = installedBases(input.source);
+  const present = (installed ? capable.filter((base) => installed.has(base)) : capable).filter((base) => base !== sourceBase);
+  const chosen = present.length === 1 ? present[0]
+    : present.length > 1 ? namedChoice(present, model)
+    : capable.length === 1 && capable[0] !== sourceBase ? capable[0] : undefined;
+  if (chosen) {
+    const label = permittedLabel(chosen, input.source, config, allowed);
+    if (installed && !installed.has(chosen)) throw new Error(`Model ${model} needs ${chosen}, which is not installed`);
+    const placed = placeOnOwnCli(label, role, triage);
+    if (!placed.usable) throw quotaRefusal(model, chosen, role);
+    return { client: placed.client, ...(placed.account ? { account: placed.account } : {}) };
+  }
+  if (own) throw quotaRefusal(model, sourceBase, role);
+  if (capable.length > 0) {
+    const named = capable.map((base) => (installed && !installed.has(base) ? `${base} (not installed)` : base));
+    throw new Error(`Model ${model} cannot run on ${delegated.client}; CLIs that can run it: ${named.join(", ")}`);
+  }
+  return undefined;
+}
 
 export async function resolvePeerStage(input: { prompt: string; source: ClientKind; target?: ClientKind; role?: RoleKind; model?: string; effort?: string; crossHarness?: string }) {
   if (!input.prompt?.trim()) throw new Error("A nonempty peer prompt is required");
@@ -22,12 +94,22 @@ export async function resolvePeerStage(input: { prompt: string; source: ClientKi
     (config.mode === "disabled" || (config.mode === "mapped" && !allowed.includes(input.target)))) {
     throw new Error(`Peer target ${input.target} is disallowed by cross-harness configuration for ${input.source}`);
   }
+  if (input.target && input.model?.trim()) assertModelFitsTarget(input.model, input.target);
   const triage = await triageTaskWithJev(input.prompt);
   const delegated = resolveDelegatedClient(input.source, role, { triage, config });
-  const client = input.target ?? delegated.client;
-  const delegatedAccount = input.target ? undefined : delegated.account;
-  if (!input.target && delegated.allExhausted) {
-    throw new Error(`All configured peer and source harnesses are quota exhausted for role ${role}`);
+  let client: ClientKind = delegated.client;
+  let delegatedAccount = delegated.account;
+  if (input.target) {
+    client = input.target;
+    delegatedAccount = undefined;
+  } else {
+    const placed = input.model?.trim() ? placeExplicitModel({ source: input.source, model: input.model }, role, triage, config, allowed, delegated) : undefined;
+    if (placed) {
+      client = placed.client;
+      delegatedAccount = placed.account;
+    } else if (delegated.allExhausted) {
+      throw new Error(`All configured peer and source harnesses are quota exhausted for role ${role}`);
+    }
   }
   if (!BASE_CLIENTS.includes(client as any) && !loadClientAliases()[client]) throw new Error(`Unknown peer harness: ${client}`);
   const base = resolveBaseClientKind(client);

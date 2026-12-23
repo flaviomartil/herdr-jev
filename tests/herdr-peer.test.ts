@@ -138,6 +138,90 @@ test("explicit targets honor configured restrictions without substitution", asyn
   expect((await resolvePeerStage({ source: "codex", target: "claude", prompt: "Review", crossHarness: "codex:claude" })).client).toBe("claude");
 });
 
+test("an explicit target whose CLI does not own the explicit model is refused before launch", async () => {
+  const input = { source: "claude", prompt: "Review", crossHarness: "auto" };
+  await expect(resolvePeerStage({ ...input, target: "codex", model: "claude-opus-5-6" })).rejects.toThrow("Model claude-opus-5-6 belongs to claude or antigravity, not codex");
+  await expect(resolvePeerStage({ ...input, target: "claude", model: "gpt-6.2-sol" })).rejects.toThrow("Model gpt-6.2-sol belongs to codex, not claude");
+  await expect(resolvePeerStage({ ...input, source: "codex", target: "claude", model: "gpt-9-nova" })).rejects.toThrow("Model gpt-9-nova belongs to codex, not claude");
+  await expect(resolvePeerStage({ ...input, source: "codex", target: "claude", model: "gpt-6.2-sol", crossHarness: "disabled" })).rejects.toThrow("disallowed");
+  const message = await resolvePeerStage({ ...input, target: "kimi", model: "claude-opus-5-6" }).catch((error: Error) => error.message);
+  expect(message).toBe("Model claude-opus-5-6 belongs to claude or antigravity, not kimi");
+});
+
+test("an explicit target keeps its model when the repo cannot tell or the CLI hosts it", async () => {
+  const input = { source: "claude", prompt: "Review", crossHarness: "auto" };
+  expect((await resolvePeerStage({ ...input, target: "claude", model: "claude-opus-5-6" })).stage.model).toBe("claude-opus-5-6");
+  expect((await resolvePeerStage({ ...input, target: "claude", model: "opus" })).client).toBe("claude");
+  expect((await resolvePeerStage({ ...input, target: "antigravity", model: "claude-opus-5-5" })).client).toBe("antigravity");
+  expect((await resolvePeerStage({ ...input, target: "antigravity", model: "gpt-oss-120b" })).stage.model).toBe("gpt-oss-120b");
+  expect((await resolvePeerStage({ ...input, target: "antigravity", model: "exact-agy-model" })).stage.model).toBe("exact-agy-model");
+  expect((await resolvePeerStage({ ...input, target: "kiro", model: "claude-sonnet-5-5" })).stage.model).toBe("claude-sonnet-5-5");
+  await expect(resolvePeerStage({ ...input, target: "kiro", model: undefined })).rejects.toThrow("requires a verified model");
+});
+
+test("an explicit alias target is never second-guessed about its model", async () => {
+  const restore = isolateTestEnv("HERDR_JEV_ALLOW_ALIASES", "HERDR_JEV_ALIAS_PEER_CLAUDE");
+  process.env.HERDR_JEV_ALLOW_ALIASES = "1";
+  process.env.HERDR_JEV_ALIAS_PEER_CLAUDE = "claude";
+  try {
+    const peer = await resolvePeerStage({ source: "codex", target: "peer-claude", prompt: "Review", model: "gpt-6.2-sol", crossHarness: "auto" });
+    expect(peer.client).toBe("peer-claude");
+    expect(peer.stage.model).toBe("gpt-6.2-sol");
+  } finally {
+    restore();
+  }
+});
+
+async function withDiscovered<T>(discovered: Record<string, string[]>, run: () => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), "herdr-jev-peer-config-"));
+  const saved = process.env.HERDR_JEV_CONFIG_DIR;
+  process.env.HERDR_JEV_CONFIG_DIR = dir;
+  try {
+    const ids = Object.fromEntries(Object.entries(discovered).map(([client, list]) => [client, { ids: list }]));
+    writeFileSync(join(dir, "models.local.json"), JSON.stringify({ schemaVersion: 1, updatedAt: "2026-12-23T00:00:00.000Z", clients: {}, discovered: ids }));
+    return await run();
+  } finally {
+    if (saved === undefined) delete process.env.HERDR_JEV_CONFIG_DIR;
+    else process.env.HERDR_JEV_CONFIG_DIR = saved;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("an explicit target is only refused for a model it cannot run when another CLI can", async () => {
+  const input = { source: "claude", prompt: "Review", crossHarness: "auto" };
+  await withDiscovered({ antigravity: ["gpt-oss-120b-medium"] }, async () => {
+    await expect(resolvePeerStage({ ...input, target: "antigravity", model: "gpt-6.3-sol" })).rejects.toThrow("Model gpt-6.3-sol belongs to codex, not antigravity");
+    expect((await resolvePeerStage({ ...input, target: "antigravity", model: "gpt-oss-120b-medium" })).stage.model).toBe("gpt-oss-120b-medium");
+  });
+});
+
+test("an explicit Claude target accepts an id only antigravity discovered, since it is of Claude's family", async () => {
+  await withDiscovered({ antigravity: ["claude-sonnet-4-6"] }, async () => {
+    const peer = await resolvePeerStage({ source: "claude", prompt: "Review", crossHarness: "auto", target: "claude", model: "claude-sonnet-4-6" });
+    expect(peer.client).toBe("claude");
+    expect(peer.stage.model).toBe("claude-sonnet-4-6");
+  });
+});
+
+test("Cursor and Kiro targets are never second-guessed about their model", async () => {
+  const input = { source: "claude", prompt: "Review", crossHarness: "auto" };
+  for (const model of ["gpt-5", "claude-opus-5-6", "gemini-4-neon", "exact-agy-model"]) {
+    const peer = await resolvePeerStage({ ...input, target: "cursor", model });
+    expect(peer.client).toBe("cursor");
+    expect(peer.stage.model).toBe(model);
+  }
+  expect((await resolvePeerStage({ ...input, target: "kiro", model: "gpt-5" })).stage.model).toBe("gpt-5");
+});
+
+test("an explicit opencode target is never refused for its model, since opencode hosts several vendors", async () => {
+  const input = { source: "claude", prompt: "Review", crossHarness: "auto" };
+  for (const model of ["gpt-6-luna", "gpt-6.2-sol", "claude-opus-5-6", "exact-agy-model"]) {
+    const peer = await resolvePeerStage({ ...input, target: "opencode", model });
+    expect(peer.client).toBe("opencode");
+    expect(peer.stage.model).toBe(model);
+  }
+});
+
 test("peer aliases inherit external routes but need an explicit route to their base", async () => {
   const restore = isolateTestEnv("HERDR_JEV_ALLOW_ALIASES", "HERDR_JEV_ALIAS_STUDIO");
   process.env.HERDR_JEV_ALLOW_ALIASES = "1";

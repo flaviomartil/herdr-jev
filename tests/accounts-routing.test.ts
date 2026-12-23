@@ -500,3 +500,369 @@ describe("resolvePeerStage carries the chosen account", () => {
     await expect(resolvePeerStage(input)).rejects.toThrow("quota exhausted");
   });
 });
+
+describe("resolvePeerStage and an explicit model", () => {
+  const REPO_DIR = resolve(import.meta.dir, "..");
+  const CODEX_SECOND = { codex: { second: { env: { CODEX_HOME: "/srv/codex-second-fixture" } } } };
+  const BOTH = { ...WORK, ...CODEX_SECOND };
+  const SCRIPT = [
+    `import { setInstalledClientsScanner } from ${JSON.stringify(join(REPO_DIR, "src/config/quota-health.ts"))};`,
+    `import { resolvePeerStage } from ${JSON.stringify(join(REPO_DIR, "src/herdr/peer.ts"))};`,
+    "setInstalledClientsScanner(() => JSON.parse(process.argv[3]));",
+    "try {",
+    "  const peer = await resolvePeerStage(JSON.parse(process.argv[2]));",
+    "  console.log(JSON.stringify({ client: peer.client, stageClient: peer.stage.client, model: peer.stage.model, account: peer.stage.account ?? null }));",
+    "} catch (error) {",
+    "  console.log(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));",
+    "}",
+  ].join("\n");
+
+  type Result = { client?: string; stageClient?: string; model?: string; account?: string | null; error?: string };
+
+  function peerInChild(input: Record<string, unknown>, installed: string[], options: { exhaustedCodexUsage?: boolean; env?: Record<string, string> } = {}): Result {
+    const home = mkdtempSync(join(tmpdir(), "jev-model-home-"));
+    const scripts = mkdtempSync(join(tmpdir(), "jev-model-script-"));
+    try {
+      if (options.exhaustedCodexUsage) {
+        const usageDir = join(home, ".local", "state", "herdr", "plugins", "herdr-agent-usage");
+        mkdirSync(usageDir, { recursive: true });
+        const now = Math.floor(Date.now() / 1000);
+        writeFileSync(join(usageDir, "codex-app-server.json"), JSON.stringify({ account_id: "acct", fetched_at_unix: now, windows: [{ remaining_percent: 0, resets_at: now + 3600 }] }));
+      }
+      const script = join(scripts, "peer.ts");
+      writeFileSync(script, SCRIPT);
+      const run = spawnSync(process.execPath, [script, JSON.stringify(input), JSON.stringify(installed)], {
+        cwd: REPO_DIR,
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          HOME: home,
+          USERPROFILE: home,
+          HERDR_JEV_CONFIG_DIR: configDir,
+          HERDR_JEV_STATE_DIR: stateDir,
+          HERDR_JEV_HEALTH_DIR: stateDir,
+          HERDR_JEV_TEST_GUARD: "1",
+          AI_HARNESS_TEST_GUARD: "1",
+          HERDR_JEV_NO_TELEMETRY: "1",
+          ...options.env,
+        },
+      });
+      return JSON.parse(run.stdout.trim().split("\n").at(-1) ?? "{}");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(scripts, { recursive: true, force: true });
+    }
+  }
+
+  const reviewer = { source: "claude", role: "reviewer", prompt: "Review the change", crossHarness: "auto" };
+  const both = ["claude", "codex"];
+
+  it("a Claude model from a Claude source stays on Claude although the cascade picks Codex", () => {
+    expect(peerInChild(reviewer, both).client).toBe("codex");
+    const peer = peerInChild({ ...reviewer, model: "claude-opus-5-6", effort: "high" }, both);
+    expect(peer).toEqual({ client: "claude", stageClient: "claude", model: "claude-opus-5-6", account: null });
+  });
+
+  it("a Codex model from a Claude source runs on Codex although the cascade stays on Claude", () => {
+    const advisor = { ...reviewer, role: "advisor" };
+    expect(peerInChild(advisor, both).client).toBe("claude");
+    expect(peerInChild({ ...advisor, model: "gpt-6.2-sol" }, both)).toEqual({ client: "codex", stageClient: "codex", model: "gpt-6.2-sol", account: null });
+  });
+
+  it("a Codex model from a Codex source stays on Codex although the cascade picks Claude", () => {
+    const input = { ...reviewer, source: "codex" };
+    expect(peerInChild(input, both).client).toBe("claude");
+    expect(peerInChild({ ...input, model: "gpt-6.2-sol" }, both)).toMatchObject({ client: "codex", model: "gpt-6.2-sol" });
+  });
+
+  it("a model family unknown to the catalog is placed by its family", () => {
+    expect(peerInChild({ ...reviewer, model: "claude-opus-9-9" }, both).client).toBe("claude");
+    expect(peerInChild({ ...reviewer, source: "codex", model: "claude-opus-9-9" }, both).client).toBe("claude");
+    expect(peerInChild({ ...reviewer, role: "advisor", model: "gpt-9-nova" }, both).client).toBe("codex");
+  });
+
+  it("a model alias is placed on the CLI that defines it", () => {
+    expect(peerInChild({ ...reviewer, model: "opus" }, both).client).toBe("claude");
+    expect(peerInChild({ ...reviewer, role: "advisor", model: "luna" }, both).client).toBe("codex");
+  });
+
+  it("another CLI is subject to the same permission check as an explicit target", () => {
+    const advisor = { ...reviewer, role: "advisor", model: "gpt-6.2-sol" };
+    const refusal = "Peer target codex is disallowed by cross-harness configuration for claude";
+    expect(peerInChild({ ...advisor, crossHarness: "disabled" }, both).error ?? "").toContain(refusal);
+    expect(peerInChild({ ...advisor, crossHarness: "claude:antigravity" }, both).error ?? "").toContain(refusal);
+    expect(peerInChild({ ...advisor, crossHarness: "claude:codex" }, both).client).toBe("codex");
+  });
+
+  it("a model of the source CLI needs no peer permission", () => {
+    const input = { ...reviewer, model: "claude-opus-5-6" };
+    expect(peerInChild({ ...input, crossHarness: "disabled" }, both).client).toBe("claude");
+    expect(peerInChild({ ...input, crossHarness: "claude:antigravity" }, both).client).toBe("claude");
+  });
+
+  it("a source alias keeps its own label and needs no peer permission for its base CLI's models", () => {
+    const env = { HERDR_JEV_ALLOW_ALIASES: "1", HERDR_JEV_ALIAS_STUDIO: "claude" };
+    const input = { ...reviewer, source: "studio", crossHarness: "claude:kimi", model: "claude-opus-5-6" };
+    const peer = peerInChild(input, ["claude", "kimi"], { env });
+    expect(peer.error).toBeUndefined();
+    expect(peer.client).toBe("studio");
+    expect(peerInChild({ ...input, model: undefined }, ["claude", "kimi"], { env }).client).toBe("kimi");
+  });
+
+  it("a model the repo cannot place keeps the cascade's choice", () => {
+    expect(peerInChild({ ...reviewer, model: "exact-agy-model" }, both)).toMatchObject({ client: "codex", model: "exact-agy-model" });
+    expect(peerInChild({ ...reviewer, model: "gpt-oss-120b" }, both)).toMatchObject({ client: "codex", model: "gpt-oss-120b" });
+  });
+
+  it("a model owned by the cascade's own pick leaves the cascade alone", () => {
+    const input = { source: "codex", role: "reviewer", prompt: "Review the change", crossHarness: "auto", model: "gemini-4-neon" };
+    expect(peerInChild(input, ["codex", "antigravity"]).client).toBe("antigravity");
+  });
+
+  it("with no model nothing changes", () => {
+    expect(peerInChild(reviewer, both).client).toBe("codex");
+    expect(peerInChild({ ...reviewer, model: "  " }, both).client).toBe("codex");
+  });
+
+  it("a Claude model forced onto an exhausted Claude moves to Claude's own declared account", () => {
+    declareAccounts(BOTH);
+    health.lock("claude/*", "quota", NOW + HOUR);
+    health.lock("codex/*", "quota", NOW + HOUR);
+    const input = { ...reviewer, role: "implementer" };
+    expect(peerInChild(input, both)).toMatchObject({ client: "codex", account: "second" });
+    expect(peerInChild({ ...input, model: "claude-opus-5-6" }, both)).toEqual({ client: "claude", stageClient: "claude", model: "claude-opus-5-6", account: "work" });
+  });
+
+  it("a Claude model forced onto an exhausted Claude never takes an account of another CLI", () => {
+    declareAccounts(CODEX_SECOND);
+    health.lock("claude/*", "quota", NOW + HOUR);
+    health.lock("codex/*", "quota", NOW + HOUR);
+    const input = { ...reviewer, role: "implementer" };
+    expect(peerInChild(input, both)).toMatchObject({ client: "codex", account: "second" });
+    const forced = peerInChild({ ...input, model: "claude-opus-5-6" }, both);
+    expect(forced.error ?? "").toContain("quota exhausted");
+    expect(forced.error ?? "").toContain("claude-opus-5-6");
+    expect(forced.client).toBeUndefined();
+  });
+
+  it("a healthy declared account is not used when the forced CLI is healthy", () => {
+    declareAccounts(BOTH);
+    expect(peerInChild({ ...reviewer, model: "claude-opus-5-6" }, both)).toMatchObject({ client: "claude", account: null });
+  });
+
+  it("a Codex model keeps the declared Codex account the cascade chose", () => {
+    declareAccounts(CODEX_SECOND);
+    const input = { source: "codex", role: "implementer", prompt: "Implement the change", crossHarness: "auto", model: "gpt-6.2-sol" };
+    expect(peerInChild(input, ["codex"], { exhaustedCodexUsage: true })).toMatchObject({ client: "codex", account: "second", model: "gpt-6.2-sol" });
+  });
+
+  it("a Codex model forced back onto an exhausted Codex uses Codex's declared account, not a peer", () => {
+    declareAccounts(CODEX_SECOND);
+    const input = { source: "codex", role: "implementer", prompt: "Implement the change", crossHarness: "auto" };
+    expect(peerInChild(input, both, { exhaustedCodexUsage: true }).client).toBe("claude");
+    expect(peerInChild({ ...input, model: "gpt-6.2-sol" }, both, { exhaustedCodexUsage: true })).toMatchObject({ client: "codex", account: "second", model: "gpt-6.2-sol" });
+  });
+
+  it("a Codex model forced back onto an exhausted Codex with no declared account is refused", () => {
+    const input = { source: "codex", role: "implementer", prompt: "Implement the change", crossHarness: "auto", model: "gpt-6.2-sol" };
+    const refused = peerInChild(input, both, { exhaustedCodexUsage: true });
+    expect(refused.error ?? "").toContain("exhausted");
+    expect(refused.client).toBeUndefined();
+  });
+
+  it("an explicit Codex peer for a Codex model is refused when the default usage is exhausted", () => {
+    const input = { source: "claude", role: "advisor", prompt: "Give an opinion", crossHarness: "auto", model: "gpt-6.2-sol" };
+    expect(peerInChild(input, both, { exhaustedCodexUsage: true }).error ?? "").toContain("exhausted");
+  });
+
+  function discover(ids: Record<string, string[]>): void {
+    const discovered = Object.fromEntries(Object.entries(ids).map(([client, list]) => [client, { ids: list }]));
+    writeFileSync(join(configDir, "models.local.json"), JSON.stringify({ schemaVersion: 1, updatedAt: "2026-12-23T00:00:00.000Z", clients: {}, discovered }));
+  }
+
+  const everyone = ["claude", "codex", "antigravity"];
+
+  it("a model the cascade's CLI can run keeps the cascade's pick, shared ids included", () => {
+    expect(peerInChild(reviewer, everyone).client).toBe("antigravity");
+    expect(peerInChild({ ...reviewer, model: "claude-opus-5-5" }, everyone)).toEqual({ client: "antigravity", stageClient: "antigravity", model: "claude-opus-5-5", account: null });
+    expect(peerInChild({ ...reviewer, model: "claude-opus-5-5", effort: "high" }, everyone).client).toBe("antigravity");
+  });
+
+  it("a model the cascade's CLI can run keeps a pinned route", () => {
+    writeFileSync(join(configDir, "routing.json"), JSON.stringify({ pins: { "claude.reviewer": { client: "antigravity", model: "claude-opus-5-5" } }, overrides: {} }));
+    expect(peerInChild({ ...reviewer, model: "claude-opus-5-5" }, everyone)).toMatchObject({ client: "antigravity", model: "claude-opus-5-5" });
+  });
+
+  it("a model the cascade's CLI can run still runs there when the source is exhausted", () => {
+    health.lock("claude/*", "quota", NOW + HOUR);
+    expect(peerInChild({ ...reviewer, model: "claude-opus-5-5" }, everyone)).toMatchObject({ client: "antigravity", model: "claude-opus-5-5" });
+  });
+
+  it("a gpt-oss id discovered on antigravity does not make gpt ids antigravity models", () => {
+    discover({ antigravity: ["gpt-oss-120b-medium"] });
+    const input = { ...reviewer, model: "gpt-6.3-sol" };
+    expect(peerInChild({ ...input, source: "antigravity", role: "advisor" }, everyone)).toMatchObject({ client: "codex", model: "gpt-6.3-sol" });
+    expect(peerInChild(input, everyone)).toMatchObject({ client: "codex", model: "gpt-6.3-sol" });
+    expect(peerInChild({ ...input, role: "advisor" }, everyone)).toMatchObject({ client: "codex", model: "gpt-6.3-sol" });
+  });
+
+  it("an id only antigravity discovered is still a Claude model for a Claude source", () => {
+    discover({ antigravity: ["claude-sonnet-4-6"] });
+    const input = { ...reviewer, model: "claude-sonnet-4-6" };
+    expect(peerInChild({ ...input, crossHarness: "disabled" }, everyone)).toMatchObject({ client: "claude", model: "claude-sonnet-4-6" });
+    expect(peerInChild({ ...input, role: "advisor" }, everyone)).toMatchObject({ client: "claude", model: "claude-sonnet-4-6" });
+    expect(peerInChild(input, both)).toMatchObject({ client: "claude", model: "claude-sonnet-4-6" });
+  });
+
+  it("a Codex model from a Claude source runs on Codex's declared account when its default is exhausted", () => {
+    declareAccounts(CODEX_SECOND);
+    const input = { source: "claude", role: "advisor", prompt: "Give an opinion", crossHarness: "auto", model: "gpt-6.2-sol" };
+    expect(peerInChild(input, both, { exhaustedCodexUsage: true })).toEqual({ client: "codex", stageClient: "codex", model: "gpt-6.2-sol", account: "second" });
+  });
+
+  it("a Codex model whose default account is exhausted and that has no declared account is refused", () => {
+    const input = { source: "claude", role: "advisor", prompt: "Give an opinion", crossHarness: "auto", model: "gpt-6.2-sol" };
+    const refused = peerInChild(input, both, { exhaustedCodexUsage: true });
+    expect(refused.error ?? "").toContain("quota exhausted");
+    expect(refused.error ?? "").toContain("gpt-6.2-sol");
+    expect(refused.error ?? "").not.toContain("\n");
+  });
+
+  it("a Kiro source stays on Kiro in disabled mode and is placed by the catalog when the cascade's CLI cannot run the id", () => {
+    const input = { source: "kiro", role: "implementer", prompt: "Implement the change", crossHarness: "disabled", model: "claude-sonnet-4.5" };
+    expect(peerInChild(input, ["kiro", "claude", "codex"])).toMatchObject({ client: "kiro", model: "claude-sonnet-4.5" });
+    expect(peerInChild({ ...input, crossHarness: "auto" }, ["kiro", "claude", "codex"])).toMatchObject({ client: "claude", model: "claude-sonnet-4.5" });
+    expect(peerInChild({ ...input, crossHarness: "auto", role: "advisor" }, ["kiro", "claude", "codex"]).error).toBeUndefined();
+  });
+
+  it("a Kiro or Cursor source does not pull the stage onto itself when the cascade's CLI can run the id", () => {
+    for (const source of ["kiro", "cursor"]) {
+      const input = { source, role: "advisor", prompt: "Give an opinion", crossHarness: "auto", model: "claude-sonnet-4.5" };
+      const installed = [source, "claude", "codex"];
+      expect(peerInChild({ ...input, model: undefined }, installed).client).toBe("claude");
+      expect(peerInChild(input, installed)).toMatchObject({ client: "claude", stageClient: "claude", model: "claude-sonnet-4.5" });
+    }
+  });
+
+  it("a Kiro or Cursor source stays on itself in disabled mode, where the cascade's pick is the source", () => {
+    for (const source of ["kiro", "cursor"]) {
+      const input = { source, role: "advisor", prompt: "Give an opinion", crossHarness: "disabled", model: "claude-sonnet-4.5" };
+      const peer = peerInChild(input, [source, "claude", "codex"]);
+      expect(peer.error).toBeUndefined();
+      expect(peer).toMatchObject({ client: source, stageClient: source, model: "claude-sonnet-4.5" });
+    }
+  });
+
+  it("a model only a CLI that is not installed can run is refused before launch", () => {
+    const input = { ...reviewer, model: "gemini-4-neon" };
+    const refused = peerInChild(input, both);
+    expect(refused.client).toBeUndefined();
+    expect(refused.error).toBe("Model gemini-4-neon needs antigravity, which is not installed");
+    expect(peerInChild(input, everyone)).toMatchObject({ client: "antigravity", model: "gemini-4-neon" });
+    expect(peerInChild({ ...input, role: "advisor" }, everyone)).toMatchObject({ client: "antigravity", model: "gemini-4-neon" });
+  });
+
+  it("an installed set that cannot be read is not treated as missing the CLI", () => {
+    expect(peerInChild({ ...reviewer, role: "advisor", model: "gemini-4-neon" }, [])).toMatchObject({ client: "antigravity", model: "gemini-4-neon" });
+  });
+
+  it("several installed CLIs can run the model: the one named after its family wins", () => {
+    const input = { source: "codex", role: "implementer", prompt: "Implement the change", crossHarness: "auto", model: "claude-opus-5-6" };
+    expect(peerInChild(input, ["codex", "claude"])).toMatchObject({ client: "claude", model: "claude-opus-5-6" });
+    expect(peerInChild(input, ["codex", "claude", "antigravity"])).toMatchObject({ client: "claude", model: "claude-opus-5-6" });
+  });
+
+  it("a Codex cascade never keeps a Claude id: it moves to Claude whether Antigravity is installed or not", () => {
+    discover({ antigravity: ["claude-opus-4-6-thinking"] });
+    const input = { source: "codex", role: "implementer", prompt: "Implement the change", crossHarness: "auto" };
+    for (const model of ["claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5", "opus"]) {
+      expect(peerInChild({ ...input, model }, ["codex"]).client).toBeUndefined();
+      expect(peerInChild({ ...input, model }, ["codex", "claude"])).toMatchObject({ client: "claude", model });
+      expect(peerInChild({ ...input, model }, everyone)).toMatchObject({ client: "claude", model });
+    }
+  });
+
+  it("an id the cascade cannot run and no step could place is refused before launch, naming what can run it", () => {
+    const input = { source: "codex", role: "implementer", prompt: "Implement the change", crossHarness: "auto", model: "claude-opus-5-6" };
+    const refused = peerInChild(input, ["codex"]);
+    expect(refused.client).toBeUndefined();
+    expect(refused.error).toBe("Model claude-opus-5-6 cannot run on codex; CLIs that can run it: claude (not installed), antigravity (not installed)");
+    expect(refused.error).not.toContain("\n");
+  });
+
+  it("an id several installed CLIs can run with none singled out by its family is refused", () => {
+    const input = { source: "claude", role: "implementer", prompt: "Implement the change", crossHarness: "auto", model: "fast" };
+    const refused = peerInChild(input, ["claude", "codex", "kimi", "opencode"]);
+    expect(refused.client).toBeUndefined();
+    expect(refused.error).toBe("Model fast cannot run on codex; CLIs that can run it: opencode, kimi");
+    expect(peerInChild(input, ["claude", "codex", "kimi"])).toMatchObject({ client: "kimi", model: "fast" });
+  });
+
+  it("an antigravity source does not pull a Claude family id onto itself when the cascade's CLI is Claude", () => {
+    const input = { source: "antigravity", role: "advisor", prompt: "Give an opinion", crossHarness: "auto", model: "claude-opus-5-6" };
+    expect(peerInChild(input, everyone)).toMatchObject({ client: "claude", stageClient: "claude", model: "claude-opus-5-6" });
+    expect(peerInChild({ ...input, model: undefined }, everyone).client).toBe("claude");
+  });
+
+  it("an antigravity source still takes an id it lists exactly when the cascade's CLI cannot run it", () => {
+    const input = { source: "antigravity", role: "implementer", prompt: "Implement the change", crossHarness: "auto", model: "claude-opus-5-5" };
+    expect(peerInChild(input, everyone)).toMatchObject({ client: "antigravity", model: "claude-opus-5-5" });
+    expect(peerInChild({ ...input, role: "advisor" }, everyone)).toMatchObject({ client: "claude", model: "claude-opus-5-5" });
+  });
+
+  it("a mapped route that names only an alias of the CLI still permits the CLI's model", () => {
+    const env = { HERDR_JEV_ALLOW_ALIASES: "1", HERDR_JEV_ALIAS_MY_CODEX: "codex" };
+    const input = { ...reviewer, role: "advisor", crossHarness: "claude:my-codex", model: "gpt-6.2-sol" };
+    expect(peerInChild(input, both, { env })).toMatchObject({ client: "my-codex", stageClient: "my-codex", model: "gpt-6.2-sol" });
+  });
+
+  it("a mapped route that names neither the CLI nor an alias of it still refuses the CLI's model", () => {
+    const env = { HERDR_JEV_ALLOW_ALIASES: "1", HERDR_JEV_ALIAS_MY_CODEX: "codex" };
+    const input = { ...reviewer, role: "advisor", crossHarness: "claude:kimi", model: "gpt-6.2-sol" };
+    expect(peerInChild(input, both, { env }).error ?? "").toContain("Peer target codex is disallowed by cross-harness configuration for claude");
+  });
+
+  it("an exact listing outranks a family match: the cascade's CLI is kept only when it lists the id", () => {
+    expect(peerInChild(reviewer, everyone).client).toBe("antigravity");
+    expect(peerInChild({ ...reviewer, model: "claude-opus-5-6" }, everyone)).toMatchObject({ client: "claude", stageClient: "claude", model: "claude-opus-5-6" });
+    discover({ antigravity: ["claude-opus-5-6"] });
+    expect(peerInChild({ ...reviewer, model: "claude-opus-5-6" }, everyone)).toMatchObject({ client: "antigravity", model: "claude-opus-5-6" });
+  });
+
+  it("an id the source lists exactly through a user override still goes to the source, not the cascade's family match", () => {
+    writeFileSync(join(configDir, "routing.json"), JSON.stringify({ pins: {}, overrides: { "claude.reviewer": "claude-opus-5-6" } }));
+    expect(peerInChild({ ...reviewer, model: "claude-opus-5-6" }, everyone)).toMatchObject({ client: "claude", model: "claude-opus-5-6" });
+  });
+
+  it("an exhausted source with no declared account hands a family-matched id back to the cascade's CLI without a refusal", () => {
+    health.lock("claude/*", "quota", NOW + HOUR);
+    const peer = peerInChild({ ...reviewer, model: "claude-opus-5-6" }, everyone);
+    expect(peer.error).toBeUndefined();
+    expect(peer).toMatchObject({ client: "antigravity", model: "claude-opus-5-6" });
+  });
+
+  it("an exhausted source with a healthy declared account still uses that account ahead of the cascade", () => {
+    declareAccounts(WORK);
+    health.lock("claude/*", "quota", NOW + HOUR);
+    expect(peerInChild({ ...reviewer, model: "claude-opus-5-6" }, everyone)).toEqual({ client: "claude", stageClient: "claude", model: "claude-opus-5-6", account: "work" });
+  });
+
+  it("an exhausted source moves the id to the one other installed CLI that can run it", () => {
+    health.lock("claude/*", "quota", NOW + HOUR);
+    const input = { ...reviewer, role: "implementer", model: "claude-opus-5-6" };
+    expect(peerInChild(input, everyone)).toMatchObject({ client: "antigravity", model: "claude-opus-5-6", account: null });
+  });
+
+  it("the quota refusal only fires when no later step can place the model", () => {
+    health.lock("claude/*", "quota", NOW + HOUR);
+    const input = { ...reviewer, role: "implementer", model: "claude-opus-5-6" };
+    expect(peerInChild(input, both).error).toBe("Model claude-opus-5-6 must run on claude, which is quota exhausted for role implementer");
+    expect(peerInChild({ ...input, model: "gpt-6.2-sol", source: "claude", role: "advisor" }, both).error).toBeUndefined();
+    expect(peerInChild({ ...input, model: "exact-agy-model" }, both).error).toBeUndefined();
+  });
+
+  it("a cascade CLI whose fit is unknown keeps its place for an id the source cannot run", () => {
+    writeFileSync(join(configDir, "routing.json"), JSON.stringify({ pins: { "claude.reviewer": { client: "cursor", model: "cursor-fast" } }, overrides: {} }));
+    expect(peerInChild({ ...reviewer, model: "gpt-5" }, [...everyone, "cursor"])).toMatchObject({ client: "cursor", model: "gpt-5" });
+  });
+});
