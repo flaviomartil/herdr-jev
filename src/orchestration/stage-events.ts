@@ -72,6 +72,11 @@ function announce(run: TrackedRun, parent: string | undefined, action: string, r
   const id = stageEventId(run.id, role);
   const pane = typeof result?.pane === "string" ? result.pane : typeof request.pane === "string" ? request.pane : undefined;
   const common = { role, stage: role, runId: run.id, ...(entry.effort ? { effort: entry.effort } : {}) };
+  if (action === "settle-fenced") {
+    stopHeartbeat(id);
+    emit(id, { type: "status", status: "error", reason: "deadline", ...common });
+    return;
+  }
   if (action === "claim" || action === "observe") {
     if (!existsSync(eventsFile(id))) {
       const owner = parent ?? siblingParent(run.id, role);
@@ -94,7 +99,7 @@ function announce(run: TrackedRun, parent: string | undefined, action: string, r
   if (action !== "settle") return;
   stopHeartbeat(id);
   const state = settledState(request, result);
-  const reason = typeof result?.blockedReason === "string" ? result.blockedReason : typeof request.blockedReason === "string" ? request.blockedReason : state;
+  const reason = typeof result?.blockedReason === "string" ? result.blockedReason : typeof request.blockedReason === "string" ? request.blockedReason : typeof request.errorReason === "string" ? request.errorReason : state;
   if (state === "failed") emit(id, { type: "exit", code: 1, outcome: "failed", reason, ...common });
   else if (state === "blocked") emit(id, { type: "status", status: "blocked", reason, ...common });
   else if (state === "unknown") emit(id, { type: "status", status: "error", reason, ...common });
@@ -105,7 +110,14 @@ export function withStageEvents(backend: ExecutionBackend, run: TrackedRun, pare
   return {
     ...backend,
     run: (action, request) => {
-      const result = backend.run(action, request);
+      const { errorReason, ...forwarded } = request ?? {};
+      let result;
+      try {
+        result = backend.run(action, forwarded);
+      } catch (error) {
+        if (action === "settle" && (error as Error)?.message?.includes("external_receipt_fenced")) announce(run, parent, "settle-fenced", request, undefined, heartbeatMs);
+        throw error;
+      }
       announce(run, parent, action, request, result, heartbeatMs);
       return result;
     },

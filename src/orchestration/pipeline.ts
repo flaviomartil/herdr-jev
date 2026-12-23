@@ -45,6 +45,7 @@ interface RunOptions {
   settleMaxTurns?: number;
   capabilityPlan?: ResolvedCapabilityPlan;
 }
+const SETTLE_DEADLINE_MARGIN_MS = 5000;
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
 function unwrap<T>(probe: HarnessProbe<T>): T {
@@ -325,7 +326,7 @@ async function continueRun(run: any, task: string, options: RunOptions) {
           if (!result.ok) {
             if (result.paneCreated && result.paneId) backend.run("ack", { ...request, pane: result.paneId, promptPending: result.promptPending === true, promptAcknowledged: false });
             backend.run("settle", { ...request, state: result.completionState === "blocked" ? "blocked" : result.ackStatus === "rejected" ? "failed" : "unknown",
-              ...(result.completionState === "blocked" ? { blockedReason: "repository_trust" } : {}) });
+              ...(result.completionState === "blocked" ? { blockedReason: "repository_trust" } : {}), ...(result.error ? { errorReason: result.error } : {}) });
             launchError = result.error;
             break;
           }
@@ -338,15 +339,15 @@ async function continueRun(run: any, task: string, options: RunOptions) {
           }
           const screen = await herdr.readAgent!(claim.agent);
           if (!screen.ok || requiresTrustConfirmation(screen)) {
-            backend.run("settle", { ...request, state: screen.ok ? "blocked" : "unknown",
-              ...(screen.ok ? { blockedReason: "repository_trust" } : {}) });
             launchError = screen.ok ? "Resolve repository trust in the existing agent pane before resuming." : "Agent readiness could not be inspected";
+            backend.run("settle", { ...request, state: screen.ok ? "blocked" : "unknown",
+              ...(screen.ok ? { blockedReason: "repository_trust" } : { errorReason: launchError }) });
             break;
           }
           backend.run("prompt-claim", request);
           const submitted = await herdr.prompt({ target: claim.agent, text: prompt, wait: false });
           if (!submitted.ok) {
-            backend.run("settle", { ...request, state: "unknown" });
+            backend.run("settle", { ...request, state: "unknown", errorReason: "prompt_submit_failed" });
             break;
           }
           backend.run("ack", { ...request, pane: claim.pane });
@@ -355,12 +356,18 @@ async function continueRun(run: any, task: string, options: RunOptions) {
           if (!options.wait && !options.poll) break;
           let observed = "pending";
           let missingHandoffChecks = 0;
-          while (Date.now() < claim.deadline) {
+          let unsettledReason = "worker_state_unknown";
+          const settleBudgetMs = options.settleBudgetMs ?? 90_000;
+          const window = claim.deadline - Date.now();
+          const waitEnd = claim.deadline - Math.min(settleBudgetMs + SETTLE_DEADLINE_MARGIN_MS, Math.floor(window / 4));
+          const lateEnd = claim.deadline - Math.min(SETTLE_DEADLINE_MARGIN_MS, Math.floor(window / 4));
+          const loopEnd = () => options.poll ? claim.deadline : existsSync(handoff) ? lateEnd : waitEnd;
+          while (Date.now() < loopEnd()) {
             const chunk = options.poll || existsSync(handoff) ? 1000 : 5000;
-            const waited = await herdr.waitFor({ target: claim.agent, timeoutMs: Math.max(1, Math.min(chunk, claim.deadline - Date.now() - 2000)) });
+            const waited = await herdr.waitFor({ target: claim.agent, timeoutMs: Math.max(1, Math.min(chunk, loopEnd() - Date.now() - (options.poll ? 2000 : 0))) });
             observed = readHerdrObservedState(waited) ?? "unknown";
             if (observed !== "done" && observed !== "blocked" && existsSync(handoff)
-              && readHerdrObservedState(await herdr.waitFor({ target: claim.agent, waitForReply: true, timeoutMs: Math.max(1, Math.min(1000, claim.deadline - Date.now())) })) === "idle") observed = "done";
+              && readHerdrObservedState(await herdr.waitFor({ target: claim.agent, waitForReply: true, timeoutMs: Math.max(1, Math.min(1000, loopEnd() - Date.now())) })) === "idle") observed = "done";
             if (options.poll && observed !== "blocked" && (observed !== "done" || !existsSync(handoff))) break;
             if (observed === "done" && !existsSync(handoff)) { if (++missingHandoffChecks > 4) break; await Bun.sleep(250); continue; }
             if (!["pending", "timeout", "working", "idle"].includes(observed)) break;
@@ -368,14 +375,17 @@ async function continueRun(run: any, task: string, options: RunOptions) {
           }
           if (options.poll && observed !== "blocked" && (observed !== "done" || !existsSync(handoff))) break;
           if (!options.poll && !existsSync(handoff) && observed !== "blocked") {
-            const settledPhase = await runSettlingPhase({
-              herdr,
-              agent: claim.agent,
-              handoffPath: handoff,
-              ...(options.settleBudgetMs !== undefined ? { budgetMs: options.settleBudgetMs } : {}),
-              ...(options.settleMaxTurns !== undefined ? { maxTurns: options.settleMaxTurns } : {}),
-            });
-            if (settledPhase.settled) observed = "done";
+            const settleCapMs = Math.max(0, claim.deadline - Date.now() - SETTLE_DEADLINE_MARGIN_MS);
+            if (settleCapMs > 0) {
+              const settledPhase = await runSettlingPhase({
+                herdr,
+                agent: claim.agent,
+                handoffPath: handoff,
+                budgetMs: Math.min(settleBudgetMs, settleCapMs),
+                ...(options.settleMaxTurns !== undefined ? { maxTurns: options.settleMaxTurns } : {}),
+              });
+              if (settledPhase.settled) observed = "done";
+            }
           }
           if (observed === "done" && !existsSync(handoff)) {
             let text = "";
@@ -383,7 +393,7 @@ async function continueRun(run: any, task: string, options: RunOptions) {
               const reply = await herdr.readAgent?.(claim.agent, 200, "recent");
               text = reply?.ok ? reply.stdout.trim() : "";
             } catch {}
-            if (!text) observed = "unknown";
+            if (!text) { observed = "unknown"; unsettledReason = "handoff_missing"; }
             else {
               try {
                 writeFileSync(handoff, `handoff-source: worker-screen-fallback\n${text}\n`, { mode: 0o600, flag: "wx" });
@@ -393,7 +403,8 @@ async function continueRun(run: any, task: string, options: RunOptions) {
             }
           }
           const settled = backend.run("settle", { ...request, state: observed === "done" ? "done" : observed === "blocked" ? "blocked" : "unknown",
-            ...(observed === "done" ? { handoff } : {}), ...(observed === "blocked" ? { blockedReason: "worker_reported_blocked" } : {}) });
+            ...(observed === "done" ? { handoff } : {}), ...(observed === "blocked" ? { blockedReason: "worker_reported_blocked" } : {}),
+            ...(observed !== "done" && observed !== "blocked" ? { errorReason: ["pending", "timeout", "working", "idle"].includes(observed) ? "deadline" : unsettledReason } : {}) });
           entry.handoffDigest = settled.handoffDigest;
           if (observed !== "done") break;
         }

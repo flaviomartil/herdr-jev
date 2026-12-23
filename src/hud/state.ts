@@ -1,13 +1,16 @@
 import { Database } from "bun:sqlite";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { healthFile, type HealthData } from "../failover/health.js";
 import { readBoundedHead } from "../herdr/bounded-read.js";
+import { defaultIsPidAlive } from "../herdr/file-lock.js";
 import { redactSecrets } from "../herdr/pane-text.js";
 import { isTestGuardActive, legacyStateDir, resolveStateDir } from "../herdr/state-dir.js";
 import { readBoundedEvents } from "../panes/event-reader.js";
 import { exitOutcome, resolveEffectiveStatusEvent, summarize } from "../panes/events.js";
+
+const RECENT_RUN_LIMIT = 100;
 
 export const PRIMARY_HARNESSES = ["claude", "codex", "agy", "opencode", "pi"] as const;
 
@@ -156,6 +159,11 @@ function inferHarnessFromRunId(runId: string, events: Array<{ type: string; [key
   return "unknown";
 }
 
+function recordedProcessesAllDead(start: { [key: string]: unknown } | undefined): boolean {
+  const pids = [start?.wrapperPid, start?.pid].filter((pid): pid is number => typeof pid === "number" && Number.isInteger(pid) && pid > 0);
+  return pids.length > 0 && pids.every((pid) => defaultIsPidAlive(pid) === "esrch");
+}
+
 function readRunsAndEvidence(stateDir: string | null): {
   runs: HudRunEntry[];
   evidence: HudEvidenceEntry[];
@@ -169,8 +177,18 @@ function readRunsAndEvidence(stateDir: string | null): {
 
   let entries: string[];
   try {
-    entries = readdirSync(runsRoot, { withFileTypes: true })
-      .filter((d) => d.isDirectory())
+    const recent: Array<{ name: string; mtimeMs: number }> = [];
+    for (const dirent of readdirSync(runsRoot, { withFileTypes: true })) {
+      if (!dirent.isDirectory()) continue;
+      try {
+        recent.push({ name: dirent.name, mtimeMs: statSync(join(runsRoot, dirent.name, "events.jsonl")).mtimeMs });
+      } catch {
+        continue;
+      }
+    }
+    entries = recent
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      .slice(0, RECENT_RUN_LIMIT)
       .map((d) => d.name);
   } catch {
     return { runs: [], evidence: [] };
@@ -187,6 +205,7 @@ function readRunsAndEvidence(stateDir: string | null): {
     const sum = summarize(runId, events);
     const newestFirst = [...events].reverse();
     const startEv = newestFirst.find((e) => e.type === "start");
+    if (sum.state === "running" && recordedProcessesAllDead(startEv)) continue;
     const lastExit = newestFirst.find((e) => e.type === "exit");
     const harness = inferHarnessFromRunId(runId, startEv ? [startEv, ...allMeta] : allMeta);
     const lastEv = tailEvents[tailEvents.length - 1] ?? headEvents[headEvents.length - 1];

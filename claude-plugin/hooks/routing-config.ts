@@ -21,6 +21,7 @@ export type RoutingConfig = {
   pins: Record<string, RoutingPin>
   overrides: Record<string, string>
   crossHarness?: CrossHarnessConfig
+  accounts?: Record<string, unknown>
 }
 
 export const EMPTY_ROUTING_CONFIG: RoutingConfig = {
@@ -249,7 +250,14 @@ export function parseRoutingConfig(text: string): RoutingConfig {
     }
   }
 
-  return { pins, overrides, ...(crossHarness === undefined ? {} : { crossHarness }) }
+  const accounts = isRecord(parsed.accounts) ? parsed.accounts : undefined
+
+  return {
+    pins,
+    overrides,
+    ...(crossHarness === undefined ? {} : { crossHarness }),
+    ...(accounts === undefined ? {} : { accounts }),
+  }
 }
 
 export function lookupPin(
@@ -649,13 +657,39 @@ export function buildClaudeUsageSnapshot(usage: HarnessUsage, nowMs: number): Pe
   }
 }
 
+function normalizeDir(value: string, home: string | undefined): string {
+  const base = home !== undefined && home !== '' ? home.replace(/\/+$/, '') : undefined
+  const expanded = base === undefined ? value : value === '~' ? base : value.startsWith('~/') ? `${base}/${value.slice(2)}` : value
+  return expanded.replace(/\/+$/, '')
+}
+
+export async function resolveClaudeAccount($: EngineInterface): Promise<string | null> {
+  try {
+    const active = (await $.env.get('CLAUDE_CONFIG_DIR').catch(() => undefined))?.trim()
+    if (active === undefined || active === '') return null
+    const declared = (await readRoutingConfig($)).accounts?.claude
+    if (!isRecord(declared)) return null
+    const home = (await $.env.get('HOME').catch(() => undefined))?.trim()
+    const wanted = normalizeDir(active, home)
+    for (const [name, entry] of Object.entries(declared)) {
+      if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(name) || name === 'default' || !isRecord(entry) || !isRecord(entry.env)) continue
+      const dir = entry.env.CLAUDE_CONFIG_DIR
+      if (typeof dir === 'string' && dir.trim() !== '' && normalizeDir(dir.trim(), home) === wanted) return name
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
 export async function persistClaudeUsage($: EngineInterface, usage: HarnessUsage | null): Promise<string | null> {
   if (usage === null) return null
   if (usage.limits.length === 0 && usage.percent === null) return null
   const stateDir = await resolveStateDir($)
   if (stateDir === null) return null
   const nowMs = await $.clock.now().catch(() => Date.now())
-  const path = `${stateDir}/usage-claude.json`
+  const account = await resolveClaudeAccount($)
+  const path = `${stateDir}/usage-claude${account === null ? '' : `@${account}`}.json`
   const payload = `${JSON.stringify(buildClaudeUsageSnapshot(usage, nowMs), null, 2)}\n`
   await writePrivateAtomic($, path, payload)
   return path

@@ -6,6 +6,9 @@ import { setPin } from "../src/config/pins.js";
 import {
   clientTierHealth,
   clientTierHealthDetail,
+  defaultInstalledClients,
+  INSTALLED_CLIENTS_CACHE_TTL_MS,
+  setInstalledClientsScanner,
   readClaudeUsageQuota,
   readCodexUsageHealth,
   resolveTierTarget,
@@ -37,6 +40,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setInstalledClientsScanner(null);
   for (const [k, v] of Object.entries(savedEnv)) {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
@@ -202,6 +206,74 @@ describe("unified quota-health & equivalent-tier cross-harness failover", () => 
     expect(target.model).toBe("gpt-6-luna");
     expect(target.effort).toBe("xhigh");
     expect(target.fallbackReason).toContain("claude_tight");
+  });
+
+  it("keeps an implementer on claude at 95% usage when only claude is installed", () => {
+    const now = 1_760_000_000_000;
+    const claudeFile = join(stateDir, "usage-claude.json");
+    writeFileSync(
+      claudeFile,
+      JSON.stringify({ updatedAt: now - 5_000, limits: [{ kind: "seven_day", percentUsed: 95 }] }),
+    );
+    setInstalledClientsScanner(() => ["claude"]);
+
+    const target = resolveTierTarget("claude", "implementer", {
+      configDir,
+      stateDir,
+      claudeUsagePath: claudeFile,
+      now: () => now,
+    });
+    expect(target.client).toBe("claude");
+    expect(target.delegated).toBe(false);
+    expect(target.fallbackReason).toContain("no_healthy_peer_available");
+
+    setInstalledClientsScanner(() => ["claude", "codex"]);
+    const withCodex = resolveTierTarget("claude", "implementer", {
+      configDir,
+      stateDir,
+      claudeUsagePath: claudeFile,
+      now: () => now,
+    });
+    expect(withCodex.client).toBe("codex");
+    expect(withCodex.delegated).toBe(true);
+  });
+
+  it("treats an empty or throwing installed scan as unknown for peer selection", () => {
+    const now = 1_760_000_000_000;
+    const claudeFile = join(stateDir, "usage-claude.json");
+    writeFileSync(
+      claudeFile,
+      JSON.stringify({ updatedAt: now - 5_000, limits: [{ kind: "seven_day", percentUsed: 95 }] }),
+    );
+    for (const scanner of [() => [] as const, () => { throw new Error("scan failed"); }]) {
+      setInstalledClientsScanner(scanner);
+      expect(defaultInstalledClients()).toBeUndefined();
+      const target = resolveTierTarget("claude", "implementer", {
+        configDir,
+        stateDir,
+        claudeUsagePath: claudeFile,
+        now: () => now,
+      });
+      expect(target.client).toBe("codex");
+    }
+  });
+
+  it("rescans installed clients after the cache lifetime", () => {
+    let clock = 1_000;
+    let calls = 0;
+    setInstalledClientsScanner(() => {
+      calls++;
+      return ["claude"];
+    }, () => clock);
+    defaultInstalledClients();
+    defaultInstalledClients();
+    expect(calls).toBe(1);
+    clock += INSTALLED_CLIENTS_CACHE_TTL_MS - 1;
+    defaultInstalledClients();
+    expect(calls).toBe(1);
+    clock += 1;
+    defaultInstalledClients();
+    expect(calls).toBe(2);
   });
 
   it("respects health.json lockouts per tier without blocking healthy tiers on the same harness", () => {

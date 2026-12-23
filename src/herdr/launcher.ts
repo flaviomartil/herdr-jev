@@ -917,6 +917,7 @@ export function parseHerdrTerminalId(stdout: string): string | undefined {
 }
 
 import { canonicalClientExecutable, resolveBaseClientKind, resolveClientExecutable } from "../config/aliases.js";
+import { accountEnv, withoutAccountEnv } from "../config/accounts.js";
 
 const CLAUDE_MODEL_ALIASES: Readonly<Record<string, string>> = {
   "fable-5": "claude-fable-5-2",
@@ -957,6 +958,11 @@ export function resolveAntigravityModel(
   }
   if (trimmed === "claude-sonnet-4-6" || trimmed === "claude-sonnet-4.6") {
     return "claude-sonnet-4-6";
+  }
+  const claudeFamily = /^claude-(opus|sonnet)-5[-.]5$/.exec(trimmed);
+  if (claudeFamily) {
+    const suffix = effort === "high" || effort === "xhigh" || effort === "max" ? "high" : effort === "low" ? "low" : "medium";
+    return `claude-${claudeFamily[1]}-5-5-${suffix}`;
   }
   if (trimmed.startsWith("gpt-oss")) {
     return trimmed;
@@ -1030,6 +1036,17 @@ const CATALOG_CLIENTS: ReadonlySet<string> = new Set(["claude", "codex", "antigr
 // Unset keeps the documented default (on). Any value that is not a recognised "on"
 // value turns bypass off, so a typo such as `n` or `disabled` never grants it.
 const BYPASS_ON_VALUES: readonly string[] = ["", "1", "true", "on", "yes"];
+
+export function launchExtraEnv(client: ClientKind, stage: StageSpec, configDir?: string): Record<string, string> | undefined {
+  if (!stage.account || stage.account === "default") return stage.capabilityLaunch?.env;
+  return { ...stage.capabilityLaunch?.env, ...accountEnv(resolveBaseClientKind(client), stage.account, { configDir }) };
+}
+
+function spawnEnv(client: ClientKind, stage: StageSpec): NodeJS.ProcessEnv {
+  const extraEnv = launchExtraEnv(client, stage);
+  const inherited = !stage.account || stage.account === "default" ? withoutAccountEnv(resolveBaseClientKind(client), process.env) : process.env;
+  return extraEnv ? { ...inherited, ...extraEnv } : inherited;
+}
 
 export function bypassEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return BYPASS_ON_VALUES.includes((env.HERDR_JEV_BYPASS ?? "").trim().toLowerCase());
@@ -1584,7 +1601,7 @@ async function launchStageCore(input: LaunchInput, trust: TrustState): Promise<L
     ...(stateDir ? { HERDR_JEV_STATE_DIR: stateDir } : {}),
     ...(callerPaneId ? { HERDR_JEV_PARENT: callerPaneId } : {}),
     ...(launchRunId ? { HERDR_JEV_RUN_ID: launchRunId } : {}),
-    ...(input.stage.capabilityLaunch?.env ?? {}),
+    ...(launchExtraEnv(input.stage.client ?? input.client, input.stage) ?? {}),
   };
   const envOpt = Object.keys(splitEnv).length > 0 ? { env: splitEnv } : {};
   const split = input.layout === "tab"
@@ -2103,8 +2120,7 @@ export function runAgentInline(input: {
   }
 
   try {
-    const extraEnv = input.stage.capabilityLaunch?.env;
-    const env = extraEnv ? { ...process.env, ...extraEnv } : process.env;
+    const env = spawnEnv(effectiveClient, input.stage);
     const argv = safeSpawnArgv(args, { env });
     const result = spawnSync(argv[0]!, argv.slice(1), {
       stdio: "inherit",
@@ -2161,7 +2177,7 @@ export function runAgentCaptured(input: {
   }
 
   try {
-    const env = input.stage.capabilityLaunch?.env ? { ...process.env, ...input.stage.capabilityLaunch.env } : process.env;
+    const env = spawnEnv(effectiveClient, input.stage);
     const argv = safeSpawnArgv(args, { env });
     const result = spawnSync(argv[0]!, argv.slice(1), {
       stdio: ["ignore", "pipe", "pipe"],

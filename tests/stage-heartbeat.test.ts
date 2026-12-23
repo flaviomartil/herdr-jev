@@ -54,4 +54,24 @@ describe("stage heartbeats", () => {
     expect(events.at(-1)).toMatchObject({ type: "status", status: "working", role: "implementer", effort: "high", runId: "poll-run" });
     expect(readEvents(stageEventId(run.id, "reviewer")).length).toBe(0);
   });
+
+  it("reports the error reason on the settle event without forwarding it to the backend", () => {
+    const requests: Array<Record<string, any>> = [];
+    const backend = { run: (_action: string, request: Record<string, any>) => { requests.push(request); return {}; } } as unknown as ExecutionBackend;
+    const run = { id: "reason-run", cwd: state.stateDir };
+    const tracked = withStageEvents(backend, run, undefined, 60_000);
+    tracked.run("claim", { stage: "implementer" });
+    tracked.run("settle", { stage: "implementer", state: "unknown", errorReason: "agent_prompt_stalled" });
+    expect(requests.at(-1)).toEqual({ stage: "implementer", state: "unknown" });
+    expect(readEvents(stageEventId(run.id, "implementer")).at(-1)).toMatchObject({ type: "status", status: "error", reason: "agent_prompt_stalled" });
+  });
+
+  it("emits a terminal deadline error when the settle is fenced and still throws", () => {
+    const backend = { run: (action: string) => { if (action === "settle") throw new Error("external_receipt_fenced"); return {}; } } as unknown as ExecutionBackend;
+    const run = { id: "fenced-run", cwd: state.stateDir };
+    const tracked = withStageEvents(backend, run, undefined, 60_000);
+    tracked.run("claim", { stage: "implementer" });
+    expect(() => tracked.run("settle", { stage: "implementer", state: "unknown" })).toThrow("external_receipt_fenced");
+    expect(readEvents(stageEventId(run.id, "implementer")).at(-1)).toMatchObject({ type: "status", status: "error", reason: "deadline" });
+  });
 });

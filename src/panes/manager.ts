@@ -36,6 +36,7 @@ export interface Entry {
   inactivitySec: number | null;
   failover?: boolean;
   chain?: string;
+  account?: string;
   attemptsLeft?: number;
   telemetryOwned?: boolean;
   role?: RoleKind;
@@ -118,6 +119,7 @@ export function buildLine(ctx: Ctx, entry: Entry, interactive: boolean): string 
     bin, "worker-run", "--cli", shq(entry.cli), "--model", shq(entry.model),
     ...(entry.effort ? ["--effort", shq(entry.effort)] : []),
     ...(entry.role ? ["--role", shq(entry.role)] : []),
+    ...(entry.account ? ["--account", shq(entry.account)] : []),
     "--prompt-file", shq(entry.promptFile), "--run-id", shq(entry.runId), "--cwd", shq(entry.cwd),
     ...(timeoutSec ? ["--timeout", String(timeoutSec)] : []),
     ...(inactivitySec ? ["--inactivity", String(inactivitySec)] : []),
@@ -146,6 +148,7 @@ export interface StartInput {
   inactivitySec?: number;
   failover?: boolean;
   chain?: string;
+  account?: string;
   attemptsLeft?: number;
   telemetryOwned?: boolean;
   role?: RoleKind;
@@ -226,6 +229,7 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
     ...(input.failover ? { failover: true } : {}), ...(input.chain ? { chain: input.chain } : {}), ...(input.attemptsLeft ? { attemptsLeft: input.attemptsLeft } : {}),
     ...(input.telemetryOwned ? { telemetryOwned: true } : {}),
     ...(input.role ? { role: input.role } : {}),
+    ...(input.account ? { account: input.account } : {}),
     ...(input.profile ? { profile: input.profile } : {}), ...(briefFile ? { briefFile } : {}),
   };
   return withLock(ctx, async () => {

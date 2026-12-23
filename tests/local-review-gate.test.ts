@@ -84,6 +84,35 @@ describe("local review gate", () => {
     reviewerCannotClose(run.id);
   });
 
+  it("keeps a changes-required review whose report is invalid as blocking, with its findings, and needs a fresh verification before an approval", async () => {
+    fixture.script("reviewer-reject-bare", `console.log("a.txt is wrong, line 1");\nconsole.log("REVIEW_GATE_VERDICT: CHANGES_REQUIRED");`);
+    const run = newRun();
+    await verified(run.id);
+    const judged = await localBackend.reviewJudge({ ...identity(run.id), commandJson: fixture.command("reviewer-reject-bare"), scope: "default" });
+    expect(judged).toMatchObject({ ok: true, value: { status: "changes_required", reason: "invalid_findings" } });
+    const stored: any = await localBackend.reviewFindings(identity(run.id));
+    expect(stored.value.status).toBe("changes_required");
+    expect(stored.value.scopes[0]).toMatchObject({ verdict: "CHANGES_REQUIRED", reason: "invalid_findings" });
+    expect(stored.value.scopes[0].findings).toContain("a.txt is wrong, line 1");
+    expect(await localBackend.reviewStatus(identity(run.id))).toMatchObject({ ok: true, value: { status: "changes_required" } });
+    expect(() => localBackend.run("claim", { id: run.id, stage: "reviewer", timeoutMs: 60_000 })).toThrow("external_verification_stale");
+    expect(await localBackend.reviewJudge({ ...identity(run.id), commandJson: fixture.command("reviewer-approve"), scope: "default" }))
+      .toMatchObject({ ok: false, error: "review_verification_required" });
+    expect(await localBackend.reviewVerify({ ...identity(run.id), commandJson: fixture.command("verify-pass"), scopes: ["default"] }))
+      .toMatchObject({ ok: true, value: { status: "pending_review" } });
+    expect(await localBackend.reviewJudge({ ...identity(run.id), commandJson: fixture.command("reviewer-approve"), scope: "default" }))
+      .toMatchObject({ ok: true, value: { status: "ready" } });
+  }, 60_000);
+
+  it("keeps a verdict without a recognised verdict line pending", async () => {
+    const run = newRun();
+    await verified(run.id);
+    expect(await localBackend.reviewJudge({ ...identity(run.id), commandJson: fixture.command("reviewer-silent"), scope: "default" }))
+      .toMatchObject({ ok: true, value: { status: "pending_review", reason: "no_verdict" } });
+    const stored: any = await localBackend.reviewFindings(identity(run.id));
+    expect(stored.value.scopes[0]).toMatchObject({ verdict: "pending", reason: "no_verdict" });
+  });
+
   it("hands the reviewer the exact context on stdin and in the environment", async () => {
     const run = newRun();
     await verified(run.id);

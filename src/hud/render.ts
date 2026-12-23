@@ -3,6 +3,7 @@ import { basename } from "node:path";
 import { renderSwarmGridLines, SWARM_GRID_THRESHOLD, type SwarmAgentState, type SwarmGridAgent } from "../herdr/swarm-grid.js";
 import { groupRuns, ladderCells, runLadder } from "./pipeline.js";
 import type { HudRunEntry, HudState } from "./state.js";
+import { resolveStallMinutes } from "../herdr/supervisor.js";
 
 /**
  * Max project groups listed on the Agents tab; extra projects are reported as "+N more projects".
@@ -122,7 +123,11 @@ function renderRunRow(run: HudRunEntry, state: HudState, ansi: boolean, now: num
       ? colorize("✓", TONE.verified, ansi)
       : run.state === "failed" || run.state === "timeout" || run.state === "interrupted"
         ? colorize("✗", TONE.error, ansi)
-        : colorize("○", TONE.muted, ansi);
+        : run.state === "blocked" || run.state === "retry"
+          ? colorize("!", TONE.attention, ansi)
+          : colorize("○", TONE.muted, ansi);
+  const stalledMs = resolveStallMinutes(undefined) * 60_000;
+  const stalled = run.state === "running" && run.lastEventAt != null && now - run.lastEventAt > stalledMs;
   const ladder = runLadder(run, state.evidence);
   const meterTone = ladder.failed ? TONE.error : ladder.muted ? TONE.rule : ladder.reached >= ladder.total ? TONE.verified : TONE.running;
   const meter = colorize(`${ladderCells(ladder.reached, ladder.total)} ${ladder.reached}/${ladder.total}`, meterTone, ansi);
@@ -131,7 +136,9 @@ function renderRunRow(run: HudRunEntry, state: HudState, ansi: boolean, now: num
     ...(project ? [colorize(project, TONE.muted, ansi)] : []),
     meter,
     colorize(run.model ?? "-", TONE.muted, ansi),
-    colorize(formatAge(run.lastEventAt, now), TONE.muted, ansi),
+    stalled
+      ? colorize(`stalled ${Math.floor((now - run.lastEventAt!) / 60_000)}m`, TONE.attention, ansi)
+      : colorize(formatAge(run.lastEventAt, now), TONE.muted, ansi),
     ...(run.lastActivity ? [colorize(run.lastActivity, TONE.text, ansi)] : []),
   ];
   return parts.join(dot);

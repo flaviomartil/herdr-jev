@@ -167,7 +167,7 @@ else if (command === "model-catalog") {
 } else if (command === "mod-delegation" && options["--action"] === "status") {
   out(JSON.parse(process.env.FAKE_MOD_OBSERVATION || "null"));
 } else if (command === "external-run") {
-  const pipeline = process.env.FAKE_PIPELINE_STAGES !== undefined && ["create", "claim", "project", "status", "settle", "ack", "handoff", "verify"].includes(options["--action"]);
+  const pipeline = process.env.FAKE_PIPELINE_STAGES !== undefined && ["create", "claim", "project", "status", "settle", "ack", "prompt-claim", "handoff", "verify"].includes(options["--action"]);
   if (!pipeline && (mode === "legacy" || !["worker-create", "worker-settle", "list"].includes(options["--action"]))) fail("invalid_external_action");
   const request = JSON.parse(options["--request-json"]);
   const state = load();
@@ -182,6 +182,13 @@ else if (command === "model-catalog") {
       state.pipelines = [{ id: "00000000-0000-4000-8000-0000000000aa", kind: "pipeline", client: process.env.FAKE_PIPELINE_CLIENT || "claude", cwd: process.env.FAKE_PIPELINE_CWD, createdAt: new Date(0).toISOString(), objectiveDigest: process.env.FAKE_PIPELINE_DIGEST, stages }];
     }
     const run = state.pipelines[0];
+    if (options["--action"] === "claim" && process.env.FAKE_CLAIM_DEADLINE_MS) {
+      run.stages.find((stage) => stage.role === request.stage).deadline = Date.now() + Number(process.env.FAKE_CLAIM_DEADLINE_MS);
+    }
+    if (["ack", "prompt-claim", "settle"].includes(options["--action"]) && process.env.FAKE_CLAIM_DEADLINE_MS) {
+      const claimed = run.stages.find((stage) => stage.role === request.stage);
+      if (claimed.deadline <= Date.now()) fail(options["--action"] === "prompt-claim" ? "external_prompt_fenced" : "external_receipt_fenced");
+    }
     if (options["--action"] === "settle") {
       const stage = run.stages.find((stage) => stage.role === request.stage);
       stage.state = request.state === "done" ? "reported" : request.state;
@@ -197,7 +204,7 @@ else if (command === "model-catalog") {
       out({ text, digest: createHash("sha256").update(text).digest("hex") });
       process.exit(0);
     }
-    out(options["--action"] === "claim" ? { token: "token", agent: "agent-" + request.stage, ...(process.env.FAKE_CLAIM_DEADLINE_MS ? { deadline: Date.now() + Number(process.env.FAKE_CLAIM_DEADLINE_MS) } : {}) }
+    out(options["--action"] === "claim" ? { token: "token", agent: "agent-" + request.stage, ...(process.env.FAKE_CLAIM_DEADLINE_MS ? { deadline: run.stages.find((stage) => stage.role === request.stage).deadline } : {}) }
       : options["--action"] === "settle" ? run.stages.find((stage) => stage.role === request.stage) : run);
   } else if (options["--action"] === "worker-create") {
     const run = { id: "00000000-0000-4000-8000-" + String(state.runs.length + 1).padStart(12, "0"), kind: "worker", client: request.client,

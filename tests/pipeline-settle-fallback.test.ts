@@ -5,6 +5,8 @@ import * as launcher from "../src/herdr/launcher.js";
 import * as clientModule from "../src/herdr/client.js";
 import { resetHarnessCaches } from "../src/harness/bridge.js";
 import { resolveStateDir } from "../src/herdr/state-dir.js";
+import { stageEventId } from "../src/orchestration/stage-events.js";
+import { readEvents } from "../src/panes/events.js";
 import type { TriageDecision } from "../src/types/index.js";
 import { createTestStateDir } from "./helpers.js";
 import { createFakeHarness, type FakeHarness } from "./fake-harness.js";
@@ -19,20 +21,26 @@ let waitBlocks = false;
 let finalReply = "final worker reply";
 let onRead: () => void = () => {};
 let readThrows = false;
+let waitHangMs = 0;
+let waitOverrunMs = 0;
+let onWaitFor: () => void = () => {};
+let launchResult: Record<string, unknown> = { ok: true, paneId: "pane-1", ackStatus: "accepted", commandText: "" };
 let runPipeline: typeof import("../src/orchestration/pipeline.js").runPipeline;
 const { planExecution } = await import("../src/pipelines/planner.js");
 
 beforeAll(async () => {
   mock.module("../src/herdr/launcher.js", () => ({
     ...originalLauncher,
-    launchStageInHerdr: async () => ({ ok: true, paneId: "pane-1", ackStatus: "accepted", commandText: "" }),
+    launchStageInHerdr: async () => launchResult,
   }));
   mock.module("../src/herdr/client.js", () => ({
     ...originalClient,
     createHerdrClient: () => ({
       waitFor: async (input: { waitForReply?: boolean; timeoutMs?: number }) => {
         waitCalls += 1;
-        if (waitBlocks && !input.waitForReply) await Bun.sleep(input.timeoutMs ?? 0);
+        onWaitFor();
+        if (waitHangMs > 0) await Bun.sleep(waitHangMs);
+        if (waitBlocks && !input.waitForReply) await Bun.sleep((input.timeoutMs ?? 0) + waitOverrunMs);
         if (input.waitForReply && replyOutput !== undefined) return { ok: true, stdout: replyOutput, stderr: "", code: 0 };
         return { ok: waitOk, stdout: waitOutput, stderr: "", code: waitOk ? 0 : 1 };
       },
@@ -59,15 +67,15 @@ describe("delegated run without implementer handoff", () => {
   let state: ReturnType<typeof createTestStateDir>;
   const savedEnv = process.env.HERDR_ENV;
 
-  const run = (timeoutMs = 5000) => {
+  const run = (timeoutMs = 5000, claimDeadlineMs = timeoutMs, extra: Record<string, unknown> = {}) => {
     harness = createFakeHarness("contract", {
       FAKE_PROFILE: "routed",
-      FAKE_CLAIM_DEADLINE_MS: String(timeoutMs),
+      FAKE_CLAIM_DEADLINE_MS: String(claimDeadlineMs),
       FAKE_PIPELINE_STAGES: JSON.stringify([{ id: "implementer", role: "implementer", client: "claude", model: "claude-sonnet-5" }]),
     });
     const plan = planExecution("task", "claude", triage, { forceTriad: true, requestDelegation: true,
       delegation: { model: "opus-5", availableModels: ["claude-sonnet-5", "opus-5"] } });
-    return runPipeline(plan, { delegation: { model: "opus-5", availableModels: [] }, timeoutMs, cwd: process.cwd(), wait: true });
+    return runPipeline(plan, { delegation: { model: "opus-5", availableModels: [] }, timeoutMs, cwd: process.cwd(), wait: true, ...extra });
   };
 
   const settles = () => harness.callsFor("external-run")
@@ -85,6 +93,10 @@ describe("delegated run without implementer handoff", () => {
     finalReply = "final worker reply";
     onRead = () => {};
     readThrows = false;
+    waitHangMs = 0;
+    waitOverrunMs = 0;
+    onWaitFor = () => {};
+    launchResult = { ok: true, paneId: "pane-1", ackStatus: "accepted", commandText: "" };
     resetHarnessCaches();
   });
 
@@ -191,6 +203,73 @@ describe("delegated run without implementer handoff", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0].state).toBe("unknown");
   });
+
+  const stageEvents = () => readEvents(stageEventId("00000000-0000-4000-8000-0000000000aa", "implementer"));
+  const lastStatus = () => stageEvents().filter((event) => event.type === "status").at(-1);
+
+  it("records the launch error as the reason of the stage event instead of unknown", async () => {
+    launchResult = { ok: false, ackStatus: "uncertain", error: "agent_prompt_stalled", commandText: "" };
+    await run();
+    const calls = settles();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].state).toBe("unknown");
+    expect(calls[0].errorReason).toBeUndefined();
+    expect(lastStatus()).toMatchObject({ status: "error", reason: "agent_prompt_stalled" });
+  });
+
+  it("settles before the deadline when no handoff appears and records the terminal event", async () => {
+    waitOutput = "{\"state\":\"working\"}";
+    await run(6000);
+    const calls = settles();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].state).toBe("unknown");
+    expect(lastStatus()).toMatchObject({ status: "error", reason: "deadline" });
+    expect(lastStatus()!.t).toBeLessThan(stageEvents()[0].t + 6000 - 500);
+  }, 15_000);
+
+  it("records a deadline error event when a hung worker wait carries the stage past its deadline and the settle is fenced", async () => {
+    waitOutput = "{\"state\":\"working\"}";
+    waitHangMs = 3500;
+    const result: any = await run(3000);
+    expect(result.error).toBe("execution_requires_reconciliation");
+    expect(settles()).toHaveLength(1);
+    expect(lastStatus()).toMatchObject({ status: "error", reason: "deadline" });
+  }, 15_000);
+
+  it("keeps polling past the early cutoff once the handoff exists and settles done when the worker goes idle before the deadline", async () => {
+    waitOutput = "{\"state\":\"working\"}";
+    replyOutput = '{"result":{"agent":{"agent_status":"working"}}}';
+    onRead = () => { throw new Error("the screen fallback must not run"); };
+    let firstWait = 0;
+    onWaitFor = () => {
+      firstWait ||= Date.now();
+      const elapsed = Date.now() - firstWait;
+      const dir = join(resolveStateDir(), "00000000-0000-4000-8000-0000000000aa");
+      if (elapsed >= 16_500 && !existsSync(join(dir, "implementer.md"))) writeFileSync(join(dir, "implementer.md"), "worker wrote this\n");
+      if (elapsed >= 18_300) replyOutput = '{"result":{"agent":{"agent_status":"idle"}}}';
+    };
+    await run(24_000);
+    const calls = settles();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].state).toBe("done");
+  }, 40_000);
+
+  it("settles a poll done before the deadline when the worker wait would block past it", async () => {
+    waitBlocks = true;
+    waitOverrunMs = 300;
+    waitOutput = '{"error":{"code":"timeout","message":"timed out waiting for agent status"}}';
+    replyOutput = '{"result":{"agent":{"agent_status":"idle"}}}';
+    onRead = () => { throw new Error("the screen fallback must not run"); };
+    const write = setInterval(() => {
+      const dir = join(resolveStateDir(), "00000000-0000-4000-8000-0000000000aa");
+      if (existsSync(dir) && !existsSync(join(dir, "implementer.md"))) writeFileSync(join(dir, "implementer.md"), "worker wrote this\n");
+    }, 20);
+    let result: any;
+    try { result = await run(1000, 1000, { poll: true }); } finally { clearInterval(write); }
+    expect(result.error).toBeUndefined();
+    expect(result.run.stages[0].state).toBe("reported");
+    expect(lastStatus()).toMatchObject({ status: "idle", reason: "reported" });
+  }, 15_000);
 
   it("settles once as unknown when the deadline passes while the worker is still working", async () => {
     waitOutput = "{\"state\":\"working\"}";

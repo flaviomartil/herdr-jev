@@ -116,6 +116,7 @@ async function execute(kind: "verify" | "judge", request: ReviewRunRequest, opti
   let passed = !result.timedOut && !result.truncated && result.code === 0 && (kind === "verify" || approved);
   let reason: ScopeReason | undefined = kind !== "judge" ? undefined : result.timedOut ? "timeout" : result.truncated ? "output_truncated"
     : approved && result.code !== 0 ? "exit_nonzero" : approved || rejected ? undefined : "no_verdict";
+  let blocking = false;
   const evidence: Record<string, unknown> = {
     kind, snapshot, reviewKey: before.key, revision: before.revision,
     ...(kind === "judge" ? { verificationDigest: before.verification_digest } : {}),
@@ -147,16 +148,17 @@ async function execute(kind: "verify" | "judge", request: ReviewRunRequest, opti
       } catch (error) {
         passed = false;
         reason = "invalid_findings";
+        blocking = rejected;
         evidence.passed = false;
         if (error instanceof Error && error.message.startsWith("review_findings_schema")) evidence.findingsValidationError = error.message;
       }
     }
-    Object.assign(evidence, { scope, timedOut: result.timedOut, timeoutMs, verdict: reason ? "pending" : passed ? "APPROVE" : "CHANGES_REQUIRED", reason: reason ?? null });
+    Object.assign(evidence, { scope, timedOut: result.timedOut, timeoutMs, verdict: reason && !blocking ? "pending" : passed ? "APPROVE" : "CHANGES_REQUIRED", reason: reason ?? null });
   }
   const digest = storeEvidence(evidence, findings);
   if (repositorySnapshot(identity.cwd) !== snapshot) throw new Error("review_workspace_changed");
   if (binding) validateReviewBinding(identity.cwd, binding);
-  if (!completeReview(identity, before.revision, kind, digest, passed, kind === "verify" ? { scopes } : { scope, reason })) throw new Error("review_stale_revision");
+  if (!completeReview(identity, before.revision, kind, digest, passed, kind === "verify" ? { scopes } : { scope, reason, blocking })) throw new Error("review_stale_revision");
   const current = currentReviewStatus(identity);
   if (!current) throw new Error("review_status_unavailable");
   return { ...statusView(current), ...(reason ? { reason } : {}) };

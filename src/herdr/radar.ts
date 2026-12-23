@@ -223,7 +223,7 @@ export function renderRadar(agents: Agent[], view: View, columns: number, rows: 
   if (view.notice && height >= 9) top.push(`  ${clean(view.notice)}`);
   else if (height >= 11 && !useSwarmGrid) {
     if (height >= 16) top.push("");
-    top.push(`  ${paint(tone.accent, "Agents")}  ${paint(tone.muted, `${list.length} visible`)}`);
+    top.push(`  ${paint(tone.accent, "Agents")}  ${paint(tone.muted, `${list.filter(agent => !attentionItems.some(item => item.pane === agent.pane)).length} visible`)}`);
   } else if (useSwarmGrid && height >= 16) {
     top.push("");
   }

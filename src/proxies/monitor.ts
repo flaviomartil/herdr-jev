@@ -197,7 +197,7 @@ export async function check(proxies: Proxy[], deps: Deps, repair: boolean): Prom
   const failing = proxies.filter((p) => !first.get(p.id));
   const before = new Map<string, UnitInfo>();
   for (const p of failing) before.set(p.id, await unitInfo(deps, p));
-  if (failing.length > 0) await deps.sleep(deps.recheckMs);
+  if (failing.some((p) => before.get(p.id)?.activeState !== "inactive")) await deps.sleep(deps.recheckMs);
   const history = deps.store.load();
   const down = new Set<string>();
   const results: Result[] = [];

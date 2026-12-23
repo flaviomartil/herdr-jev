@@ -204,3 +204,24 @@ describe("hud agents tab glyphs and flat overflow", () => {
     expect(short).toContain("+2 more");
   });
 });
+
+function runRow(over: Partial<HudRunEntry> & { runId: string }): string {
+  const frame = renderHudFrame(state([run(over)]), { tab: "agents", width: 120, height: 20, ansi: false, now: NOW });
+  return frame.split("\n").map(line => Bun.stripANSI(line)).find(line => line.includes(over.runId)) ?? "";
+}
+
+describe("hud run row", () => {
+  test("blocked and retry runs show the attention glyph, idle keeps the idle glyph", () => {
+    expect(runRow({ runId: "rb", state: "blocked" })).toContain("! ");
+    expect(runRow({ runId: "rr", state: "retry" })).toContain("! ");
+    expect(runRow({ runId: "ri", state: "idle" })).toContain("○ ");
+    expect(runRow({ runId: "rb", state: "blocked" })).not.toContain("○");
+  });
+
+  test("a running run with an old last event shows stalled, a fresh one does not", () => {
+    const stale = runRow({ runId: "rs", lastEventAt: NOW - 40 * 60_000 });
+    expect(stale).toContain("stalled 40m");
+    expect(runRow({ runId: "rf", lastEventAt: NOW - 60_000 })).not.toContain("stalled");
+    expect(runRow({ runId: "rd", state: "done", lastEventAt: NOW - 40 * 60_000 })).not.toContain("stalled");
+  });
+});

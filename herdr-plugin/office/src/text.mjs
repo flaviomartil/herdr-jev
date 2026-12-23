@@ -80,7 +80,7 @@ export function center(str, max) {
 }
 
 export function formatDuration(ms, reducedMotion = false) {
-  if (ms == null) return '';
+  if (ms == null || !Number.isFinite(ms)) return '';
   const secs = Math.floor(ms / 1000);
   if (reducedMotion) {
     const mins = Math.floor(secs / 60);

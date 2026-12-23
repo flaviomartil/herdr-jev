@@ -31,8 +31,8 @@ export async function runWorkerFailover(opts: FailoverWorkerOptions): Promise<nu
   const env = opts.env ?? process.env;
   const echo = opts.echo ?? ((line: string) => process.stdout.write(`${line}\n`));
   const health = opts.health ?? new Health({ env });
-  const primary: Target = { cli: opts.cli, model: opts.model, ...(opts.effort ? { effort: opts.effort } : {}) };
-  const chain = [primary, ...(opts.chain ?? []).filter((t) => t.cli !== primary.cli || t.model !== primary.model)];
+  const primary: Target = { cli: opts.cli, model: opts.model, ...(opts.effort ? { effort: opts.effort } : {}), ...(opts.account ? { account: opts.account } : {}) };
+  const chain = [primary, ...(opts.chain ?? []).filter((t) => t.cli !== primary.cli || t.model !== primary.model || t.account !== primary.account)];
   const startedAt = Date.now();
   let attemptCount = 0;
   let lastOutput = "";
@@ -55,7 +55,7 @@ export async function runWorkerFailover(opts: FailoverWorkerOptions): Promise<nu
       runAttempt: async (target) => {
         attemptCount += 1;
         try {
-          const report = await runWorkerDetailed({ ...opts, cli: target.cli, model: target.model, effort: target.effort ?? opts.effort, finalExit: false });
+          const report = await runWorkerDetailed({ ...opts, cli: target.cli, model: target.model, account: target.account, effort: target.effort ?? opts.effort, finalExit: false });
           lastOutput = report.output;
           lastResult = report.result;
           return report;

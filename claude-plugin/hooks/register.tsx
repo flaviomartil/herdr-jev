@@ -153,7 +153,7 @@ import {
   receiptText,
   runbookOption,
   runSkillSelect,
-  runTurnRoute,
+  runTurnRouteLate,
   scopeCacheKey,
   scopeMode,
   skillReason,
@@ -834,7 +834,8 @@ async function onWorkerTurnComplete(
 
   if (isReview || move.isEnded) {
     const taskKind = kindOf(task)
-    const activeTarget = taskKind !== null ? resolveLaunch(plan, task, taskKind) : { ok: false as const, reason: 'no worker role' }
+    const targetKind = isReview ? 'reviewer' : taskKind
+    const activeTarget = targetKind !== null ? resolveLaunch(plan, task, targetKind) : { ok: false as const, reason: 'no worker role' }
     const rawEffort = activeTarget.ok ? (activeTarget.effort ?? 'standard') : (task.effort ?? 'standard')
     const validEffort = (['low', 'standard', 'medium', 'high', 'xhigh', 'max', 'none'] as const).includes(rawEffort as 'high')
       ? rawEffort
@@ -851,7 +852,7 @@ async function onWorkerTurnComplete(
       company: companyFromCwd(cwd),
       task_type: task.role === 'reader' ? (task.writes ? 'mechanical' : 'reading') : 'feature',
       brief_input_tokens: Math.ceil((task.title.length + (move.report ?? task.report ?? '').length) / 4),
-      role: 'executor',
+      role: isReview ? 'reviewer' : 'executor',
       model: sanitizeModel(rawModel),
       effort: validEffort,
       reviewer_verdict: reviewerVerdict,
@@ -1266,16 +1267,9 @@ async function scopedListing(
 ): Promise<string> {
   const mode = scopeMode(options)
   if (mode === 'off') return text
-  if (runtime.pending !== null) {
-    const [settleStart] = await Promise.all([$.clock.now().catch(() => 0), runtime.pending])
-    const settleEnd = await $.clock.now().catch(() => settleStart)
-    const settleMs = settleStart > 0 && settleEnd >= settleStart ? settleEnd - settleStart : 0
-    $.ui.log(`scope: skill-select settle in ${settleMs}ms`, { to: 'debug' })
-  }
-
   let state = await read($, scopeAtom)
   let reusedCache = false
-  if (state.status !== 'ready' && !runtime.skipCacheAfterClear) {
+  const reuseCache = async (): Promise<void> => {
     const cwd = runtime.lastCwd || (await $.session.cwd().catch(() => ''))
     const fallbackQuery = cwd.length > 0 ? `${baseName(cwd)} session` : ''
     const lookupQuery = runtime.lastQuery || state.query || fallbackQuery
@@ -1317,6 +1311,16 @@ async function scopedListing(
       }
     }
   }
+  const canReuse = () => state.status !== 'ready' && !runtime.skipCacheAfterClear
+  if (runtime.pending !== null && canReuse()) await reuseCache()
+  if (!reusedCache && runtime.pending !== null) {
+    const [settleStart] = await Promise.all([$.clock.now().catch(() => 0), runtime.pending])
+    const settleEnd = await $.clock.now().catch(() => settleStart)
+    const settleMs = settleStart > 0 && settleEnd >= settleStart ? settleEnd - settleStart : 0
+    $.ui.log(`scope: skill-select settle in ${settleMs}ms`, { to: 'debug' })
+    state = await read($, scopeAtom)
+  }
+  if (!reusedCache && canReuse()) await reuseCache()
   if (state.status !== 'ready') {
     const detail = state.note !== null ? `${state.status}: ${state.note}` : state.status
     warnOnce($, runtime, 'select', `skill-select unavailable (${detail}), so the skill listing passed through`)
@@ -2434,7 +2438,15 @@ export const register: Register = (on, options) => {
         let routed = null
         try {
           routed = await Promise.race([
-            runTurnRoute(runPort($), cliConfig(options, cwd).bin, cwd, text, TURN_ROUTE_TIMEOUT_MS),
+            runTurnRouteLate(
+              runPort($),
+              request => $.process.spawn(request),
+              (ms, fn) => $.clock.after(ms, fn),
+              cliConfig(options, cwd).bin,
+              cwd,
+              text,
+              TURN_ROUTE_TIMEOUT_MS,
+            ),
             timeoutPromise,
           ])
         } finally {

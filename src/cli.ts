@@ -58,8 +58,13 @@ import {
   detectInstalledHarnesses,
   recommendConfiguration,
   formatHarnessTable,
+  scanInstalledHarnesses,
   writeAutoConfigEnv,
 } from "./discovery/harness-detector.js";
+import { readClaudeUsageQuota, readCodexUsageHealth, resolveTierTarget } from "./config/quota-health.js";
+import { cliModelFor } from "./delegation/pinned-targets.js";
+import { Health } from "./failover/health.js";
+import { buildRoutesOverview, renderRoutesText } from "./routing/routes-overview.js";
 import { recordDelegationPreset } from "./delegation/presets.js";
 import {
   listPins,
@@ -74,6 +79,7 @@ import { BASE_CLIENTS, loadClientAliases, resolveBaseClientKind } from "./config
 import { calibrateJevLatency } from "./triage/calibrator.js";
 import { getGlobalJevClient, JevError } from "./triage/jev-client.js";
 import { classifyPaneText, parseClassifyInput, readClassifyInput } from "./triage/pane-classifier.js";
+import { openRouteDiskCache } from "./routing/route-cache.js";
 import { TurnRouter, isShortcut, type RouteMode } from "./routing/router.js";
 import { systemPromptParts } from "./routing/prompt.js";
 import { readOverview } from "./herdr/overview.js";
@@ -169,10 +175,10 @@ import { assertDecideMode, resolveDecideMode, summarizeObjective } from "./herdr
 import { ensureSupervisorRunning, parseTickSeconds, runSupervisor } from "./herdr/supervisor.js";
 
 import { spawnSync } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { envFileKeys, loadEnvFile } from "./config/env-file.js";
 import { isTestGuardActive } from "./herdr/state-dir.js";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 
 // Automatically load from ~/.config/herdr/.env and repo .env
@@ -366,7 +372,7 @@ sessions.command("preview <key>").option("--query-base64 <text>").action(async (
 sessions.command("search <query>").option("--project <path>").option("--all").option("--json").option("--limit <count>", "1–200", "20")
   .action(async (query: string, opts) => {
     const { searchHistory, formatSearchHits } = await import("./orchestration/message-search.js");
-    if (!/^[1-9][0-9]{0,2}$/.test(opts.limit)) throw new Error("Limit must be 1–200");
+    if (!/^(?:[1-9]\d?|1\d\d|200)$/.test(opts.limit)) throw new Error("Limit must be 1–200");
     const hits = searchHistory(query, { project: opts.all ? undefined : opts.project || process.cwd(), limit: Number(opts.limit) });
     console.log(opts.json ? JSON.stringify(hits) : formatSearchHits(hits));
   });
@@ -673,6 +679,32 @@ agentsCommand
     if (result && result.failures.length > 0) process.exitCode = 1;
   });
 
+const stateCommand = program.command("state", { hidden: true }).description("Inspect and trim the herdr-jev state directory");
+
+stateCommand
+  .command("prune")
+  .description("Remove old run directories, unheld empty peer locks, dead dispatch locks and expire stale pending reviews. Dry run unless --apply")
+  .option("--apply", "Remove the listed entries instead of only listing them")
+  .option("--dry-run", "List what would be removed without changing anything (default)")
+  .option("--json", "Output JSON")
+  .action(async (_options: unknown, command: Command) => {
+    const options = command.optsWithGlobals<{ apply?: boolean; dryRun?: boolean; json?: boolean }>();
+    if (options.apply && options.dryRun) {
+      console.error("state prune: --apply and --dry-run cannot be combined");
+      process.exitCode = 2;
+      return;
+    }
+    const { describeStatePrune, pruneState } = await import("./herdr/state-prune.js");
+    try {
+      const report = pruneState({ apply: Boolean(options.apply) });
+      console.log(options.json ? JSON.stringify(report) : describeStatePrune(report));
+      if (report.failures.length > 0) process.exitCode = 1;
+    } catch (error) {
+      console.error(`state prune: ${error instanceof Error ? error.message : String(error)}`);
+      process.exitCode = 1;
+    }
+  });
+
 program
   .command("status")
   .description("Unified daily overview: active crew, quota health, pinned routes, and daily model sync status")
@@ -718,7 +750,7 @@ program
         typeSafeApiKey: Boolean(apiKey),
         herdrEnv: isHerdr,
         harness,
-        subagentMode: splitSubagents ? "split" : "inline",
+        subagentMode: splitSubagents && isHerdr ? "split" : "inline",
         splitDirection: splitDir,
         crossHarness: crossConfig,
         activeRuns,
@@ -768,7 +800,7 @@ program
     ));
     console.log(row(
       "Subagent Mode",
-      splitSubagents
+      splitSubagents && isHerdr
         ? `${paint(tones.text, "Split Pane")}${dot}${paint(tones.muted, "side-by-side in Herdr")}`
         : `${paint(tones.text, "Inline Native")}${dot}${paint(tones.muted, "live visible execution")}`,
     ));
@@ -820,6 +852,39 @@ program
         ? `${paint(scheduleStatus.active ? tones.ok : tones.warn, scheduleStatus.active ? "Active" : "Installed")}${dot}${paint(tones.muted, `${scheduleStatus.backend} · ${flatSchedule}`)}`
         : `${paint(tones.muted, "Not scheduled")}${dot}${paint(tones.muted, scheduleStatus.backend)}`,
     ));
+  });
+
+program
+  .command("routes")
+  .description("What you have and what each role will use right now: providers, accounts, usage, locks and fallbacks")
+  .option("--json", "Output the overview as JSON")
+  .option("--client <client>", "Source client the roles are resolved from", "claude")
+  .action((options: { json?: boolean; client: string }) => {
+    const harnesses = scanInstalledHarnesses().map(({ client, installed }) => ({ client, installed }));
+    const installedClients = harnesses.filter((harness) => harness.installed).map((harness) => harness.client);
+    const now = Date.now();
+    const healthEnv = process.env;
+    const lockouts = isTestGuardActive() && !healthEnv.HERDR_JEV_HEALTH_DIR && !healthEnv.XDG_STATE_HOME
+      ? {}
+      : (() => { try { return new Health().read().lockouts; } catch { return {}; } })();
+    const overview = buildRoutesOverview({
+      source: options.client,
+      now,
+      harnesses,
+      accounts: loadRoutingConfig().accounts,
+      lockouts,
+      quotaRecords: loadQuotaRecords(),
+      usage: (client, account) => (client === "claude" ? readClaudeUsageQuota({ account, now: () => now }) : readCodexUsageHealth({ account, now: () => now })),
+      resolveRole: (role) => resolveTierTarget(options.client, role, { installedClients: installedClients.length > 0 ? installedClients : undefined, now: () => now }),
+      cliModel: cliModelFor,
+    });
+    if (options.json) {
+      console.log(JSON.stringify(overview, null, 2));
+      return;
+    }
+    const useColor = process.env.NO_COLOR === undefined
+      && (Boolean(process.stdout.isTTY) || (process.env.FORCE_COLOR !== undefined && process.env.FORCE_COLOR !== "0"));
+    console.log(renderRoutesText(overview, { color: useColor }));
   });
 
 const pinCommand = program
@@ -911,8 +976,8 @@ program
   .command("detect", { hidden: true })
   .description("Detect installed agent harnesses, probe model quotas, and optionally auto-configure environment")
   .option("-j, --json", "Output raw JSON")
-  .option("-w, --write-env [path]", "Write or update .env file with recommended configuration (default: ./.env)")
-  .option("-a, --auto-config", "Automatically configure .env based on detected healthy harnesses")
+  .option("-w, --write-env [path]", "Write or update .env file with recommended configuration (default: ~/.config/herdr/.env)")
+  .option("-a, --auto-config", "Automatically configure ~/.config/herdr/.env based on detected healthy harnesses")
   .action(async (options: { json?: boolean; writeEnv?: boolean | string; autoConfig?: boolean }) => {
     const harnesses = await detectInstalledHarnesses();
     const recommendation = recommendConfiguration(harnesses);
@@ -931,7 +996,8 @@ program
     console.log(`  HERDR_JEV_ALLOW_ALIASES="${recommendation.allowAliases}"\n`);
 
     if (options.autoConfig || options.writeEnv) {
-      const target = typeof options.writeEnv === "string" ? options.writeEnv : ".env";
+      const target = typeof options.writeEnv === "string" ? options.writeEnv : join(homedir(), ".config/herdr/.env");
+      mkdirSync(dirname(resolve(target)), { recursive: true });
       writeAutoConfigEnv(target, recommendation);
       console.log(`Successfully updated ${target} with recommended configuration.`);
     }
@@ -1058,7 +1124,6 @@ program
   .option("--timeout-ms <ms>", "Bounded stage observation deadline", "900000")
   .option("--verify-command-json <path>", "JSON argv file for deterministic checks before independent review")
   .option("--split", "Force execution in a split pane side-by-side")
-  .option("--no-split", "Execute subagents inline without splitting pane")
   .option("--wait", "Supervise launched panes until a terminal protocol state")
   .option("-d, --direction <direction>", "Split layout: auto (grid), grid, right, or down", "auto")
   .option("--cross-harness <mode>", "Cross-harness delegation mode: disabled, auto, or peer mapping")
@@ -1075,7 +1140,6 @@ program
     const context = await resolveHerdrContext({ client: options.client, model: options.model,
       availableModels: options.availableModels?.split(",").filter(Boolean), sourcePaneId: options.sourcePane });
     const client = context.client as ClientKind;
-    if (options.split === false) throw new Error("Use --tab or --split for supervised routing; subagent --no-split supports inline execution.");
     if (options.tab && options.split) throw new Error("Choose --tab or --split, not both.");
     const targetCwd = options.cwd ?? context.cwd ?? process.cwd();
     const capabilitySelection = await resolveCliCapabilitySelection({ query: task, cwd: targetCwd, client, options });
@@ -1341,6 +1405,12 @@ program
   .option("--no-project-config", "Ignore .herdr-jev.json project capability config")
   .action(async (promptText: string, options: { client?: string; target?: string; role: string; split?: boolean; tab?: boolean; name?: string; model?: string; effort?: string; workerProfile?: string; briefFile?: string; sourcePane?: string; cwd?: string; direction?: string; crossHarness?: string; print?: boolean; worktree?: boolean | string; decide?: string; gitRunner?: any; pick?: boolean; mcp?: string; mcpTags?: string; skills?: string; allMcps?: boolean; allSkills?: boolean; projectConfig?: boolean }) => {
     if (options.decide !== undefined) assertDecideMode(options.decide);
+    const isHerdr = process.env.HERDR_ENV === "1";
+    if (options.tab && options.split !== undefined) throw new Error("Choose --tab or --split/--no-split");
+    if (options.tab && !isHerdr) throw new Error("A peer tab requires Herdr");
+    const splitMode = options.tab || shouldSplitSubagents(options.split);
+    if (options.name && (!isHerdr || !splitMode)) throw new Error("Stable peer names require a Herdr tab or split");
+    if (options.decide !== undefined && (!isHerdr || !splitMode)) throw new Error("--decide requires a Herdr tab or split");
     const { setupWorktree } = await import("./herdr/agents.js");
     const context = await resolveHerdrContext({ client: options.client, sourcePaneId: options.sourcePane });
     let finalCwd = options.cwd ?? context.cwd ?? process.cwd();
@@ -1385,12 +1455,6 @@ program
         };
       }
     }
-    const isHerdr = process.env.HERDR_ENV === "1";
-    if (options.tab && options.split !== undefined) throw new Error("Choose --tab or --split/--no-split");
-    if (options.tab && !isHerdr) throw new Error("A peer tab requires Herdr");
-    const splitMode = options.tab || shouldSplitSubagents(options.split);
-    if (options.name && (!isHerdr || !splitMode)) throw new Error("Stable peer names require a Herdr tab or split");
-    if (options.decide !== undefined && (!isHerdr || !splitMode)) throw new Error("--decide requires a Herdr tab or split");
     const decision = splitMode && isHerdr
       ? await resolveDecideMode({ explicit: options.decide, parentPane: context.sourcePaneId })
       : undefined;
@@ -1804,6 +1868,15 @@ modelsCommand
       console.error(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
       process.exitCode = 1;
     }
+    if (!options.dryRun) {
+      try {
+        const { runDailyStatePrune } = await import("./herdr/state-prune.js");
+        const pruned = runDailyStatePrune();
+        if (pruned && pruned.failures.length > 0) console.error(`warning: state prune had ${pruned.failures.length} failures`);
+      } catch (error) {
+        console.error(`warning: state prune skipped: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
   });
 
 modelsCommand
@@ -1829,8 +1902,10 @@ modelsCommand
     }
     const normalized = action.trim().toLowerCase();
     if (normalized === "install") {
-      const hour = Number.parseInt(options.hour ?? "9", 10);
-      const minute = Number.parseInt(options.minute ?? "17", 10);
+      const hour = Number(options.hour ?? "9");
+      const minute = Number(options.minute ?? "17");
+      if (!Number.isInteger(hour) || hour < 0 || hour > 23) throw new Error("--hour must be an integer from 0 to 23");
+      if (!Number.isInteger(minute) || minute < 0 || minute > 59) throw new Error("--minute must be an integer from 0 to 59");
       const res = installModelsSyncSchedule({ backend, hour, minute });
       console.log(options.json ? JSON.stringify(res, null, 2) : res.message);
       if (!res.ok) process.exitCode = 1;
@@ -1984,7 +2059,7 @@ program
   .option("--record", "Record value-free decision metadata in AI Harness")
   .option("--skills <skills>", "Comma-separated candidate skill names")
   .action(async (turn: string, options: { client?: string; json?: boolean; prompt?: boolean; cold?: boolean; prewarm?: boolean; deadline?: string; mode: RouteMode; record?: boolean; skills?: string }) => {
-    const { parseSkillsCsv } = await import("./routing/route-turn-fast.js");
+    const { parseSkillsCsv, ROUTE_WRITE_SETTLE_MS } = await import("./routing/route-turn-fast.js");
     const deadlineMs = options.deadline ? parseInt(options.deadline, 10) : undefined;
     const client = (options.client?.trim().toLowerCase() || "claude") as ClientKind;
     const skills = options.skills ? parseSkillsCsv(options.skills) : undefined;
@@ -1993,6 +2068,7 @@ program
       mode: options.mode,
       client,
       skills: skills && Object.keys(skills).length > 0 ? skills : undefined,
+      diskCache: options.mode === "off" ? null : openRouteDiskCache(),
     });
 
     if (options.prewarm && !options.cold && options.mode !== "off" && !isShortcut({ message: turn, client })) {
@@ -2010,6 +2086,7 @@ program
 
     if (options.json) {
       console.log(JSON.stringify(result, null, 2));
+      await router.settleWrites(ROUTE_WRITE_SETTLE_MS);
       return;
     }
 
@@ -2029,6 +2106,7 @@ program
       console.log(parts.suffix);
     }
     console.log();
+    await router.settleWrites(ROUTE_WRITE_SETTLE_MS);
   });
 
 const workers = program
@@ -2682,4 +2760,17 @@ program
     for (const c of internal) console.log(`  ${c.name.padEnd(22)} ${c.description}`);
   });
 
-program.parse(process.argv);
+const userErrorSentences: Record<string, string> = {
+  invalid_run_id: "run id is invalid (invalid_run_id)",
+  from_failed_required: "retry requires --from-failed (from_failed_required)",
+  invalid_mod_request: "mod request is invalid or too large (invalid_mod_request)",
+  resume_repository_mismatch: "run belongs to a different repository; pass the original --cwd (resume_repository_mismatch)",
+};
+
+try {
+  await program.parseAsync(process.argv);
+} catch (error) {
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(`error: ${userErrorSentences[message] ?? message}`);
+  process.exitCode = 1;
+}

@@ -43,7 +43,7 @@ export function autoReview(options: PluginOptions): boolean {
   return options.autoReview === true
 }
 
-function parseJson(stdout: string): CliResult<unknown> {
+export function parseJson(stdout: string): CliResult<unknown> {
   const body = stdout.trim()
   if (body.length === 0) return { ok: false, reason: 'empty output' }
 

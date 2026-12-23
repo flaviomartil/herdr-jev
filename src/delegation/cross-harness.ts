@@ -2,7 +2,16 @@ import type { BaseClientKind, ClientKind, RoleKind, TriageDecision } from "../ty
 import { isClientExhausted } from "../config/catalog.js";
 import { BASE_CLIENTS, resolveBaseClientKind, loadClientAliases, areAliasesEnabled } from "../config/aliases.js";
 import { getPinFor, loadRoutingConfig } from "../config/pins.js";
-import { clientTierHealth } from "../config/quota-health.js";
+import { listAccounts } from "../config/accounts.js";
+import {
+  clientTierHealth,
+  clientTierHealthDetail,
+  defaultInstalledClients,
+  describeExhausted,
+  earliestResetOf,
+  type ExhaustedEntry,
+} from "../config/quota-health.js";
+import { accountCli } from "../failover/health.js";
 
 export type CrossHarnessMode = "disabled" | "auto" | "mapped";
 
@@ -264,11 +273,52 @@ export function resolveDelegatedClient(
     config?: CrossHarnessConfig;
     triage?: TriageDecision;
     configDir?: string;
+    installedClients?: readonly ClientKind[];
   },
-): { client: ClientKind; delegated: boolean; reason: string; allExhausted?: boolean } {
+): {
+  client: ClientKind;
+  delegated: boolean;
+  reason: string;
+  allExhausted?: boolean;
+  account?: string;
+  exhausted?: ExhaustedEntry[];
+  earliestReset?: number;
+} {
   const config = options?.config ?? parseCrossHarnessConfig(undefined, { configDir: options?.configDir });
-  const isExhausted = (client: ClientKind, role: RoleKind): boolean =>
-    isClientExhausted(client, role) || clientTierHealth(client, role, { configDir: options?.configDir }) === "exhausted";
+  const installed = options?.installedClients ?? defaultInstalledClients();
+  const installedBases = installed?.length ? new Set(installed.map((c) => resolveBaseClientKind(c))) : null;
+  const baseSourceClient = resolveBaseClientKind(sourceClient);
+  const isInstalled = (client: ClientKind): boolean => {
+    const base = resolveBaseClientKind(client);
+    return !installedBases || base === baseSourceClient || installedBases.has(base);
+  };
+  const exhaustion = (client: ClientKind, role: RoleKind, account?: string): ExhaustedEntry | undefined => {
+    const detail = clientTierHealthDetail(client, role, { configDir: options?.configDir, account });
+    if (detail.status !== "exhausted" && !isClientExhausted(client, role, account)) return undefined;
+    return {
+      client,
+      ...(account ? { account } : {}),
+      reason: detail.reason ?? "quota",
+      ...(detail.resetAt !== undefined ? { resetAt: detail.resetAt } : {}),
+    };
+  };
+  const isExhausted = (client: ClientKind, role: RoleKind): boolean => exhaustion(client, role) !== undefined;
+  const healthyAccount = (clients: readonly ClientKind[], role: RoleKind, seen: ExhaustedEntry[]): { client: ClientKind; account: string } | undefined => {
+    for (const client of clients) {
+      if (!isInstalled(client)) continue;
+      const declared = listAccounts(resolveBaseClientKind(client), { configDir: options?.configDir }).filter((name) => name !== "default");
+      for (const account of declared) {
+        const entry = exhaustion(client, role, account);
+        if (!entry) return { client, account };
+        seen.push(entry);
+      }
+    }
+    return undefined;
+  };
+  const exhaustedFields = (seen: ExhaustedEntry[]) => {
+    const earliestReset = earliestResetOf(seen);
+    return { exhausted: seen, ...(earliestReset !== undefined ? { earliestReset } : {}) };
+  };
 
   // Honor explicit persistent cross-harness pin unless explicitly disabled by caller config
   if (!options?.explicitTarget && config.mode !== "disabled") {
@@ -293,6 +343,17 @@ export function resolveDelegatedClient(
 
   // Mode 1: Disabled (strictly self-delegation)
   if (config.mode === "disabled") {
+    if (exhaustion(sourceClient, targetRole)) {
+      const account = healthyAccount([sourceClient], targetRole, []);
+      if (account) {
+        return {
+          client: account.client,
+          account: account.account,
+          delegated: false,
+          reason: `Cross-harness disabled: ${sourceClient} quota exhausted, using ${account.client}@${account.account}`,
+        };
+      }
+    }
     return {
       client: sourceClient,
       delegated: false,
@@ -329,59 +390,99 @@ export function resolveDelegatedClient(
     }
 
     // Explicit target is quota exhausted: cascade to next available peer
+    const seen: ExhaustedEntry[] = [];
+    const targetEntry = exhaustion(target, targetRole);
+    if (targetEntry) seen.push(targetEntry);
     const candidatePeers = (config.mode === "auto" ? ALL_CLIENTS : allowed)
-      .filter((p) => p !== target && p !== sourceClient);
+      .filter((p) => p !== target && p !== sourceClient && isInstalled(p));
 
     for (const peer of candidatePeers) {
-      if (!isExhausted(peer, targetRole)) {
+      const peerEntry = exhaustion(peer, targetRole);
+      if (!peerEntry) {
         return {
           client: peer,
           delegated: true,
           reason: `Explicit target ${target} quota exhausted: cascading to peer ${peer}`,
         };
       }
+      seen.push(peerEntry);
     }
 
     // All alternative peers exhausted: fallback to source harness
-    const sourceExhausted = isExhausted(sourceClient, targetRole);
+    const sourceEntry = exhaustion(sourceClient, targetRole);
+    if (sourceEntry) {
+      if (!seen.some((entry) => entry.client === sourceClient && !entry.account)) seen.push(sourceEntry);
+      const account = healthyAccount([target, sourceClient], targetRole, seen);
+      if (account) {
+        return {
+          client: account.client,
+          account: account.account,
+          delegated: resolveBaseClientKind(account.client) !== resolveBaseClientKind(sourceClient),
+          reason: `Explicit target ${target} quota exhausted and no other CLI available: using ${account.client}@${account.account}`,
+        };
+      }
+    }
     return {
       client: sourceClient,
       delegated: false,
-      ...(sourceExhausted ? { allExhausted: true } : {}),
-      reason: `Explicit target ${target} quota exhausted and no alternative peer available: falling back to source harness ${sourceClient}${sourceExhausted ? " (all harnesses quota exhausted)" : ""}`,
+      ...(sourceEntry ? { allExhausted: true, ...exhaustedFields(seen) } : {}),
+      reason: `Explicit target ${target} quota exhausted and no ${candidatePeers.length === 0 ? "other installed peer" : "alternative peer"} available: falling back to source harness ${sourceClient}${sourceEntry ? ` (all harnesses quota exhausted: ${describeExhausted(seen)})` : ""}`,
     };
   }
 
   // Mode 2: Auto (Jev decides)
   if (config.mode === "auto") {
     const recommended = getJevRecommendedClientForRole(targetRole, options?.triage);
+    const seen: ExhaustedEntry[] = [];
 
-    if (!isExhausted(recommended, targetRole)) {
-      return {
-        client: recommended,
-        delegated: recommended !== sourceClient,
-        reason: `Jev dynamic cross-harness decision: optimal client for ${targetRole} is ${recommended}`,
-      };
+    if (isInstalled(recommended)) {
+      const recommendedEntry = exhaustion(recommended, targetRole);
+      if (!recommendedEntry) {
+        return {
+          client: recommended,
+          delegated: recommended !== sourceClient,
+          reason: `Jev dynamic cross-harness decision: optimal client for ${targetRole} is ${recommended}`,
+        };
+      }
+      seen.push(recommendedEntry);
     }
 
     // Recommended client is exhausted: cascade to other clients
-    const alternativeClients = ALL_CLIENTS.filter((c) => c !== recommended && c !== sourceClient);
+    const alternativeClients = ALL_CLIENTS.filter((c) => c !== recommended && c !== sourceClient && isInstalled(c));
     for (const candidate of alternativeClients) {
-      if (!isExhausted(candidate, targetRole)) {
+      const candidateEntry = exhaustion(candidate, targetRole);
+      if (!candidateEntry) {
         return {
           client: candidate,
           delegated: true,
           reason: `Jev recommended ${recommended} quota exhausted: cascading to healthy peer ${candidate}`,
         };
       }
+      seen.push(candidateEntry);
     }
 
-    const sourceExhausted = isExhausted(sourceClient, targetRole);
+    const peersExhausted = seen.some((entry) => resolveBaseClientKind(entry.client) !== baseSourceClient);
+    const sourceEntry = exhaustion(sourceClient, targetRole);
+    if (sourceEntry) {
+      if (!seen.some((entry) => entry.client === sourceClient && !entry.account)) seen.push(sourceEntry);
+      const account = healthyAccount(Array.from(new Set([recommended, sourceClient])), targetRole, seen);
+      if (account) {
+        return {
+          client: account.client,
+          account: account.account,
+          delegated: resolveBaseClientKind(account.client) !== baseSourceClient,
+          reason: `Jev recommended ${recommended} quota exhausted and no other CLI available: using ${account.client}@${account.account}`,
+        };
+      }
+    }
+    const peersNote = peersExhausted
+      ? "All cross-harness peers quota exhausted"
+      : `No installed cross-harness peer available${isInstalled(recommended) ? "" : ` (recommended ${recommended} is not installed)`}`;
     return {
       client: sourceClient,
       delegated: false,
-      ...(sourceExhausted ? { allExhausted: true } : {}),
-      reason: `All cross-harness peers quota exhausted: falling back to source harness ${sourceClient}${sourceExhausted ? " (all harnesses quota exhausted)" : ""}`,
+      ...(sourceEntry ? { allExhausted: true, ...exhaustedFields(seen) } : {}),
+      reason: `${peersNote}: falling back to source harness ${sourceClient}${sourceEntry ? ` (all harnesses quota exhausted: ${describeExhausted(seen)})` : ""}`,
     };
   }
 
@@ -410,10 +511,12 @@ export function resolveDelegatedClient(
   }
 
   // Priority order: candidate peers in configured order
-  const candidatePeers = [...externalPeers];
+  const candidatePeers = externalPeers.filter(isInstalled);
+  const seen: ExhaustedEntry[] = [];
 
   for (const peer of candidatePeers) {
-    if (!isExhausted(peer, targetRole)) {
+    const peerEntry = exhaustion(peer, targetRole);
+    if (!peerEntry) {
       const isCascade = isExhausted(recommended, targetRole);
       return {
         client: peer,
@@ -425,15 +528,29 @@ export function resolveDelegatedClient(
             : `Cross-harness mapped peer chosen for ${targetRole}: ${peer}`,
       };
     }
+    seen.push(peerEntry);
   }
 
   // All mapped external peers exhausted: safely return to source harness
-  const sourceExhausted = isExhausted(sourceClient, targetRole);
+  const sourceEntry = exhaustion(sourceClient, targetRole);
+  if (sourceEntry) {
+    seen.push(sourceEntry);
+    const accountClients = Array.from(new Set([recommended, sourceClient])).filter((client) => client === sourceClient || allowed.includes(client));
+    const account = healthyAccount(accountClients, targetRole, seen);
+    if (account) {
+      return {
+        client: account.client,
+        account: account.account,
+        delegated: resolveBaseClientKind(account.client) !== baseSource,
+        reason: `All mapped peers (${externalPeers.join(", ")}) quota exhausted and no other CLI available: using ${account.client}@${account.account}`,
+      };
+    }
+  }
   return {
     client: sourceClient,
     delegated: false,
-    ...(sourceExhausted ? { allExhausted: true } : {}),
-    reason: `All mapped peers (${externalPeers.join(", ")}) quota exhausted: falling back to source harness ${sourceClient}${sourceExhausted ? " (all harnesses quota exhausted)" : ""}`,
+    ...(sourceEntry ? { allExhausted: true, ...exhaustedFields(seen) } : {}),
+    reason: `${candidatePeers.length === 0 ? `None of the mapped peers (${externalPeers.join(", ")}) is installed` : `All mapped peers (${externalPeers.join(", ")}) quota exhausted`}: falling back to source harness ${sourceClient}${sourceEntry ? ` (all harnesses quota exhausted: ${describeExhausted(seen)})` : ""}`,
   };
 }
 
@@ -443,14 +560,18 @@ export function availableDelegationClients(
   sourceClient: ClientKind,
   config: CrossHarnessConfig = parseCrossHarnessConfig(),
   role?: RoleKind,
+  options?: { installedClients?: readonly ClientKind[] },
 ): ClientKind[] {
   if (config.mode === "disabled") return [];
+  const installed = options?.installedClients ?? defaultInstalledClients();
+  const installedBases = installed?.length ? new Set(installed.map((c) => resolveBaseClientKind(c))) : null;
   if (config.mode === "auto" && config.rawEnv !== undefined && !["1", "true", "on", "auto"].includes(config.rawEnv.trim().toLowerCase())) return [];
   const excluded = (process.env.HERDR_JEV_EXCLUDE_CLIENTS ?? "").toLowerCase().split(",").map((entry) => entry.trim()).filter(Boolean);
   const checkRole: RoleKind = role ?? "implementer";
   return configuredPeers(sourceClient, config)
     .filter((peer) => peer !== sourceClient && HARNESS_ROUTE_CLIENTS.includes(peer) && !excluded.includes(peer))
     .filter((peer) => peer !== "opencode" || process.env.HERDR_JEV_ENABLE_OPENCODE === "1")
+    .filter((peer) => !installedBases || installedBases.has(resolveBaseClientKind(peer)))
     .filter((peer) => {
       if (isClientExhausted(peer, checkRole)) return false;
       return clientTierHealth(peer, checkRole) !== "exhausted";

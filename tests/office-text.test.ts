@@ -108,6 +108,12 @@ describe("formatDuration", () => {
     expect(formatDuration(null)).toBe("");
   });
 
+  test("returns an empty string for non-finite values", () => {
+    expect(formatDuration(NaN)).toBe("");
+    expect(formatDuration(Infinity, true)).toBe("");
+    expect(formatDuration(NaN)).not.toContain("NaN");
+  });
+
   test("formats seconds and minutes with padded seconds", () => {
     expect(formatDuration(5000)).toBe("5s");
     expect(formatDuration(65000)).toBe("1m05s");

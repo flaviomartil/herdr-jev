@@ -514,3 +514,65 @@ test('routing-config & scope parsers handle aliases, local models and blocks cle
   expect(parseTurnRoute({ decision: { skill: 'tdd' } })).toEqual({ skill: 'tdd', delegation: null })
   expect(formatDelegationRouteBlock({ mode: 'direct' })).toBeNull()
 })
+
+const WORK_ACCOUNT = { accounts: { claude: { work: { env: { CLAUDE_CONFIG_DIR: '~/.claude-work' } } } } }
+const USAGE_SNAPSHOT = {
+  context: { tokens: 80_000, window: 200_000, percent: 40 },
+  rateLimits: [{ kind: 'five_hour' as const, percentUsed: 32 }],
+  changed: ['context' as const, 'rateLimits' as const],
+}
+
+test('session.measure writes usage-claude@<name>.json when CLAUDE_CONFIG_DIR is a declared account directory', async ($, on) => {
+  const { files } = fsHarness(on, { '/cfg/routing.json': JSON.stringify(WORK_ACCOUNT) }, {
+    HERDR_JEV_STATE_DIR: '/state/herdr-jev',
+    HERDR_JEV_CONFIG_DIR: '/cfg',
+    CLAUDE_CONFIG_DIR: '/home/user/.claude-work/',
+  })
+  await start($)
+  await $.session.measure(USAGE_SNAPSHOT)
+  expect(files.has('/state/herdr-jev/usage-claude@work.json')).toBe(true)
+  expect(files.has('/state/herdr-jev/usage-claude.json')).toBe(false)
+  expect(JSON.parse(files.get('/state/herdr-jev/usage-claude@work.json')!)).toMatchObject({ client: 'claude', fiveHourPercent: 32 })
+})
+
+const STATE_ENV = { HERDR_JEV_STATE_DIR: '/state/herdr-jev', HERDR_JEV_CONFIG_DIR: '/cfg' }
+const DECLARED = { '/cfg/routing.json': JSON.stringify(WORK_ACCOUNT) }
+
+test('session.measure treats a bare ~ declared as the account directory like the home directory', async ($, on) => {
+  const declared = { accounts: { claude: { main: { env: { CLAUDE_CONFIG_DIR: '~' } } } } }
+  const { files } = fsHarness(on, { '/cfg/routing.json': JSON.stringify(declared) }, { ...STATE_ENV, CLAUDE_CONFIG_DIR: '/home/user' })
+  await start($)
+  await $.session.measure(USAGE_SNAPSHOT)
+  expect(files.has('/state/herdr-jev/usage-claude@main.json')).toBe(true)
+  expect(files.has('/state/herdr-jev/usage-claude.json')).toBe(false)
+})
+
+test('session.measure keeps usage-claude.json when no CLAUDE_CONFIG_DIR is set', async ($, on) => {
+  const { files } = fsHarness(on, DECLARED, STATE_ENV)
+  await start($)
+  await $.session.measure(USAGE_SNAPSHOT)
+  expect(files.has('/state/herdr-jev/usage-claude.json')).toBe(true)
+  expect([...files.keys()].some(k => k.includes('usage-claude@'))).toBe(false)
+})
+
+test('session.measure keeps usage-claude.json when CLAUDE_CONFIG_DIR is not a declared account directory', async ($, on) => {
+  const { files } = fsHarness(on, DECLARED, { ...STATE_ENV, CLAUDE_CONFIG_DIR: '/home/user/.claude-other' })
+  await start($)
+  await $.session.measure(USAGE_SNAPSHOT)
+  expect(files.has('/state/herdr-jev/usage-claude.json')).toBe(true)
+  expect([...files.keys()].some(k => k.includes('usage-claude@'))).toBe(false)
+})
+
+test('session.measure keeps usage-claude.json when no account is declared at all', async ($, on) => {
+  const { files } = fsHarness(on, {}, { ...STATE_ENV, CLAUDE_CONFIG_DIR: '/home/user/.claude-work' })
+  await start($)
+  await $.session.measure(USAGE_SNAPSHOT)
+  expect(files.has('/state/herdr-jev/usage-claude.json')).toBe(true)
+  expect([...files.keys()].some(k => k.includes('usage-claude@'))).toBe(false)
+})
+
+test('parseRoutingConfig keeps a declared accounts block so a pin write never drops it', () => {
+  const cfg = parseRoutingConfig(JSON.stringify({ pins: {}, overrides: {}, ...WORK_ACCOUNT }))
+  expect(cfg.accounts).toEqual(WORK_ACCOUNT.accounts)
+  expect(parseRoutingConfig(JSON.stringify({ pins: {}, overrides: {} })).accounts).toBeUndefined()
+})

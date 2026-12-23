@@ -4,9 +4,13 @@ import { reviewContextPins, repositorySnapshot, validateReviewBinding, type Revi
 import {
   DEFAULT_REVIEW_SCOPE, findingsErrorCode, parseReviewJudgeReport, parseReviewScope, parseReviewScopes, readEvidence, readStoredFindings, validateImpactEvidence,
 } from "./review-report.js";
-import { canonicalJson, inTransaction, reviewKey, sha256, withDatabase } from "./store.js";
+import { canonicalJson, hasDatabase, inTransaction, reviewKey, sha256, withDatabase } from "./store.js";
 
-export type ReviewStatusName = "pending_verification" | "pending_review" | "changes_required" | "ready";
+export type ReviewStatusName = "pending_verification" | "pending_review" | "changes_required" | "ready" | "stale";
+
+export const PENDING_REVIEW_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+export interface ExpiredReview { key: string; updatedAt: string }
 export type ScopeVerdict = "APPROVE" | "CHANGES_REQUIRED" | "pending";
 export type ScopeReason = "timeout" | "no_verdict" | "exit_nonzero" | "invalid_findings" | "review_context_required" | "evidence_invalid" | "evidence_unreadable" | "output_truncated";
 
@@ -142,7 +146,7 @@ export function judgeDecision(identity: ReviewIdentity, scope: string): "run" | 
 }
 
 export function completeReview(identity: ReviewIdentity, revision: number, kind: "verify" | "judge", digest: string, passed: boolean,
-  options: { scope?: string; scopes?: readonly string[]; reason?: ScopeReason } = {}): boolean {
+  options: { scope?: string; scopes?: readonly string[]; reason?: ScopeReason; blocking?: boolean } = {}): boolean {
   const key = keyOf(identity);
   return inTransaction("reviews", (db) => {
     const current = readStatus(db, key);
@@ -164,7 +168,7 @@ export function completeReview(identity: ReviewIdentity, revision: number, kind:
       return true;
     }
     const scope = parseReviewScope(options.scope);
-    if (!current || current.revision !== revision || !["pending_review", "changes_required"].includes(current.status)) return false;
+    if (!current || current.revision !== revision || !["pending_review", "changes_required", "stale"].includes(current.status)) return false;
     if (passed) {
       try {
         const snapshot = repositorySnapshot(identity.cwd);
@@ -173,13 +177,29 @@ export function completeReview(identity: ReviewIdentity, revision: number, kind:
       } catch { return false; }
     }
     const reason = options.reason ?? null;
+    const settled = !reason || (options.blocking === true && !passed);
     const updated = db.query("UPDATE review_scopes SET verdict=?, digest=?, reason=? WHERE key=? AND name=? AND verdict='pending'")
-      .run(reason ? "pending" : passed ? "APPROVE" : "CHANGES_REQUIRED", digest, reason, key, scope);
+      .run(!settled ? "pending" : passed && !reason ? "APPROVE" : "CHANGES_REQUIRED", digest, reason, key, scope);
     if (updated.changes !== 1) return false;
     const rows = scopeRows(db, key);
     const next = rows.some((row) => row.verdict === "CHANGES_REQUIRED") ? "changes_required" : rows.every((row) => row.verdict === "APPROVE") ? "ready" : "pending_review";
-    if (reason) db.query("UPDATE reviews SET status=?, updated_at=? WHERE key=? AND revision=?").run(next, now, key, revision);
+    if (!settled) db.query("UPDATE reviews SET status=?, updated_at=? WHERE key=? AND revision=?").run(next, now, key, revision);
     else db.query("UPDATE reviews SET status=?, review_digest=?, updated_at=? WHERE key=? AND revision=?").run(next, digest, now, key, revision);
     return true;
+  });
+}
+
+export function expireStaleReviews(options: { apply?: boolean; now?: number } = {}): ExpiredReview[] {
+  if (!hasDatabase("reviews")) return [];
+  const now = options.now ?? Date.now();
+  const run = options.apply ? inTransaction : withDatabase;
+  return run("reviews", (db) => {
+    const rows = db.query("SELECT key, updated_at FROM reviews WHERE status='pending_review' AND updated_at IS NOT NULL ORDER BY key").all() as Array<{ key: string; updated_at: string }>;
+    const expired = rows.filter((row) => now - Date.parse(row.updated_at) > PENDING_REVIEW_TTL_MS).map((row) => ({ key: row.key, updatedAt: row.updated_at }));
+    if (options.apply) {
+      const stamp = new Date(now).toISOString();
+      for (const review of expired) db.query("UPDATE reviews SET status='stale', updated_at=? WHERE key=? AND status='pending_review' AND updated_at=?").run(stamp, review.key, review.updatedAt);
+    }
+    return expired;
   });
 }

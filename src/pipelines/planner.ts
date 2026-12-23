@@ -47,12 +47,14 @@ export function planExecution(
       const tag = pinned.pinned ? `[PINNED: ${pinned.client.toUpperCase()}]` : `[FALLBACK: ${pinned.client.toUpperCase()}]`;
       spec.description = `${tag} ${spec.description}${pinned.fallbackReason ? ` (${pinned.fallbackReason})` : ""}`;
       if (pinned.allExhausted) spec.allExhausted = true;
+      if (pinned.account) spec.account = pinned.account;
       return spec;
     }
 
     const target = resolveDelegatedClient(client, role, { config: crossHarness, triage, configDir: options?.configDir });
     const spec = resolveStageSpec(target.client, role, target.delegated ? undefined : triage.effort, options?.configDir);
     spec.client = target.client;
+    if (target.account) spec.account = target.account;
     if (target.delegated) {
       spec.description = `[CROSS-HARNESS: ${target.client.toUpperCase()}] ${spec.description}`;
     }
@@ -103,6 +105,7 @@ export function planExecution(
             ? `Pinned route (${pinned.pinKey}): ${pinned.client}/${pinned.model}`
             : `Quota fallback (${pinned.fallbackReason ?? "auto"}): ${pinned.client}/${pinned.model}`,
           ...(pinned.allExhausted ? { allExhausted: true } : {}),
+          ...(pinned.account ? { account: pinned.account } : {}),
         };
       }
       const target = role === "implementer" ? delegation.profile.executor : delegation.profile.reviewer;

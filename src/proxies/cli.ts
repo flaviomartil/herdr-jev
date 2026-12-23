@@ -3,6 +3,8 @@ import type { Deps } from "./monitor.js";
 import { loadRegistry, registryPath } from "./registry.js";
 import type { Proxy } from "./registry.js";
 
+const USAGE = "usage: herdr-jev proxies <status|check> [--repair] [--json]";
+
 export async function main(
   argv: string[],
   io: { out: (s: string) => void; err: (s: string) => void; deps?: Deps; load?: () => Proxy[] } = {
@@ -13,8 +15,12 @@ export async function main(
   const [, sub, ...flags] = argv;
   const json = flags.includes("--json");
   const repair = flags.includes("--repair");
+  if (argv.includes("-h") || argv.includes("--help")) {
+    io.out(USAGE);
+    return 0;
+  }
   if (sub !== "status" && sub !== "check") {
-    io.err("usage: herdr-jev proxies <status|check> [--repair] [--json]");
+    io.err(USAGE);
     return 2;
   }
   let proxies: Proxy[];

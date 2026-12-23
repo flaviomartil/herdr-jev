@@ -46,6 +46,19 @@ export function capParsedLockoutEnd(until: number, now: number): number {
   return Math.min(until, now + MAX_LOCKOUT_MS);
 }
 
+const EFFORT_SUFFIX = /-(?:low|medium|high|xhigh)$/;
+
+export const DEFAULT_ACCOUNT = "default";
+export const ACCOUNT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+export function accountCli(cli: string, account?: string): string {
+  return account && account !== DEFAULT_ACCOUNT ? `${cli}@${account}` : cli;
+}
+
+export function normalizeLockModel(model: string): string {
+  return model.replace(EFFORT_SUFFIX, "") || model;
+}
+
 export function healthDir(env: NodeJS.ProcessEnv = process.env): string {
   const override = env.HERDR_JEV_HEALTH_DIR?.trim();
   if (override) return override;
@@ -196,10 +209,12 @@ export class Health {
     });
   }
 
-  lockoutFor(cli: string, model: string): Lockout | undefined {
+  lockoutFor(cli: string, model: string, account?: string): Lockout | undefined {
+    cli = accountCli(cli, account);
     const data = this.read();
     const now = this.clock();
-    for (const key of [`${cli}/${model}`, `${cli}/*`]) {
+    const plain = normalizeLockModel(model);
+    for (const key of new Set([`${cli}/${model}`, `${cli}/${plain}`, `${cli}/*`])) {
       const found = data.lockouts[key];
       if (!found) continue;
       const end = found.until ?? found.at + NO_UNTIL_TTL_MS;
@@ -208,7 +223,8 @@ export class Health {
     return undefined;
   }
 
-  breakerUntil(cli: string): number {
+  breakerUntil(cli: string, account?: string): number {
+    cli = accountCli(cli, account);
     const open = this.read().breakers[cli]?.openUntil ?? 0;
     return open > this.clock() ? open : 0;
   }
@@ -225,7 +241,8 @@ export class Health {
     });
   }
 
-  failure(cli: string): Breaker {
+  failure(cli: string, account?: string): Breaker {
+    cli = accountCli(cli, account);
     let result!: Breaker;
     this.mutate((data) => {
       const now = this.clock();
@@ -243,7 +260,8 @@ export class Health {
     return result;
   }
 
-  success(cli: string): void {
+  success(cli: string, account?: string): void {
+    cli = accountCli(cli, account);
     this.mutate((data) => {
       if (data.breakers[cli]) {
         data.breakers[cli] = { fails: 0, openUntil: 0, cooldownMs: 0, closedAt: this.clock() };

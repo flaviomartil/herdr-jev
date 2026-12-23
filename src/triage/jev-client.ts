@@ -204,6 +204,10 @@ export class ResilientJevClient {
     return this.deadlineMs;
   }
 
+  get modelId(): string {
+    return this.model;
+  }
+
   clearCache(): void {
     this.cache.clear();
   }
@@ -257,6 +261,7 @@ export class ResilientJevClient {
     questions: Q,
     signal?: AbortSignal,
     onLate?: LateHandler<Q>,
+    onLateSettled?: () => void,
   ): Promise<JevOutcome<Q>> {
     let payloadObj: { [key: string]: JsonValue } | undefined;
     if (typeof state === "object" && state !== null) {
@@ -317,9 +322,13 @@ export class ResilientJevClient {
               fromCache: false,
             };
             this.cache.set(key, lateOutcome);
-            onLate?.(lateOutcome);
+            try {
+              onLate?.(lateOutcome);
+            } finally {
+              onLateSettled?.();
+            }
           },
-          () => {},
+          () => onLateSettled?.(),
         ).catch(() => {});
       } else {
         inflight.catch(() => {});

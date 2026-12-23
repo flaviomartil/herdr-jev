@@ -41,9 +41,9 @@ echo '{"state":"blocked","stateConfidence":0.92,"attention":"now","attentionScor
   process.env.HERDR_JEV_BIN = fakeBin;
 
   office._testHooks.roster.people = [
-    { id: "p1", revision: 1, status: "blocked", cwd: "/test" },
-    { id: "p2", revision: 1, status: "idle", cwd: "/test" },
-    { id: "p3", revision: 1, status: "working", cwd: "/test" }
+    { id: "p1", name: "Ada", kind: "codex", since: Date.now() - 5000, revision: 1, status: "blocked", cwd: "/test" },
+    { id: "p2", name: "Bob", kind: "codex", since: Date.now() - 5000, revision: 1, status: "idle", cwd: "/test" },
+    { id: "p3", name: "Cy", kind: "codex", since: Date.now() - 5000, revision: 1, status: "working", cwd: "/test" }
   ];
 
   office._testHooks.classifyCountMinute = 0;
@@ -65,7 +65,7 @@ echo '{"state":"blocked","stateConfidence":0.92,"attention":"now","attentionScor
   expect(office._testHooks.classifyCountMinute).toBe(3);
 
   office._testHooks.classifyCountMinute = 20;
-  office._testHooks.roster.people.push({ id: "p4", revision: 1, status: "working", cwd: "/test" });
+  office._testHooks.roster.people.push({ id: "p4", name: "Dee", kind: "codex", since: Date.now() - 5000, revision: 1, status: "working", cwd: "/test" });
   await pollJevClassify();
   expect(office._testHooks.classifyCountMinute).toBe(20);
 

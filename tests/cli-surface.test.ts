@@ -53,14 +53,26 @@ describe("simplified human CLI surface and herdr-plugin.toml", () => {
     }
   });
 
-  test("herdr-jev --help shows only the 8 everyday commands while hidden plumbing commands still run", () => {
+  test("a thrown error prints one clean line without a stack trace", () => {
+    const root = mkdtempSync(join(tmpdir(), "jev-cli-error-"));
+    try {
+      const result = runCli(["delegation", "use", "bogus"], makeIsolatedEnv(root));
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("error: Unknown delegation preset: bogus");
+      expect(result.stderr).not.toMatch(/^\s+at /m);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("herdr-jev --help shows only the 9 everyday commands while hidden plumbing commands still run", () => {
     const root = mkdtempSync(join(tmpdir(), "jev-cli-surface-"));
     try {
       const env = makeIsolatedEnv(root);
       const help = runCli(["--help"], env);
       expect(help.status).toBe(0);
 
-      for (const visible of ["setup", "radar", "status", "pin", "route", "daily", "review", "models"]) {
+      for (const visible of ["setup", "radar", "status", "pin", "route", "routes", "daily", "review", "models"]) {
         expect(help.stdout).toMatch(new RegExp(`^\\s{2}${visible}\\b`, "m"));
       }
       for (const hidden of [
@@ -97,6 +109,7 @@ describe("simplified human CLI surface and herdr-plugin.toml", () => {
         "radar",
         "review",
         "route",
+        "routes",
         "setup",
         "status",
       ]);
