@@ -165,18 +165,16 @@ function unlinkIfCorruptAndStale(
   }
 }
 
-function tryReclaimStaleLock(
+export function withReclaimGuard(
   lockPath: string,
-  localPid: number,
-  localHostname: string,
-  isPidAlive: (pid: number) => PidLiveness,
-  corruptGraceMs: number,
-  now: () => number,
+  run: () => boolean,
+  deps: FileLockDeps = {},
 ): boolean {
-  const preCheck = inspectLockStatus(lockPath, localHostname, isPidAlive, corruptGraceMs, now);
-  if (preCheck === "missing") return true;
-  if (preCheck === "live") return false;
-
+  const localPid = deps.pid ?? process.pid;
+  const localHostname = deps.hostname ?? osHostname();
+  const isPidAlive = deps.isPidAlive ?? defaultIsPidAlive;
+  const now = deps.now ?? Date.now;
+  const corruptGraceMs = deps.corruptGraceMs ?? DEFAULT_CORRUPT_GRACE_MS;
   const reclaimPath = `${lockPath}.reclaim`;
   const guardPayload: FileLockPayload = {
     pid: localPid,
@@ -195,18 +193,39 @@ function tryReclaimStaleLock(
   }
 
   try {
-    const status = inspectLockStatus(lockPath, localHostname, isPidAlive, corruptGraceMs, now);
-    if (status === "missing") return true;
-    if (status === "live") return false;
-    try {
-      unlinkSync(lockPath);
-      return true;
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code === "ENOENT";
-    }
+    return run();
   } finally {
     releaseFence(reclaimPath, guardPayload.nonce, guard.ino);
   }
+}
+
+function tryReclaimStaleLock(
+  lockPath: string,
+  localPid: number,
+  localHostname: string,
+  isPidAlive: (pid: number) => PidLiveness,
+  corruptGraceMs: number,
+  now: () => number,
+): boolean {
+  const preCheck = inspectLockStatus(lockPath, localHostname, isPidAlive, corruptGraceMs, now);
+  if (preCheck === "missing") return true;
+  if (preCheck === "live") return false;
+
+  return withReclaimGuard(
+    lockPath,
+    () => {
+      const status = inspectLockStatus(lockPath, localHostname, isPidAlive, corruptGraceMs, now);
+      if (status === "missing") return true;
+      if (status === "live") return false;
+      try {
+        unlinkSync(lockPath);
+        return true;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === "ENOENT";
+      }
+    },
+    { pid: localPid, hostname: localHostname, isPidAlive, corruptGraceMs, now },
+  );
 }
 
 export function releaseFence(lockPath: string, nonce: string, expectedIno?: number): boolean {

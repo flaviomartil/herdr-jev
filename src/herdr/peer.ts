@@ -25,12 +25,13 @@ export async function resolvePeerStage(input: { prompt: string; source: ClientKi
   const triage = await triageTaskWithJev(input.prompt);
   const delegated = resolveDelegatedClient(input.source, role, { triage, config });
   const client = input.target ?? delegated.client;
+  const delegatedAccount = input.target ? undefined : delegated.account;
   if (!input.target && delegated.allExhausted) {
     throw new Error(`All configured peer and source harnesses are quota exhausted for role ${role}`);
   }
   if (!BASE_CLIENTS.includes(client as any) && !loadClientAliases()[client]) throw new Error(`Unknown peer harness: ${client}`);
   const base = resolveBaseClientKind(client);
-  if (base === "codex" && hasExhaustedUsageQuota("codex")) throw new Error("Codex account quota is exhausted in a fresh usage observation; select another permitted peer");
+  if (base === "codex" && !delegatedAccount && hasExhaustedUsageQuota("codex")) throw new Error("Codex account quota is exhausted in a fresh usage observation; select another permitted peer");
   if (base === "kiro" && !input.model?.trim()) throw new Error("Kiro peer requires a verified model from kiro-cli chat --list-models --format json");
   const isDifferentClient = base !== resolveBaseClientKind(input.source);
   const stageEffort = input.effort ?? (isDifferentClient || role === "reader" ? undefined : triage.effort);
@@ -39,7 +40,7 @@ export async function resolvePeerStage(input: { prompt: string; source: ClientKi
     : resolveStageSpec(client, role, stageEffort as ReasoningEffort | undefined);
   if (input.model) stage.model = input.model;
   stage.client = client;
-  if (!input.target && delegated.account) (stage as StageSpec).account = delegated.account;
+  if (delegatedAccount) (stage as StageSpec).account = delegatedAccount;
   if (input.effort && !["codex", "claude", "antigravity"].includes(base)) throw new Error(`Explicit effort is unsupported by ${client}`);
   return { client, stage, triage };
 }

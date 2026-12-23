@@ -63,7 +63,7 @@ function declaredAccounts(opts?: AccountLookupOptions): AccountsConfig {
 
 export function listAccounts(base: BaseClientKind | string, opts?: AccountLookupOptions): string[] {
   const named = declaredAccounts(opts)[base as BaseClientKind] ?? {};
-  return [DEFAULT_ACCOUNT, ...Object.keys(named).sort()];
+  return [DEFAULT_ACCOUNT, ...Object.keys(named).sort((a, b) => a.localeCompare(b))];
 }
 
 export function accountEnv(base: BaseClientKind | string, name: string, opts?: AccountLookupOptions): Record<string, string> {

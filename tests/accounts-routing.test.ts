@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { setInstalledClientsScanner, resolveTierTarget } from "../src/config/quota-health.js";
 import { availableDelegationClients, parseCrossHarnessConfig, resolveDelegatedClient } from "../src/delegation/cross-harness.js";
 import { Health } from "../src/failover/health.js";
@@ -247,6 +248,47 @@ describe("resolveDelegatedClient fallback order", () => {
   });
 });
 
+describe("resolveDelegatedClient with cross-harness disabled", () => {
+  const config = parseCrossHarnessConfig("disabled");
+  const run = (extra: Record<string, unknown> = {}, role: "advisor" | "implementer" = "advisor") =>
+    resolveDelegatedClient("claude", role, { config, configDir, installedClients: ["claude", "codex"], ...extra } as Parameters<typeof resolveDelegatedClient>[2]);
+  const TODAY = { client: "claude", delegated: false, reason: "Cross-harness disabled: self-delegating within claude" };
+
+  it("a locked source CLI moves to a healthy declared account of the same CLI, never to another CLI", () => {
+    declareAccounts(WORK);
+    health.lock("claude/*", "quota", NOW + HOUR);
+    const target = run();
+    expect(target.client).toBe("claude");
+    expect(target.account).toBe("work");
+    expect(target.delegated).toBe(false);
+    expect(target.allExhausted).toBeUndefined();
+    expect(target.reason).toContain("claude@work");
+  });
+
+  it("a healthy source CLI stays on the default account", () => {
+    declareAccounts(WORK);
+    expect(run()).toEqual(TODAY);
+  });
+
+  it("every account exhausted keeps today's result", () => {
+    declareAccounts(WORK);
+    health.lock("claude/*", "quota", NOW + 3 * HOUR);
+    health.lock("claude@work/*", "quota", NOW + HOUR);
+    expect(run()).toEqual(TODAY);
+  });
+
+  it("with no accounts declared a locked source keeps today's result", () => {
+    health.lock("claude/*", "quota", NOW + HOUR);
+    expect(run()).toEqual(TODAY);
+  });
+
+  it("accounts of another CLI are not used for the source CLI", () => {
+    declareAccounts({ codex: { second: { env: { CODEX_HOME: "/srv/codex-second-fixture" } } } });
+    health.lock("claude/*", "quota", NOW + HOUR);
+    expect(run()).toEqual(TODAY);
+  });
+});
+
 describe("resolveDelegatedClient mapped mode accounts", () => {
   const run = (mapping: string, extra: Record<string, unknown> = {}) =>
     resolveDelegatedClient("claude", "implementer", { config: parseCrossHarnessConfig(mapping), configDir, installedClients: ["claude", "codex", "kimi"], ...extra } as Parameters<typeof resolveDelegatedClient>[2]);
@@ -354,6 +396,72 @@ describe("planner carries the chosen account", () => {
     declareAccounts(WORK);
     const withAccount = planExecution("t", "claude", triage, base);
     expect(withAccount.stages.find((stage) => stage.role === "advisor")?.account).toBe("work");
+  });
+});
+
+describe("resolvePeerStage and the default Codex usage observation", () => {
+  const REPO_DIR = resolve(import.meta.dir, "..");
+  const CODEX_SECOND = { codex: { second: { env: { CODEX_HOME: "/srv/codex-second-fixture" } } } };
+  const SCRIPT = [
+    `import { setInstalledClientsScanner } from ${JSON.stringify(join(REPO_DIR, "src/config/quota-health.ts"))};`,
+    `import { resolvePeerStage } from ${JSON.stringify(join(REPO_DIR, "src/herdr/peer.ts"))};`,
+    "setInstalledClientsScanner(() => JSON.parse(process.argv[3]));",
+    "try {",
+    "  const peer = await resolvePeerStage(JSON.parse(process.argv[2]));",
+    "  console.log(JSON.stringify({ client: peer.client, account: peer.stage.account ?? null }));",
+    "} catch (error) {",
+    "  console.log(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));",
+    "}",
+  ].join("\n");
+
+  function peerWithExhaustedDefaultUsage(input: Record<string, unknown>, installed: string[]): { client?: string; account?: string | null; error?: string } {
+    const home = mkdtempSync(join(tmpdir(), "jev-accr-home-"));
+    const scripts = mkdtempSync(join(tmpdir(), "jev-accr-script-"));
+    try {
+      const usageDir = join(home, ".local", "state", "herdr", "plugins", "herdr-agent-usage");
+      mkdirSync(usageDir, { recursive: true });
+      const now = Math.floor(Date.now() / 1000);
+      writeFileSync(join(usageDir, "codex-app-server.json"), JSON.stringify({ account_id: "acct", fetched_at_unix: now, windows: [{ remaining_percent: 0, resets_at: now + 3600 }] }));
+      const script = join(scripts, "peer.ts");
+      writeFileSync(script, SCRIPT);
+      const run = spawnSync(process.execPath, [script, JSON.stringify(input), JSON.stringify(installed)], {
+        cwd: REPO_DIR,
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          HOME: home,
+          USERPROFILE: home,
+          HERDR_JEV_CONFIG_DIR: configDir,
+          HERDR_JEV_STATE_DIR: stateDir,
+          HERDR_JEV_HEALTH_DIR: stateDir,
+          HERDR_JEV_TEST_GUARD: "1",
+          AI_HARNESS_TEST_GUARD: "1",
+          HERDR_JEV_NO_TELEMETRY: "1",
+        },
+      });
+      return JSON.parse(run.stdout.trim().split("\n").at(-1) ?? "{}");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(scripts, { recursive: true, force: true });
+    }
+  }
+
+  const input = { source: "codex", role: "implementer", prompt: "Implement the change", crossHarness: "auto" };
+
+  it("a peer moved onto a named Codex account is not refused for the default account's usage", () => {
+    declareAccounts(CODEX_SECOND);
+    expect(peerWithExhaustedDefaultUsage(input, ["codex"])).toEqual({ client: "codex", account: "second" });
+  });
+
+  it("an explicit Codex target is still refused when the default account usage is exhausted", () => {
+    declareAccounts(CODEX_SECOND);
+    const refused = peerWithExhaustedDefaultUsage({ ...input, source: "claude", target: "codex" }, ["codex", "claude"]);
+    expect(refused.error).toContain("Codex account quota is exhausted");
+  });
+
+  it("without a declared account the exhausted default usage still refuses the peer", () => {
+    const refused = peerWithExhaustedDefaultUsage(input, ["codex"]);
+    expect(refused.error).toContain("quota exhausted");
   });
 });
 

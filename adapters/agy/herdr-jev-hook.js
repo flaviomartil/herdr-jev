@@ -401,17 +401,23 @@ export function appendNormalizedEvents(normalized, options = {}) {
 
 const QUOTA_FAILURE = /RESOURCE_EXHAUSTED|quota|usage limit|\b429\b/i;
 
+function herdrJevBin() {
+  return process.env.HERDR_JEV_BIN?.trim() || "herdr-jev";
+}
+
+function launchHerdrJev(args, run = spawn) {
+  const child = run(herdrJevBin(), args, { detached: true, stdio: "ignore", windowsHide: true });
+  child.on("error", () => {});
+  child.unref();
+}
+
 export function observeQuotaFailure(payload, options = {}) {
   try {
     if (payload?.hookEventName !== "Stop") return false;
     const errorText = nonEmptyString(payload.error);
     const model = nonEmptyString(payload.modelName);
     if (!errorText || !model || !QUOTA_FAILURE.test(errorText)) return false;
-    const launch = options.observe ?? ((args) => {
-      const child = spawn("herdr-jev", args, { detached: true, stdio: "ignore", windowsHide: true });
-      child.on("error", () => {});
-      child.unref();
-    });
+    const launch = options.observe ?? ((args) => launchHerdrJev(args, options.spawn));
     launch([
       "health",
       "observe",

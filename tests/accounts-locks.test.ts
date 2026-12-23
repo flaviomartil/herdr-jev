@@ -94,11 +94,49 @@ describe("locks are per account", () => {
 });
 
 describe("health cli --account", () => {
+  let configDir: string;
+  beforeEach(() => {
+    configDir = mkdtempSync(join(tmpdir(), "jev-acct-cfg-"));
+    writeFileSync(join(configDir, "routing.json"), JSON.stringify({ accounts: { claude: { work: { env: { CLAUDE_CONFIG_DIR: "/srv/claude-work-fixture" } } } } }));
+  });
+  afterEach(() => rmSync(configDir, { recursive: true, force: true }));
   const run = (argv: string[]) => {
     const out: string[] = [];
-    const code = healthMain(argv, { HERDR_JEV_HEALTH_DIR: healthDir }, (l) => out.push(l));
+    const code = healthMain(argv, { HERDR_JEV_HEALTH_DIR: healthDir, HERDR_JEV_CONFIG_DIR: configDir }, (l) => out.push(l));
     return { code, last: out.length ? JSON.parse(out.at(-1)!) : undefined };
   };
+  const lockouts = () => Object.keys(new Health({ env: { HERDR_JEV_HEALTH_DIR: healthDir } }).read().lockouts);
+
+  it("an undeclared account is refused by every subcommand that takes --account and writes nothing", () => {
+    const until = String(Date.now() + HOUR);
+    const attempts = [
+      ["lock", "--key", "claude/claude-opus-5-5", "--account", "wrok", "--until", until],
+      ["check", "--key", "claude/claude-opus-5-5", "--account", "wrok"],
+      ["clear", "--key", "claude/claude-opus-5-5", "--account", "wrok"],
+      ["observe", "--cli", "claude", "--model", "claude-sonnet-5-5", "--account", "wrok", "--text", "Claude AI usage limit reached|1794003600"],
+    ];
+    for (const argv of attempts) {
+      const result = run(argv);
+      expect(result.code).toBe(2);
+      expect(result.last.error).toContain('account "wrok" is not declared for claude');
+      expect(result.last.error).toContain("work");
+    }
+    expect(lockouts()).toEqual([]);
+  });
+
+  it("an account declared for another CLI does not count for this one", () => {
+    const result = run(["lock", "--key", "codex/gpt-5-5", "--account", "work"]);
+    expect(result.code).toBe(2);
+    expect(result.last.error).toContain('account "work" is not declared for codex');
+    expect(lockouts()).toEqual([]);
+  });
+
+  it("the default account and no account stay as they are", () => {
+    const until = String(Date.now() + HOUR);
+    expect(run(["lock", "--key", "codex/gpt-5-5", "--account", "default", "--until", until]).code).toBe(0);
+    expect(run(["lock", "--key", "codex/gpt-5-4", "--until", until]).code).toBe(0);
+    expect(lockouts().sort()).toEqual(["codex/gpt-5-4", "codex/gpt-5-5"]);
+  });
 
   it("lock, check and clear address the account key", () => {
     expect(run(["lock", "--key", "claude/claude-opus-5-5", "--account", "work", "--until", String(Date.now() + HOUR)]).code).toBe(0);

@@ -4,6 +4,7 @@ import { homedir, hostname } from "node:os";
 import { join, sep } from "node:path";
 import { expireStaleReviews, type ExpiredReview } from "../harness/backend/local/review-store.js";
 import { readBoundedEvents } from "../panes/event-reader.js";
+import { withReclaimGuard } from "./file-lock.js";
 import { isProcessAlive } from "./overview.js";
 import { resolveStateDir } from "./state-dir.js";
 
@@ -54,10 +55,16 @@ function realDirectory(path: string): string | null {
   }
 }
 
+const TRAILING_SEPARATORS = sep === "\\" ? /[\\/]+$/ : /\/+$/;
+
 export function assertPrunableStateDir(dir: string, home: string = homedir()): string {
+  const given = dir.replace(TRAILING_SEPARATORS, "") || dir;
+  let linked = false;
+  try { linked = lstatSync(given).isSymbolicLink(); } catch {}
+  if (linked) throw new Error("state_dir_unsafe");
   let real: string;
   try {
-    real = realpathSync(dir);
+    real = realpathSync(given);
   } catch {
     throw new Error("state_dir_not_herdr_jev");
   }
@@ -129,8 +136,8 @@ function planRuns(stateDir: string, now: number, isAlive: (pid: number) => boole
     .map((run) => ({ path: run.path, bytes: run.bytes }));
 }
 
-function lockFree(path: string): boolean {
-  return spawnSync("flock", ["--nonblock", path, "true"], { stdio: "ignore" }).status === 0;
+function lockFree(flock: string, path: string): boolean {
+  return spawnSync(flock, ["--nonblock", path, "true"], { stdio: "ignore" }).status === 0;
 }
 
 function dispatchHolderDead(path: string, isAlive: (pid: number) => boolean): boolean {
@@ -141,12 +148,12 @@ function dispatchHolderDead(path: string, isAlive: (pid: number) => boolean): bo
   return typeof pid === "number" && Number.isInteger(pid) && pid > 0 && !isAlive(pid);
 }
 
-function planLocks(stateDir: string, now: number, isAlive: (pid: number) => boolean, skipped: string[]): { emptyLocks: PruneItem[]; deadDispatch: PruneItem[] } {
+function planLocks(stateDir: string, now: number, isAlive: (pid: number) => boolean, skipped: string[]): { emptyLocks: PruneItem[]; deadDispatch: PruneItem[]; flock: string | null } {
   const emptyLocks: PruneItem[] = [];
   const deadDispatch: PruneItem[] = [];
   const root = realDirectory(join(stateDir, "peer-locks"));
-  if (!root) return { emptyLocks, deadDispatch };
-  const flock = Boolean(Bun.which("flock"));
+  if (!root) return { emptyLocks, deadDispatch, flock: null };
+  const flock = Bun.which("flock");
   let skippedEmpty = false;
   for (const name of readdirSync(root).sort()) {
     if (!LOCK_NAME.test(name)) continue;
@@ -158,13 +165,13 @@ function planLocks(stateDir: string, now: number, isAlive: (pid: number) => bool
     if (stat.size === 0) {
       if (age <= LOCK_MIN_AGE_MS) continue;
       if (!flock) { skippedEmpty = true; continue; }
-      if (lockFree(path)) emptyLocks.push({ path, bytes: 0 });
+      if (lockFree(flock, path)) emptyLocks.push({ path, bytes: 0 });
     } else if (name.endsWith(".dispatch") && stat.size <= MAX_DISPATCH_BYTES && age > DISPATCH_MIN_AGE_MS && dispatchHolderDead(path, isAlive)) {
       deadDispatch.push({ path, bytes: stat.size });
     }
   }
   if (skippedEmpty) skipped.push("flock_unavailable: empty locks kept");
-  return { emptyLocks, deadDispatch };
+  return { emptyLocks, deadDispatch, flock };
 }
 
 function runStillRemovable(path: string, now: number, isAlive: (pid: number) => boolean): boolean {
@@ -183,15 +190,19 @@ function removeRun(path: string, now: number, isAlive: (pid: number) => boolean)
   return true;
 }
 
-function removeEmptyLock(path: string): void {
-  const result = spawnSync("flock", ["--nonblock", path, "sh", "-c", REMOVE_EMPTY_LOCK, "sh", path], { stdio: "ignore" });
+function removeEmptyLock(flock: string, path: string): void {
+  const result = spawnSync(flock, ["--nonblock", path, "sh", "-c", REMOVE_EMPTY_LOCK, "sh", path], { stdio: "ignore" });
   if (result.status !== 0) throw new Error("lock_held_or_changed");
 }
 
 function removeDeadDispatch(path: string, expected: PruneItem, isAlive: (pid: number) => boolean): void {
-  const stat = lstatSync(path);
-  if (!stat.isFile() || stat.size !== expected.bytes || !dispatchHolderDead(path, isAlive)) throw new Error("dispatch_changed");
-  unlinkSync(path);
+  const removed = withReclaimGuard(path, () => {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.size !== expected.bytes || !dispatchHolderDead(path, isAlive)) return false;
+    unlinkSync(path);
+    return true;
+  });
+  if (!removed) throw new Error("dispatch_changed");
 }
 
 function settle(kind: string, items: PruneItem[], remove: (item: PruneItem) => void | boolean, failures: PruneFailure[], skipped: string[]): PruneItem[] {
@@ -216,6 +227,7 @@ export function pruneState(options: StatePruneOptions = {}): StatePruneReport {
   let runs = planRuns(stateDir, now, isAlive, options.keepNewestRuns ?? RUN_KEEP_NEWEST);
   const locks = planLocks(stateDir, now, isAlive, skipped);
   let { emptyLocks, deadDispatch } = locks;
+  const { flock } = locks;
   let reviews: ExpiredReview[] = [];
   const apply = options.apply === true;
   try {
@@ -225,7 +237,7 @@ export function pruneState(options: StatePruneOptions = {}): StatePruneReport {
   }
   if (apply) {
     runs = settle("runs", runs, (item) => { options.beforeRemove?.(item); return removeRun(item.path, now, isAlive); }, failures, skipped);
-    emptyLocks = settle("emptyLocks", emptyLocks, (item) => removeEmptyLock(item.path), failures, skipped);
+    if (flock) emptyLocks = settle("emptyLocks", emptyLocks, (item) => removeEmptyLock(flock, item.path), failures, skipped);
     deadDispatch = settle("deadDispatch", deadDispatch, (item) => removeDeadDispatch(item.path, item, isAlive), failures, skipped);
   }
   const items = runs.length + emptyLocks.length + deadDispatch.length + reviews.length;

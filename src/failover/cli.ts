@@ -1,5 +1,7 @@
+import { listAccounts } from "../config/accounts.js";
+import { resolveBaseClientKind } from "../config/aliases.js";
 import { observeFailure } from "./failover.js";
-import { ACCOUNT_NAME, accountCli, Health, normalizeLockModel } from "./health.js";
+import { ACCOUNT_NAME, accountCli, DEFAULT_ACCOUNT, Health, normalizeLockModel } from "./health.js";
 import type { LockReason } from "./health.js";
 
 const REASONS = ["quota", "overload", "auth", "model_gone", "proxy_down"];
@@ -7,6 +9,13 @@ const REASONS = ["quota", "overload", "auth", "model_gone", "proxy_down"];
 function flag(argv: string[], name: string): string | undefined {
   const at = argv.indexOf(`--${name}`);
   return at >= 0 ? argv[at + 1] : undefined;
+}
+
+function undeclaredAccount(cli: string, account: string | undefined, env: NodeJS.ProcessEnv): string | null {
+  if (!account || account === DEFAULT_ACCOUNT) return null;
+  const declared = listAccounts(resolveBaseClientKind(cli), { configDir: env.HERDR_JEV_CONFIG_DIR }).filter((name) => name !== DEFAULT_ACCOUNT);
+  if (declared.includes(account)) return null;
+  return `account "${account}" is not declared for ${cli}${declared.length > 0 ? ` (declared: ${declared.join(", ")})` : ""}`;
 }
 
 const USAGE = "usage: herdr-jev health <check|lock|clear|gc> --key cli/model [--account name] [--reason r] [--until ms] | health observe --cli c --model m [--account name] --text failure-text";
@@ -35,6 +44,11 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env, write
       write(JSON.stringify({ error: "health observe needs --cli, --model and --text" }));
       return 2;
     }
+    const observeError = undeclaredAccount(cli, account, env);
+    if (observeError) {
+      write(JSON.stringify({ error: observeError }));
+      return 2;
+    }
     write(JSON.stringify({ ok: true, locked: observeFailure(health, { cli, model, ...(account ? { account } : {}) }, text, Date.now()) }));
     return 0;
   }
@@ -48,6 +62,11 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env, write
     return 2;
   }
   const [cli, ...model] = key.split("/");
+  const keyError = undeclaredAccount(cli!.split("@")[0]!, account, env);
+  if (keyError) {
+    write(JSON.stringify({ error: keyError }));
+    return 2;
+  }
   if (sub === "check") {
     const lock = health.lockoutFor(cli!, model.join("/"));
     write(JSON.stringify(lock ? { locked: true, reason: lock.reason, until: lock.until ?? null } : { locked: false }));

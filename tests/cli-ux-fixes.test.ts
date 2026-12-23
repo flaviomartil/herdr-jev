@@ -11,6 +11,7 @@ function isolatedEnv(root: string, extra: NodeJS.ProcessEnv = {}): NodeJS.Proces
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     HOME: join(root, "home"),
+    USERPROFILE: join(root, "home"),
     HERDR_JEV_CONFIG_DIR: join(root, "config"),
     HERDR_JEV_STATE_DIR: join(root, "state"),
     HERDR_JEV_TEST_GUARD: "1",
@@ -21,6 +22,13 @@ function isolatedEnv(root: string, extra: NodeJS.ProcessEnv = {}): NodeJS.Proces
   delete env.HERDR_ENV;
   return env;
 }
+
+test("the isolated env points HOME and USERPROFILE at the same temp home", () => {
+  const root = join(tmpdir(), "jev-ux-fixes-env-check");
+  const env = isolatedEnv(root);
+  expect(env.HOME).toBe(join(root, "home"));
+  expect(env.USERPROFILE).toBe(env.HOME);
+});
 
 function runCli(args: string[], env: NodeJS.ProcessEnv, bin = false) {
   return spawnSync("bun", ["run", bin ? "bin/herdr-jev.js" : "src/cli.ts", ...args], { cwd: REPO_DIR, env, encoding: "utf8" });

@@ -343,6 +343,17 @@ export function resolveDelegatedClient(
 
   // Mode 1: Disabled (strictly self-delegation)
   if (config.mode === "disabled") {
+    if (exhaustion(sourceClient, targetRole)) {
+      const account = healthyAccount([sourceClient], targetRole, []);
+      if (account) {
+        return {
+          client: account.client,
+          account: account.account,
+          delegated: false,
+          reason: `Cross-harness disabled: ${sourceClient} quota exhausted, using ${account.client}@${account.account}`,
+        };
+      }
+    }
     return {
       client: sourceClient,
       delegated: false,

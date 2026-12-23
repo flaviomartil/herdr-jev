@@ -235,6 +235,22 @@ describe("peer locks", () => {
     expect(existsSync(path)).toBe(false);
   });
 
+  test("a dead .dispatch is kept while a launcher holds its reclaim guard, and no guard is left behind after removal", () => {
+    const payload = JSON.stringify({ pid: deadPid(), hostname: hostname(), nonce: "n", createdAt: 1 });
+    const held = makeLock(`${HASH(40)}.dispatch`, 8 * DAY, payload);
+    const guard = `${held}.reclaim`;
+    writeFileSync(guard, JSON.stringify({ pid: process.pid, hostname: hostname(), nonce: "guard-nonce", createdAt: Date.now() }));
+    const blocked = prune({ apply: true });
+    expect(blocked.deadDispatch).toEqual([]);
+    expect(blocked.failures.map((failure) => [failure.kind, failure.target, failure.error])).toEqual([["deadDispatch", held, "dispatch_changed"]]);
+    expect(existsSync(held)).toBe(true);
+    expect(existsSync(guard)).toBe(true);
+    rmSync(guard);
+    expect(prune({ apply: true }).deadDispatch.map((item) => item.path)).toEqual([held]);
+    expect(existsSync(held)).toBe(false);
+    expect(existsSync(guard)).toBe(false);
+  });
+
   test("a non-empty .dispatch with a live holder is kept", () => {
     const payload = JSON.stringify({ pid: process.pid, hostname: hostname(), nonce: "n", createdAt: 1 });
     const path = makeLock(`${HASH(6)}.dispatch`, 30 * DAY, payload);
@@ -409,6 +425,25 @@ describe("guard", () => {
 
   test("accepts a directory with a runs, peer-locks or local-harness subdirectory", () => {
     expect(assertPrunableStateDir(stateDir)).toBeTruthy();
+  });
+
+  test("refuses a state directory that is itself a symlink, with or without a trailing slash", () => {
+    const holder = mkdtempSync(join(tmpdir(), "herdr-jev-linkdir-"));
+    try {
+      const link = join(holder, "state-link");
+      symlinkSync(stateDir, link);
+      expect(() => assertPrunableStateDir(link)).toThrow("state_dir_unsafe");
+      expect(() => assertPrunableStateDir(`${link}/`)).toThrow("state_dir_unsafe");
+      expect(() => assertPrunableStateDir(`${link}//`)).toThrow("state_dir_unsafe");
+      process.env.HERDR_JEV_STATE_DIR = link;
+      expect(() => prune({ apply: true })).toThrow("state_dir_unsafe");
+    } finally {
+      rmSync(holder, { recursive: true, force: true });
+    }
+  });
+
+  test("accepts the real directory with a trailing slash", () => {
+    expect(assertPrunableStateDir(`${stateDir}/`)).toBe(stateDir);
   });
 });
 

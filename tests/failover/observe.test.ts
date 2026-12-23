@@ -283,6 +283,55 @@ test("the agy hook launches observe for a quota stop and stays silent otherwise"
   expect(calls).toHaveLength(1);
 });
 
+function withHerdrJevBin(value: string | undefined, run: () => void) {
+  const prev = process.env.HERDR_JEV_BIN;
+  if (value === undefined) delete process.env.HERDR_JEV_BIN;
+  else process.env.HERDR_JEV_BIN = value;
+  try {
+    run();
+  } finally {
+    if (prev === undefined) delete process.env.HERDR_JEV_BIN;
+    else process.env.HERDR_JEV_BIN = prev;
+  }
+}
+
+function recordingSpawn() {
+  const launched: Array<{ command: string; args: string[] }> = [];
+  const spawn = (command: string, args: string[]) => {
+    launched.push({ command, args });
+    return { on: () => undefined, unref: () => undefined };
+  };
+  return { launched, spawn };
+}
+
+test("the agy hook launches the binary named by HERDR_JEV_BIN, trimmed, read at call time", () => {
+  const stop = { hookEventName: "Stop", modelName: "gemini-4-hydrogen-xhigh", error: AGY_QUOTA };
+  const first = recordingSpawn();
+  withHerdrJevBin("  /opt/jev/bin/herdr-jev-custom  ", () => {
+    expect(observeQuotaFailure(stop, { spawn: first.spawn })).toBe(true);
+  });
+  expect(first.launched).toHaveLength(1);
+  expect(first.launched[0].command).toBe("/opt/jev/bin/herdr-jev-custom");
+  expect(first.launched[0].args.slice(0, 4)).toEqual(["health", "observe", "--cli", "agy"]);
+  const second = recordingSpawn();
+  withHerdrJevBin("/opt/jev/bin/other", () => {
+    expect(observeQuotaFailure(stop, { spawn: second.spawn })).toBe(true);
+  });
+  expect(second.launched[0].command).toBe("/opt/jev/bin/other");
+});
+
+test("the agy hook falls back to herdr-jev when HERDR_JEV_BIN is unset or blank", () => {
+  const stop = { hookEventName: "Stop", modelName: "gemini-4-hydrogen-xhigh", error: AGY_QUOTA };
+  for (const value of [undefined, "", "   "]) {
+    const rec = recordingSpawn();
+    withHerdrJevBin(value, () => {
+      expect(observeQuotaFailure(stop, { spawn: rec.spawn })).toBe(true);
+    });
+    expect(rec.launched).toHaveLength(1);
+    expect(rec.launched[0].command).toBe("herdr-jev");
+  }
+});
+
 test("the agy hook never throws when launching fails or the binary is missing", () => {
   const stop = { hookEventName: "Stop", modelName: "m", error: AGY_QUOTA };
   expect(observeQuotaFailure(stop, { observe: () => { throw new Error("boom"); } })).toBe(false);
