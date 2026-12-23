@@ -3,6 +3,10 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { accountEnv, withoutAccountEnv } from "../config/accounts.js";
+import { resolveBaseClientKind } from "../config/aliases.js";
+import { observeTerminalError } from "../failover/failover.js";
+import { Health } from "../failover/health.js";
 import { AGY_AUTH_EARLY } from "../failover/outcome/agy.js";
 import { bypassEnabled, resolveAntigravityModel } from "../herdr/launcher.js";
 import { killChildTree, killProcessTree, SPAWN_DETACHED } from "../herdr/process-tree.js";
@@ -68,8 +72,8 @@ function codexTarget(model: string, deps: InvocationDeps): { profile?: string; m
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/\-[\]]{0,80}$/;
 const EFFORT = /^(low|medium|high|xhigh|max|minimal)$/;
 
-export function codexProfileExists(name: string, home = homedir()): boolean {
-  return existsSync(join(home, ".codex", `${name}.config.toml`));
+export function codexProfileExists(name: string, home = homedir(), codexHome?: string): boolean {
+  return existsSync(join(codexHome?.trim() || join(home, ".codex"), `${name}.config.toml`));
 }
 
 export function buildInvocation(input: InvocationInput, deps: InvocationDeps = {}): Invocation {
@@ -131,6 +135,7 @@ export interface WorkerOptions {
   runId: string;
   cli: WorkerCli;
   model: string;
+  account?: string;
   effort?: string;
   role?: RoleKind;
   profile?: WorkerProfile;
@@ -289,12 +294,31 @@ function collectResult(resultFile: string, raw: string[]): string {
   return text;
 }
 
+export function terminalLineTracker(): { note: (text: string, fromStdout: boolean) => void; get: () => string } {
+  const last = { out: "", err: "" };
+  return {
+    note: (text, fromStdout) => {
+      if (text.trim()) last[fromStdout ? "out" : "err"] = text;
+    },
+    get: () => last.err || last.out,
+  };
+}
+
+function recordFailedExit(opts: WorkerOptions, env: NodeJS.ProcessEnv, output: string): void {
+  if (isTestGuardActive(env) && !env.HERDR_JEV_HEALTH_DIR && !env.XDG_STATE_HOME) return;
+  try {
+    observeTerminalError(new Health({ env }), { cli: opts.cli, model: opts.model, ...(opts.account ? { account: opts.account } : {}) }, output, Date.now());
+  } catch {
+    void 0;
+  }
+}
+
 export async function runWorker(opts: WorkerOptions): Promise<number> {
   return (await runWorkerDetailed(opts)).code;
 }
 
 import { createToolSpan, finishToolSpan, recordTraceSpan } from "../orchestration/trace.js";
-import { resolveStateDir as traceStateDir } from "../herdr/state-dir.js";
+import { isTestGuardActive, resolveStateDir as traceStateDir } from "../herdr/state-dir.js";
 
 function redactDiff(diff: string): string {
   const privateKeys = new Set<string>();
@@ -351,8 +375,16 @@ export async function runWorkerDetailed(opts: WorkerOptions): Promise<WorkerRepo
   }
 }
 
+function namedAccount(opts: WorkerOptions): string | undefined {
+  return opts.account && opts.account !== "default" ? opts.account : undefined;
+}
+
 async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
-  const env = opts.env ?? process.env;
+  const baseEnv = opts.env ?? process.env;
+  const account = namedAccount(opts);
+  const env: NodeJS.ProcessEnv = account
+    ? { ...baseEnv, ...accountEnv(resolveBaseClientKind(opts.cli), account, { configDir: baseEnv.HERDR_JEV_CONFIG_DIR }) }
+    : withoutAccountEnv(resolveBaseClientKind(opts.cli), baseEnv, { configDir: baseEnv.HERDR_JEV_CONFIG_DIR });
   const echo = opts.echo ?? ((line: string) => process.stdout.write(`${line}\n`));
   const prompt = readFileSync(opts.promptFile, "utf8");
   let invocation: Invocation;
@@ -362,7 +394,7 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
   try {
     mkdirSync(runDir(opts.runId, env), { recursive: true, mode: 0o700 });
     resetResult(resultFile);
-    invocation = buildInvocation({ cli: opts.cli, model: opts.model, effort: opts.effort, prompt, resultFile, role: opts.role, profile: opts.profile, briefFile: opts.briefFile, promptDir: join(runDir(opts.runId, env), "slim") }, { codexMap: opts.cli === "codex" ? loadCodexMap(env.HOME || homedir()) : undefined, codexProfileExists: (n) => codexProfileExists(n, env.HOME || homedir()), env });
+    invocation = buildInvocation({ cli: opts.cli, model: opts.model, effort: opts.effort, prompt, resultFile, role: opts.role, profile: opts.profile, briefFile: opts.briefFile, promptDir: join(runDir(opts.runId, env), "slim") }, { codexMap: opts.cli === "codex" ? loadCodexMap(env.HOME || homedir()) : undefined, codexProfileExists: (n) => codexProfileExists(n, env.HOME || homedir(), env.CODEX_HOME), env });
     cleanup = invocation.cleanup;
     argv = (opts.spawnArgv ?? safeSpawnArgv)(invocation.argv, { env });
   } catch (error) {
@@ -416,6 +448,7 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
     let outCount = 0;
     const tail: string[] = [];
     const raw: string[] = [];
+    const terminal = terminalLineTracker();
 
     appendEvent(opts.runId, {
       type: "start",
@@ -424,6 +457,7 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
       wrapperPid: process.pid,
       cli: opts.cli,
       model: opts.model,
+      ...(account ? { account } : {}),
       effort: opts.effort ?? null,
       argv: [bin, ...shownArgs],
       cwd: opts.cwd ?? process.cwd(),
@@ -470,6 +504,7 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
         if (raw.length > RAW_LINES) raw.shift();
       }
       tail.push(text);
+      terminal.note(text, fromStdout);
       if (opts.cli === "agy" && !authKilled && AGY_AUTH_EARLY.test(text)) stop("auth");
       if (tail.length > TAIL_LINES) tail.shift();
       if (outCount < MAX_OUT_EVENTS) {
@@ -538,6 +573,7 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
       if (opts.finalExit !== false) {
         appendEvent(opts.runId, { type: "exit", code: exitCode, signal, outcome, tail: joined.length > TAIL_CHARS ? joined.slice(-TAIL_CHARS) : joined, ...(result ? { result } : {}) }, env);
         reportHerdr(env, opts.cli, outcome === "done" ? "done" : "blocked", `${outcome} (${exitCode})`);
+        if (outcome === "failed") recordFailedExit(opts, env, terminal.get());
         if (!opts.telemetryOwned) {
           emitWorkerTelemetry({
             runId: opts.runId,

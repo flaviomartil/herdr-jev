@@ -97,3 +97,47 @@ test("live HUD redraw honors NO_COLOR and leaves the last terminal row in place"
     else process.env.NO_COLOR = original;
   }
 });
+
+test("HUD to a non-TTY stdout emits no escape sequences", async () => {
+  const saved = { NO_COLOR: process.env.NO_COLOR, FORCE_COLOR: process.env.FORCE_COLOR };
+  delete process.env.NO_COLOR;
+  delete process.env.FORCE_COLOR;
+  try {
+    let once = "";
+    await runHud({ once: true, stdout: { columns: 80, rows: 10, write: s => { once += s; } }, loadState: () => state });
+    expect(once).not.toContain("\x1b");
+    expect(once.length).toBeGreaterThan(0);
+
+    const stdin = new EventEmitter();
+    let live = "";
+    const finished = runHud({ stdin, stdout: { columns: 80, rows: 10, write: s => { live += s; } }, loadState: () => state });
+    stdin.emit("end");
+    await finished;
+    expect(live).not.toContain("\x1b");
+    expect(live.length).toBeGreaterThan(0);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test("HUD colours a TTY stdout and a FORCE_COLOR non-TTY stdout", async () => {
+  const saved = { NO_COLOR: process.env.NO_COLOR, FORCE_COLOR: process.env.FORCE_COLOR };
+  delete process.env.NO_COLOR;
+  try {
+    let tty = "";
+    await runHud({ once: true, stdout: { columns: 80, rows: 10, isTTY: true, write: s => { tty += s; } }, loadState: () => state });
+    expect(tty).toMatch(/\x1b\[[0-9;]*m/);
+    process.env.FORCE_COLOR = "1";
+    let forced = "";
+    await runHud({ once: true, stdout: { columns: 80, rows: 10, write: s => { forced += s; } }, loadState: () => state });
+    expect(forced).toMatch(/\x1b\[[0-9;]*m/);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});

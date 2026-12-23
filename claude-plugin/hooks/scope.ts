@@ -1,7 +1,7 @@
 import type { PluginOptions } from 'claude-code'
 
 import type { ScopeState } from '../types'
-import { runJson, safeTask } from './cli'
+import { parseJson, runJson, safeTask } from './cli'
 import type { CliResult, RunPort } from './cli'
 import { fit, isRecord } from './plan'
 
@@ -80,6 +80,8 @@ const SKILL_HEADER = 'The following skills are available for use with the Skill 
 const SELECT_TIMEOUT_MS = 8000
 const ROUTE_TIMEOUT_MS = 2000
 export const TURN_ROUTE_TIMEOUT_MS = 1200
+export const TURN_ROUTE_LATE_ENV = 'HERDR_JEV_ROUTE_LATE'
+export const TURN_ROUTE_LATE_KILL_MS = 5000
 const ROUTE_TEXT_LIMIT = 2000
 
 export function newReceipt(): Receipt {
@@ -268,6 +270,69 @@ export async function runTurnRoute(
 ): Promise<TurnRouteResult | null> {
   const ran = await runJson(run, { bin, cwd }, ['route-turn', '--client', 'claude', safeTask(fit(text, ROUTE_TEXT_LIMIT)), '--json'], timeoutMs)
   return ran.ok ? parseTurnRoute(ran.value) : null
+}
+
+export type SpawnChunk = { stream: 'stdout' | 'stderr'; text: string }
+
+export type SpawnPort = (request: {
+  argv: readonly string[]
+  cwd?: string
+  env?: Record<string, string>
+}) => AsyncGenerator<SpawnChunk, unknown>
+
+export type AfterPort = (ms: number, fn: () => void) => { cancel(): void }
+
+export function runTurnRouteLate(
+  run: RunPort,
+  spawn: SpawnPort,
+  after: AfterPort,
+  bin: string,
+  cwd: string,
+  text: string,
+  timeoutMs: number = TURN_ROUTE_TIMEOUT_MS,
+): Promise<TurnRouteResult | null> {
+  const argv = [bin, 'route-turn', '--client', 'claude', safeTask(fit(text, ROUTE_TEXT_LIMIT)), '--json']
+  return new Promise(resolve => {
+    let settled = false
+    const settle = (value: TurnRouteResult | null) => {
+      if (settled) return
+      settled = true
+      resolve(value)
+    }
+    const fallback = () => runTurnRoute(run, bin, cwd, text, timeoutMs).then(settle, () => settle(null))
+    let stream: AsyncGenerator<SpawnChunk, unknown>
+    try {
+      stream = spawn({ argv, cwd, env: { [TURN_ROUTE_LATE_ENV]: '1' } })
+    } catch {
+      void fallback()
+      return
+    }
+    const kill = after(TURN_ROUTE_LATE_KILL_MS, () => {
+      void stream.return(undefined).catch(() => {})
+    })
+    void (async () => {
+      let seen = ''
+      let sawOutput = false
+      try {
+        for await (const chunk of stream) {
+          if (chunk.stream !== 'stdout') continue
+          sawOutput = true
+          seen += chunk.text
+          if (settled) continue
+          const parsed = parseJson(seen)
+          if (parsed.ok) settle(parseTurnRoute(parsed.value))
+        }
+      } catch {
+        if (!sawOutput) {
+          await fallback()
+          return
+        }
+      } finally {
+        kill.cancel()
+      }
+      settle(null)
+    })()
+  })
 }
 
 export async function runRoute(run: RunPort, bin: string, cwd: string, text: string): Promise<string | null> {

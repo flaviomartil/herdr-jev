@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
-import { companyFromCwd, extractVerdict, registerJudgeAgents, resetDelegation, sanitizeModel, spawnWithTier } from '../hooks/delegation'
+import { companyFromCwd, extractVerdict, pollExternalEvents, registerJudgeAgents, resetDelegation, sanitizeModel, spawnWithTier } from '../hooks/delegation'
 import { resetFailover } from '../hooks/failover'
 import { resetWait } from '../hooks/wait'
 import { finish, wire } from './support'
@@ -422,4 +422,111 @@ test('delegation: watchClaude redacts secrets before spawning panes event', { op
   expect(exitLine).not.toContain(awsKey)
   expect(exitLine).not.toContain('hunter2')
   expect(exitLine).toContain('https://***:***@api.example.com/v1')
+})
+
+function pollFixture(initial: string) {
+  const state = { text: initial, reads: 0 }
+  const fake$ = {
+    env: { get: async () => undefined },
+    fs: {
+      stat: async () => ({ size: new TextEncoder().encode(state.text).length }),
+      read: async () => {
+        state.reads += 1
+        return state.text
+      },
+    },
+  }
+  const run = { ext: { id: 'ext-poll', file: '/state/runs/ext-poll/events.jsonl' } }
+  return { state, poll: () => pollExternalEvents(fake$ as never, run as never) }
+}
+
+const row = (n: number) => `${JSON.stringify({ t: n, type: 'tool', tool: `t${n}` })}\n`
+
+test('delegation: each wait poll parses only the events appended since the previous poll', async () => {
+  resetDelegation()
+  const { state, poll } = pollFixture(row(1) + row(2))
+  expect((await poll())?.map(ev => ev.t)).toEqual([1, 2])
+  expect(await poll()).toEqual([])
+  state.text += row(3)
+  expect((await poll())?.map(ev => ev.t)).toEqual([3])
+  state.text += row(4) + row(5)
+  expect((await poll())?.map(ev => ev.t)).toEqual([4, 5])
+  expect(await poll()).toEqual([])
+})
+
+test('delegation: the polled events add up to the full read and a partial last line falls back to the full read', async () => {
+  resetDelegation()
+  const { state, poll } = pollFixture('')
+  const seen: unknown[] = []
+  for (const n of [1, 2, 3]) {
+    state.text += row(n)
+    seen.push(...((await poll()) ?? []).map(ev => ev.t))
+  }
+  const partial = row(4)
+  state.text += partial.slice(0, 10)
+  expect(await poll()).toBeNull()
+  state.text += partial.slice(10)
+  seen.push(...((await poll()) ?? []).map(ev => ev.t))
+  expect(seen).toEqual(state.text.split('\n').filter(Boolean).map(line => (JSON.parse(line) as { t: number }).t))
+})
+
+test('delegation: a truncated or emptied event log resets the poll offset', async () => {
+  resetDelegation()
+  const { state, poll } = pollFixture(row(1) + row(2) + row(3))
+  expect((await poll())?.length).toBe(3)
+  state.text = row(7)
+  expect((await poll())?.map(ev => ev.t)).toEqual([7])
+  state.text = ''
+  expect(await poll()).toEqual([])
+  state.text = row(8)
+  expect((await poll())?.map(ev => ev.t)).toEqual([8])
+})
+
+test('delegation: an exit event keeps showing on later polls until the run settles', async () => {
+  resetDelegation()
+  const { state, poll } = pollFixture(row(1))
+  expect((await poll())?.length).toBe(1)
+  state.text += `${JSON.stringify({ t: 2, type: 'exit', code: 0, outcome: 'done', result: 'ok' })}\n`
+  expect((await poll())?.map(ev => ev.type)).toEqual(['exit'])
+  expect((await poll())?.map(ev => ev.type)).toEqual(['exit'])
+})
+
+test('delegation: polling without a readable log reports unknown', async () => {
+  resetDelegation()
+  const fake$ = { env: { get: async () => undefined }, fs: { stat: async () => { throw new Error('ENOENT') } } }
+  expect(await pollExternalEvents(fake$ as never, { ext: { id: 'x', file: '/nope' } } as never)).toBeNull()
+})
+
+test('delegation: harness_wait settles a run whose event log is too big for the incremental read', opts, async ($, on) => {
+  resetDelegation()
+  const seen = wire(on)
+  mock.env(on, { HOME: '/home/user' })
+  const file = '/tmp/x1.jsonl'
+  const body = `${JSON.stringify({ t: 1, type: 'start', cli: 'codex' })}\n${JSON.stringify({ t: 2, type: 'exit', code: 0, outcome: 'done', result: 'big log ok' })}\n`
+  on('fs.read', () => ({ value: body }))
+  on('fs.stat', () => ({ value: { kind: 'file', size: 5 * 1024 * 1024, mtimeMs: 1, isLink: false } }))
+  seen.runHook = async argv => {
+    if (argv[0] === 'sh') return { exitCode: 0, stdout: '/bin/codex', stderr: '' }
+    if (argv[0] === 'sleep') return { exitCode: 0, stdout: '', stderr: '' }
+    if (argv[0] === 'tail') return { exitCode: 1, stdout: '', stderr: 'tail failed' }
+    if (argv[1] === 'panes' && argv[2] === 'start') {
+      return { exitCode: 0, stdout: JSON.stringify({ runId: 'x1', status: 'started', host: 'background', paneId: null, eventsFile: file }), stderr: '' }
+    }
+    return undefined
+  }
+  await start($)
+  const out = await call($, 'harness_delegate', { tasks: [{ task: 'Find the config', prefer: 'codex' }] })
+  const id = (JSON.parse(String(out.result)) as { runs: { runId: string }[] }).runs[0]!.runId
+  const waited = JSON.parse(String((await call($, 'harness_wait', { runIds: [id], timeoutMs: 3000 })).result)) as { results: { state: string; result: string }[] }
+  expect(waited.results[0]).toMatchObject({ state: 'done', result: 'big log ok' })
+})
+
+test('delegation: an empty slice for a log that grew reports unknown', async () => {
+  resetDelegation()
+  const fake$ = {
+    env: { get: async () => undefined },
+    fs: { stat: async () => ({ size: 5 * 1024 * 1024 }), read: async () => '' },
+    process: { run: async () => ({ exitCode: 1, stdout: '', stderr: '' }) },
+  }
+  expect(await pollExternalEvents(fake$ as never, { ext: { id: 'big', file: '/state/big.jsonl' } } as never)).toBeNull()
 })

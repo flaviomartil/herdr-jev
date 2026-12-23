@@ -34,7 +34,7 @@ export function registerDelegationCommands(program: Command) {
 
   delegation.command("use <preset>").description("Choose a delegation preset; it outranks AI Harness and the setup default")
     .action((name: string) => {
-      if (!Object.hasOwn(DELEGATION_PRESETS, name)) throw new Error(`Unknown delegation preset: ${name}`);
+      if (!Object.hasOwn(DELEGATION_PRESETS, name)) throw new Error(`Unknown delegation preset: ${name}. Valid presets: ${Object.keys(DELEGATION_PRESETS).join(", ")}`);
       writeDelegationSelection(name, "user");
       console.log(`Delegation preset set to ${name}.`);
     });

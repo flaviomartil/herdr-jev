@@ -503,7 +503,7 @@ describe("statusline state loading & git parsing", () => {
       const now = 1_700_000_000_000;
       writeFileSync(
         join(activeDir, "events.jsonl"),
-        `${JSON.stringify({ t: now - 12_000, type: "start", cli: "codex", model: "gpt-5.6-luna", pid: 111 })}\n`
+        `${JSON.stringify({ t: now - 12_000, type: "start", cli: "codex", model: "gpt-5.6-luna", pid: process.pid })}\n`
         + `${JSON.stringify({ t: now - 2_000, type: "tool", tool: "Bash", command: "bun test" })}\n`,
       );
       writeFileSync(
@@ -569,7 +569,7 @@ describe("statusline state loading & git parsing", () => {
       const runDir = join(stateDir, "runs", "codex-big-1");
       mkdirSync(runDir, { recursive: true });
       const padding = `${JSON.stringify({ t: now - 5000, type: "out", line: "x".repeat(500) })}\n`.repeat(600);
-      const tailEvent = `${JSON.stringify({ t: now - 1000, type: "start", pid: 333 })}\n`;
+      const tailEvent = `${JSON.stringify({ t: now - 1000, type: "start", pid: process.pid })}\n`;
       writeFileSync(join(runDir, "events.jsonl"), padding + tailEvent);
 
       const realTarget = join(stateDir, "real-health.json");

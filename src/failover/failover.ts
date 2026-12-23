@@ -1,6 +1,8 @@
+import { listAccounts } from "../config/accounts.js";
+import { resolveBaseClientKind } from "../config/aliases.js";
 import { classify } from "./outcome/index.js";
 import type { Outcome } from "./outcome/index.js";
-import { capParsedLockoutEnd } from "./health.js";
+import { accountCli, capParsedLockoutEnd, DEFAULT_ACCOUNT, normalizeLockModel } from "./health.js";
 import type { Health } from "./health.js";
 import { redactSecrets } from "../herdr/pane-text.js";
 
@@ -8,6 +10,7 @@ export interface Target {
   cli: "codex" | "agy" | "claude" | "kimi" | "opencode";
   model: string;
   effort?: string;
+  account?: string;
 }
 
 export interface AttemptReport {
@@ -39,16 +42,65 @@ const COUNTDOWN_SLICE_MS = 30_000;
 const MAX_WAIT_MS = 21_600_000;
 const CLIS = ["codex", "agy", "claude", "kimi", "opencode"];
 
-export const targetKey = (t: Target): string => `${t.cli}/${t.model}`;
+export const targetKey = (t: Target): string => `${accountCli(t.cli, t.account)}/${t.model}`;
 
-export function parseChain(text: string | undefined): Target[] {
+const OBSERVED_CLIS = new Set(["codex", "agy", "claude"]);
+const OBSERVED_TAIL_LINES = 20;
+
+export function recordAttemptOutcome(health: Health, target: { cli: string; model: string; account?: string }, outcome: Outcome, now: number, accountWide = false): boolean {
+  const cli = accountCli(target.cli, target.account);
+  if (outcome.kind === "Transient" && outcome.retryAfterMs !== undefined && outcome.retryAfterMs > LONG_RETRY_AFTER_MS) {
+    health.lock(`${cli}/${normalizeLockModel(target.model)}`, "quota", capParsedLockoutEnd(now + outcome.retryAfterMs, now));
+    return true;
+  }
+  if (outcome.kind === "Quota") {
+    const key = accountWide && target.cli === "codex" ? `${cli}/*` : `${cli}/${normalizeLockModel(target.model)}`;
+    health.lock(key, "quota", capParsedLockoutEnd(outcome.resetAt ?? now + DEFAULT_QUOTA_LOCK_MS, now));
+    return true;
+  }
+  if (outcome.kind === "Auth") {
+    health.lock(`${cli}/*`, "auth");
+    return true;
+  }
+  return false;
+}
+
+export function observeFailure(health: Health, target: { cli: string; model: string; account?: string }, output: string, now: number): boolean {
+  if (!OBSERVED_CLIS.has(target.cli)) return false;
+  const tail = output.split("\n").slice(-OBSERVED_TAIL_LINES).join("\n");
+  const outcome = classify(target.cli, { code: 1, output: tail, now });
+  return outcome.kind === "Quota" && recordAttemptOutcome(health, target, outcome, now, true);
+}
+
+const TERMINAL_ERROR_LINE = /^ERROR: /;
+
+export function observeTerminalError(health: Health, target: { cli: string; model: string; account?: string }, output: string, now: number): boolean {
+  if (target.cli !== "codex") return false;
+  const last = output.split("\n").map((line) => line.trim()).filter(Boolean).at(-1);
+  if (!last || !TERMINAL_ERROR_LINE.test(last)) return false;
+  const outcome = classify(target.cli, { code: 1, output: last, now });
+  return outcome.kind === "Quota" && recordAttemptOutcome(health, target, outcome, now, true);
+}
+
+export function parseChain(text: string | undefined, accounts: (base: string) => string[] = (base) => listAccounts(base)): Target[] {
   if (!text) return [];
   const out: Target[] = [];
   for (const part of text.split(",")) {
     const at = part.indexOf("/");
-    const cli = part.slice(0, at).trim();
+    const owner = part.slice(0, at).trim().split("@");
+    const [cli = "", account] = owner;
     const model = part.slice(at + 1).trim();
-    if (at > 0 && model && CLIS.includes(cli)) out.push({ cli: cli as Target["cli"], model });
+    if (!(at > 0 && model && CLIS.includes(cli))) continue;
+    if (owner.length > 2) throw new Error(`invalid chain target "${part.trim()}": use cli@account/model with at most one account`);
+    if (account !== undefined && account !== DEFAULT_ACCOUNT) {
+      const declared = accounts(resolveBaseClientKind(cli)).filter((name) => name !== DEFAULT_ACCOUNT);
+      if (!declared.includes(account)) {
+        throw new Error(`account "${account}" is not declared for ${cli}${declared.length > 0 ? ` (declared: ${declared.join(", ")})` : ""}`);
+      }
+      out.push({ cli: cli as Target["cli"], model, account });
+    } else {
+      out.push({ cli: cli as Target["cli"], model });
+    }
   }
   return out;
 }
@@ -59,9 +111,9 @@ interface Block {
 }
 
 function blockOf(health: Health, t: Target, now: number): Block | null {
-  const lock = health.lockoutFor(t.cli, t.model);
+  const lock = health.lockoutFor(t.cli, t.model, t.account);
   if (lock) return { until: lock.reason === "auth" || lock.reason === "model_gone" ? null : (lock.until ?? null), reason: lock.reason };
-  const open = health.breakerUntil(t.cli);
+  const open = health.breakerUntil(t.cli, t.account);
   return open > now ? { until: open, reason: "breaker" } : null;
 }
 
@@ -162,7 +214,7 @@ export async function runChain(chain: Target[], deps: ChainDeps): Promise<number
     emit({ type: "attempt", target: key, outcome: outcome.kind, why: outcome.why, attempt: attempts });
 
     if (outcome.kind === "Success") {
-      health.success(target.cli);
+      health.success(target.cli, target.account);
       return finish(0);
     }
     if (outcome.kind === "Failed" && outcome.request) {
@@ -175,10 +227,9 @@ export async function runChain(chain: Target[], deps: ChainDeps): Promise<number
       current = null;
     };
 
+    const locked = recordAttemptOutcome(health, target, outcome, now());
     if (outcome.kind === "Transient") {
-      const longRetry = outcome.retryAfterMs !== undefined && outcome.retryAfterMs > LONG_RETRY_AFTER_MS;
-      if (longRetry) {
-        health.lock(key, "quota", capParsedLockoutEnd(now() + outcome.retryAfterMs!, now()));
+      if (locked) {
         advance();
       } else if (retries < MAX_TRANSIENT_RETRIES) {
         if (attempts >= maxAttempts) {
@@ -190,20 +241,18 @@ export async function runChain(chain: Target[], deps: ChainDeps): Promise<number
         echo(`[failover] transient on ${key}, retry ${retries} in ${Math.ceil(base / 1000)}s`);
         if (!(await wait(Math.round(base), key))) return finish(130);
       } else {
-        health.failure(target.cli);
+        health.failure(target.cli, target.account);
         advance();
       }
     } else if (outcome.kind === "Quota") {
-      health.lock(key, "quota", capParsedLockoutEnd(outcome.resetAt ?? now() + DEFAULT_QUOTA_LOCK_MS, now()));
       advance();
     } else if (outcome.kind === "Auth") {
-      health.lock(`${target.cli}/*`, "auth");
-      echo(`[failover] ${target.cli} needs login`);
+      echo(`[failover] ${accountCli(target.cli, target.account)} needs login`);
       advance();
     } else if (outcome.kind === "Timeout") {
       if (timeoutRetries < 1) timeoutRetries += 1;
       else {
-        health.failure(target.cli);
+        health.failure(target.cli, target.account);
         advance();
       }
     } else {

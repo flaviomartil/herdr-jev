@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, readFileSync, writeFileSync, mkdirSyn
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hasExhaustedUsageQuota } from "../harness/quota.js";
-import { Health } from "../failover/health.js";
+import { accountCli, Health } from "../failover/health.js";
 import { isTestGuardActive, resolveConfigDir, resolveConfigDirs } from "../herdr/state-dir.js";
 import {
   ROLE_KINDS,
@@ -165,14 +165,14 @@ function healthCliNames(client: string): string[] {
   return [...names];
 }
 
-function isLockedInHealthStore(client: string, model: string): boolean {
+function isLockedInHealthStore(client: string, model: string, account?: string): boolean {
   if (isTestGuardActive() && !process.env.HERDR_JEV_HEALTH_DIR && !process.env.XDG_STATE_HOME) {
     return false;
   }
   try {
     const health = new Health();
     for (const cli of healthCliNames(client)) {
-      if (health.lockoutFor(cli, model)) return true;
+      if (health.lockoutFor(cli, model, account)) return true;
     }
   } catch {
     return false;
@@ -180,15 +180,16 @@ function isLockedInHealthStore(client: string, model: string): boolean {
   return false;
 }
 
-export function isModelExhausted(client: string, model: string, configDir?: string): boolean {
+export function isModelExhausted(client: string, model: string, configDir?: string, account?: string): boolean {
   const activeQuotas = loadQuotaRecords(configDir);
+  const quotaClient = accountCli(client, account).toLowerCase();
   const quotaHit = activeQuotas.some(
     (q) =>
-      q.client.toLowerCase() === client.toLowerCase() &&
+      q.client.toLowerCase() === quotaClient &&
       (q.model === "*" || q.model.toLowerCase() === model.toLowerCase()),
   );
   if (quotaHit) return true;
-  return isLockedInHealthStore(client, model);
+  return isLockedInHealthStore(client, model, account);
 }
 
 export function parseResetUntil(input?: string): Date | null {
@@ -251,6 +252,7 @@ export function resolveActiveModel(
   client: ClientKind,
   role: RoleKind,
   configDir?: string,
+  account?: string,
 ): ActiveModelResolution {
   const base = resolveBaseClientKind(client);
   const tier = normalizeRoleToTier(role);
@@ -327,7 +329,7 @@ export function resolveActiveModel(
 
   // Find first candidate in chain that has active quota / is not locked in health.json
   for (const candidate of candidateChain) {
-    if (!isModelExhausted(client, candidate, configDir) && !isModelExhausted(base, candidate, configDir)) {
+    if (!isModelExhausted(client, candidate, configDir, account) && !isModelExhausted(base, candidate, configDir, account)) {
       const isFallback = candidate !== primaryModel;
       return {
         model: candidate,
@@ -350,10 +352,10 @@ export function resolveActiveModel(
   };
 }
 
-export function isClientExhausted(client: ClientKind, role: RoleKind): boolean {
-  if (resolveBaseClientKind(client) === "codex" && hasExhaustedUsageQuota("codex")) return true;
+export function isClientExhausted(client: ClientKind, role: RoleKind, account?: string): boolean {
+  if (resolveBaseClientKind(client) === "codex" && accountCli("codex", account) === "codex" && hasExhaustedUsageQuota("codex")) return true;
   if (resolveBaseClientKind(client) === "kiro" && !loadBaseCatalog().clients.kiro?.[role]) return true;
-  return resolveActiveModel(client, role).allExhausted;
+  return resolveActiveModel(client, role, undefined, account).allExhausted;
 }
 
 export function integrateDiscoveredModel(input: {

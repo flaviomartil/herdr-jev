@@ -22,7 +22,7 @@ export function harnessGeneratedDir(env: NodeJS.ProcessEnv = process.env): strin
   return override ? override : join(homedir(), ".local", "share", "ai-harness", "generated");
 }
 
-function expandHome(value: string): string {
+export function expandHome(value: string): string {
   if (value === "~") return homedir();
   return value.startsWith("~/") ? join(homedir(), value.slice(2)) : value;
 }

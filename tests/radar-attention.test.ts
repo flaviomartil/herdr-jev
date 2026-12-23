@@ -288,3 +288,12 @@ test("radarAttention matches agy panes with antigravity inbox items", () => {
   expect(pending).toHaveLength(1);
   expect(pending[0]).toMatchObject({ id: "work:agy-event-1", pane: "p-agy", workspaceId: "w1", kind: "approval" });
 });
+
+test("visible count matches the rows drawn once attention agents are listed separately", async () => {
+  const agents = await readOverview(run, [], now, { radar: true });
+  const attention = radarAttention(agents, [item], agents.radarContext?.roots);
+  const view = { global: false, expanded: false, selected: "work:event1", notice: "", workspaceId: "w1", attention };
+  const screen = renderRadar(agents, view, 110, 24, false, {});
+  expect(screen).toContain("1 visible");
+  expect(screen).not.toContain("2 visible");
+});

@@ -26,6 +26,7 @@ import {
   type RouteTurnDecision,
 } from "./policy.js";
 import { buildRoutingQuestions, routingAnswersStatus, type WorkShape } from "./questions.js";
+import { ROUTE_CACHE_VERSION, type RouteDiskCache } from "./route-cache.js";
 import type { ClientKind } from "../types/index.js";
 
 export type RouteMode = "off" | "shadow" | "active";
@@ -245,6 +246,9 @@ export class TurnRouter {
   private readonly thresholds: PolicyThresholds;
   private readonly mode: RouteMode;
   private readonly policyOptions: RoutePolicyOptions;
+  private readonly diskCache: RouteDiskCache | null;
+  private late: Promise<void> | null = null;
+  private writes: Promise<unknown> | null = null;
 
   constructor(options: {
     jevOptions?: ResilientJevOptions;
@@ -257,7 +261,9 @@ export class TurnRouter {
     configDir?: string;
     stateDir?: string;
     env?: NodeJS.ProcessEnv;
+    diskCache?: RouteDiskCache | null;
   } = {}) {
+    this.diskCache = options.diskCache ?? null;
     this.jevClient = options.jevOptions
       ? new ResilientJevClient(options.jevOptions)
       : getGlobalJevClient();
@@ -273,6 +279,41 @@ export class TurnRouter {
       env: options.env,
     };
     if (!["off", "shadow", "active"].includes(this.mode)) throw new Error("invalid_route_mode");
+  }
+
+  get deadlineMs(): number {
+    return this.jevClient.deadline;
+  }
+
+  settleLate(timeoutMs: number): Promise<void> {
+    return this.settle(this.late, timeoutMs);
+  }
+
+  settleWrites(timeoutMs: number): Promise<void> {
+    return this.settle(this.writes, timeoutMs);
+  }
+
+  private persist(diskKey: string, answers: unknown): void {
+    const cache = this.diskCache;
+    if (!cache) return;
+    const previous = this.writes ?? Promise.resolve();
+    this.writes = previous
+      .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
+      .then(() => cache.set(diskKey, answers))
+      .catch(() => false);
+  }
+
+  private async settle(pending: Promise<unknown> | null, timeoutMs: number): Promise<void> {
+    if (!pending) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bound = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, Math.max(0, timeoutMs));
+    });
+    try {
+      await Promise.race([pending, bound]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   prewarm(): Promise<boolean> {
@@ -327,7 +368,6 @@ export class TurnRouter {
         }, cached.reason, cached.judged);
     }
 
-    // Lane 3: Jev Call with strict deadline and fallback
     const availableToolsList: Record<string, ToolDef> = {};
     const blocked = new Set(input.unavailableTools ?? []);
     for (const [toolName, def] of Object.entries(this.tools)) {
@@ -337,10 +377,35 @@ export class TurnRouter {
     }
 
     const questions = buildRoutingQuestions(availableToolsList, this.skills);
+    const diskKey = this.diskCache
+      ? hashKey("turn_route_disk", { key, schema: ROUTE_CACHE_VERSION, jev: this.jevClient.modelId, questions })
+      : "";
+
+    const stored = this.diskCache?.get(diskKey) ?? null;
+    if (stored && routingAnswersStatus(stored, questions) === "valid") {
+      const judged = decideRoute(stored, availableToolsList, this.models, this.thresholds, effectivePolicy);
+      const decision = this.mode === "active" ? judged : heuristicRoute(input, availableToolsList, this.models, this.skills, effectivePolicy);
+      const reason = this.mode === "shadow" ? "shadow" : "judged";
+      this.cache.set(key, { decision, judged: summarizeRoute(judged), reason });
+      return finish(decision, {
+          totalMs: elapsed(),
+          jevMs: 0,
+          source: "cache",
+          model: "cache",
+        }, reason, summarizeRoute(judged));
+    }
+
+    // Lane 3: Jev Call with strict deadline and fallback
     const statePayload = {
       latest_user_message: input.message.slice(0, 1500),
       recent_context: (input.recentContext ?? "").slice(0, 800),
     };
+
+    let lateDone: () => void = () => {};
+    let lateWrite: Promise<unknown> = Promise.resolve();
+    const latePromise = new Promise<void>((resolve) => {
+      lateDone = resolve;
+    });
 
     try {
       const outcome = await this.jevClient.ask(
@@ -348,9 +413,15 @@ export class TurnRouter {
         questions,
         signal,
         (late) => {
-          if (this.mode !== "active" || routingAnswersStatus(late.answers, questions) !== "valid") return;
-          const lateDecision = decideRoute(late.answers, availableToolsList, this.models, this.thresholds, effectivePolicy);
-          this.cache.set(key, { decision: lateDecision, judged: summarizeRoute(lateDecision), reason: "judged" });
+          if (routingAnswersStatus(late.answers, questions) !== "valid") return;
+          if (this.mode === "active") {
+            const lateDecision = decideRoute(late.answers, availableToolsList, this.models, this.thresholds, effectivePolicy);
+            this.cache.set(key, { decision: lateDecision, judged: summarizeRoute(lateDecision), reason: "judged" });
+          }
+          if (this.diskCache) lateWrite = this.diskCache.set(diskKey, late.answers);
+        },
+        () => {
+          void lateWrite.finally(lateDone);
         },
       );
 
@@ -358,7 +429,10 @@ export class TurnRouter {
       const judged = status === "valid" ? decideRoute(outcome.answers, availableToolsList, this.models, this.thresholds, effectivePolicy) : null;
       const decision = judged && this.mode === "active" ? judged : heuristicRoute(input, availableToolsList, this.models, this.skills, effectivePolicy);
       const reason = status !== "valid" ? status : this.mode === "shadow" ? "shadow" : "judged";
-      if (judged) this.cache.set(key, { decision, judged: summarizeRoute(judged), reason });
+      if (judged) {
+        this.cache.set(key, { decision, judged: summarizeRoute(judged), reason });
+        this.persist(diskKey, outcome.answers);
+      }
 
       return finish(decision, {
           totalMs: elapsed(),
@@ -372,6 +446,7 @@ export class TurnRouter {
       const fallbackDecision = heuristicRoute(input, availableToolsList, this.models, this.skills, effectivePolicy);
       const reason: RouteReason = err instanceof JevError ? err.failure : "network";
       fallbackDecision.why.unshift(`fallback triggered: ${reason}`);
+      if (reason === "deadline") this.late = latePromise;
       return finish(fallbackDecision, {
           totalMs: elapsed(),
           jevMs: Math.min(elapsed(), this.jevClient.deadline),

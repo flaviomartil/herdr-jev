@@ -38,7 +38,7 @@ export function registerReviewCommands(program: Command) {
     const api = await import("../routing/capability-presets.js");
     if (!name) return console.log(api.listCapabilityPresets().map(p => p.name).join("\n"));
     const preset = api.resolveCapabilityPreset(name);
-    if (!preset) throw new Error("Unknown preset");
+    if (!preset) throw new Error(`Unknown preset: ${name}. Valid presets: ${api.listCapabilityPresets().map(p => p.name).join(", ")}`);
     const { ok, checks, problems } = api.preflightCapabilityPreset(preset);
     console.log(JSON.stringify({ ok, checks, problems }));
     if (!ok) process.exitCode = 1;

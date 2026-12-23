@@ -84,6 +84,23 @@ test("dead process (inactive) is left to systemd", async () => {
   expect(res[0]!.action).toBe("none");
 });
 
+test("inactive unit skips the recheck sleep", async () => {
+  const { deps } = fake({ alive: new Set(["beta", "sys"]), units: { "alpha.service": { state: "inactive", n: 0 } } });
+  const sleeps: number[] = [];
+  deps.sleep = async (ms) => void sleeps.push(ms);
+  const res = await check(proxies, deps, true);
+  expect(sleeps).toEqual([]);
+  expect(res[0]).toMatchObject({ action: "none", restarted: false });
+});
+
+test("active unit failing its probe still gets the recheck sleep", async () => {
+  const { deps } = fake({ alive: new Set(["beta", "sys"]), healOnRestart: false });
+  const sleeps: number[] = [];
+  deps.sleep = async (ms) => void sleeps.push(ms);
+  await check(proxies, deps, false);
+  expect(sleeps).toEqual([10_000]);
+});
+
 test("activating is a no-op", async () => {
   const { deps, f } = fake({ alive: new Set(["beta", "sys"]), units: { "alpha.service": { state: "activating", n: 1 } } });
   const res = await check(proxies, deps, true);

@@ -12,6 +12,12 @@ export const MAX_FINDINGS_BYTES = 200 * 1024;
 export const REVIEW_IMPACT_LIMIT = 50;
 export const REVIEW_SEARCH_FILE_LIMIT = 2000;
 export const REVIEW_SEARCH_BYTE_LIMIT = 10_000_000;
+export const REVIEW_EVIDENCE_LINE_TOLERANCE = 3;
+export const REVIEW_EVIDENCE_TOLERANCE_MIN_CHARS = 8;
+export const REVIEW_SEARCH_PATTERN_LIMIT = 128;
+export const REVIEW_SEARCH_REGEX_TEXT_LIMIT = 4_000_000;
+export const REVIEW_SEARCH_REGEX_TIMEOUT_MS = 2_000;
+const REVIEW_SEARCH_PATH_LENGTH = 512;
 export const REVIEW_GATE_REPORT_PREFIX = "REVIEW_GATE_REPORT: ";
 export const REVIEW_GATE_VERDICT_PREFIX = "REVIEW_GATE_VERDICT: ";
 const MAX_SCOPES = 32;
@@ -23,7 +29,7 @@ const TRUNCATION_MARKER = "\n[... output truncated ...]\n";
 const HEAD_SHARE = 0.2;
 
 export interface ReviewSourceReference { file: string; line: number; evidence: string }
-export interface ReviewImpactSearch { category: "callers" | "dependents" | "tests"; query: string; matches: number }
+export interface ReviewImpactSearch { category: "callers" | "dependents" | "tests"; query: string; matches: number; paths?: string[] }
 export interface ReviewJudgeReport {
   schemaVersion: 1;
   context: ReviewContextPins | null;
@@ -45,7 +51,7 @@ export interface ReviewJudgeReport {
   findings: Array<ReviewSourceReference & { severity: "critical" | "high" | "medium" | "low"; confidence: "high" | "medium" | "low" }>;
 }
 
-export const REVIEW_REPORT_INSTRUCTIONS = `Before the verdict, emit exactly one compact single-line JSON prefixed REVIEW_GATE_REPORT: with schemaVersion, context, coverage and findings. Copy ONLY the supplied base, head, mergeBase, changedFilesDigest and workingTree fields into context (do not include files inside context). context:null is legacy-only and cannot approve. Every finding requires file, line (integer >= 1), evidence (non-empty string), severity (critical|high|medium|low) and confidence (high|medium|low). APPROVE requires findings:[]; CHANGES_REQUIRED requires at least one finding. coverage.changedFiles must be "complete" only after reviewing the complete assigned file set. coverage.graph is "absent", "stale" or "current". Graph output is only a hint: for a current graph use impact.source "source-verified-graph" and verify callers, dependents and relevant tests against source. When the graph is absent or stale, a mandatory bounded source-fallback must inspect source for callers, dependents and relevant tests. Set impact.limitPerCategory to at most ${REVIEW_IMPACT_LIMIT}, populate callers, dependents and tests with exact source {file,line,evidence} excerpts, and set impact.truncated to true if a category reaches limitPerCategory. Every category (callers, dependents, tests) requires at least one impact.searches entry with {category, query, matches} where query is a literal substring and matches is a non-negative INTEGER count (never an array of file paths). Empty categories require an explicit matches:0 negative search, and nonempty categories require a matches>0 positive search. schemaVersion is 1. impact.searchFileLimit is an integer from 1 to ${REVIEW_SEARCH_FILE_LIMIT} and impact.searchByteLimit an integer from 1024 to ${REVIEW_SEARCH_BYTE_LIMIT}. Compact example shape: REVIEW_GATE_REPORT: {"schemaVersion":1,"context":{"base":"<base>","head":"<head>","mergeBase":"<mergeBase>","changedFilesDigest":"<digest>","workingTree":"included"},"coverage":{"changedFiles":"complete","graph":"absent","impact":{"source":"source-fallback","limitPerCategory":${REVIEW_IMPACT_LIMIT},"truncated":false,"searchFileLimit":${REVIEW_SEARCH_FILE_LIMIT},"searchByteLimit":${REVIEW_SEARCH_BYTE_LIMIT},"searches":[{"category":"callers","query":"mySymbol","matches":1},{"category":"dependents","query":"unusedDep","matches":0},{"category":"tests","query":"mySymbol","matches":1}],"callers":[{"file":"src/a.ts","line":10,"evidence":"mySymbol()"}],"dependents":[],"tests":[{"file":"src/a.test.ts","line":5,"evidence":"mySymbol()"}]}},"findings":[]}. The REVIEW_GATE_REPORT line must be the line immediately before the final REVIEW_GATE_VERDICT line (no markdown code fences or blank lines between them).`;
+export const REVIEW_REPORT_INSTRUCTIONS = `Before the verdict, emit exactly one compact single-line JSON prefixed REVIEW_GATE_REPORT: with schemaVersion, context, coverage and findings. Copy ONLY the supplied base, head, mergeBase, changedFilesDigest and workingTree fields into context (do not include files inside context). context:null is legacy-only and cannot approve. Every finding requires file, line (integer >= 1), evidence (non-empty string), severity (critical|high|medium|low) and confidence (high|medium|low). APPROVE requires findings:[]; CHANGES_REQUIRED requires at least one finding. coverage.changedFiles must be "complete" only after reviewing the complete assigned file set. coverage.graph is "absent", "stale" or "current". Graph output is only a hint: for a current graph use impact.source "source-verified-graph" and verify callers, dependents and relevant tests against source. When the graph is absent or stale, a mandatory bounded source-fallback must inspect source for callers, dependents and relevant tests. Set impact.limitPerCategory to at most ${REVIEW_IMPACT_LIMIT}, populate callers, dependents and tests with exact source {file,line,evidence} excerpts, and set impact.truncated to true if a category reaches limitPerCategory. Every category (callers, dependents, tests) requires at least one impact.searches entry with {category, query, matches} where query is a literal substring and matches is a non-negative INTEGER count (never an array of file paths). An optional paths array of repository-relative files, directories or globs states where the search ran; it is then checked only there. Empty categories require an explicit matches:0 negative search, and nonempty categories require a matches>0 positive search. schemaVersion is 1. impact.searchFileLimit is an integer from 1 to ${REVIEW_SEARCH_FILE_LIMIT} and impact.searchByteLimit an integer from 1024 to ${REVIEW_SEARCH_BYTE_LIMIT}. Compact example shape: REVIEW_GATE_REPORT: {"schemaVersion":1,"context":{"base":"<base>","head":"<head>","mergeBase":"<mergeBase>","changedFilesDigest":"<digest>","workingTree":"included"},"coverage":{"changedFiles":"complete","graph":"absent","impact":{"source":"source-fallback","limitPerCategory":${REVIEW_IMPACT_LIMIT},"truncated":false,"searchFileLimit":${REVIEW_SEARCH_FILE_LIMIT},"searchByteLimit":${REVIEW_SEARCH_BYTE_LIMIT},"searches":[{"category":"callers","query":"mySymbol","matches":1},{"category":"dependents","query":"unusedDep","matches":0},{"category":"tests","query":"mySymbol","matches":1}],"callers":[{"file":"src/a.ts","line":10,"evidence":"mySymbol()"}],"dependents":[],"tests":[{"file":"src/a.test.ts","line":5,"evidence":"mySymbol()"}]}},"findings":[]}. The REVIEW_GATE_REPORT line must be the line immediately before the final REVIEW_GATE_VERDICT line (no markdown code fences or blank lines between them).`;
 
 export function parseReviewScope(value: string | undefined): string {
   const name = value ?? DEFAULT_REVIEW_SCOPE;
@@ -191,6 +197,13 @@ function withoutFiles(value: unknown): unknown {
   return rest;
 }
 
+function searchPaths(value: unknown): string[] | undefined | null {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > REVIEW_IMPACT_LIMIT || value.some((entry) => typeof entry !== "string"
+    || !entry.trim() || entry.length > REVIEW_SEARCH_PATH_LENGTH || entry.includes("\0"))) return null;
+  return value.length ? value.map((entry: string) => entry.trim()) : undefined;
+}
+
 function matchCount(value: unknown): number | null {
   if (typeof value === "number" && Number.isInteger(value) && value >= 0) return value;
   if (Array.isArray(value) && value.every((entry) => typeof entry === "string" && entry.trim().length > 0)) return value.length;
@@ -199,8 +212,9 @@ function matchCount(value: unknown): number | null {
 
 export function parseReviewJudgeReport(output: string, verdict: "APPROVE" | "CHANGES_REQUIRED", context?: ReviewContextPins): ReviewJudgeReport {
   const lines = markerLines(output);
-  const reportLines = lines.filter((line) => line.startsWith(REVIEW_GATE_REPORT_PREFIX));
-  if (reportLines.length !== 1 || !lines.at(-2)?.startsWith(REVIEW_GATE_REPORT_PREFIX)) throw new Error("review_findings_schema:report_position");
+  if (!lines.at(-2)?.startsWith(REVIEW_GATE_REPORT_PREFIX)
+    || (verdict === "APPROVE" && lines.slice(0, -1).some((line) => line.startsWith("REVIEW_GATE_VERDICT:")
+      || line.startsWith(REVIEW_GATE_REPORT_PREFIX) && line !== lines.at(-2)))) throw new Error("review_findings_schema:report_position");
   let value: unknown;
   try { value = JSON.parse(lines.at(-2)!.slice(REVIEW_GATE_REPORT_PREFIX.length)); }
   catch { throw new Error("review_findings_schema:json_parse"); }
@@ -237,9 +251,10 @@ export function parseReviewJudgeReport(output: string, verdict: "APPROVE" | "CHA
   for (const search of impact.searches as Array<Record<string, unknown>>) {
     if (!search || typeof search !== "object" || Array.isArray(search)) throw new Error("review_findings_schema:search_entry");
     const matches = matchCount(search.matches);
+    const paths = search.files === undefined ? searchPaths(search.paths) : null;
     if (!["callers", "dependents", "tests"].includes(search.category as string) || typeof search.query !== "string" || !search.query.trim() || search.query.length > 200
-      || search.query.includes("\0") || matches === null) throw new Error("review_findings_schema:search_entry");
-    searches.push({ category: search.category as ReviewImpactSearch["category"], query: search.query, matches });
+      || search.query.includes("\0") || matches === null || paths === null) throw new Error("review_findings_schema:search_entry");
+    searches.push({ category: search.category as ReviewImpactSearch["category"], query: search.query, matches, ...(paths ? { paths } : {}) });
   }
   impact.searches = searches;
   for (const category of ["callers", "dependents", "tests"] as const) {
@@ -262,10 +277,86 @@ function sourceFile(cwd: string, path: string, allowed: ReadonlySet<string>): st
   return absolute;
 }
 
+function collapseWhitespace(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
 function checkReference(cwd: string, reference: ReviewSourceReference, allowed: ReadonlySet<string>): void {
-  const content = readFileSync(sourceFile(cwd, reference.file, allowed), "utf8");
-  const line = content.split(/\r?\n/)[reference.line - 1];
-  if (line === undefined || !(line.includes(reference.evidence) || maskStoredReportText(line, cwd).includes(reference.evidence))) throw new Error("review_findings_schema");
+  const lines = readFileSync(sourceFile(cwd, reference.file, allowed), "utf8").split(/\r?\n/);
+  if (lines.at(-1) === "") lines.pop();
+  if (reference.line > lines.length) throw new Error("review_findings_schema");
+  const evidence = collapseWhitespace(reference.evidence);
+  const tolerance = evidence.length >= REVIEW_EVIDENCE_TOLERANCE_MIN_CHARS ? REVIEW_EVIDENCE_LINE_TOLERANCE : 0;
+  const window = lines.slice(Math.max(0, reference.line - 1 - tolerance), reference.line + tolerance);
+  if (!window.some((line) => collapseWhitespace(line).includes(evidence) || collapseWhitespace(maskStoredReportText(line, cwd)).includes(evidence))) throw new Error("review_findings_schema");
+}
+
+const PATTERN_PROBE = `const jobs = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+process.stdout.write(JSON.stringify(jobs.map(({ pattern, text }) => { try { return new RegExp(pattern, "m").test(text); } catch { return false; } })));`;
+
+const LITERAL_QUERY = /^[\p{L}\p{N}_.]+$/u;
+
+function inSearchScope(path: string, entry: string): boolean {
+  const prefix = entry.replace(/^\.\/+/, "").replace(/\/+$/, "");
+  if (prefix === "" || prefix === "." || path === prefix || path.startsWith(`${prefix}/`)) return true;
+  if (!/[*?[{]/.test(prefix)) return false;
+  try { return new Bun.Glob(prefix).match(path); } catch { return false; }
+}
+
+function sourceText(cwd: string, path: string, allowed: ReadonlySet<string>): Buffer | null {
+  let content: Buffer;
+  try { content = readFileSync(sourceFile(cwd, path, allowed)); } catch { return null; }
+  return content.includes(0) ? null : content;
+}
+
+function patternMatches(cwd: string, allowed: ReadonlySet<string>, pending: ReadonlyArray<{ query: string; paths: readonly string[] }>): boolean[] {
+  const usable = pending.map(({ query }) => {
+    if (query.length > REVIEW_SEARCH_PATTERN_LIMIT) return false;
+    try { return !new RegExp(query, "m").test(""); } catch { return false; }
+  });
+  const count = usable.filter(Boolean).length;
+  if (!count) return usable;
+  const share = Math.floor(REVIEW_SEARCH_REGEX_TEXT_LIMIT / count);
+  const scoped = pending.map(({ query, paths }, index) => {
+    if (!usable[index]) return null;
+    let text = "";
+    for (const path of paths) {
+      if (text.length >= share) break;
+      const content = sourceText(cwd, path, allowed);
+      if (content?.length) text += `${content.toString("utf8", 0, share - text.length)}\n`;
+    }
+    return text ? { pattern: query, text: text.slice(0, share) } : null;
+  });
+  const jobs = scoped.filter((job) => job !== null);
+  if (!jobs.length) return scoped.map(() => false);
+  let results: unknown = null;
+  try {
+    const probe = Bun.spawnSync({
+      cmd: [process.execPath, "-e", PATTERN_PROBE], cwd: "/", env: {}, stdin: Buffer.from(JSON.stringify(jobs)),
+      stdout: "pipe", stderr: "ignore", timeout: REVIEW_SEARCH_REGEX_TIMEOUT_MS,
+    });
+    if (probe.exitCode === 0) results = JSON.parse(probe.stdout.toString());
+  } catch {}
+  const matched = Array.isArray(results) && results.length === jobs.length ? results.map((value) => value === true) : jobs.map(() => false);
+  let next = 0;
+  return scoped.map((job) => job !== null && matched[next++]!);
+}
+
+function foundQueries(cwd: string, paths: readonly string[], allowed: ReadonlySet<string>, queries: ReadonlySet<string>): Set<string> {
+  const masked = [...queries].filter((query) => MASK_MARKER.test(query));
+  const found = new Set<string>();
+  for (const path of paths) {
+    if (found.size === queries.size) break;
+    const content = sourceText(cwd, path, allowed);
+    if (!content) continue;
+    for (const query of queries) if (!found.has(query) && content.includes(query)) found.add(query);
+    const unresolved = masked.filter((query) => !found.has(query));
+    if (unresolved.length) {
+      const view = maskStoredReportText(content.toString("utf8"), cwd);
+      for (const query of unresolved) if (view.includes(query)) found.add(query);
+    }
+  }
+  return found;
 }
 
 export function validateImpactEvidence(cwd: string, report: ReviewJudgeReport): void {
@@ -275,22 +366,23 @@ export function validateImpactEvidence(cwd: string, report: ReviewJudgeReport): 
   for (const category of ["callers", "dependents", "tests"] as const) {
     for (const reference of impact[category]) checkReference(cwd, reference, allowed);
   }
-  const queries = new Set(impact.searches.map((search) => search.query));
-  const masked = [...queries].filter((query) => MASK_MARKER.test(query));
-  const found = new Set<string>();
-  for (const path of paths) {
-    if (found.size === queries.size) break;
-    let content: Buffer;
-    try { content = readFileSync(sourceFile(cwd, path, allowed)); } catch { continue; }
-    if (content.includes(0)) continue;
-    for (const query of queries) if (!found.has(query) && content.includes(query)) found.add(query);
-    const unresolved = masked.filter((query) => !found.has(query));
-    if (unresolved.length) {
-      const view = maskStoredReportText(content.toString("utf8"), cwd);
-      for (const query of unresolved) if (view.includes(query)) found.add(query);
+  const groups = new Map<string, { paths: string[]; searches: ReviewImpactSearch[] }>();
+  for (const search of impact.searches) {
+    const key = search.paths ? canonicalJson(search.paths) : "";
+    const group = groups.get(key) ?? { paths: search.paths ? paths.filter((path) => search.paths!.some((entry) => inSearchScope(path, entry))) : paths, searches: [] };
+    group.searches.push(search);
+    groups.set(key, group);
+  }
+  const pending: Array<{ query: string; paths: readonly string[] }> = [];
+  const absent: Array<{ query: string; paths: readonly string[] }> = [];
+  for (const group of groups.values()) {
+    const found = foundQueries(cwd, group.paths, allowed, new Set(group.searches.map((search) => search.query)));
+    for (const search of group.searches) {
+      if ((search.paths && !group.paths.length) || (search.matches === 0 && found.has(search.query))) throw new Error("review_findings_schema:impact_search_mismatch");
+      if (found.has(search.query) || (search.matches === 0 && LITERAL_QUERY.test(search.query))) continue;
+      (search.matches === 0 ? absent : pending).push({ query: search.query, paths: group.paths });
     }
   }
-  for (const search of impact.searches) {
-    if (search.matches === 0 ? found.has(search.query) : !found.has(search.query)) throw new Error("review_findings_schema:impact_search_mismatch");
-  }
+  if (pending.length && !patternMatches(cwd, allowed, pending).every(Boolean)) throw new Error("review_findings_schema:impact_search_mismatch");
+  if (absent.length && patternMatches(cwd, allowed, absent).some(Boolean)) throw new Error("review_findings_schema:impact_search_mismatch");
 }

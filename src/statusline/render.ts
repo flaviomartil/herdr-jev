@@ -5,10 +5,13 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { healthFile, type HealthData } from "../failover/health.js";
 import { readBoundedHead } from "../herdr/bounded-read.js";
+import { defaultIsPidAlive } from "../herdr/file-lock.js";
 import { ANSI_PATTERN, redactSecrets } from "../herdr/pane-text.js";
 import { isTestGuardActive, legacyStateDir, resolveStateDir } from "../herdr/state-dir.js";
 import { readBoundedEvents } from "../panes/event-reader.js";
 import { resolveEffectiveStatusEvent, summarize } from "../panes/events.js";
+
+const RECENT_RUN_LIMIT = 100;
 
 export const STATUSLINE_STYLES = ["powerline", "arc", "minimal"] as const;
 export type StatusLineStyle = (typeof STATUSLINE_STYLES)[number];
@@ -2119,6 +2122,11 @@ function inferWorkerName(
   return sanitizeStatusLineText(runId, 20, { env }) || "worker";
 }
 
+function recordedProcessesAllDead(start: { [key: string]: unknown } | undefined): boolean {
+  const pids = [start?.wrapperPid, start?.pid].filter((pid): pid is number => typeof pid === "number" && Number.isInteger(pid) && pid > 0);
+  return pids.length > 0 && pids.every((pid) => defaultIsPidAlive(pid) === "esrch");
+}
+
 function readActiveRuns(
   stateDir: string | null,
   env: NodeJS.ProcessEnv,
@@ -2130,8 +2138,17 @@ function readActiveRuns(
   let count = 0;
   const workers: Array<StatusLineWorkerInfo & { lastAt: number }> = [];
   try {
-    for (const entry of readdirSync(runsRoot, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
+    const recent: Array<{ name: string; mtimeMs: number }> = [];
+    for (const dirent of readdirSync(runsRoot, { withFileTypes: true })) {
+      if (!dirent.isDirectory()) continue;
+      try {
+        recent.push({ name: dirent.name, mtimeMs: statSync(join(runsRoot, dirent.name, "events.jsonl")).mtimeMs });
+      } catch {
+        continue;
+      }
+    }
+    recent.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const entry of recent.slice(0, RECENT_RUN_LIMIT)) {
       const evPath = join(runsRoot, entry.name, "events.jsonl");
       const read = readBoundedEvents(evPath);
       if (!read || (read.events.length === 0 && read.headEvents.length === 0)) continue;
@@ -2143,9 +2160,10 @@ function readActiveRuns(
         const lastStatus = effectiveStatus?.event;
         const lastStatusValue = effectiveStatus?.status ?? null;
         if (lastStatusValue === "idle" || lastStatusValue === "error") continue;
+        const startEv = [...events].reverse().find((e) => e.type === "start");
+        if (recordedProcessesAllDead(startEv)) continue;
         count += 1;
 
-        const startEv = [...events].reverse().find((e) => e.type === "start");
         const lastTool = [...tailEvents].reverse().find((e) => e.type === "tool");
         const lastOut = [...tailEvents].reverse().find((e) => e.type === "out");
         const lastEv = tailEvents[tailEvents.length - 1] ?? headEvents[headEvents.length - 1];

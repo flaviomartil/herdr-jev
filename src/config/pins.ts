@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { parseAccounts, type AccountsConfig } from "./accounts.js";
 import { resolveBaseClientKind } from "./aliases.js";
 import { isTestGuardActive, resolveConfigDir, resolveConfigDirs } from "../herdr/state-dir.js";
 import { parseModelOverrides } from "../judge/index.js";
@@ -34,6 +35,7 @@ export type RoutingConfig = {
   pins: Record<string, RoutingPin>;
   overrides: Record<string, string>;
   crossHarness?: { mode: "auto" | "mapped" | "disabled"; peers?: ClientKind[] };
+  accounts?: AccountsConfig;
 };
 
 export interface ModelsLocalRoleEntry {
@@ -303,6 +305,7 @@ export function loadRoutingConfig(configDir?: string): RoutingConfig {
   const overrides: Record<string, string> = {};
   const pins: Record<string, RoutingPin> = {};
   let crossHarness: RoutingConfig["crossHarness"];
+  let accounts: AccountsConfig | undefined;
 
   const allowHostLegacy = !configDir && !process.env.HERDR_JEV_CONFIG_DIR?.trim() && !isTestGuardActive();
 
@@ -360,6 +363,17 @@ export function loadRoutingConfig(configDir?: string): RoutingConfig {
         }
       }
     }
+    if (raw.accounts !== undefined) {
+      const parsed = parseAccounts(raw.accounts);
+      if ("error" in parsed) {
+        if (!warnedCorrupt.has(`${path}#accounts`)) {
+          warnedCorrupt.add(`${path}#accounts`);
+          process.stderr.write(`herdr-jev: ignoring invalid accounts in ${path} (${parsed.error}); no accounts are declared\n`);
+        }
+      } else if (Object.keys(parsed.accounts).length > 0) {
+        accounts = parsed.accounts;
+      }
+    }
     if (raw.crossHarness && typeof raw.crossHarness === "object" && !Array.isArray(raw.crossHarness)) {
       const ch = raw.crossHarness as Record<string, unknown>;
       const mode = typeof ch.mode === "string" && VALID_CROSS_MODES.has(ch.mode)
@@ -378,6 +392,7 @@ export function loadRoutingConfig(configDir?: string): RoutingConfig {
     pins,
     overrides,
     ...(crossHarness ? { crossHarness } : {}),
+    ...(accounts ? { accounts } : {}),
   };
 }
 
@@ -406,6 +421,8 @@ export function saveRoutingConfig(cfg: RoutingConfig, configDir?: string): void 
   const target = resolveRoutingConfigPath(configDir);
   assertNotSymlink(target);
   backupIfCorrupt(target);
+  const keptAccounts = cfg.accounts ?? readExistingJsonObject(target)?.accounts;
+  if (keptAccounts !== undefined) (payload as Record<string, unknown>).accounts = keptAccounts;
   writeAtomicJson(target, payload);
 }
 
@@ -457,7 +474,7 @@ export function setPin(sourceTier: string, pin: RoutingPin, configDir?: string):
       },
     },
   };
-  saveRoutingConfig(next, configDir);
+  saveRoutingConfig({ ...next, accounts: undefined }, configDir);
   return next;
 }
 
@@ -470,7 +487,7 @@ export function unsetPin(sourceTier: string, configDir?: string): RoutingConfig 
     ...current,
     pins: nextPins,
   };
-  saveRoutingConfig(next, configDir);
+  saveRoutingConfig({ ...next, accounts: undefined }, configDir);
   return next;
 }
 

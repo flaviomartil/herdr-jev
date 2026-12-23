@@ -4,6 +4,7 @@ import { loadEnvFile } from "../config/env-file.js";
 import { isTestGuardActive } from "../herdr/state-dir.js";
 import type { ClientKind } from "../types/index.js";
 import type { SkillCard } from "./catalog.js";
+import { openRouteDiskCache } from "./route-cache.js";
 import { TurnRouter, isShortcut, type FullRouteResult, type RouteMode } from "./router.js";
 
 const VALID_MODES: readonly RouteMode[] = ["off", "shadow", "active"];
@@ -177,12 +178,16 @@ export function loadRouteTurnEnv(): void {
   if (!isTestGuardActive()) loadEnvFile(join(import.meta.dir, "../../.env"));
 }
 
-export async function executeRouteTurn(turn: string, options: RouteTurnCliOptions): Promise<FullRouteResult> {
+export const ROUTE_LATE_ENV = "HERDR_JEV_ROUTE_LATE";
+export const ROUTE_WRITE_SETTLE_MS = 500;
+
+async function routeWithRouter(turn: string, options: RouteTurnCliOptions): Promise<{ router: TurnRouter; result: FullRouteResult }> {
   const router = new TurnRouter({
     jevOptions: options.deadlineMs ? { deadlineMs: options.deadlineMs } : undefined,
     mode: options.mode,
     client: options.client,
     skills: options.skills,
+    diskCache: options.mode === "off" ? null : openRouteDiskCache(),
   });
 
   if (options.prewarm && !options.cold && options.mode !== "off" && !isShortcut({ message: turn, client: options.client })) {
@@ -201,7 +206,17 @@ export async function executeRouteTurn(turn: string, options: RouteTurnCliOption
       result.telemetry.recorded = false;
     }
   }
-  return result;
+  return { router, result };
+}
+
+export async function executeRouteTurn(turn: string, options: RouteTurnCliOptions): Promise<FullRouteResult> {
+  return (await routeWithRouter(turn, options)).result;
+}
+
+function flushStdout(text: string): Promise<void> {
+  return new Promise((resolve) => {
+    process.stdout.write(text, () => resolve());
+  });
 }
 
 export async function main(argv: readonly string[]): Promise<number> {
@@ -216,10 +231,13 @@ export async function main(argv: readonly string[]): Promise<number> {
   }
 
   loadRouteTurnEnv();
-  const result = await executeRouteTurn(parsed.turn, parsed.options);
+  const { router, result } = await routeWithRouter(parsed.turn, parsed.options);
+  const lateWait = process.env[ROUTE_LATE_ENV] === "1";
 
   if (parsed.options.json) {
-    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    await flushStdout(`${JSON.stringify(result, null, 2)}\n`);
+    await router.settleWrites(ROUTE_WRITE_SETTLE_MS);
+    if (lateWait) await router.settleLate(router.deadlineMs);
     return 0;
   }
 
@@ -242,6 +260,8 @@ export async function main(argv: readonly string[]): Promise<number> {
     lines.push("", "=== Prompt Cache-Friendly Suffix ===", parts.suffix);
   }
   lines.push("");
-  process.stdout.write(`${lines.join("\n")}\n`);
+  await flushStdout(`${lines.join("\n")}\n`);
+  await router.settleWrites(ROUTE_WRITE_SETTLE_MS);
+  if (lateWait) await router.settleLate(router.deadlineMs);
   return 0;
 }

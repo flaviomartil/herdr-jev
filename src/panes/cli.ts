@@ -11,12 +11,19 @@ import { runWorker } from "./worker-run.js";
 import type { WorkerCli } from "./worker-run.js";
 import { resolveWorkerProfile } from "./slim-prompt.js";
 import type { WorkerProfile } from "./slim-prompt.js";
+import { listAccounts } from "../config/accounts.js";
+import { resolveBaseClientKind } from "../config/aliases.js";
 import { ROLE_KINDS } from "../types/index.js";
 import type { RoleKind } from "../types/index.js";
 
 function role(value: string | undefined): RoleKind | undefined | false {
   if (value === undefined) return undefined;
   return (ROLE_KINDS as readonly string[]).includes(value) ? (value as RoleKind) : false;
+}
+
+function declaredAccount(cli: string, value: string | undefined, env: NodeJS.ProcessEnv): string | undefined | false {
+  if (value === undefined || value === "default") return undefined;
+  return listAccounts(resolveBaseClientKind(cli), { configDir: env.HERDR_JEV_CONFIG_DIR }).includes(value) ? value : false;
 }
 
 function workerProfile(value: string | undefined): WorkerProfile | undefined | false {
@@ -55,11 +62,17 @@ const num = (v: string | true | undefined): number | undefined => {
   return Number.isFinite(n) && n > 0 ? n : undefined;
 };
 const CLIS = ["codex", "agy", "claude", "kimi", "opencode"];
+const PANES_SUBCOMMANDS = ["start", "watch-open", "event", "pump", "status", "list", "focus", "close", "restart", "send", "tab", "layout", "detach", "abort", "watch"];
+const USAGE = `usage: herdr-jev worker-run ... | herdr-jev panes <${PANES_SUBCOMMANDS.join("|")}>`;
 const out = (value: unknown) => process.stdout.write(`${typeof value === "string" ? value : JSON.stringify(value)}\n`);
 
 export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const [command, ...tail] = argv;
   const { opts, rest } = flags(tail);
+  if (tail[0] === "-h" || tail[0] === "--help" || (command === "worker-run" && opts.help === true)) {
+    out(USAGE);
+    return 0;
+  }
   if (command === "worker-run") {
     const cli = str(opts.cli);
     const required = ["model", "prompt-file", "run-id"].filter((k) => !str(opts[k]));
@@ -78,14 +91,27 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       process.stderr.write("worker-run: --worker-profile must be one of default|slim\n");
       return 2;
     }
+    const account = declaredAccount(cli, str(opts.account), env);
+    if (account === false) {
+      process.stderr.write(`worker-run: account "${str(opts.account)}" is not declared for ${cli}\n`);
+      return 2;
+    }
+    let chain: ReturnType<typeof parseChain>;
+    try {
+      chain = parseChain(str(opts.chain), (base) => listAccounts(base, { configDir: env.HERDR_JEV_CONFIG_DIR }));
+    } catch (error) {
+      process.stderr.write(`worker-run: ${error instanceof Error ? error.message : String(error)}\n`);
+      return 2;
+    }
     const timeout = num(opts.timeout);
     const inactivity = num(opts.inactivity);
     const run = opts.failover === true || str(opts.chain)
-      ? (o: Parameters<typeof runWorker>[0]) => runWorkerFailover({ ...o, chain: parseChain(str(opts.chain)), maxAttempts: num(opts["attempts-left"]), setTitle: (t) => process.stdout.write(`\x1b]2;${t}\x07`) })
+      ? (o: Parameters<typeof runWorker>[0]) => runWorkerFailover({ ...o, chain, maxAttempts: num(opts["attempts-left"]), setTitle: (t) => process.stdout.write(`\x1b]2;${t}\x07`) })
       : runWorker;
     return run({
       runId: str(opts["run-id"])!, cli: cli as WorkerCli, model: str(opts.model)!, effort: str(opts.effort),
       ...(workerRole ? { role: workerRole } : {}),
+      ...(account ? { account } : {}),
       ...(profile ? { profile } : {}), ...(str(opts["brief-file"]) ? { briefFile: str(opts["brief-file"]) } : {}),
       promptFile: str(opts["prompt-file"])!, cwd: str(opts.cwd), env,
       telemetryOwned: opts["telemetry-owned"] === true,
@@ -93,7 +119,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     });
   }
   if (command !== "panes") {
-    process.stderr.write("usage: herdr-jev worker-run ... | herdr-jev panes <start|pump|status|list|focus|close|restart|send|tab|layout|abort|watch>\n");
+    process.stderr.write(`${USAGE}\n`);
     return 2;
   }
   const [sub, ...args] = rest;
@@ -117,6 +143,17 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           out({ error: "start --worker-profile must be one of default|slim" });
           return 2;
         }
+        const startAccount = declaredAccount(cli, str(opts.account), env);
+        if (startAccount === false) {
+          out({ error: `start: account "${str(opts.account)}" is not declared for ${cli}` });
+          return 2;
+        }
+        try {
+          parseChain(str(opts.chain), (base) => listAccounts(base, { configDir: env.HERDR_JEV_CONFIG_DIR }));
+        } catch (error) {
+          out({ error: `start: ${error instanceof Error ? error.message : String(error)}` });
+          return 2;
+        }
         const prompt = opts["stdin-prompt"] ? readFileSync(0, "utf8") : undefined;
         const started = await manager.start(ctx, {
           runId: str(opts.run)!, name: str(opts.name), cli: cli as WorkerCli, model: str(opts.model)!, effort: str(opts.effort),
@@ -125,6 +162,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           failover: opts.failover === true, chain: str(opts.chain), attemptsLeft: num(opts["attempts-left"]),
           telemetryOwned: opts["telemetry-owned"] === true,
           ...(startRole ? { role: startRole } : {}),
+          ...(startAccount ? { account: startAccount } : {}),
           ...(startProfile ? { profile: startProfile } : {}), ...(str(opts["brief-file"]) ? { briefFile: str(opts["brief-file"]) } : {}),
         });
         out({ ...started, eventsFile: eventsFile(started.runId, env) });
@@ -199,7 +237,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         if (!args[0]) return 2;
         return manager.watch(args[0], env);
       default:
-        out("unknown panes subcommand");
+        out(`unknown panes subcommand${sub ? ` "${sub}"` : ""}; valid: ${PANES_SUBCOMMANDS.join(", ")}`);
         return 2;
     }
   } catch (error) {

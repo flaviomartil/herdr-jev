@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { listAccounts } from "./accounts.js";
 import { resolveBaseClientKind } from "./aliases.js";
 import { loadQuotaRecords, resolveActiveModel } from "./catalog.js";
 import {
@@ -9,7 +10,8 @@ import {
   resolveModelAlias,
   type RoutingConfig,
 } from "./pins.js";
-import { Health } from "../failover/health.js";
+import { scanInstalledHarnesses } from "../discovery/harness-detector.js";
+import { accountCli, Health } from "../failover/health.js";
 import { readUsageQuota } from "../harness/quota.js";
 import { isTestGuardActive, resolveStateDir } from "../herdr/state-dir.js";
 import {
@@ -40,6 +42,7 @@ export interface QuotaHealthOptions {
   claudeUsagePath?: string;
   tightThresholdPercent?: number;
   installedClients?: readonly ClientKind[];
+  account?: string;
 }
 
 export interface ResolvedTierTarget {
@@ -56,6 +59,27 @@ export interface ResolvedTierTarget {
   health: QuotaHealthStatus;
   fallbackReason?: string;
   allExhausted?: boolean;
+  account?: string;
+  exhausted?: ExhaustedEntry[];
+  earliestReset?: number;
+}
+
+export interface ExhaustedEntry {
+  client: ClientKind;
+  account?: string;
+  reason: string;
+  resetAt?: number;
+}
+
+export function earliestResetOf(entries: readonly ExhaustedEntry[]): number | undefined {
+  const resets = entries.map((entry) => entry.resetAt).filter((at): at is number => typeof at === "number");
+  return resets.length > 0 ? Math.min(...resets) : undefined;
+}
+
+export function describeExhausted(entries: readonly ExhaustedEntry[]): string {
+  const earliest = earliestResetOf(entries);
+  const list = entries.map((entry) => `${accountCli(entry.client, entry.account)} (${entry.reason})`).join(", ");
+  return `${list}${earliest !== undefined ? `; earliest reset ${new Date(earliest).toISOString()}` : ""}`;
 }
 
 const DEFAULT_TIGHT_THRESHOLD = 90;
@@ -90,8 +114,8 @@ export function isHealthLocked(client: ClientKind, model: string, opts?: QuotaHe
   const now = (opts?.now ?? Date.now)();
   try {
     for (const cli of healthCliAliases(client)) {
-      if (health.lockoutFor(cli, model)) return true;
-      if (health.breakerUntil(cli) > now) return true;
+      if (health.lockoutFor(cli, model, opts?.account)) return true;
+      if (health.breakerUntil(cli, opts?.account) > now) return true;
     }
   } catch {
     return false;
@@ -126,15 +150,16 @@ export function readClaudeUsageQuota(opts?: QuotaHealthOptions): QuotaHealthSign
   const now = (opts?.now ?? Date.now)();
   const threshold = opts?.tightThresholdPercent ?? DEFAULT_TIGHT_THRESHOLD;
 
-  let path = opts?.claudeUsagePath;
+  const usageFile = `usage-${accountCli("claude", opts?.account)}.json`;
+  let path = usageFile === "usage-claude.json" ? opts?.claudeUsagePath : undefined;
   if (!path) {
     if (opts?.stateDir) {
-      path = join(opts.stateDir, "usage-claude.json");
+      path = join(opts.stateDir, usageFile);
     } else if (isTestGuardActive(env) && !env.HERDR_JEV_STATE_DIR && !env.XDG_STATE_HOME) {
       return { status: "healthy" };
     } else {
       try {
-        path = join(resolveStateDir(env), "usage-claude.json");
+        path = join(resolveStateDir(env), usageFile);
       } catch {
         return { status: "healthy" };
       }
@@ -191,7 +216,7 @@ export function readClaudeUsageQuota(opts?: QuotaHealthOptions): QuotaHealthSign
         percentUsed: maxUsed,
         ...(worstReset ? { resetAt: worstReset } : {}),
         reason: `claude ${worstKind} ${Math.round(maxUsed)}%`,
-        source: "usage-claude.json",
+        source: usageFile,
       });
     }
     if (stale) return { status: "healthy" };
@@ -201,10 +226,10 @@ export function readClaudeUsageQuota(opts?: QuotaHealthOptions): QuotaHealthSign
         percentUsed: maxUsed,
         ...(worstReset ? { resetAt: worstReset } : {}),
         reason: `claude ${worstKind} ${Math.round(maxUsed)}%`,
-        source: "usage-claude.json",
+        source: usageFile,
       };
     }
-    return { status: "healthy", ...(maxUsed >= 0 ? { percentUsed: maxUsed } : {}), source: "usage-claude.json" };
+    return { status: "healthy", ...(maxUsed >= 0 ? { percentUsed: maxUsed } : {}), source: usageFile };
   } catch {
     return { status: "healthy" };
   }
@@ -214,6 +239,7 @@ export function readCodexUsageHealth(opts?: QuotaHealthOptions): QuotaHealthSign
   const env = opts?.env ?? process.env;
   const now = (opts?.now ?? Date.now)();
   const threshold = opts?.tightThresholdPercent ?? DEFAULT_TIGHT_THRESHOLD;
+  if (accountCli("codex", opts?.account) !== "codex") return { status: "healthy" };
 
   const path =
     opts?.codexUsagePath ??
@@ -284,6 +310,7 @@ export function readCodexUsageHealth(opts?: QuotaHealthOptions): QuotaHealthSign
 function modelHealthSignal(client: ClientKind, model: string, opts?: QuotaHealthOptions): QuotaHealthSignal {
   const env = opts?.env ?? process.env;
   const base = resolveBaseClientKind(client);
+  const account = opts?.account;
 
   // 1. Explicit env exhaustion override
   if (env[`HERDR_JEV_${base.toUpperCase()}_EXHAUSTED`] === "1") {
@@ -295,7 +322,7 @@ function modelHealthSignal(client: ClientKind, model: string, opts?: QuotaHealth
     const quotas = loadQuotaRecords(opts?.configDir);
     const matched = quotas.find(
       (q) =>
-        (q.client.toLowerCase() === client.toLowerCase() || q.client.toLowerCase() === base) &&
+        (q.client.toLowerCase() === accountCli(client, account).toLowerCase() || q.client.toLowerCase() === accountCli(base, account)) &&
         (q.model === "*" || q.model.toLowerCase() === model.toLowerCase()),
     );
     if (matched) {
@@ -315,21 +342,21 @@ function modelHealthSignal(client: ClientKind, model: string, opts?: QuotaHealth
   if (health) {
     const now = (opts?.now ?? Date.now)();
     for (const cli of healthCliAliases(client)) {
-      const lock = health.lockoutFor(cli, model);
+      const lock = health.lockoutFor(cli, model, account);
       if (lock) {
         return {
           status: "exhausted",
           resetAt: lock.until,
-          reason: `${cli}/${model} locked (${lock.reason})`,
+          reason: `${accountCli(cli, account)}/${model} locked (${lock.reason})`,
           source: "health.json",
         };
       }
-      const breaker = health.breakerUntil(cli);
+      const breaker = health.breakerUntil(cli, account);
       if (breaker > now) {
         return {
           status: "exhausted",
           resetAt: breaker,
-          reason: `${cli} circuit breaker open`,
+          reason: `${accountCli(cli, account)} circuit breaker open`,
           source: "health.json",
         };
       }
@@ -375,11 +402,19 @@ export function clientTierHealthDetail(
 
   // Check catalog candidate chain for this tier
   try {
-    const resolved = resolveActiveModel(client, role, opts?.configDir);
-    if (resolved.allExhausted) {
-      return { status: "exhausted", reason: `all models exhausted for ${client}/${role}`, source: "catalog" };
-    }
+    const resolved = resolveActiveModel(client, role, opts?.configDir, opts?.account);
     const candidates = Array.from(new Set([resolved.model, ...resolved.entry.fallbackChain]));
+    if (resolved.allExhausted) {
+      const resets = candidates
+        .map((candidate) => modelHealthSignal(client, candidate, opts).resetAt)
+        .filter((at): at is number => typeof at === "number");
+      return {
+        status: "exhausted",
+        reason: `all models exhausted for ${client}/${role}`,
+        source: "catalog",
+        ...(resets.length > 0 ? { resetAt: Math.min(...resets) } : {}),
+      };
+    }
     let tightSignal: QuotaHealthSignal | null = null;
     for (const candidate of candidates) {
       const sig = modelHealthSignal(client, candidate, opts);
@@ -408,6 +443,57 @@ function compatibleEffort(client: ClientKind, effort: ReasoningEffort): Reasonin
   return effort;
 }
 
+function otherAccounts(client: ClientKind, routing: RoutingConfig, current?: string): Array<string | undefined> {
+  const active = current && current !== "default" ? current : "default";
+  return listAccounts(resolveBaseClientKind(client), { config: routing })
+    .filter((name) => name !== active)
+    .map((name) => (name === "default" ? undefined : name));
+}
+
+function exhaustedEntry(client: ClientKind, account: string | undefined, signal: QuotaHealthSignal): ExhaustedEntry {
+  return {
+    client,
+    ...(account ? { account } : {}),
+    reason: signal.reason ?? "quota",
+    ...(signal.resetAt !== undefined ? { resetAt: signal.resetAt } : {}),
+  };
+}
+
+export const INSTALLED_CLIENTS_CACHE_TTL_MS = 5 * 60_000;
+
+let installedClientsScanner: (() => readonly ClientKind[]) | null = null;
+let installedClientsNow: () => number = Date.now;
+let installedClientsCache: { value: readonly ClientKind[] | undefined; at: number } | undefined;
+
+export function setInstalledClientsScanner(
+  scanner: (() => readonly ClientKind[]) | null,
+  now: () => number = Date.now,
+): void {
+  installedClientsScanner = scanner;
+  installedClientsNow = now;
+  installedClientsCache = undefined;
+}
+
+function scanInstalledClients(): readonly ClientKind[] | undefined {
+  try {
+    const found = installedClientsScanner
+      ? installedClientsScanner()
+      : scanInstalledHarnesses().filter((harness) => harness.installed).map((harness) => harness.client);
+    return found.length ? found : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function defaultInstalledClients(env: NodeJS.ProcessEnv = process.env): readonly ClientKind[] | undefined {
+  if (!installedClientsScanner && isTestGuardActive(env)) return undefined;
+  const now = installedClientsNow();
+  if (!installedClientsCache || now - installedClientsCache.at >= INSTALLED_CLIENTS_CACHE_TTL_MS) {
+    installedClientsCache = { value: scanInstalledClients(), at: now };
+  }
+  return installedClientsCache.value;
+}
+
 function pickCandidatePeers(
   source: ClientKind,
   opts?: QuotaHealthOptions & {
@@ -427,13 +513,15 @@ function pickCandidatePeers(
   const opencodeEnabled = env.HERDR_JEV_ENABLE_OPENCODE === "1";
   const baseSource = resolveBaseClientKind(source);
 
+  const installed = opts?.installedClients ?? defaultInstalledClients(env);
+
   const pool: ClientKind[] = opts?.allowedPeers?.length
     ? [...opts.allowedPeers]
-    : opts?.installedClients?.length
-      ? [...opts.installedClients]
+    : installed?.length
+      ? [...installed]
       : [...PEER_ORDER];
 
-  const installedSet = opts?.installedClients ? new Set(opts.installedClients.map((c) => resolveBaseClientKind(c))) : null;
+  const installedSet = installed ? new Set(installed.map((c) => resolveBaseClientKind(c))) : null;
 
   return Array.from(new Set(pool)).filter((peer) => {
     const basePeer = resolveBaseClientKind(peer);
@@ -519,9 +607,11 @@ export function resolveTierTarget(
       crossHarnessMode: effectiveCrossMode === "disabled" ? "auto" : effectiveCrossMode,
       allowedPeers: effectivePeers,
     });
+    const seenPin: ExhaustedEntry[] = [exhaustedEntry(pin.client, opts.account, sig)];
     for (const peer of [source, ...peerCandidates]) {
       if (resolveBaseClientKind(peer) === resolveBaseClientKind(pin.client)) continue;
-      const peerHealth = clientTierHealthDetail(peer, role, opts);
+      const peerHealth = clientTierHealthDetail(peer, role, { ...opts, account: undefined });
+      if (peerHealth.status === "exhausted") seenPin.push(exhaustedEntry(peer, undefined, peerHealth));
       if (peerHealth.status === "healthy") {
         const peerActive = resolveActiveModel(peer, role, opts.configDir);
         return {
@@ -540,9 +630,32 @@ export function resolveTierTarget(
       }
     }
 
+    for (const account of otherAccounts(pin.client, routing, opts.account)) {
+      const accountSig = modelHealthSignal(pin.client, pinnedModel, { ...opts, account });
+      if (accountSig.status === "healthy") {
+        return {
+          sourceClient: source,
+          client: pin.client,
+          ...(account ? { account } : {}),
+          tier,
+          role,
+          model: pinnedModel,
+          effort: pinEffort,
+          delegated: resolveBaseClientKind(pin.client) !== resolveBaseClientKind(source),
+          pinned: true,
+          pinKey,
+          health: "healthy",
+          fallbackReason: `pin_exhausted(${pin.client}/${pinnedModel}): ${sig.reason ?? "quota"} -> ${accountCli(pin.client, account)}/${pinnedModel} (same CLI on account ${account ?? "default"})`,
+        };
+      }
+      seenPin.push(exhaustedEntry(pin.client, account, accountSig));
+    }
+
+    const pinReset = earliestResetOf(seenPin);
     return {
       sourceClient: source,
       client: pin.client,
+      ...(opts.account ? { account: opts.account } : {}),
       tier,
       role,
       model: pinnedModel,
@@ -552,22 +665,25 @@ export function resolveTierTarget(
       pinKey,
       health: "exhausted",
       allExhausted: true,
-      fallbackReason: `pin_and_peers_exhausted(${pin.client}/${pinnedModel})`,
+      exhausted: seenPin,
+      ...(pinReset !== undefined ? { earliestReset: pinReset } : {}),
+      fallbackReason: `pin_and_peers_exhausted(${pin.client}/${pinnedModel}); exhausted: ${describeExhausted(seenPin)}`,
     };
   }
 
   // 2. No pin: evaluate primary client (explicit target or source harness)
   const primaryClient = opts.explicitTarget ?? source;
-  const primaryActive = resolveActiveModel(primaryClient, role, opts.configDir);
+  const primaryActive = resolveActiveModel(primaryClient, role, opts.configDir, opts.account);
   const primaryHealth = clientTierHealthDetail(primaryClient, role, opts);
   const primaryEffort = compatibleEffort(primaryClient, opts.effort ?? primaryActive.entry.defaultEffort);
 
-  const shouldTryPeers =
-    effectiveCrossMode !== "disabled" &&
+  const hasFallbackTargets = effectiveCrossMode !== "disabled" || otherAccounts(primaryClient, routing, opts.account).length > 0;
+  const shouldTryFallback =
+    hasFallbackTargets &&
     (primaryHealth.status === "exhausted" ||
       (primaryHealth.status === "tight" && allowTightFallback));
 
-  if (!shouldTryPeers) {
+  if (!shouldTryFallback) {
     return {
       sourceClient: source,
       client: primaryClient,
@@ -578,20 +694,24 @@ export function resolveTierTarget(
       delegated: resolveBaseClientKind(primaryClient) !== resolveBaseClientKind(source),
       pinned: false,
       health: primaryHealth.status,
+      ...(opts.account ? { account: opts.account } : {}),
       ...(primaryActive.usedFallback ? { fallbackReason: `same_client_fallback: ${primaryActive.originalRequested} -> ${primaryActive.model}` } : {}),
       ...(primaryHealth.status === "exhausted" ? { allExhausted: true } : {}),
     };
   }
 
   // 3. Cross-harness equivalent-tier failover to a healthy peer
-  const peers = pickCandidatePeers(primaryClient, {
-    ...opts,
-    crossHarnessMode: effectiveCrossMode,
-    allowedPeers: effectivePeers,
-  });
+  const peers = effectiveCrossMode === "disabled"
+    ? []
+    : pickCandidatePeers(primaryClient, {
+        ...opts,
+        crossHarnessMode: effectiveCrossMode,
+        allowedPeers: effectivePeers,
+      });
 
+  const seen: ExhaustedEntry[] = primaryHealth.status === "exhausted" ? [exhaustedEntry(primaryClient, opts.account, primaryHealth)] : [];
   for (const peer of peers) {
-    const peerHealth = clientTierHealthDetail(peer, role, opts);
+    const peerHealth = clientTierHealthDetail(peer, role, { ...opts, account: undefined });
     if (peerHealth.status === "healthy") {
       const peerActive = resolveActiveModel(peer, role, opts.configDir);
       return {
@@ -607,12 +727,36 @@ export function resolveTierTarget(
         fallbackReason: `${primaryClient}_${primaryHealth.status}(${primaryHealth.reason ?? "quota"}) -> ${peer}/${peerActive.model}`,
       };
     }
+    if (peerHealth.status === "exhausted") seen.push(exhaustedEntry(peer, undefined, peerHealth));
+  }
+
+  for (const account of otherAccounts(primaryClient, routing, opts.account)) {
+    const accountHealth = clientTierHealthDetail(primaryClient, role, { ...opts, account });
+    if (accountHealth.status === "healthy") {
+      const accountActive = resolveActiveModel(primaryClient, role, opts.configDir, account);
+      return {
+        sourceClient: source,
+        client: primaryClient,
+        ...(account ? { account } : {}),
+        tier,
+        role,
+        model: accountActive.model,
+        effort: compatibleEffort(primaryClient, opts.effort ?? accountActive.entry.defaultEffort),
+        delegated: resolveBaseClientKind(primaryClient) !== resolveBaseClientKind(source),
+        pinned: false,
+        health: "healthy",
+        fallbackReason: `${primaryClient}_${primaryHealth.status}(${primaryHealth.reason ?? "quota"}) -> ${accountCli(primaryClient, account)}/${accountActive.model} (no other CLI available, same CLI on account ${account ?? "default"})`,
+      };
+    }
+    if (accountHealth.status === "exhausted") seen.push(exhaustedEntry(primaryClient, account, accountHealth));
   }
 
   // 4. All peers also tight/exhausted: keep primaryClient safely
+  const earliestReset = earliestResetOf(seen);
   return {
     sourceClient: source,
     client: primaryClient,
+    ...(opts.account ? { account: opts.account } : {}),
     tier,
     role,
     model: primaryActive.model,
@@ -620,7 +764,7 @@ export function resolveTierTarget(
     delegated: resolveBaseClientKind(primaryClient) !== resolveBaseClientKind(source),
     pinned: false,
     health: primaryHealth.status,
-    ...(primaryHealth.status === "exhausted" ? { allExhausted: true } : {}),
-    fallbackReason: `no_healthy_peer_available(${primaryClient}_${primaryHealth.status})`,
+    ...(primaryHealth.status === "exhausted" ? { allExhausted: true, exhausted: seen, ...(earliestReset !== undefined ? { earliestReset } : {}) } : {}),
+    fallbackReason: `no_healthy_peer_available(${primaryClient}_${primaryHealth.status})${primaryHealth.status === "exhausted" ? `; exhausted: ${describeExhausted(seen)}` : ""}`,
   };
 }

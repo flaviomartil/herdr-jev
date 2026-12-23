@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
 import {
   acquireFileLock,
   ANSI_PATTERN,
@@ -398,6 +399,35 @@ export function appendNormalizedEvents(normalized, options = {}) {
   );
 }
 
+const QUOTA_FAILURE = /RESOURCE_EXHAUSTED|quota|usage limit|\b429\b/i;
+
+export function observeQuotaFailure(payload, options = {}) {
+  try {
+    if (payload?.hookEventName !== "Stop") return false;
+    const errorText = nonEmptyString(payload.error);
+    const model = nonEmptyString(payload.modelName);
+    if (!errorText || !model || !QUOTA_FAILURE.test(errorText)) return false;
+    const launch = options.observe ?? ((args) => {
+      const child = spawn("herdr-jev", args, { detached: true, stdio: "ignore", windowsHide: true });
+      child.on("error", () => {});
+      child.unref();
+    });
+    launch([
+      "health",
+      "observe",
+      "--cli",
+      "agy",
+      "--model",
+      redactSecrets(model).slice(0, 160),
+      "--text",
+      redactSecrets(errorText).slice(-2000),
+    ]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function processAgyHookInput(rawStdin, options = {}) {
   if (isAdapterDisabled(options.env ?? process.env)) return null;
   if (typeof rawStdin !== "string" || !rawStdin.trim()) return null;
@@ -407,6 +437,7 @@ export function processAgyHookInput(rawStdin, options = {}) {
   } catch {
     return null;
   }
+  observeQuotaFailure(payload, options);
   const normalized = normalizeAgyHookEvent(payload, options.now ?? Date.now(), options);
   if (!normalized) return null;
   return appendNormalizedEvents(normalized, options);

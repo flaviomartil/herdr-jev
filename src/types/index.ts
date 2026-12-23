@@ -44,6 +44,7 @@ export interface StageSpec {
   description: string;
   client?: ClientKind;
   cliModel?: string;
+  account?: string;
   allExhausted?: boolean;
   capabilityLaunch?: {
     flags: string[];

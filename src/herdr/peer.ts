@@ -5,7 +5,7 @@ import { resolveBaseClientKind, BASE_CLIENTS, loadClientAliases } from "../confi
 import { classifyPaneBlock, createHerdrClient, readHerdrObservedState, type HerdrClient } from "./client.js";
 import { classifyHerdrError } from "./errors.js";
 import { inspectPromptBoxAnsi } from "./prompt-box.js";
-import type { ClientKind, HerdrCommandResult, RoleKind, ReasoningEffort } from "../types/index.js";
+import type { ClientKind, HerdrCommandResult, RoleKind, ReasoningEffort, StageSpec } from "../types/index.js";
 import { reserveHerdrHandle } from "./reservation.js";
 import { hasExhaustedUsageQuota } from "../harness/quota.js";
 import { readGridWorkerRecords } from "./launcher.js";
@@ -39,6 +39,7 @@ export async function resolvePeerStage(input: { prompt: string; source: ClientKi
     : resolveStageSpec(client, role, stageEffort as ReasoningEffort | undefined);
   if (input.model) stage.model = input.model;
   stage.client = client;
+  if (!input.target && delegated.account) (stage as StageSpec).account = delegated.account;
   if (input.effort && !["codex", "claude", "antigravity"].includes(base)) throw new Error(`Explicit effort is unsupported by ${client}`);
   return { client, stage, triage };
 }

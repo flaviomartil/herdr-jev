@@ -671,6 +671,28 @@ describe("Antigravity model and effort resolution", () => {
     expect(cmd).not.toContain("--effort");
   });
 
+  it("maps claude 5.5 models to the effort-suffixed Antigravity ids", () => {
+    expect(resolveAntigravityModel("claude-opus-5-5", "high")).toBe("claude-opus-5-5-high");
+    expect(resolveAntigravityModel("claude-opus-5-5", "xhigh")).toBe("claude-opus-5-5-high");
+    expect(resolveAntigravityModel("claude-opus-5-5", "standard")).toBe("claude-opus-5-5-medium");
+    expect(resolveAntigravityModel("claude-sonnet-5-5", "low")).toBe("claude-sonnet-5-5-low");
+    expect(resolveAntigravityModel("claude-sonnet-5.5", undefined)).toBe("claude-sonnet-5-5-medium");
+    expect(resolveAntigravityModel("claude-opus-5-5-high", "standard")).toBe("claude-opus-5-5-high");
+    expect(resolveAntigravityModel("claude-sonnet-4-5", "high")).toBe("claude-sonnet-4-5");
+    expect(resolveAntigravityModel("claude-opus-4-5", "standard")).toBe("claude-opus-4-5");
+    expect(resolveAntigravityModel("claude-opus-4-6", "high")).toBe("claude-opus-4-6-thinking");
+    expect(resolveAntigravityModel("claude-opus-4-6", "standard")).toBe("claude-opus-4-6");
+    expect(resolveAntigravityModel("claude-sonnet-4-6", "high")).toBe("claude-sonnet-4-6");
+    const cmd = buildAgentCommand("antigravity", {
+      role: "advisor",
+      model: "claude-opus-5-5",
+      effort: "high",
+      extraFlags: [],
+      description: "advisor",
+    });
+    expect(cmd).toEqual(["agy", "--model", "claude-opus-5-5-high", "--dangerously-skip-permissions"]);
+  });
+
   it("passes through explicit model gemini-3.1-pro-high unchanged with no --effort", () => {
     expect(resolveAntigravityModel("gemini-3.1-pro-high", "high")).toBe("gemini-3.1-pro-high");
     const cmd = buildAgentCommand("antigravity", {

@@ -1103,14 +1103,37 @@ test('haiku implementer escalates to sonnet high after 2 reviewer rejections and
     reviewer_verdict: 'CHANGES_REQUIRED',
     retry_count: 2,
     escalated: true,
-    model: 'claude-haiku-5-5',
+    role: 'reviewer',
+    model: 'claude-opus-5-5',
     effort: 'xhigh',
   })
   expect(telemetryRecords[2]).toMatchObject({
     reviewer_verdict: 'APPROVE',
     retry_count: 2,
     escalated: true,
-    model: 'claude-sonnet-5-5',
-    effort: 'high',
+    role: 'reviewer',
+    model: 'claude-opus-5-5',
+    effort: 'xhigh',
   })
+})
+
+test('delegation telemetry records reviewer turns as reviewer and worker turns as executor', { options: { autoRun: false } }, async ($, on) => {
+  const seen = wire(on)
+  await start($)
+  await makePlan($, { objective: 'Harden parser', tasks: [{ title: 'Fix parser EOF', paths: ['src/parser.ts'], checks: ['bun test'] }] })
+  const id = planState(seen)?.tasks[0]?.id
+
+  await runTask($, id)
+  await finish($, 'agent-1', 'crashed', 'error')
+  await runTask($, id)
+  await finish($, 'agent-2', 'fixed')
+  await finish($, 'agent-3', 'All clear.\nREVIEW_GATE_VERDICT: APPROVE')
+
+  const records = seen.runs
+    .filter(argv => argv[0] === 'ai-harness' && argv[1] === 'delegation-telemetry-record')
+    .map(argv => JSON.parse(argv[argv.indexOf('--payload-json') + 1]!) as Record<string, unknown>)
+  expect(records.map(record => [record.role, record.model])).toEqual([
+    ['executor', 'claude-sonnet-5-5'],
+    ['reviewer', 'claude-opus-5-5'],
+  ])
 })

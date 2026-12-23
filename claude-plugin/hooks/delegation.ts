@@ -168,6 +168,7 @@ export function resetDelegation(): void {
   availableLoaded = null
   activeBatchLimit = undefined
   headRead.clear()
+  waitOffsets.clear()
   deadRunPids.clear()
   discoveredIds.clear()
   discoveredFiles.clear()
@@ -530,8 +531,37 @@ function requestError(text: string): boolean {
 
 const finished = (r: Run): boolean => r.state !== 'queued' && r.state !== 'running'
 
+const isSettling = (ev: TailEvent): boolean => ev.type === 'exit' || ev.type === 'interrupted'
+
+export async function pollExternalEvents($: EngineInterface, run: Run): Promise<TailEvent[] | null> {
+  const file = run.ext?.file
+  const id = run.ext?.id
+  if (file == null || id === undefined) return null
+  let size: number
+  try {
+    size = (await $.fs.stat(file)).size
+  } catch {
+    return null
+  }
+  const key = `wait:${id}`
+  let at = waitOffsets.get(key) ?? 0
+  if (size < at) at = 0
+  if (size <= at) {
+    waitOffsets.set(key, at)
+    return []
+  }
+  headRead.add(key)
+  const { chunk, nextCursor } = await readEventSlice($, key, file, size, at)
+  if (chunk === '' && nextCursor < size) return null
+  const events = parseTail(chunk)
+  waitOffsets.set(key, events.some(isSettling) ? at : nextCursor)
+  return events
+}
+
 async function refreshExternal($: EngineInterface, run: Run, options: PluginOptions): Promise<void> {
   if (run.ext?.file == null || finished(run)) return
+  const fresh = await pollExternalEvents($, run).catch(() => null)
+  if (fresh !== null && !fresh.some(isSettling)) return
   let text: string
   try {
     text = await $.fs.read(run.ext.file)
@@ -666,6 +696,7 @@ let tailTimer: Timer | null = null
 let tailOptions: PluginOptions | undefined
 const tailing = new Set<string>()
 const headRead = new Set<string>()
+const waitOffsets = new Map<string, number>()
 const deadRunPids = new Set<string>()
 const discoveredIds = new Set<string>()
 const discoveredFiles = new Map<string, string>()
