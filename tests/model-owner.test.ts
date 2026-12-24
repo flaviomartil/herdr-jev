@@ -224,3 +224,60 @@ describe("a family several CLIs list is only a definite fit for the CLI named af
     expect(namedAfterFamily("claude", "opus")).toBe(true);
   });
 });
+
+describe("a multi-vendor host only owns the ids it lists as typed", () => {
+  const hostIds = ["bynara/gpt-6.2-sol", "amazon-bedrock/global.openai.gpt-6.2-sol", "bynara/claude-opus-5-6", "amazon-bedrock/us.anthropic.claude-opus-5-6"];
+
+  it("a bare vendor id is not listed by the provider-qualified ids that end with it", () => {
+    discover({ opencode: hostIds });
+    expect(modelFit("opencode", "gpt-6.2-sol")).toBe("no");
+    expect(modelFit("opencode", "claude-opus-5-6")).toBe("no");
+    expect(listsModelExactly("opencode", "gpt-6.2-sol")).toBe(false);
+    expect(listsModelExactly("opencode", "claude-opus-5-6")).toBe(false);
+    expect(canRunModel("opencode", "gpt-6.2-sol")).toBe(false);
+  });
+
+  it("the provider-qualified id as typed is still listed", () => {
+    discover({ opencode: hostIds });
+    expect(modelFit("opencode", "bynara/gpt-6.2-sol")).toBe("yes");
+    expect(listsModelExactly("opencode", "bynara/gpt-6.2-sol")).toBe(true);
+    expect(capableClients("bynara/gpt-6.2-sol")).toEqual(["opencode"]);
+    expect(modelFit("opencode", "opencode-go/zeta")).toBe("yes");
+  });
+
+  it("a declared alias of the host still counts", () => {
+    discover({ opencode: hostIds });
+    expect(modelFit("opencode", "fast")).toBe("yes");
+    expect(listsModelExactly("opencode", "pro")).toBe(true);
+    expect(capableClients("fast")).toContain("opencode");
+  });
+
+  it("the host is not a capable CLI for the ids its providers only wrap", () => {
+    discover({ opencode: hostIds });
+    expect(capableClients("gpt-6.2-sol")).toEqual(["codex"]);
+    expect(capableClients("claude-opus-5-6")).toEqual(["claude", "antigravity"]);
+  });
+
+  it("a bare id the host lists is not a family the host holds, so it cannot make another CLI's fit unknown", () => {
+    discover({ opencode: ["gpt-6.1-sol"] });
+    expect(modelFit("opencode", "gpt-9-nova")).toBe("no");
+    expect(modelFit("codex", "gpt-9-nova")).toBe("yes");
+    expect(capableClients("gpt-9-nova")).toEqual(["codex"]);
+  });
+
+  it("a bare id the host lists exactly is still its own", () => {
+    discover({ opencode: ["gpt-6.1-sol"] });
+    expect(modelFit("opencode", "gpt-6.1-sol")).toBe("yes");
+    expect(listsModelExactly("opencode", "gpt-6.1-sol")).toBe(true);
+  });
+
+  it("an id no single-vendor CLI can run still belongs to the host that lists it behind a provider", () => {
+    discover({ opencode: ["opencode-go/glm-5.3-flash", "foo-1"] });
+    expect(capableClients("glm-5.3-flash")).toEqual(["opencode"]);
+    expect(modelFit("opencode", "glm-5.3-flash")).toBe("yes");
+    expect(listsModelExactly("opencode", "glm-5.3-flash")).toBe(true);
+    expect(capableClients("foo-2")).toEqual(["opencode"]);
+    expect(modelFit("opencode", "foo-2")).toBe("yes");
+    expect(capableClients("gpt-6.2-sol")).toEqual(["codex"]);
+  });
+});

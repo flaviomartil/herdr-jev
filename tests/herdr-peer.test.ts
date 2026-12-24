@@ -148,6 +148,26 @@ test("an explicit target whose CLI does not own the explicit model is refused be
   expect(message).toBe("Model claude-opus-5-6 belongs to claude or antigravity, not kimi");
 });
 
+test("the refusal for an explicit target never names the multi-vendor host for a bare id its providers only wrap", async () => {
+  const input = { source: "claude", prompt: "Review", crossHarness: "auto" };
+  await withDiscovered({ opencode: ["bynara/claude-opus-5-6", "amazon-bedrock/us.anthropic.claude-opus-5-6", "bynara/gpt-6.2-sol"] }, async () => {
+    await expect(resolvePeerStage({ ...input, target: "codex", model: "claude-opus-5-6" })).rejects.toThrow("Model claude-opus-5-6 belongs to claude or antigravity, not codex");
+    await expect(resolvePeerStage({ ...input, target: "claude", model: "gpt-6.2-sol" })).rejects.toThrow("Model gpt-6.2-sol belongs to codex, not claude");
+    const message = await resolvePeerStage({ ...input, target: "kimi", model: "claude-opus-5-6" }).catch((error: Error) => error.message);
+    expect(message).toBe("Model claude-opus-5-6 belongs to claude or antigravity, not kimi");
+    expect((await resolvePeerStage({ ...input, target: "opencode", model: "gpt-6.2-sol" })).client).toBe("opencode");
+  });
+});
+
+test("an explicit target is refused for an id only the multi-vendor host lists behind a provider", async () => {
+  const input = { source: "claude", prompt: "Review", crossHarness: "auto" };
+  await withDiscovered({ opencode: ["opencode-go/glm-5.3-flash"] }, async () => {
+    await expect(resolvePeerStage({ ...input, target: "claude", model: "glm-5.3-flash" })).rejects.toThrow("Model glm-5.3-flash belongs to opencode, not claude");
+    await expect(resolvePeerStage({ ...input, target: "codex", model: "glm-5.3-flash" })).rejects.toThrow("Model glm-5.3-flash belongs to opencode, not codex");
+    expect((await resolvePeerStage({ ...input, target: "opencode", model: "glm-5.3-flash" })).client).toBe("opencode");
+  });
+});
+
 test("an explicit target keeps its model when the repo cannot tell or the CLI hosts it", async () => {
   const input = { source: "claude", prompt: "Review", crossHarness: "auto" };
   expect((await resolvePeerStage({ ...input, target: "claude", model: "claude-opus-5-6" })).stage.model).toBe("claude-opus-5-6");

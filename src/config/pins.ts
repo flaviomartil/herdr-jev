@@ -442,11 +442,14 @@ export function resolveModelAlias(client: ClientKind, modelOrAlias: string, conf
     if (matchedLive) return matchedLive;
   }
 
-  const clientAliases = FAMILY_ALIASES[base];
-  if (clientAliases && Object.hasOwn(clientAliases, lower)) {
-    return clientAliases[lower]!;
-  }
-  return trimmed;
+  return resolveDeclaredAlias(base, trimmed);
+}
+
+export function resolveDeclaredAlias(client: ClientKind, modelOrAlias: string): string {
+  const trimmed = modelOrAlias.trim();
+  const clientAliases = FAMILY_ALIASES[resolveBaseClientKind(client)];
+  const lower = trimmed.toLowerCase();
+  return clientAliases && Object.hasOwn(clientAliases, lower) ? clientAliases[lower]! : trimmed;
 }
 
 export function setPin(sourceTier: string, pin: RoutingPin, configDir?: string): RoutingConfig {

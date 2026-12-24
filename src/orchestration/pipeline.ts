@@ -20,6 +20,13 @@ import { runSettlingPhase } from "./settling.js";
 import { stopStageHeartbeats, withStageEvents } from "./stage-events.js";
 import { compileClientCapabilityLaunch, type ResolvedCapabilityPlan } from "../routing/capabilities-config.js";
 
+export interface PipelineClock {
+  now(): number;
+  sleep(ms: number): Promise<void>;
+}
+
+const REAL_CLOCK: PipelineClock = { now: () => Date.now(), sleep: (ms) => Bun.sleep(ms) };
+
 interface RunOptions {
   stagePreflight?: (stage: StageSpec) => Promise<boolean>;
   consultReport?: string;
@@ -44,6 +51,7 @@ interface RunOptions {
   settleBudgetMs?: number;
   settleMaxTurns?: number;
   capabilityPlan?: ResolvedCapabilityPlan;
+  clock?: PipelineClock;
 }
 const SETTLE_DEADLINE_MARGIN_MS = 5000;
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -205,6 +213,7 @@ async function continueRun(run: any, task: string, options: RunOptions) {
   const reviewBase = typeof run.reviewBase === "string" && run.reviewBase ? { reviewBase: run.reviewBase } : {};
   const dir = join(resolveStateDir(), run.id);
   const herdr = createHerdrClient();
+  const clock = options.clock ?? REAL_CLOCK;
   const consultPath = join(dir, "consult.md");
   const consultReport = existsSync(consultPath) ? readFileSync(consultPath, "utf8") : "";
   if (Buffer.byteLength(consultReport) > 16_384) throw new Error("invalid_consult_report");
@@ -358,24 +367,24 @@ async function continueRun(run: any, task: string, options: RunOptions) {
           let missingHandoffChecks = 0;
           let unsettledReason = "worker_state_unknown";
           const settleBudgetMs = options.settleBudgetMs ?? 90_000;
-          const window = claim.deadline - Date.now();
+          const window = claim.deadline - clock.now();
           const waitEnd = claim.deadline - Math.min(settleBudgetMs + SETTLE_DEADLINE_MARGIN_MS, Math.floor(window / 4));
           const lateEnd = claim.deadline - Math.min(SETTLE_DEADLINE_MARGIN_MS, Math.floor(window / 4));
           const loopEnd = () => options.poll ? claim.deadline : existsSync(handoff) ? lateEnd : waitEnd;
-          while (Date.now() < loopEnd()) {
+          while (clock.now() < loopEnd()) {
             const chunk = options.poll || existsSync(handoff) ? 1000 : 5000;
-            const waited = await herdr.waitFor({ target: claim.agent, timeoutMs: Math.max(1, Math.min(chunk, loopEnd() - Date.now() - (options.poll ? 2000 : 0))) });
+            const waited = await herdr.waitFor({ target: claim.agent, timeoutMs: Math.max(1, Math.min(chunk, loopEnd() - clock.now() - (options.poll ? 2000 : 0))) });
             observed = readHerdrObservedState(waited) ?? "unknown";
             if (observed !== "done" && observed !== "blocked" && existsSync(handoff)
-              && readHerdrObservedState(await herdr.waitFor({ target: claim.agent, waitForReply: true, timeoutMs: Math.max(1, Math.min(1000, loopEnd() - Date.now())) })) === "idle") observed = "done";
+              && readHerdrObservedState(await herdr.waitFor({ target: claim.agent, waitForReply: true, timeoutMs: Math.max(1, Math.min(1000, loopEnd() - clock.now())) })) === "idle") observed = "done";
             if (options.poll && observed !== "blocked" && (observed !== "done" || !existsSync(handoff))) break;
-            if (observed === "done" && !existsSync(handoff)) { if (++missingHandoffChecks > 4) break; await Bun.sleep(250); continue; }
+            if (observed === "done" && !existsSync(handoff)) { if (++missingHandoffChecks > 4) break; await clock.sleep(250); continue; }
             if (!["pending", "timeout", "working", "idle"].includes(observed)) break;
-            await Bun.sleep(250);
+            await clock.sleep(250);
           }
           if (options.poll && observed !== "blocked" && (observed !== "done" || !existsSync(handoff))) break;
           if (!options.poll && !existsSync(handoff) && observed !== "blocked") {
-            const settleCapMs = Math.max(0, claim.deadline - Date.now() - SETTLE_DEADLINE_MARGIN_MS);
+            const settleCapMs = Math.max(0, claim.deadline - clock.now() - SETTLE_DEADLINE_MARGIN_MS);
             if (settleCapMs > 0) {
               const settledPhase = await runSettlingPhase({
                 herdr,
