@@ -12,6 +12,7 @@ import {
   nextFadeAt,
   parsePlans,
   planBlockLayout,
+  planLook,
   planMoreText,
   planProgress,
   planRowBudget,
@@ -179,6 +180,45 @@ test('agents tab shows a compact plan block with stage, active step and a progre
   expect(await ui.find({ type: 'Text', text: /^━+$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^─+$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'needs you' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('parsePlans keeps the stale mark only on a running plan', () => {
+  const parsed = parsePlans([
+    rawPlan('a', { stale: true }),
+    rawPlan('b'),
+    rawPlan('c', { stale: true, state: 'needs_input' }),
+    rawPlan('d', { stale: 'yes' }),
+    rawPlan('e', { stale: true, state: 'done' }),
+    rawPlan('f', { stale: true, state: 'error' }),
+  ])
+  expect(parsed.map(plan => plan.stale)).toEqual([true, false, false, false, false, false])
+  expect(parsed.map(plan => plan.state)).toEqual(['running', 'running', 'needs_input', 'running', 'done', 'error'])
+  const looks = parsed.map(plan => planLook(plan, planProgress(plan)))
+  expect(looks[0]).toMatchObject({ glyph: '○', color: 'inactive', tag: 'stale' })
+  expect(looks[1]).toMatchObject({ glyph: '●', color: 'success', tag: null })
+  expect(looks[2]).toMatchObject({ glyph: '!', color: 'warning', tag: 'needs you' })
+})
+
+test('agents tab draws a stale plan apart from a running one', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+  await startPane($, on, [rawPlan('a', { title: 'Old', stale: true }), rawPlan('b', { title: 'Fresh' })])
+
+  const ui = await jevUi($)
+  expect(await ui.findAll({ type: 'Text', text: 'stale' })).toHaveLength(1)
+  expect((await ui.find({ type: 'Text', text: 'stale' }))?.props.color).toBe('inactive')
+  expect((await ui.findAll({ type: 'Text', text: /^○$/ })).map(node => node.props.color)).toEqual(['inactive'])
+  const dots = (await ui.findAll({ type: 'Text', text: /^●$/ })).map(node => node.props.color)
+  expect(dots.filter(color => color === 'inactive')).toHaveLength(1)
+  expect(dots).toContain('success')
+  await ui.unmount()
+})
+
+test('a stale plan keeps the failed step red', { options: { delegation: true }, timeoutMs: 20_000 }, async ($, on) => {
+  const stages = [{ name: 'Build', steps: [step('Write the module', 'error'), step('Wire the pane', 'pending')] }]
+  await startPane($, on, [rawPlan('a', { stale: true, stages })])
+
+  const ui = await jevUi($)
+  expect((await ui.findAll({ type: 'Text', text: /^✗$/ })).map(node => node.props.color)).toEqual(['error'])
   await ui.unmount()
 })
 

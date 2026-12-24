@@ -14,6 +14,7 @@ export type PlanView = {
   title: string
   kind: 'plan' | 'todo'
   state: PlanStateName
+  stale?: boolean
   note: string | null
   startedAt: number
   endedAt: number | null
@@ -37,6 +38,7 @@ export const PLAN_TEXT = {
   needsInput: 'needs you',
   failed: 'failed',
   finished: 'done',
+  stale: 'stale',
 } as const
 
 export const planMoreText = (count: number): string => `+${count} ${count === 1 ? 'plan' : 'plans'} · Tasks tab`
@@ -137,11 +139,13 @@ export function parsePlans(value: unknown): PlanView[] {
     const id = cleanText(raw.id, 64) || `plan-${index}`
     if (seen.has(id)) continue
     seen.add(id)
+    const state = typeof raw.state === 'string' ? (PLAN_STATE.get(raw.state) ?? 'running') : 'running'
     plans.push({
       id,
       title: cleanText(raw.title, TITLE_MAX) || PLAN_TEXT.untitled,
       kind: raw.kind === 'todo' ? 'todo' : 'plan',
-      state: typeof raw.state === 'string' ? (PLAN_STATE.get(raw.state) ?? 'running') : 'running',
+      state,
+      stale: raw.stale === true && state === 'running',
       note: cleanText(raw.note, NOTE_MAX) || null,
       startedAt: finiteTime(raw.startedAt) ?? 0,
       endedAt: finiteTime(raw.endedAt),
@@ -225,10 +229,11 @@ const LOOK: Record<PlanStateName, { glyph: string; color: string; tag: string | 
   error: { glyph: '✗', color: 'error', tag: PLAN_TEXT.failed },
   done: { glyph: '✓', color: 'success', tag: PLAN_TEXT.finished },
 }
+const STALE_LOOK = { glyph: '○', color: 'inactive', tag: PLAN_TEXT.stale }
 
 export function planLook(plan: PlanView, progress: PlanProgress): PlanLook {
   const count = `${progress.done}/${progress.total}`
-  return { ...LOOK[plan.state], label: `${PLAN_TEXT.heading} (${count})`, shortLabel: count }
+  return { ...(plan.stale ? STALE_LOOK : LOOK[plan.state]), label: `${PLAN_TEXT.heading} (${count})`, shortLabel: count }
 }
 
 type PlanKit = Pick<SwarmGridKit, 'Box' | 'Text'>
@@ -368,7 +373,7 @@ function planCard(kit: PlanKit, parts: PlanParts, props: { keyBase: string; widt
         markedRow(kit, {
           key: `${keyBase}-active-${plan.id}`,
           mark: activeMark,
-          glyphColor: alert ? look.color : activeMark.color,
+          glyphColor: alert || (plan.stale && progress.activeStatus !== 'error') ? look.color : activeMark.color,
           lines: parts.active,
           width,
         }),
