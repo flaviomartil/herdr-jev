@@ -40,6 +40,10 @@ function fail(code, status = 1) {
 function out(value) {
   process.stdout.write(JSON.stringify(value) + "\\n");
 }
+const clockFile = process.env.FAKE_CLOCK_FILE;
+function clockNow() {
+  return clockFile ? Number(readFileSync(clockFile, "utf8")) : Date.now();
+}
 function load() {
   try { return JSON.parse(readFileSync(join(dir, "state.json"), "utf8")); } catch { return { runs: [], reviews: {} }; }
 }
@@ -183,15 +187,16 @@ else if (command === "model-catalog") {
     }
     const run = state.pipelines[0];
     if (options["--action"] === "claim" && process.env.FAKE_CLAIM_DEADLINE_MS) {
-      run.stages.find((stage) => stage.role === request.stage).deadline = Date.now() + Number(process.env.FAKE_CLAIM_DEADLINE_MS);
+      run.stages.find((stage) => stage.role === request.stage).deadline = clockNow() + Number(process.env.FAKE_CLAIM_DEADLINE_MS);
     }
     if (["ack", "prompt-claim", "settle"].includes(options["--action"]) && process.env.FAKE_CLAIM_DEADLINE_MS) {
       const claimed = run.stages.find((stage) => stage.role === request.stage);
-      if (claimed.deadline <= Date.now()) fail(options["--action"] === "prompt-claim" ? "external_prompt_fenced" : "external_receipt_fenced");
+      if (claimed.deadline <= clockNow()) fail(options["--action"] === "prompt-claim" ? "external_prompt_fenced" : "external_receipt_fenced");
     }
     if (options["--action"] === "settle") {
       const stage = run.stages.find((stage) => stage.role === request.stage);
       stage.state = request.state === "done" ? "reported" : request.state;
+      if (clockFile) stage.settledAt = clockNow();
       if (request.handoff) {
         stage.handoffPath = request.handoff;
         stage.handoffDigest = createHash("sha256").update(readFileSync(request.handoff)).digest("hex");

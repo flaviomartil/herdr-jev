@@ -798,6 +798,72 @@ describe("resolvePeerStage and an explicit model", () => {
     expect(peerInChild(input, ["claude", "codex", "kimi"])).toMatchObject({ client: "kimi", model: "fast" });
   });
 
+  const HOST_IDS = ["bynara/gpt-6.2-sol", "amazon-bedrock/openai.gpt-6.2-sol", "bynara/claude-opus-5-6", "amazon-bedrock/us.anthropic.claude-opus-5-6"];
+  const withHost = [...everyone, "opencode"];
+
+  it("a Codex id the multi-vendor host only lists behind a provider runs on Codex, not refused as a tie", () => {
+    discover({ opencode: HOST_IDS });
+    expect(peerInChild(reviewer, withHost).client).toBe("antigravity");
+    const peer = peerInChild({ ...reviewer, model: "gpt-6.2-sol" }, withHost);
+    expect(peer.error).toBeUndefined();
+    expect(peer).toEqual({ client: "codex", stageClient: "codex", model: "gpt-6.2-sol", account: null });
+  });
+
+  it("a Codex family id is not tied with a host that lists a bare id of the same family", () => {
+    discover({ opencode: ["gpt-6.1-sol"] });
+    const peer = peerInChild({ ...reviewer, model: "gpt-9-nova" }, withHost);
+    expect(peer.error).toBeUndefined();
+    expect(peer).toMatchObject({ client: "codex", model: "gpt-9-nova" });
+  });
+
+  it("a Claude family id from a Codex source runs on Claude with Antigravity and the host installed", () => {
+    discover({ opencode: HOST_IDS });
+    const input = { source: "codex", role: "implementer", prompt: "Implement the change", crossHarness: "auto" };
+    for (const model of ["claude-opus-5-6", "claude-opus-5-5", "opus"]) {
+      expect(peerInChild({ ...input, model }, ["codex", "claude", "antigravity", "opencode"])).toMatchObject({ client: "claude", model });
+    }
+  });
+
+  it("an id only wrapped by the host's providers is refused without naming the host", () => {
+    discover({ opencode: HOST_IDS });
+    const input = { source: "codex", role: "implementer", prompt: "Implement the change", crossHarness: "auto", model: "claude-opus-5-6" };
+    const refused = peerInChild(input, ["codex"]);
+    expect(refused.client).toBeUndefined();
+    expect(refused.error).toBe("Model claude-opus-5-6 cannot run on codex; CLIs that can run it: claude (not installed), antigravity (not installed)");
+  });
+
+  it("a host source does not pull an id its providers only wrap when the cascade's CLI can run it", () => {
+    discover({ opencode: HOST_IDS });
+    const input = { source: "opencode", role: "reviewer", prompt: "Review the change", crossHarness: "auto" };
+    const installed = ["opencode", "claude", "codex"];
+    expect(peerInChild(input, installed).client).toBe("claude");
+    expect(peerInChild({ ...input, model: "claude-opus-5-6" }, installed)).toMatchObject({ client: "claude", stageClient: "claude", model: "claude-opus-5-6" });
+  });
+
+  it("an id no single-vendor CLI can run is placed on the host that lists it behind a provider", () => {
+    discover({ opencode: ["opencode-go/glm-5.3-flash"] });
+    expect(peerInChild(reviewer, [...both, "opencode"]).client).toBe("codex");
+    expect(peerInChild({ ...reviewer, model: "glm-5.3-flash" }, [...both, "opencode"])).toMatchObject({ client: "opencode", stageClient: "opencode", model: "glm-5.3-flash" });
+    const refused = peerInChild({ ...reviewer, model: "glm-5.3-flash" }, both);
+    expect(refused.client).toBeUndefined();
+    expect(refused.error).toBe("Model glm-5.3-flash needs opencode, which is not installed");
+  });
+
+  it("a host source keeps an id no single-vendor CLI can run although the cascade picks another CLI", () => {
+    discover({ opencode: ["opencode-go/glm-5.3-flash"] });
+    const input = { source: "opencode", role: "reviewer", prompt: "Review the change", crossHarness: "auto", model: "glm-5.3-flash" };
+    expect(peerInChild(input, ["opencode", "claude", "codex"])).toMatchObject({ client: "opencode", stageClient: "opencode", model: "glm-5.3-flash" });
+  });
+
+  it("a host source keeps an id it lists as typed although the cascade picks another CLI", () => {
+    discover({ opencode: HOST_IDS });
+    const input = { source: "opencode", role: "reviewer", prompt: "Review the change", crossHarness: "auto" };
+    const installed = ["opencode", "claude", "codex"];
+    expect(peerInChild(input, installed).client).not.toBe("opencode");
+    expect(peerInChild({ ...input, model: "bynara/gpt-6.2-sol" }, installed)).toMatchObject({ client: "opencode", model: "bynara/gpt-6.2-sol" });
+    expect(peerInChild({ ...input, model: "opencode-go/gpt-6-luna" }, installed)).toMatchObject({ client: "opencode", model: "opencode-go/gpt-6-luna" });
+  });
+
   it("an antigravity source does not pull a Claude family id onto itself when the cascade's CLI is Claude", () => {
     const input = { source: "antigravity", role: "advisor", prompt: "Give an opinion", crossHarness: "auto", model: "claude-opus-5-6" };
     expect(peerInChild(input, everyone)).toMatchObject({ client: "claude", stageClient: "claude", model: "claude-opus-5-6" });
