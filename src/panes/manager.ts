@@ -4,13 +4,14 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, 
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { withFileLock } from "../herdr/file-lock.js";
+import { loadCliSpec, checkSpecModel, NATIVE_CLIS } from "./cli-spec.js";
+import type { CliSpec } from "./cli-spec.js";
 import { HerdrSocketClient, resolveHerdrSocketPath } from "../herdr/socket.js";
 import { appendEvent, isFinished, readEvents, runDir, safeRunId, stateRoot, summarize } from "./events.js";
 import type { RunSummary } from "./events.js";
 import { createHost, detectHost, processCmd, shq } from "./host.js";
 import type { Cmd, HostKind, PaneHost } from "./host.js";
 import { killGroup } from "./worker-run.js";
-import type { WorkerCli } from "./worker-run.js";
 import type { RoleKind } from "../types/index.js";
 import { readBrief } from "./slim-prompt.js";
 
@@ -22,7 +23,8 @@ const DEFAULT_LINGER_SEC = 30;
 export interface Entry {
   runId: string;
   name: string;
-  cli: WorkerCli;
+  cli: string;
+  cliSpecFile?: string;
   model: string;
   effort: string | null;
   cwd: string;
@@ -104,7 +106,8 @@ export function workerBin(ctx: Ctx): string {
   return ctx.bin ?? ctx.env.HERDR_JEV_BIN ?? fileURLToPath(new URL("../../bin/herdr-jev.js", import.meta.url));
 }
 
-const ALLOWED_WORKER_CLIS = new Set<string>(["codex", "agy", "claude", "kimi", "opencode"]);
+const ALLOWED_WORKER_CLIS = new Set<string>(NATIVE_CLIS);
+const DECLARED_CLI_ID = /^[a-z0-9-]{1,32}$/;
 
 function safeNonNegInt(value: unknown, field: string): number {
   if (typeof value !== "number" || !Number.isFinite(value) || !Number.isInteger(value) || value < 0) {
@@ -114,7 +117,8 @@ function safeNonNegInt(value: unknown, field: string): number {
 }
 
 export function buildLine(ctx: Ctx, entry: Entry, interactive: boolean): string {
-  if (!ALLOWED_WORKER_CLIS.has(entry.cli)) throw new Error(`invalid cli: ${String(entry.cli)}`);
+  const allowed = entry.cliSpecFile ? DECLARED_CLI_ID.test(entry.cli) && !ALLOWED_WORKER_CLIS.has(entry.cli) : ALLOWED_WORKER_CLIS.has(entry.cli);
+  if (!allowed) throw new Error(`invalid cli: ${String(entry.cli)}`);
   const lingerSec = safeNonNegInt(entry.lingerSec, "lingerSec");
   const timeoutSec = entry.timeoutSec !== null && entry.timeoutSec !== undefined ? safeNonNegInt(entry.timeoutSec, "timeoutSec") : null;
   const inactivitySec = entry.inactivitySec !== null && entry.inactivitySec !== undefined ? safeNonNegInt(entry.inactivitySec, "inactivitySec") : null;
@@ -123,7 +127,8 @@ export function buildLine(ctx: Ctx, entry: Entry, interactive: boolean): string 
   const depth = entry.depth !== undefined ? safeNonNegInt(entry.depth, "depth") : undefined;
   const worker = [...(entry.session ? [`HERDR_JEV_PARENT=${shq(entry.session)}`] : []),
     ...(depth !== undefined ? [`HERDR_JEV_DEPTH=${depth}`] : []),
-    bin, "worker-run", "--cli", shq(entry.cli), "--model", shq(entry.model),
+    bin, "worker-run", "--cli", shq(entry.cli), ...(entry.model ? ["--model", shq(entry.model)] : []),
+    ...(entry.cliSpecFile ? ["--cli-spec", shq(`@${entry.cliSpecFile}`)] : []),
     ...(entry.effort ? ["--effort", shq(entry.effort)] : []),
     ...(entry.role ? ["--role", shq(entry.role)] : []),
     ...(entry.account ? ["--account", shq(entry.account)] : []),
@@ -141,7 +146,8 @@ export function buildLine(ctx: Ctx, entry: Entry, interactive: boolean): string 
 export interface StartInput {
   runId: string;
   name?: string;
-  cli: WorkerCli;
+  cli: string;
+  cliSpecArg?: string;
   model: string;
   effort?: string;
   prompt?: string;
@@ -175,6 +181,7 @@ export interface StartResult {
   title: string;
   depth: number;
   reason?: string;
+  message?: string;
   limit?: number;
 }
 
@@ -235,6 +242,16 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
   const depth = (input.parentDepth ?? envInt(ctx.env.HERDR_JEV_DEPTH, 0, 0)) + 1;
   const maxDepth = input.maxDepth ?? envInt(ctx.env.HERDR_JEV_MAX_DEPTH, MAX_DEPTH, 0);
   const refused = { runId, status: "failed" as const, host: hostKind, paneId: null, title: `${input.name || runId} · ${input.cli}`, depth };
+  let spec: CliSpec | undefined;
+  if (input.cliSpecArg) {
+    try {
+      spec = loadCliSpec(input.cliSpecArg);
+      if (spec.id !== input.cli) throw new Error("cli-spec: --cli must equal the spec id");
+      checkSpecModel(spec, input.model);
+    } catch (error) {
+      return { ...refused, reason: "spec_invalid", message: error instanceof Error ? error.message : String(error) };
+    }
+  }
   if (depth > maxDepth) return { ...refused, reason: "depth", limit: maxDepth };
   if (hostKind === "hc" && !(await hcAvailable(ctx))) return { ...refused, reason: "hc_missing" };
   let promptFile = input.promptFile;
@@ -243,6 +260,12 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
     mkdirSync(runDir(runId, ctx.env), { recursive: true, mode: 0o700 });
     promptFile = join(runDir(runId, ctx.env), "prompt.txt");
     writeFileSync(promptFile, input.prompt, { mode: 0o600 });
+  }
+  let cliSpecFile: string | undefined;
+  if (spec) {
+    mkdirSync(runDir(runId, ctx.env), { recursive: true, mode: 0o700 });
+    cliSpecFile = join(runDir(runId, ctx.env), "cli.json");
+    writeFileSync(cliSpecFile, JSON.stringify(spec), { mode: 0o600 });
   }
   let briefFile: string | undefined;
   if (input.briefFile) {
@@ -262,7 +285,7 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
     ...(input.role ? { role: input.role } : {}),
     ...(input.account ? { account: input.account } : {}),
     ...(input.profile ? { profile: input.profile } : {}), ...(briefFile ? { briefFile } : {}),
-    ...(input.parent ? { parent: input.parent } : {}), depth,
+    ...(input.parent ? { parent: input.parent } : {}), depth, ...(cliSpecFile ? { cliSpecFile } : {}),
     ...(hostKind === "hc" ? { maxChildren: input.maxChildren ?? envInt(ctx.env.HERDR_JEV_MAX_CHILDREN, MAX_CHILDREN, 1) } : {}),
   };
   return withLock(ctx, async () => {
@@ -409,6 +432,7 @@ export async function restart(ctx: Ctx, name: string, yes: boolean): Promise<Out
     session: entry.session ?? undefined, lingerSec: entry.lingerSec, timeoutSec: entry.timeoutSec ?? undefined, inactivitySec: entry.inactivitySec ?? undefined,
     telemetryOwned: entry.telemetryOwned, role: entry.role, profile: entry.profile, briefFile: entry.briefFile,
     parent: entry.parent, parentDepth: entry.depth !== undefined ? entry.depth - 1 : undefined, maxChildren: entry.maxChildren,
+    cliSpecArg: entry.cliSpecFile ? `@${entry.cliSpecFile}` : undefined,
   });
   await withLock(ctx, async () => {
     const reg = readRegistry(ctx);

@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { redactSecrets } from "../herdr/pane-text.js";
+import { loadCliSpec } from "./cli-spec.js";
+import type { CliSpec } from "./cli-spec.js";
 import { eventsFile } from "./events.js";
 import * as manager from "./manager.js";
 import type { Ctx } from "./manager.js";
@@ -82,9 +84,22 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   }
   if (command === "worker-run") {
     const cli = str(opts.cli);
-    const required = ["model", "prompt-file", "run-id"].filter((k) => !str(opts[k]));
-    if (!cli || !CLIS.includes(cli) || required.length > 0) {
-      process.stderr.write(`worker-run: --cli codex|agy|claude|kimi|opencode ${required.map((k) => `--${k}`).join(" ")} required\n`);
+    let spec: CliSpec | undefined;
+    if (opts["cli-spec"] !== undefined) {
+      try {
+        spec = loadCliSpec(str(opts["cli-spec"]) ?? "");
+      } catch (error) {
+        process.stderr.write(`worker-run: ${error instanceof Error ? error.message : String(error)}\n`);
+        return 2;
+      }
+    }
+    const required = ["prompt-file", "run-id", ...(spec ? [] : ["model"])].filter((k) => !str(opts[k]));
+    if (!cli || (spec ? cli !== spec.id : !CLIS.includes(cli)) || required.length > 0) {
+      process.stderr.write(`worker-run: --cli ${spec ? spec.id : "codex|agy|claude|kimi|opencode"} ${required.map((k) => `--${k}`).join(" ")} required\n`);
+      return 2;
+    }
+    if (spec && (str(opts.account) || opts.failover === true || str(opts.chain))) {
+      process.stderr.write("worker-run: --account, --failover and --chain do not apply to a declared CLI\n");
       return 2;
     }
     const workerRole = role(str(opts.role));
@@ -98,7 +113,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       process.stderr.write("worker-run: --worker-profile must be one of default|slim\n");
       return 2;
     }
-    const account = declaredAccount(cli, str(opts.account), env);
+    const account = spec ? undefined : declaredAccount(cli, str(opts.account), env);
     if (account === false) {
       process.stderr.write(`worker-run: account "${str(opts.account)}" is not declared for ${cli}\n`);
       return 2;
@@ -113,10 +128,11 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     const timeout = num(opts.timeout);
     const inactivity = num(opts.inactivity);
     const run = opts.failover === true || str(opts.chain)
-      ? (o: Parameters<typeof runWorker>[0]) => runWorkerFailover({ ...o, chain, maxAttempts: num(opts["attempts-left"]), setTitle: (t) => process.stdout.write(`\x1b]2;${t}\x07`) })
+      ? (o: Parameters<typeof runWorker>[0]) => runWorkerFailover({ ...o, cli: cli as WorkerCli, chain, maxAttempts: num(opts["attempts-left"]), setTitle: (t) => process.stdout.write(`\x1b]2;${t}\x07`) })
       : runWorker;
     return run({
-      runId: str(opts["run-id"])!, cli: cli as WorkerCli, model: str(opts.model)!, effort: str(opts.effort),
+      runId: str(opts["run-id"])!, cli, model: str(opts.model) ?? "", effort: str(opts.effort),
+      ...(spec ? { cliSpec: spec } : {}),
       ...(workerRole ? { role: workerRole } : {}),
       ...(account ? { account } : {}),
       ...(profile ? { profile } : {}), ...(str(opts["brief-file"]) ? { briefFile: str(opts["brief-file"]) } : {}),
@@ -136,8 +152,17 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     switch (sub) {
       case "start": {
         const cli = str(opts.cli);
-        if (!cli || !CLIS.includes(cli) || !str(opts.model)) {
-          out({ error: "start needs --cli --model and a prompt" });
+        const specArg = str(opts["cli-spec"]);
+        if (opts["cli-spec"] !== undefined && !specArg) {
+          out({ error: "start --cli-spec needs a JSON object or @file" });
+          return 2;
+        }
+        if (!cli || (!specArg && !CLIS.includes(cli)) || (!specArg && !str(opts.model))) {
+          out({ error: "start needs --cli, --model (optional with --cli-spec) and a prompt" });
+          return 2;
+        }
+        if (specArg && (str(opts.account) || opts.failover === true || str(opts.chain))) {
+          out({ error: "start --account, --failover and --chain do not apply to a declared CLI" });
           return 2;
         }
         const promptText = str(opts.prompt);
@@ -155,7 +180,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           out({ error: "start --worker-profile must be one of default|slim" });
           return 2;
         }
-        const startAccount = declaredAccount(cli, str(opts.account), env);
+        const startAccount = specArg ? undefined : declaredAccount(cli, str(opts.account), env);
         if (startAccount === false) {
           out({ error: `start: account "${str(opts.account)}" is not declared for ${cli}` });
           return 2;
@@ -176,7 +201,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         }
         const prompt = opts["stdin-prompt"] ? readFileSync(0, "utf8") : promptText;
         const started = await manager.start(ctx, {
-          runId: str(opts.run) ?? `jev-${randomBytes(5).toString("hex")}`, name: str(opts.name), cli: cli as WorkerCli, model: str(opts.model)!, effort: str(opts.effort),
+          runId: str(opts.run) ?? `jev-${randomBytes(5).toString("hex")}`, name: str(opts.name), cli, model: str(opts.model) ?? "", effort: str(opts.effort),
+          ...(specArg ? { cliSpecArg: specArg } : {}),
           prompt, promptFile: str(opts["prompt-file"]), cwd, host: str(opts.host) as HostKind | undefined, tab: str(opts.tab),
           session: str(opts.session), lingerSec: num(opts.linger), timeoutSec: num(opts.timeout), inactivitySec: num(opts.inactivity),
           failover: opts.failover === true, chain: str(opts.chain), attemptsLeft: num(opts["attempts-left"]),
