@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { killChildTree, SPAWN_DETACHED } from "../herdr/process-tree.js";
 import { HerdrSocketClient, HerdrSocketError, resolveHerdrSocketPath } from "../herdr/socket.js";
 
-export type HostKind = "herdr" | "tmux" | "ghostty" | "background";
+export type HostKind = "herdr" | "tmux" | "ghostty" | "hc" | "background";
 export type PaneState = "alive" | "gone" | "unknown";
 
 const MAX_CMD_OUTPUT_BYTES = 4 * 1024 * 1024;
@@ -20,6 +20,8 @@ export interface SplitOptions {
   anchor?: string | null;
   direction?: "right" | "down";
   interactive?: boolean;
+  parent?: string | null;
+  labels?: Record<string, string>;
 }
 
 export interface PaneHost {
@@ -291,6 +293,47 @@ export function ghosttyHost(cmd: Cmd = processCmd): PaneHost {
   };
 }
 
+export function hcHost(cmd: Cmd = processCmd): PaneHost {
+  const call = (...args: string[]) => cmd(["hc", ...args]);
+  return {
+    kind: "hc",
+    async split(command, cwd, _title, opts) {
+      const labels = Object.entries(opts?.labels ?? {}).flatMap(([key, value]) => ["--label", `${key}=${value}`]);
+      const made = await call("run", "--json", "--bg", "--cwd", cwd, ...(opts?.parent ? ["--parent", opts.parent] : []), ...labels, "--", "sh", "-c", command);
+      if (!made.ok) return null;
+      const address = (parseJson(made.stdout) as { address?: unknown } | null)?.address;
+      return typeof address === "string" && address ? { id: address } : null;
+    },
+    async read(id) {
+      const r = await call("read", id);
+      return r.ok ? r.stdout : "";
+    },
+    async send(id, text) {
+      return (await call("send", id, text)).ok;
+    },
+    async focus() {
+      return false;
+    },
+    async close(id) {
+      return (await call("kill", id)).ok;
+    },
+    async state(id) {
+      const r = await call("get", id, "--json");
+      if (r.ok) {
+        const state = (parseJson(r.stdout) as { state?: unknown } | null)?.state;
+        return state === "live" ? "alive" : state === "finished" ? "gone" : "unknown";
+      }
+      return /not_found|no terminal/i.test(r.stderr + r.stdout) ? "gone" : "unknown";
+    },
+    async newTab() {
+      return null;
+    },
+    async listTabs() {
+      return [];
+    },
+  };
+}
+
 export function backgroundHost(env: NodeJS.ProcessEnv = process.env): PaneHost {
   return {
     kind: "background",
@@ -345,10 +388,11 @@ export interface DetectDeps {
 
 export function detectHost(env: NodeJS.ProcessEnv = process.env, deps: DetectDeps = {}): HostKind {
   const forced = env.HERDR_JEV_PANE_HOST;
-  if (forced === "herdr" || forced === "tmux" || forced === "ghostty" || forced === "background") return forced;
+  if (forced === "herdr" || forced === "tmux" || forced === "ghostty" || forced === "hc" || forced === "background") return forced;
   const platform = deps.platform ?? process.platform;
   const hasBin = deps.hasBin ?? ((n: string) => spawnSync("sh", ["-c", 'command -v -- "$1"', "_", n], { stdio: "ignore" }).status === 0);
   if (env.HERDR_PANE_ID) return "herdr";
+  if ((env.HC_TERMINAL || env.HC_TERMINAL_ID) && hasBin("hc")) return "hc";
   if (env.TMUX) return "tmux";
   if (platform === "darwin" && env.TERM_PROGRAM === "ghostty" && hasBin("osascript")) return "ghostty";
   return "background";
@@ -358,5 +402,6 @@ export function createHost(kind: HostKind, env: NodeJS.ProcessEnv = process.env,
   if (kind === "herdr") return herdrHost(env, cmd);
   if (kind === "tmux") return tmuxHost(env, cmd);
   if (kind === "ghostty") return ghosttyHost(cmd);
+  if (kind === "hc") return hcHost(cmd);
   return backgroundHost(env);
 }

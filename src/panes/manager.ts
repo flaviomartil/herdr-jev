@@ -42,6 +42,7 @@ export interface Entry {
   role?: RoleKind;
   profile?: string;
   briefFile?: string;
+  parent?: string;
   generation: number;
 }
 
@@ -154,6 +155,7 @@ export interface StartInput {
   role?: RoleKind;
   profile?: string;
   briefFile?: string;
+  parent?: string;
 }
 
 export interface StartResult {
@@ -174,7 +176,10 @@ async function launch(ctx: Ctx, reg: Registry, entry: Entry): Promise<boolean> {
   const last = siblings.length > 0 ? siblings[siblings.length - 1]!.paneId : null;
   const anchor = last ?? tabPane;
   const direction = anchor ? "down" : "right";
-  const placed = await host.split(buildLine(ctx, entry, entry.host !== "background"), entry.cwd, titleOf(entry), { anchor, direction: last ? "down" : tabPane ? "right" : direction });
+  const placed = await host.split(buildLine(ctx, entry, entry.host !== "background" && entry.host !== "hc"), entry.cwd, titleOf(entry), {
+    anchor, direction: last ? "down" : tabPane ? "right" : direction,
+    ...(entry.host === "hc" ? { parent: entry.parent ?? null, labels: { "herdr-jev.run": entry.runId } } : {}),
+  });
   if (!placed) return false;
   entry.paneId = placed.id;
   entry.status = "active";
@@ -204,8 +209,14 @@ async function pumpLocked(ctx: Ctx, reg: Registry): Promise<string[]> {
   return started;
 }
 
+const hcAvailable = async (ctx: Ctx): Promise<boolean> => (await ctx.cmd(["hc", "--version"])).ok;
+
 export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
   const runId = safeRunId(input.runId);
+  const hostKind = input.host ?? detectHost(ctx.env);
+  if (hostKind === "hc" && !(await hcAvailable(ctx))) {
+    return { runId, status: "failed", host: hostKind, paneId: null, title: `${input.name || runId} · ${input.cli}`, reason: "hc_missing" };
+  }
   let promptFile = input.promptFile;
   if (!promptFile) {
     if (input.prompt === undefined) throw new Error("prompt or promptFile required");
@@ -223,7 +234,7 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
   }
   const entry: Entry = {
     runId, name: input.name || runId, cli: input.cli, model: input.model, effort: input.effort ?? null,
-    cwd: input.cwd || process.cwd(), promptFile, host: input.host ?? detectHost(ctx.env), paneId: null,
+    cwd: input.cwd || process.cwd(), promptFile, host: hostKind, paneId: null,
     tab: input.tab ?? null, status: "queued", session: input.session ?? null, createdAt: Date.now(),
     lingerSec: input.lingerSec ?? DEFAULT_LINGER_SEC, timeoutSec: input.timeoutSec ?? null, inactivitySec: input.inactivitySec ?? null, generation: 1,
     ...(input.failover ? { failover: true } : {}), ...(input.chain ? { chain: input.chain } : {}), ...(input.attemptsLeft ? { attemptsLeft: input.attemptsLeft } : {}),
@@ -231,6 +242,7 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
     ...(input.role ? { role: input.role } : {}),
     ...(input.account ? { account: input.account } : {}),
     ...(input.profile ? { profile: input.profile } : {}), ...(briefFile ? { briefFile } : {}),
+    ...(input.parent ? { parent: input.parent } : {}),
   };
   return withLock(ctx, async () => {
     const reg = readRegistry(ctx);

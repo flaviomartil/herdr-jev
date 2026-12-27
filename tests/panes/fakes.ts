@@ -46,6 +46,30 @@ case "$1" in
 esac
 exit 0
 `);
+  write("hc", `#!/bin/sh
+printf '%s\\n' "hc $*" >> "$FAKE_LOG"
+case "$1" in
+  --version|-V) echo "hc 0.0.0";;
+  run)
+    n=$(cat "$FAKE_DIR/hc.n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/hc.n"
+    cwd=.; shift
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --cwd) cwd="$2"; shift 2;;
+        --parent|--label) shift 2;;
+        --) shift; break;;
+        *) shift;;
+      esac
+    done
+    if [ -n "$FAKE_HC_EXEC" ]; then (cd "$cwd" && "$@" </dev/null >/dev/null 2>&1 &); fi
+    echo "{\\"address\\":\\"t$n\\",\\"agent\\":\\"sh\\",\\"cwd\\":\\"$cwd\\",\\"state\\":\\"live\\",\\"turn\\":0}";;
+  get)
+    if [ -n "$FAKE_PANE_GONE" ]; then echo '{"error":{"kind":"not_found","message":"no terminal"}}' >&2; exit 3; fi
+    if [ -f "$FAKE_DIR/hc.finished.$2" ]; then echo "{\\"address\\":\\"$2\\",\\"state\\":\\"finished\\"}"; else echo "{\\"address\\":\\"$2\\",\\"state\\":\\"live\\"}"; fi;;
+  read) echo "screen";;
+esac
+exit 0
+`);
   for (const bin of ["codex", "agy", "claude"]) {
     write(bin, `#!/bin/sh
 printf '%s\\n' "${bin} $*" >> "$FAKE_LOG"
@@ -74,6 +98,7 @@ exit "\${FAKE_EXIT:-0}"
       delete base.TMUX_PANE;
       delete base.TERM_PROGRAM;
       delete base.HERDR_JEV_PANE_HOST;
+      for (const key of ["HC_TERMINAL", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE", "HC_SESSION"]) delete base[key];
       return { ...base, ...extra };
     },
   };
