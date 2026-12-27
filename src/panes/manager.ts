@@ -15,6 +15,8 @@ import type { RoleKind } from "../types/index.js";
 import { readBrief } from "./slim-prompt.js";
 
 export const MAX_VISIBLE = 3;
+export const MAX_CHILDREN = 3;
+export const MAX_DEPTH = 2;
 const DEFAULT_LINGER_SEC = 30;
 
 export interface Entry {
@@ -43,6 +45,8 @@ export interface Entry {
   profile?: string;
   briefFile?: string;
   parent?: string;
+  depth?: number;
+  maxChildren?: number;
   generation: number;
 }
 
@@ -116,7 +120,9 @@ export function buildLine(ctx: Ctx, entry: Entry, interactive: boolean): string 
   const inactivitySec = entry.inactivitySec !== null && entry.inactivitySec !== undefined ? safeNonNegInt(entry.inactivitySec, "inactivitySec") : null;
   const attemptsLeft = entry.attemptsLeft !== undefined ? safeNonNegInt(entry.attemptsLeft, "attemptsLeft") : undefined;
   const bin = shq(workerBin(ctx));
+  const depth = entry.depth !== undefined ? safeNonNegInt(entry.depth, "depth") : undefined;
   const worker = [...(entry.session ? [`HERDR_JEV_PARENT=${shq(entry.session)}`] : []),
+    ...(depth !== undefined ? [`HERDR_JEV_DEPTH=${depth}`] : []),
     bin, "worker-run", "--cli", shq(entry.cli), "--model", shq(entry.model),
     ...(entry.effort ? ["--effort", shq(entry.effort)] : []),
     ...(entry.role ? ["--role", shq(entry.role)] : []),
@@ -156,6 +162,9 @@ export interface StartInput {
   profile?: string;
   briefFile?: string;
   parent?: string;
+  parentDepth?: number;
+  maxChildren?: number;
+  maxDepth?: number;
 }
 
 export interface StartResult {
@@ -164,7 +173,14 @@ export interface StartResult {
   host: HostKind;
   paneId: string | null;
   title: string;
+  depth: number;
   reason?: string;
+  limit?: number;
+}
+
+function envInt(value: string | undefined, fallback: number, min: number): number {
+  const n = Number(value);
+  return value !== undefined && value.trim() !== "" && Number.isInteger(n) && n >= min ? n : fallback;
 }
 
 const titleOf = (e: Entry) => `${e.name} · ${e.cli}`;
@@ -198,8 +214,10 @@ async function pumpLocked(ctx: Ctx, reg: Registry): Promise<string[]> {
   }
   const queued = Object.values(reg.entries).filter((e) => e.status === "queued").sort((a, b) => a.createdAt - b.createdAt);
   for (const entry of queued) {
-    const live = Object.values(reg.entries).filter((e) => isLive(ctx, e)).length;
-    if (live >= max) break;
+    const full = entry.host === "hc"
+      ? Object.values(reg.entries).filter((e) => e.host === "hc" && (e.parent ?? "") === (entry.parent ?? "") && isLive(ctx, e)).length >= (entry.maxChildren ?? MAX_CHILDREN)
+      : Object.values(reg.entries).filter((e) => e.host !== "hc" && isLive(ctx, e)).length >= max;
+    if (full) continue;
     if (await launch(ctx, reg, entry)) started.push(entry.runId);
     else {
       entry.status = "closed";
@@ -214,9 +232,11 @@ const hcAvailable = async (ctx: Ctx): Promise<boolean> => (await ctx.cmd(["hc", 
 export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
   const runId = safeRunId(input.runId);
   const hostKind = input.host ?? detectHost(ctx.env);
-  if (hostKind === "hc" && !(await hcAvailable(ctx))) {
-    return { runId, status: "failed", host: hostKind, paneId: null, title: `${input.name || runId} · ${input.cli}`, reason: "hc_missing" };
-  }
+  const depth = (input.parentDepth ?? envInt(ctx.env.HERDR_JEV_DEPTH, 0, 0)) + 1;
+  const maxDepth = input.maxDepth ?? envInt(ctx.env.HERDR_JEV_MAX_DEPTH, MAX_DEPTH, 0);
+  const refused = { runId, status: "failed" as const, host: hostKind, paneId: null, title: `${input.name || runId} · ${input.cli}`, depth };
+  if (depth > maxDepth) return { ...refused, reason: "depth", limit: maxDepth };
+  if (hostKind === "hc" && !(await hcAvailable(ctx))) return { ...refused, reason: "hc_missing" };
   let promptFile = input.promptFile;
   if (!promptFile) {
     if (input.prompt === undefined) throw new Error("prompt or promptFile required");
@@ -242,7 +262,8 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
     ...(input.role ? { role: input.role } : {}),
     ...(input.account ? { account: input.account } : {}),
     ...(input.profile ? { profile: input.profile } : {}), ...(briefFile ? { briefFile } : {}),
-    ...(input.parent ? { parent: input.parent } : {}),
+    ...(input.parent ? { parent: input.parent } : {}), depth,
+    ...(hostKind === "hc" ? { maxChildren: input.maxChildren ?? envInt(ctx.env.HERDR_JEV_MAX_CHILDREN, MAX_CHILDREN, 1) } : {}),
   };
   return withLock(ctx, async () => {
     const reg = readRegistry(ctx);
@@ -252,7 +273,7 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
     await pumpLocked(ctx, reg);
     writeRegistry(ctx, reg);
     const status = entry.status === "active" ? "started" : entry.status === "queued" ? "queued" : "failed";
-    return { runId, status, host: entry.host, paneId: entry.paneId, title: titleOf(entry), ...(status === "failed" ? { reason: "pane host could not start the worker" } : {}) };
+    return { runId, status, host: entry.host, paneId: entry.paneId, title: titleOf(entry), depth, ...(status === "failed" ? { reason: "pane host could not start the worker" } : {}) };
   });
 }
 
@@ -387,6 +408,7 @@ export async function restart(ctx: Ctx, name: string, yes: boolean): Promise<Out
     promptFile: entry.promptFile, cwd: entry.cwd, host: entry.host, tab: entry.tab ?? undefined,
     session: entry.session ?? undefined, lingerSec: entry.lingerSec, timeoutSec: entry.timeoutSec ?? undefined, inactivitySec: entry.inactivitySec ?? undefined,
     telemetryOwned: entry.telemetryOwned, role: entry.role, profile: entry.profile, briefFile: entry.briefFile,
+    parent: entry.parent, parentDepth: entry.depth !== undefined ? entry.depth - 1 : undefined, maxChildren: entry.maxChildren,
   });
   await withLock(ctx, async () => {
     const reg = readRegistry(ctx);
