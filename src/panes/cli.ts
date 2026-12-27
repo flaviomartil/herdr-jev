@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { redactSecrets } from "../herdr/pane-text.js";
 import { eventsFile } from "./events.js";
@@ -129,8 +130,13 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     switch (sub) {
       case "start": {
         const cli = str(opts.cli);
-        if (!cli || !CLIS.includes(cli) || !str(opts.model) || !str(opts.run)) {
-          out({ error: "start needs --run --cli --model and a prompt" });
+        if (!cli || !CLIS.includes(cli) || !str(opts.model)) {
+          out({ error: "start needs --cli --model and a prompt" });
+          return 2;
+        }
+        const promptText = str(opts.prompt);
+        if (!promptText && !str(opts["prompt-file"]) && opts["stdin-prompt"] !== true) {
+          out({ error: "start needs --prompt, --prompt-file or --stdin-prompt" });
           return 2;
         }
         const startRole = role(str(opts.role));
@@ -154,9 +160,9 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           out({ error: `start: ${error instanceof Error ? error.message : String(error)}` });
           return 2;
         }
-        const prompt = opts["stdin-prompt"] ? readFileSync(0, "utf8") : undefined;
+        const prompt = opts["stdin-prompt"] ? readFileSync(0, "utf8") : promptText;
         const started = await manager.start(ctx, {
-          runId: str(opts.run)!, name: str(opts.name), cli: cli as WorkerCli, model: str(opts.model)!, effort: str(opts.effort),
+          runId: str(opts.run) ?? `jev-${randomBytes(5).toString("hex")}`, name: str(opts.name), cli: cli as WorkerCli, model: str(opts.model)!, effort: str(opts.effort),
           prompt, promptFile: str(opts["prompt-file"]), cwd, host: str(opts.host) as HostKind | undefined, tab: str(opts.tab),
           session: str(opts.session), lingerSec: num(opts.linger), timeoutSec: num(opts.timeout), inactivitySec: num(opts.inactivity),
           failover: opts.failover === true, chain: str(opts.chain), attemptsLeft: num(opts["attempts-left"]),
@@ -164,9 +170,10 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           ...(startRole ? { role: startRole } : {}),
           ...(startAccount ? { account: startAccount } : {}),
           ...(startProfile ? { profile: startProfile } : {}), ...(str(opts["brief-file"]) ? { briefFile: str(opts["brief-file"]) } : {}),
+          ...(str(opts.parent) ? { parent: str(opts.parent) } : {}),
         });
         out({ ...started, eventsFile: eventsFile(started.runId, env) });
-        return 0;
+        return started.status === "failed" ? 1 : 0;
       }
       case "watch-open": {
         const result = await manager.openWatch(ctx, str(opts.run) ?? "", str(opts.name) ?? "agent", cwd);
