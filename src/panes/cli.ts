@@ -62,6 +62,12 @@ const num = (v: string | true | undefined): number | undefined => {
   const n = Number(str(v));
   return Number.isFinite(n) && n > 0 ? n : undefined;
 };
+function limit(value: string | true | undefined, min: number): number | undefined | false {
+  const text = str(value);
+  if (text === undefined) return value === undefined ? undefined : false;
+  const n = Number(text);
+  return text.trim() !== "" && Number.isInteger(n) && n >= min ? n : false;
+}
 const CLIS = ["codex", "agy", "claude", "kimi", "opencode"];
 const PANES_SUBCOMMANDS = ["start", "watch-open", "event", "pump", "status", "list", "focus", "close", "restart", "send", "tab", "layout", "detach", "abort", "watch"];
 const USAGE = `usage: herdr-jev worker-run ... | herdr-jev panes <${PANES_SUBCOMMANDS.join("|")}>`;
@@ -160,6 +166,14 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           out({ error: `start: ${error instanceof Error ? error.message : String(error)}` });
           return 2;
         }
+        const parentDepth = limit(opts["parent-depth"], 0);
+        const maxChildren = limit(opts["max-children"], 1);
+        const maxDepth = limit(opts["max-depth"], 0);
+        const badLimit = parentDepth === false ? "--parent-depth" : maxChildren === false ? "--max-children" : maxDepth === false ? "--max-depth" : undefined;
+        if (badLimit) {
+          out({ error: `start ${badLimit} must be a whole number${badLimit === "--max-children" ? " of at least 1" : " of at least 0"}` });
+          return 2;
+        }
         const prompt = opts["stdin-prompt"] ? readFileSync(0, "utf8") : promptText;
         const started = await manager.start(ctx, {
           runId: str(opts.run) ?? `jev-${randomBytes(5).toString("hex")}`, name: str(opts.name), cli: cli as WorkerCli, model: str(opts.model)!, effort: str(opts.effort),
@@ -171,6 +185,9 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           ...(startAccount ? { account: startAccount } : {}),
           ...(startProfile ? { profile: startProfile } : {}), ...(str(opts["brief-file"]) ? { briefFile: str(opts["brief-file"]) } : {}),
           ...(str(opts.parent) ? { parent: str(opts.parent) } : {}),
+          ...(parentDepth !== undefined ? { parentDepth: parentDepth as number } : {}),
+          ...(maxChildren !== undefined ? { maxChildren: maxChildren as number } : {}),
+          ...(maxDepth !== undefined ? { maxDepth: maxDepth as number } : {}),
         });
         out({ ...started, eventsFile: eventsFile(started.runId, env) });
         return started.status === "failed" ? 1 : 0;

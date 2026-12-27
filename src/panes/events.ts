@@ -35,6 +35,7 @@ export interface RunStartEvent {
   parent?: string;
   parentRunId?: string;
   pid?: number;
+  depth?: number;
   [key: string]: unknown;
 }
 
@@ -156,6 +157,7 @@ export interface RunSummary {
   paneId: string | null;
   parent: string | null;
   parentRunId: string | null;
+  depth: number | null;
   lastTool: string | null;
   lastToolSummary: string | null;
   toolCount: number;
@@ -354,6 +356,7 @@ export function summarize(runId: string, events: RunEvent[]): RunSummary {
     paneId: latestString(events, "paneId"),
     parent: latestString(events, "parent"),
     parentRunId: latestString(events, "parentRunId"),
+    depth: typeof start?.depth === "number" ? start.depth : null,
     lastTool,
     lastToolSummary,
     toolCount,

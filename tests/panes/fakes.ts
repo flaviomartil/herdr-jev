@@ -61,7 +61,7 @@ case "$1" in
         *) shift;;
       esac
     done
-    if [ -n "$FAKE_HC_EXEC" ]; then (cd "$cwd" && "$@" </dev/null >/dev/null 2>&1 &); fi
+    if [ -n "$FAKE_HC_EXEC" ]; then ( cd "$cwd" && "$@" ) </dev/null >/dev/null 2>&1 & fi
     echo "{\\"address\\":\\"t$n\\",\\"agent\\":\\"sh\\",\\"cwd\\":\\"$cwd\\",\\"state\\":\\"live\\",\\"turn\\":0}";;
   get)
     if [ -n "$FAKE_PANE_GONE" ]; then echo '{"error":{"kind":"not_found","message":"no terminal"}}' >&2; exit 3; fi

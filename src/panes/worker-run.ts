@@ -436,6 +436,8 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
     const paneId = env.HERDR_PANE_ID?.trim() || undefined;
     const parent = env.HERDR_JEV_PARENT?.trim() || undefined;
     const parentRunId = env.HERDR_JEV_PARENT_RUN_ID?.trim() || undefined;
+    const depthValue = Number(env.HERDR_JEV_DEPTH);
+    const depth = env.HERDR_JEV_DEPTH?.trim() && Number.isInteger(depthValue) && depthValue >= 0 ? depthValue : undefined;
     const stateDir = (() => {
       try { return traceStateDir(env); } catch { return undefined; }
     })();
@@ -447,6 +449,7 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
     const childParent = parent ?? paneId;
     if (childParent) childEnv.HERDR_JEV_PARENT = childParent;
     childEnv.HERDR_JEV_PARENT_RUN_ID = opts.runId;
+    if (depth !== undefined) childEnv.HERDR_JEV_DEPTH = String(depth);
 
     const child = spawn(bin, args, { cwd: opts.cwd, detached: SPAWN_DETACHED, stdio: ["pipe", "pipe", "pipe"], env: childEnv, windowsHide: true });
     const pid = child.pid ?? 0;
@@ -485,6 +488,7 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
       ...(paneId ? { paneId } : {}),
       ...(parent ? { parent } : {}),
       ...(parentRunId ? { parentRunId } : {}),
+      ...(depth !== undefined ? { depth } : {}),
     }, env);
     reportHerdr(env, opts.cli, "working", `${opts.cli} ${opts.model}`);
 
