@@ -153,6 +153,23 @@ export interface WorkerOptions {
   spawnArgv?: (argv: string[], opts: { env: NodeJS.ProcessEnv }) => string[];
   /** Test seam: how the worker's process tree is signalled. */
   killTree?: (pid: number, signal: NodeJS.Signals) => boolean;
+  agentStatus?: AgentStatusSink;
+}
+
+export interface AgentStatusSink {
+  isTTY: boolean;
+  write: (text: string) => void;
+}
+
+const HC_APPS = new Map<string, string>([["claude", "claude-code"], ["codex", "codex"], ["kimi", "kimi"], ["opencode", "opencode"], ["agy", "agy"]]);
+
+export const hcAppName = (cli: string): string => HC_APPS.get(cli) ?? cli;
+
+export function reportHcStatus(env: NodeJS.ProcessEnv, cli: string, state: "working" | "idle" | "error", sink?: AgentStatusSink): void {
+  if (!env.HC_TERMINAL && !env.HC_TERMINAL_ID) return;
+  const target = sink ?? { isTTY: Boolean(process.stdout.isTTY), write: (text: string) => void process.stdout.write(text) };
+  if (!target.isTTY) return;
+  target.write(`\x1b]7501;state=${state}:app=${hcAppName(cli)}\x1b\\`);
 }
 
 export interface WorkerReport {
@@ -386,6 +403,7 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
     ? { ...baseEnv, ...accountEnv(resolveBaseClientKind(opts.cli), account, { configDir: baseEnv.HERDR_JEV_CONFIG_DIR }) }
     : withoutAccountEnv(resolveBaseClientKind(opts.cli), baseEnv, { configDir: baseEnv.HERDR_JEV_CONFIG_DIR });
   const echo = opts.echo ?? ((line: string) => process.stdout.write(`${line}\n`));
+  reportHcStatus(baseEnv, opts.cli, "working", opts.agentStatus);
   const prompt = readFileSync(opts.promptFile, "utf8");
   let invocation: Invocation;
   let argv: string[];
@@ -401,7 +419,10 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
     if (cleanup) rmSync(cleanup, { recursive: true, force: true });
     const message = redactSecrets(error instanceof Error ? error.message : String(error));
     echo(message);
-    if (opts.finalExit !== false) appendEvent(opts.runId, { type: "exit", code: 2, outcome: "failed", tail: message }, env);
+    if (opts.finalExit !== false) {
+      appendEvent(opts.runId, { type: "exit", code: 2, outcome: "failed", tail: message }, env);
+      reportHcStatus(baseEnv, opts.cli, "error", opts.agentStatus);
+    }
     return { code: 2, outcome: "failed", output: message, result: "" };
   }
   const [bin, ...args] = argv as [string, ...string[]];
@@ -573,6 +594,7 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
       if (opts.finalExit !== false) {
         appendEvent(opts.runId, { type: "exit", code: exitCode, signal, outcome, tail: joined.length > TAIL_CHARS ? joined.slice(-TAIL_CHARS) : joined, ...(result ? { result } : {}) }, env);
         reportHerdr(env, opts.cli, outcome === "done" ? "done" : "blocked", `${outcome} (${exitCode})`);
+        reportHcStatus(baseEnv, opts.cli, outcome === "done" && exitCode === 0 ? "idle" : "error", opts.agentStatus);
         if (outcome === "failed") recordFailedExit(opts, env, terminal.get());
         if (!opts.telemetryOwned) {
           emitWorkerTelemetry({

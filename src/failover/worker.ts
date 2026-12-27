@@ -1,4 +1,4 @@
-import { emitWorkerTelemetry, runWorkerDetailed } from "../panes/worker-run.js";
+import { emitWorkerTelemetry, reportHcStatus, runWorkerDetailed } from "../panes/worker-run.js";
 import type { WorkerOptions } from "../panes/worker-run.js";
 import { redactSecrets } from "../herdr/pane-text.js";
 import { appendEvent } from "../panes/events.js";
@@ -37,6 +37,7 @@ export async function runWorkerFailover(opts: FailoverWorkerOptions): Promise<nu
   let attemptCount = 0;
   let lastOutput = "";
   let lastResult = "";
+  let lastCli: string = opts.cli;
   const controller = new AbortController();
   const onSignal = () => controller.abort();
   const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
@@ -54,6 +55,7 @@ export async function runWorkerFailover(opts: FailoverWorkerOptions): Promise<nu
       emit: (event) => appendEvent(opts.runId, event, env),
       runAttempt: async (target) => {
         attemptCount += 1;
+        lastCli = target.cli;
         try {
           const report = await runWorkerDetailed({ ...opts, cli: target.cli, model: target.model, account: target.account, effort: target.effort ?? opts.effort, finalExit: false });
           lastOutput = report.output;
@@ -70,6 +72,7 @@ export async function runWorkerFailover(opts: FailoverWorkerOptions): Promise<nu
     const safeResult = lastResult ? redactSecrets(lastResult) : "";
     const outcome = code === 0 ? "done" : code === 124 ? "timeout" : code === 130 ? "interrupted" : "failed";
     appendEvent(opts.runId, { type: "exit", code, outcome, tail, ...(code === 0 && safeResult ? { result: safeResult } : {}) }, env);
+    reportHcStatus(env, lastCli, code === 0 ? "idle" : "error", opts.agentStatus);
     if (!opts.telemetryOwned) {
       emitWorkerTelemetry({
         runId: opts.runId,
