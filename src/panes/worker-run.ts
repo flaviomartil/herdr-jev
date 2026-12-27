@@ -14,6 +14,8 @@ import { redactSecrets } from "../herdr/pane-text.js";
 import { safeSpawnArgv } from "../herdr/win-argv.js";
 import { parseModelOverrides } from "../judge/index.js";
 import type { RoleKind } from "../types/index.js";
+import { buildDeclaredInvocation } from "./cli-spec.js";
+import type { CliSpec } from "./cli-spec.js";
 import { appendEvent, runDir } from "./events.js";
 import { redactCommand, resolveWorkerProfile, slimClaudeFlags, type AccountFiles, type WorkerProfile } from "./slim-prompt.js";
 
@@ -23,10 +25,16 @@ export interface Invocation {
   argv: string[];
   stdin?: string;
   cleanup?: string;
+  env?: Record<string, string>;
+  resume?: "always" | "session";
+  capture?: RegExp;
+  sessionId?: string;
 }
 
 export interface InvocationInput {
-  cli: WorkerCli;
+  cli: string;
+  cliSpec?: CliSpec;
+  resume?: { sessionId?: string };
   model: string;
   effort?: string;
   prompt: string;
@@ -78,8 +86,10 @@ export function codexProfileExists(name: string, home = homedir(), codexHome?: s
 
 export function buildInvocation(input: InvocationInput, deps: InvocationDeps = {}): Invocation {
   if ((deps.env ?? process.env).HERDR_JEV_CAPABILITY_PRESET !== undefined) throw new Error("Capability presets are unsupported in worker-run");
-  if (!MODEL.test(input.model)) throw new Error(`invalid model: ${input.model}`);
+  if (input.model !== "" && !MODEL.test(input.model)) throw new Error(`invalid model: ${input.model}`);
   if (input.effort !== undefined && !EFFORT.test(input.effort)) throw new Error(`invalid effort: ${input.effort}`);
+  if (input.cliSpec) return buildDeclaredInvocation(input.cliSpec, { model: input.model || undefined, prompt: input.prompt, resume: input.resume });
+  if (input.model === "") throw new Error("invalid model: a model is required");
   const effort = input.effort;
   const readOnly = input.role === "reviewer" || input.role === "reader";
   const yolo = !readOnly && (input.bypass ?? bypassEnabled(deps.env));
@@ -133,7 +143,9 @@ export function buildInvocation(input: InvocationInput, deps: InvocationDeps = {
 
 export interface WorkerOptions {
   runId: string;
-  cli: WorkerCli;
+  cli: string;
+  cliSpec?: CliSpec;
+  resume?: { sessionId?: string };
   model: string;
   account?: string;
   effort?: string;
@@ -225,7 +237,7 @@ function telemetryVerdict(result: string, outcome: string): "APPROVE" | "CHANGES
 
 export function emitWorkerTelemetry(opts: {
   runId: string;
-  cli: WorkerCli;
+  cli: string;
   model: string;
   effort?: string;
   cwd?: string;
@@ -399,7 +411,7 @@ function namedAccount(opts: WorkerOptions): string | undefined {
 async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
   const baseEnv = opts.env ?? process.env;
   const account = namedAccount(opts);
-  const env: NodeJS.ProcessEnv = account
+  const env: NodeJS.ProcessEnv = opts.cliSpec ? baseEnv : account
     ? { ...baseEnv, ...accountEnv(resolveBaseClientKind(opts.cli), account, { configDir: baseEnv.HERDR_JEV_CONFIG_DIR }) }
     : withoutAccountEnv(resolveBaseClientKind(opts.cli), baseEnv, { configDir: baseEnv.HERDR_JEV_CONFIG_DIR });
   const echo = opts.echo ?? ((line: string) => process.stdout.write(`${line}\n`));
@@ -412,7 +424,7 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
   try {
     mkdirSync(runDir(opts.runId, env), { recursive: true, mode: 0o700 });
     resetResult(resultFile);
-    invocation = buildInvocation({ cli: opts.cli, model: opts.model, effort: opts.effort, prompt, resultFile, role: opts.role, profile: opts.profile, briefFile: opts.briefFile, promptDir: join(runDir(opts.runId, env), "slim") }, { codexMap: opts.cli === "codex" ? loadCodexMap(env.HOME || homedir()) : undefined, codexProfileExists: (n) => codexProfileExists(n, env.HOME || homedir(), env.CODEX_HOME), env });
+    invocation = buildInvocation({ cli: opts.cli, cliSpec: opts.cliSpec, resume: opts.resume, model: opts.model, effort: opts.effort, prompt, resultFile, role: opts.role, profile: opts.profile, briefFile: opts.briefFile, promptDir: join(runDir(opts.runId, env), "slim") }, { codexMap: opts.cli === "codex" ? loadCodexMap(env.HOME || homedir()) : undefined, codexProfileExists: (n) => codexProfileExists(n, env.HOME || homedir(), env.CODEX_HOME), env });
     cleanup = invocation.cleanup;
     argv = (opts.spawnArgv ?? safeSpawnArgv)(invocation.argv, { env });
   } catch (error) {
@@ -426,7 +438,7 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
     return { code: 2, outcome: "failed", output: message, result: "" };
   }
   const [bin, ...args] = argv as [string, ...string[]];
-  const shownArgs = redactCommand(args).map((a) => (a.startsWith("-p=") ? "-p=<prompt>" : a));
+  const shownArgs = redactCommand(args).map((a) => (a.startsWith("-p=") ? "-p=<prompt>" : opts.cliSpec && a === prompt ? "<prompt>" : a));
   const timeoutMs = opts.timeoutMs ?? 1_800_000;
   const inactivityMs = opts.inactivityMs ?? 300_000;
   const grace = opts.graceMs ?? 3000;
@@ -441,7 +453,7 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
     const stateDir = (() => {
       try { return traceStateDir(env); } catch { return undefined; }
     })();
-    const childEnv: NodeJS.ProcessEnv = { ...env };
+    const childEnv: NodeJS.ProcessEnv = { ...env, ...invocation.env };
     // Never share worker-run's own run ID with the child CLI so worker-run stays single-writer
     // on its events.jsonl while adapter hooks link their own run dir back via parentRunId.
     delete childEnv.HERDR_JEV_RUN_ID;
@@ -600,7 +612,7 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
         reportHerdr(env, opts.cli, outcome === "done" ? "done" : "blocked", `${outcome} (${exitCode})`);
         reportHcStatus(baseEnv, opts.cli, outcome === "done" && exitCode === 0 ? "idle" : "error", opts.agentStatus);
         if (outcome === "failed") recordFailedExit(opts, env, terminal.get());
-        if (!opts.telemetryOwned) {
+        if (!opts.telemetryOwned && !opts.cliSpec) {
           emitWorkerTelemetry({
             runId: opts.runId,
             cli: opts.cli,

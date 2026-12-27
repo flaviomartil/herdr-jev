@@ -1,12 +1,13 @@
 import { emitWorkerTelemetry, reportHcStatus, runWorkerDetailed } from "../panes/worker-run.js";
-import type { WorkerOptions } from "../panes/worker-run.js";
+import type { WorkerCli, WorkerOptions } from "../panes/worker-run.js";
 import { redactSecrets } from "../herdr/pane-text.js";
 import { appendEvent } from "../panes/events.js";
 import { Health } from "./health.js";
 import { runChain } from "./failover.js";
 import type { Target } from "./failover.js";
 
-export interface FailoverWorkerOptions extends WorkerOptions {
+export interface FailoverWorkerOptions extends Omit<WorkerOptions, "cli"> {
+  cli: WorkerCli;
   chain?: Target[];
   health?: Health;
   now?: () => number;
