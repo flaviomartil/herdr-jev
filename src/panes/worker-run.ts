@@ -17,7 +17,7 @@ import { parseModelOverrides } from "../judge/index.js";
 import type { RoleKind } from "../types/index.js";
 import { buildDeclaredInvocation, SAFE_SESSION } from "./cli-spec.js";
 import type { CliSpec } from "./cli-spec.js";
-import { appendEvent, runDir } from "./events.js";
+import { appendEvent, runDir, safeRunId } from "./events.js";
 import { redactCommand, resolveWorkerProfile, slimClaudeFlags, type AccountFiles, type WorkerProfile } from "./slim-prompt.js";
 
 export type WorkerCli = "codex" | "agy" | "claude" | "kimi" | "opencode";
@@ -209,6 +209,17 @@ export function reportHcStatus(env: NodeJS.ProcessEnv, cli: string, state: "work
   const target = sink ?? { isTTY: Boolean(process.stdout.isTTY), write: (text: string) => void process.stdout.write(text) };
   if (!target.isTTY) return;
   target.write(`\x1b]7501;state=${state}:app=${hcAppName(cli)}\x1b\\`);
+}
+
+export function failEarly(runId: string | undefined, cli: string, env: NodeJS.ProcessEnv, message: string, sink?: AgentStatusSink): void {
+  if (runId) {
+    try {
+      appendEvent(safeRunId(runId), { type: "exit", code: 2, outcome: "failed", tail: redactSecrets(message) }, env);
+    } catch {
+      process.stderr.write("worker-run: could not record the failure\n");
+    }
+  }
+  reportHcStatus(env, cli, "error", sink);
 }
 
 export interface WorkerReport {
@@ -443,12 +454,13 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
     : withoutAccountEnv(resolveBaseClientKind(opts.cli), baseEnv, { configDir: baseEnv.HERDR_JEV_CONFIG_DIR });
   const echo = opts.echo ?? ((line: string) => process.stdout.write(`${line}\n`));
   reportHcStatus(baseEnv, opts.cli, "working", opts.agentStatus);
-  const prompt = readFileSync(opts.promptFile, "utf8");
+  let prompt = "";
   let invocation: Invocation;
   let argv: string[];
   let cleanup: string | undefined;
   const resultFile = join(runDir(opts.runId, env), "result.txt");
   try {
+    prompt = readFileSync(opts.promptFile, "utf8");
     mkdirSync(runDir(opts.runId, env), { recursive: true, mode: 0o700 });
     resetResult(resultFile);
     invocation = buildInvocation({ cli: opts.cli, cliSpec: opts.cliSpec, resume: opts.resume, sessionId: opts.cli === "claude" && !opts.resume ? randomUUID() : undefined, model: opts.model, effort: opts.effort, prompt, resultFile, role: opts.role, profile: opts.profile, briefFile: opts.briefFile, promptDir: join(runDir(opts.runId, env), "slim") }, { codexMap: opts.cli === "codex" ? loadCodexMap(env.HOME || homedir()) : undefined, codexProfileExists: (n) => codexProfileExists(n, env.HOME || homedir(), env.CODEX_HOME), env });

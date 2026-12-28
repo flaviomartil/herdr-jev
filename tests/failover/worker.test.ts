@@ -81,7 +81,7 @@ test("agy OAuth prompt is detected early, the group is killed, stdin is closed a
 test("an attempt that throws leaves the thrown message in the exit tail", async () => {
   const env = envFor();
   const code = await runWorkerFailover({ runId: "fo-throw", cli: "codex", model: "gpt-5", promptFile: join(work, "no-such-prompt.txt"), cwd: work, env, echo: () => undefined });
-  expect(code).toBe(1);
+  expect(code).toBe(2);
   const exit = readEvents("fo-throw", env).find((e) => e.type === "exit");
   expect(exit?.tail).toContain("no-such-prompt.txt");
 });
