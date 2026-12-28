@@ -287,7 +287,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         out({ started: await manager.pump(ctx) });
         return 0;
       case "status":
-        out({ runs: manager.status(ctx, (str(opts.runs) ?? "").split(",").filter(Boolean)) });
+        out({ runs: await manager.status(ctx, (str(opts.runs) ?? "").split(",").filter(Boolean)) });
         return 0;
       case "list":
         out({ entries: manager.list(ctx) });
