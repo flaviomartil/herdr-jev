@@ -202,7 +202,7 @@ const HC_APPS = new Map<string, string>([["claude", "claude-code"], ["codex", "c
 export const hcAppName = (cli: string): string => HC_APPS.get(cli) ?? cli;
 
 export function reportHcStatus(env: NodeJS.ProcessEnv, cli: string, state: "working" | "idle" | "error", sink?: AgentStatusSink): void {
-  if (!env.HC_TERMINAL && !env.HC_TERMINAL_ID) return;
+  if (!env.HC_TERMINAL_ID) return;
   const target = sink ?? { isTTY: Boolean(process.stdout.isTTY), write: (text: string) => void process.stdout.write(text) };
   if (!target.isTTY) return;
   target.write(`\x1b]7501;state=${state}:app=${hcAppName(cli)}\x1b\\`);

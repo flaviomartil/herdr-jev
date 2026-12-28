@@ -392,7 +392,7 @@ export function detectHost(env: NodeJS.ProcessEnv = process.env, deps: DetectDep
   const platform = deps.platform ?? process.platform;
   const hasBin = deps.hasBin ?? ((n: string) => spawnSync("sh", ["-c", 'command -v -- "$1"', "_", n], { stdio: "ignore" }).status === 0);
   if (env.HERDR_PANE_ID) return "herdr";
-  if ((env.HC_TERMINAL || env.HC_TERMINAL_ID) && hasBin("hc")) return "hc";
+  if (env.HC_TERMINAL_ID && hasBin("hc")) return "hc";
   if (env.TMUX) return "tmux";
   if (platform === "darwin" && env.TERM_PROGRAM === "ghostty" && hasBin("osascript")) return "ghostty";
   return "background";
