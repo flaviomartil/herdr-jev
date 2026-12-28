@@ -243,6 +243,7 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
   const runId = safeRunId(input.runId);
   const hostKind = input.host ?? detectHost(ctx.env);
   const depth = (input.parentDepth ?? envInt(ctx.env.HERDR_JEV_DEPTH, 0, 0)) + 1;
+  const parent = input.parent || (hostKind === "hc" ? ctx.env.HC_TERMINAL?.trim() || undefined : undefined);
   const maxDepth = input.maxDepth ?? envInt(ctx.env.HERDR_JEV_MAX_DEPTH, MAX_DEPTH, 0);
   const refused = { runId, status: "failed" as const, host: hostKind, paneId: null, title: `${input.name || runId} · ${input.cli}`, depth };
   let spec: CliSpec | undefined;
@@ -288,7 +289,7 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
     ...(input.role ? { role: input.role } : {}),
     ...(input.account ? { account: input.account } : {}),
     ...(input.profile ? { profile: input.profile } : {}), ...(briefFile ? { briefFile } : {}),
-    ...(input.parent ? { parent: input.parent } : {}), depth, ...(cliSpecFile ? { cliSpecFile } : {}), ...(input.resume ? { resume: input.resume } : {}),
+    ...(parent ? { parent } : {}), depth, ...(cliSpecFile ? { cliSpecFile } : {}), ...(input.resume ? { resume: input.resume } : {}),
     ...(hostKind === "hc" ? { maxChildren: input.maxChildren ?? envInt(ctx.env.HERDR_JEV_MAX_CHILDREN, MAX_CHILDREN, 1) } : {}),
   };
   return withLock(ctx, async () => {
