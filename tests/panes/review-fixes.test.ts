@@ -344,3 +344,16 @@ test("panes status and panes resume reap a lost run instead of reporting running
   expect((await manager.resume(ctx, { runId: running.runId, prompt: "x", host: "hc" })).reason).toBe("still_running");
   expect(json(await capture(() => main(["panes", "status", "--runs", running.runId], e))).runs[0].state).toBe("running");
 });
+
+test("a session id known up front only makes a run resumable once the CLI produced output or exited 0", () => {
+  const ev = (type: string, extra: Record<string, unknown> = {}) => ({ t: 1, type, ...extra }) as never;
+  const start = ev("start", { cli: "claude", resume: "session", sessionId: "11111111-aaaa" });
+  expect(summarize("c", [start])).toMatchObject({ sessionId: "11111111-aaaa", resumable: false });
+  expect(summarize("c", [start, ev("exit", { code: 137, outcome: "failed" })])).toMatchObject({ resumable: false });
+  expect(summarize("c", [start, ev("exit", { code: 1, outcome: "failed", lost: true })])).toMatchObject({ resumable: false });
+  expect(summarize("c", [start, ev("out", { line: "hello" })])).toMatchObject({ resumable: true });
+  expect(summarize("c", [start, ev("exit", { code: 1, outcome: "failed" }), ev("out", { line: "x" })])).toMatchObject({ resumable: true });
+  expect(summarize("c", [start, ev("exit", { code: 0, outcome: "done" })])).toMatchObject({ resumable: true });
+  expect(summarize("c", [ev("start", { cli: "codex", resume: "session" }), ev("session", { sessionId: "019abc" })])).toMatchObject({ sessionId: "019abc", resumable: true });
+  expect(summarize("c", [ev("start", { cli: "meu-cli", resume: "always" }), ev("exit", { code: 137, outcome: "failed" })])).toMatchObject({ resumable: true });
+});
