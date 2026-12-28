@@ -20,6 +20,7 @@ const log = () => readFileSync(fakes.log, "utf8").split("\n").filter(Boolean);
 const hcRunLines = () => log().filter((l) => l.startsWith("hc run"));
 const ctxFor = (e: NodeJS.ProcessEnv): manager.Ctx => ({ env: e, cmd: (argv, o) => processCmd(argv, o) });
 const effectiveParent = (address: string) => readFileSync(join(fakes.dir, `hc.parent.${address}`), "utf8");
+const alwaysSpec = { id: "meu-cli", command: "meu-cli", args: [], prompt: { mode: "stdin" }, resume: { args: ["--continue"] } };
 let counter = 0;
 const id = () => `jevtest-rev${++counter}`;
 const hcInput = (extra: Partial<manager.StartInput> = {}): manager.StartInput => ({ runId: id(), cli: "codex", model: "luna", prompt: "t", cwd: work, host: "hc", ...extra });
@@ -251,4 +252,37 @@ test("relative --cwd and --prompt-file are made absolute before the run is regis
   } finally {
     process.chdir(previous);
   }
+});
+
+test("every failure of panes start and panes resume uses the contract shape and a non-zero exit code", async () => {
+  const e = env();
+  const base = ["--host", "hc", "--cwd", work];
+  const cases: { argv: string[]; reason?: string }[] = [
+    { argv: ["start", ...base, "--model", "m", "--prompt", "x"] },
+    { argv: ["start", ...base, "--cli", "bogus", "--prompt", "x"] },
+    { argv: ["start", ...base, "--cli", "codex"] },
+    { argv: ["start", ...base, "--cli", "codex", "--prompt", "x", "--role", "wizard"] },
+    { argv: ["start", ...base, "--cli", "codex", "--prompt", "x", "--worker-profile", "huge"] },
+    { argv: ["start", ...base, "--cli", "codex", "--prompt", "x", "--account", "not-declared"] },
+    { argv: ["start", ...base, "--cli", "codex", "--prompt", "x", "--chain", "codex@a@b/luna"] },
+    { argv: ["start", ...base, "--cli", "codex", "--prompt", "x", "--max-depth", "z"] },
+    { argv: ["start", ...base, "--cli", "meu-cli", "--prompt", "x", "--cli-spec"], reason: "spec_invalid" },
+    { argv: ["start", ...base, "--cli", "meu-cli", "--prompt", "x", "--cli-spec", JSON.stringify(alwaysSpec), "--account", "work"] },
+    { argv: ["start", ...base, "--cli", "codex", "--prompt", "x", "--run", "Bad_Id"], reason: "run_id_invalid" },
+    { argv: ["start", ...base, "--cli", "claude", "--prompt", "x", "--brief-file", join(work, "no-such-brief.md")] },
+    { argv: ["resume", "--prompt", "x"] },
+    { argv: ["resume", "some-run"] },
+    { argv: ["resume", "some-run", "--prompt", "x", "--max-depth", "z"] },
+  ];
+  for (const item of cases) {
+    const out = await capture(() => main(["panes", ...item.argv], e));
+    expect(out.code).not.toBe(0);
+    const body = json(out);
+    expect(body).toMatchObject({ status: "failed", paneId: null });
+    expect(typeof body.reason).toBe("string");
+    expect(body.reason.length).toBeGreaterThan(0);
+    expect(typeof body.error).toBe("string");
+    if (item.reason) expect(body.reason).toBe(item.reason);
+  }
+  expect(hcRunLines()).toEqual([]);
 });

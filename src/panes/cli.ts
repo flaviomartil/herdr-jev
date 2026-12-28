@@ -180,6 +180,11 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   const [sub, ...args] = rest;
   const ctx: Ctx = { env, cmd: processCmd, max: num(opts.max) };
   const cwd = resolve(str(opts.cwd) ?? process.cwd());
+  const refusal = (reason: string, message?: string, continuedFrom?: string): number => {
+    const runId = str(opts.run);
+    out({ status: "failed", ...(runId ? { runId } : {}), ...(str(opts.host) ? { host: str(opts.host) } : {}), paneId: null, reason, ...(message ? { message } : {}), ...(continuedFrom ? { continuedFrom } : {}), error: message ?? reason });
+    return 2;
+  };
   const promptFileArg = str(opts["prompt-file"]) ? resolve(str(opts["prompt-file"])!) : undefined;
   try {
     switch (sub) {
@@ -187,51 +192,42 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         const cli = str(opts.cli);
         const specArg = str(opts["cli-spec"]);
         if (opts["cli-spec"] !== undefined && !specArg) {
-          out({ error: "start --cli-spec needs a JSON object or @file" });
-          return 2;
+          return refusal("spec_invalid", "start --cli-spec needs a JSON object or @file");
         }
         if (!cli || (!specArg && !CLIS.includes(cli))) {
-          out({ error: `start needs --cli ${specArg ? "(the spec id)" : CLIS.join("|")} and a prompt` });
-          return 2;
+          return refusal(`start needs --cli ${specArg ? "(the spec id)" : CLIS.join("|")} and a prompt`);
         }
         if (specArg && (str(opts.account) || opts.failover === true || str(opts.chain))) {
-          out({ error: "start --account, --failover and --chain do not apply to a declared CLI" });
-          return 2;
+          return refusal("start --account, --failover and --chain do not apply to a declared CLI");
         }
         const promptText = str(opts.prompt);
         if (!promptText && !str(opts["prompt-file"]) && opts["stdin-prompt"] !== true) {
-          out({ error: "start needs --prompt, --prompt-file or --stdin-prompt" });
-          return 2;
+          return refusal("start needs --prompt, --prompt-file or --stdin-prompt");
         }
         const startRole = role(str(opts.role));
         if (startRole === false) {
-          out({ error: `start --role must be one of ${ROLE_KINDS.join("|")}` });
-          return 2;
+          return refusal(`start --role must be one of ${ROLE_KINDS.join("|")}`);
         }
         const startProfile = workerProfile(str(opts["worker-profile"]));
         if (startProfile === false) {
-          out({ error: "start --worker-profile must be one of default|slim" });
-          return 2;
+          return refusal("start --worker-profile must be one of default|slim");
         }
         const startAccount = specArg ? undefined : declaredAccount(cli, str(opts.account), env);
         if (startAccount === false) {
-          out({ error: `start: account "${str(opts.account)}" is not declared for ${cli}` });
-          return 2;
+          return refusal(`start: account "${str(opts.account)}" is not declared for ${cli}`);
         }
         try {
           parseChain(str(opts.chain), (base) => listAccounts(base, { configDir: env.HERDR_JEV_CONFIG_DIR }));
         } catch (error) {
-          out({ error: `start: ${error instanceof Error ? error.message : String(error)}` });
-          return 2;
+          return refusal(`start: ${error instanceof Error ? error.message : String(error)}`);
         }
         const limits = limitFlags(opts);
         if ("error" in limits) {
-          out({ error: `start ${limits.error}` });
-          return 2;
+          return refusal(`start ${limits.error}`);
         }
         const requestedRun = opts.run === undefined ? undefined : str(opts.run);
         if (opts.run !== undefined && (requestedRun === undefined || !CALLER_RUN_ID.test(requestedRun))) {
-          out({ status: "failed", reason: "run_id_invalid", message: "--run must be 1 to 64 characters: lowercase letters, digits and '-'" });
+          refusal("run_id_invalid", "--run must be 1 to 64 characters: lowercase letters, digits and '-'");
           return 1;
         }
         const prompt = opts["stdin-prompt"] ? readFileSync(0, "utf8") : promptText;
@@ -255,13 +251,11 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         const original = args[0];
         const resumeText = str(opts.prompt);
         if (!original || (!resumeText && !str(opts["prompt-file"]))) {
-          out({ error: "resume needs a run id and --prompt or --prompt-file" });
-          return 2;
+          return refusal("resume needs a run id and --prompt or --prompt-file", undefined, original);
         }
         const resumeLimits = limitFlags(opts);
         if ("error" in resumeLimits) {
-          out({ error: `resume ${resumeLimits.error}` });
-          return 2;
+          return refusal(`resume ${resumeLimits.error}`, undefined, original);
         }
         const resumed = await manager.resume(ctx, {
           runId: original, prompt: resumeText, promptFile: promptFileArg, host: str(opts.host) as HostKind | undefined,
@@ -343,7 +337,12 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         return 2;
     }
   } catch (error) {
-    out({ error: error instanceof Error ? error.message : String(error) });
+    const message = error instanceof Error ? error.message : String(error);
+    if (sub === "start" || sub === "resume") {
+      refusal(message);
+      return 1;
+    }
+    out({ error: message });
     return 1;
   }
 }
