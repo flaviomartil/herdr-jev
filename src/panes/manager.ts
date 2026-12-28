@@ -335,7 +335,13 @@ export type ResumeResult = (StartResult & { continuedFrom: string }) | { status:
 export async function resume(ctx: Ctx, input: ResumeInput): Promise<ResumeResult> {
   const original = input.runId;
   const refuse = (reason: string, extra: { continuedBy?: string } = {}): ResumeResult => ({ status: "failed", reason, continuedFrom: original, ...extra });
-  if (!/^[A-Za-z0-9_.-]{1,64}$/.test(original) || !existsSync(eventsFile(original, ctx.env))) return refuse("unknown_run");
+  let known = false;
+  try {
+    known = existsSync(eventsFile(original, ctx.env));
+  } catch {
+    known = false;
+  }
+  if (!known) return refuse("unknown_run");
   return withFileLock(join(runDir(original, ctx.env), "resume.lock"), async () => {
     const entry = readRegistry(ctx).entries[original];
     if (!entry) return refuse("unknown_run");

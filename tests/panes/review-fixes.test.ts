@@ -213,3 +213,16 @@ test("worker-run refusals that return 2 write an exit event and the error status
   workerRun.failEarly(id(), "claude", env(), "boom", silent);
   expect(silent.written).toEqual([]);
 });
+
+test("panes resume answers unknown_run for any invalid id instead of throwing", async () => {
+  const e = env();
+  const ctx = ctxFor(e);
+  for (const bad of ["..", ".", "a/b", "", "x".repeat(65), "has space", "a\nb"]) {
+    expect(await manager.resume(ctx, { runId: bad, prompt: "x", host: "hc" })).toMatchObject({ status: "failed", reason: "unknown_run" });
+  }
+  for (const bad of ["..", "."]) {
+    const out = await capture(() => main(["panes", "resume", bad, "--prompt", "x"], e));
+    expect(out.code).toBe(1);
+    expect(json(out)).toMatchObject({ status: "failed", reason: "unknown_run", continuedFrom: bad });
+  }
+});
