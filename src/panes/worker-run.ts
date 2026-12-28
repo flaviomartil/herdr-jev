@@ -582,10 +582,13 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
       if (invocation.capture && !sessionSeen && !captureOff) {
         captureLines += 1;
         if (captureLines > CAPTURE_MAX_LINES) captureOff = true;
+        const plain = rawLine.replace(ANSI_PATTERN, "");
+        const cut = plain.slice(0, CAPTURE_MAX_CHARS);
         const began = performance.now();
-        const captured = captureOff ? undefined : invocation.capture.exec(rawLine.replace(ANSI_PATTERN, "").slice(0, CAPTURE_MAX_CHARS))?.[1];
+        const found = captureOff ? undefined : invocation.capture.exec(cut)?.[1];
         captureMs += performance.now() - began;
         if (captureMs > CAPTURE_BUDGET_MS) captureOff = true;
+        const captured = found && plain.length > CAPTURE_MAX_CHARS && cut.endsWith(found) ? undefined : found;
         if (captured && SAFE_SESSION.test(captured)) {
           sessionSeen = true;
           appendEvent(opts.runId, { type: "session", sessionId: captured }, env);
