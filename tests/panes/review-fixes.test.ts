@@ -146,3 +146,29 @@ test("prompt.separator goes before the request in arg and flag modes and is refu
   expect(() => parse({ mode: "arg", separator: 5 })).toThrow("prompt.separator");
   expect(() => parse({ mode: "arg", separator: "a\0b" })).toThrow("prompt.separator");
 });
+
+async function finishedRun(ctx: manager.Ctx, e: NodeJS.ProcessEnv, events: Record<string, unknown>[], extra: Partial<manager.StartInput> = {}): Promise<string> {
+  const runId = id();
+  await manager.start(ctx, hcInput({ runId, ...extra }));
+  for (const ev of events) appendEvent(runId, ev as never, e);
+  return runId;
+}
+const codexStart = (extra: Record<string, unknown> = {}) => ({ type: "start", pid: 0, pgid: 0, cli: "codex", resume: "session", sessionId: "019abc", ...extra });
+const exitOk = { type: "exit", code: 0, outcome: "done", tail: "ok" };
+
+test("a run that finished on another CLI after a failover is not resumable, and a plain run still is", async () => {
+  const e = env();
+  const ctx = ctxFor(e);
+  const plain = await finishedRun(ctx, e, [codexStart(), { type: "out", line: "x" }, exitOk]);
+  expect(summarize(plain, readEvents(plain, e))).toMatchObject({ resumable: true, sessionId: "019abc" });
+  const moved = await finishedRun(ctx, e, [codexStart(), { type: "failover", from: "codex", to: "claude", outcome: "quota" }, codexStart({ cli: "claude", sessionId: "11111111-2222" }), { type: "out", line: "x" }, exitOk]);
+  expect(summarize(moved, readEvents(moved, e)).resumable).toBe(false);
+  const refused = await manager.resume(ctx, { runId: moved, prompt: "next", host: "hc" });
+  expect(refused).toMatchObject({ status: "failed", reason: "not_resumable", continuedFrom: moved });
+  const sameCli = await finishedRun(ctx, e, [codexStart(), { type: "attempt", target: "codex", outcome: "retry", why: "x", attempt: 1 }, codexStart(), { type: "out", line: "x" }, exitOk]);
+  expect(summarize(sameCli, readEvents(sameCli, e)).resumable).toBe(true);
+  const endedAlone = await finishedRun(ctx, e, [codexStart(), { type: "failover", from: "codex", to: null, outcome: "quota" }, { type: "out", line: "x" }, exitOk]);
+  expect(summarize(endedAlone, readEvents(endedAlone, e)).resumable).toBe(true);
+  const mixed = await finishedRun(ctx, e, [codexStart(), codexStart({ cli: "agy" }), { type: "out", line: "x" }, exitOk]);
+  expect(summarize(mixed, readEvents(mixed, e)).resumable).toBe(false);
+});
