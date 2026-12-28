@@ -493,3 +493,13 @@ test("the capture gives up once its total match time passes the budget, however 
   expect(out.elapsed).toBeLessThan(15_000);
 }, 60_000);
 
+test("a capture that ends exactly at the 256 character cut is discarded, other captures near the cut are kept", () => {
+  const filler = "f ".repeat(72);
+  const atCut = workerRunWith(id(), [`${filler}session id: ${"a".repeat(100)}bcd`], "session id: (\\S+)");
+  expect(atCut.summary).toMatchObject({ sessionId: null, resumable: false });
+  const before = workerRunWith(id(), [`${filler}session id: ${"a".repeat(60)} ${"z".repeat(100)}`], "session id: (\\S+)");
+  expect(before.summary).toMatchObject({ sessionId: "a".repeat(60), resumable: true });
+  const whole = workerRunWith(id(), [`${filler}session id: ${"a".repeat(100)}`], "session id: (\\S+)");
+  expect(whole.summary).toMatchObject({ sessionId: "a".repeat(100), resumable: true });
+}, 60_000);
+
