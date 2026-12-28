@@ -1,0 +1,149 @@
+97b6fca472142445f4a1eb8474c915a5bc9b646f	credential in url	claude-plugin/tests/arc-messages.test.ts
+94e04542423d933dc404187635321aaa37d85a19	credential in url	claude-plugin/tests/arc-skin-core.test.ts
+e2e793af21a638a7fbb82a87861b535145f087c5	credential in url	claude-plugin/tests/arc-skin-core.test.ts
+0929c4eb9bbd4cf897f620d7c075a8505d0a2ef4	credential in url	claude-plugin/tests/delegation.test.ts
+4c8b406c5db37d2abe1853fbd01fa467d785c78e	credential in connection string	claude-plugin/tests/receipts.test.ts
+0ddd4cae72344325f204003f67d595e60992579a	credential in url	claude-plugin/tests/receipts.test.ts
+838a4ad53c11bc06faf19dc1c0304c31d837b868	credential in url	claude-plugin/tests/receipts.test.ts
+151f63d0a5a7ff67614b24a39bc38ab6ae079047	api key header	src/council/synth.ts
+e703467efe059b49056ba925e02b7fa7d3596a73	quoted credential	src/triage/jev-client.ts
+920ccc093c43766d5ae27492101de933648618fe	credential in url	tests/codex-adapter.test.ts
+07fff7a42cf8184dd321cf3847af74693245ec92	credential in connection string	tests/council-command.test.ts
+0f6614a0e7dfc8307955a9755b5c80cdb4ce2c7b	quoted credential	tests/council-command.test.ts
+c60c79308ffe49f887a8189d9379d28bf8c28125	credential in connection string	tests/council-review-cli.test.ts
+0f6614a0e7dfc8307955a9755b5c80cdb4ce2c7b	quoted credential	tests/council-review-cli.test.ts
+0ff696dbeaf042390e262bc43553cc4098100876	npm token	tests/council-review-dir.test.ts
+1a751bd036fb1c52657b46bc997f4ad70f7edc54	credential in connection string	tests/council-synth-credentials.test.ts
+e6db02352e250ca9d6e3d729a3b129526a6c2d0c	credential in connection string	tests/council-synth-credentials.test.ts
+ec8307408357af3d0ae59eece957ef3c72bf5c25	credential in connection string	tests/council-synth-credentials.test.ts
+6751afca8b492cb276c127424bad69113e40d5b0	credential in url	tests/council-synth-credentials.test.ts
+164cef0e136fd4b507bb31ccdba791c17cb163b6	private key block	tests/council-synth-credentials.test.ts
+92cda68533845fc2d2e0701965dd2d3d32d6253c	private key block	tests/council-synth-credentials.test.ts
+a7bca4ce92e10890ba63f31e15566aa3c0b5e975	private key block	tests/council-synth-credentials.test.ts
+bd6d7e49fe9b0691c71bc97d5869a10e70e122f6	private key block	tests/council-synth-credentials.test.ts
+e82330108977ce2662faaf43e3984ccc9f87e0a9	private key block	tests/council-synth-credentials.test.ts
+0501e6903f50a9c9e1dc1e1198c190492b51192d	quoted credential	tests/council-synth-credentials.test.ts
+0f826aaad80b374ffab248c615f6285c4ad3e88e	quoted credential	tests/council-synth-credentials.test.ts
+10818310b419afffbdd348c9b41153b064663664	quoted credential	tests/council-synth-credentials.test.ts
+1a751bd036fb1c52657b46bc997f4ad70f7edc54	quoted credential	tests/council-synth-credentials.test.ts
+29ea7277f5cc1ac8a9a552b51131fc6bbf11a739	quoted credential	tests/council-synth-credentials.test.ts
+4786dcb0c94e977e401aa87ef0b8f104ef6ae3f7	quoted credential	tests/council-synth-credentials.test.ts
+4a2c0c9edc38f840bab98c96685f27f959998476	quoted credential	tests/council-synth-credentials.test.ts
+532c74f6139d7f4ef3d26fda8a5a3aa33c2b767f	quoted credential	tests/council-synth-credentials.test.ts
+5610ebbd54793d4067520723bb3f594d74847f77	quoted credential	tests/council-synth-credentials.test.ts
+74461a379ad162cf0fa268daafabc24ce309d0c5	quoted credential	tests/council-synth-credentials.test.ts
+7a0f3fd3a8768e651d1c689b9a77bf57a46f06aa	quoted credential	tests/council-synth-credentials.test.ts
+81f9fda2380afd3b9469dfb7e7d581dea2d824df	quoted credential	tests/council-synth-credentials.test.ts
+8a88833a73fe795b774968adaf2e44411e8e40ca	quoted credential	tests/council-synth-credentials.test.ts
+92cda68533845fc2d2e0701965dd2d3d32d6253c	quoted credential	tests/council-synth-credentials.test.ts
+a70ddc609711c0f61beacfc3faffc5912560c277	quoted credential	tests/council-synth-credentials.test.ts
+afb55a2676aaf3d3e2fc6869e3bffeee73e8b076	quoted credential	tests/council-synth-credentials.test.ts
+b8b06b91314713f3cd61110b9d85b785653a09df	quoted credential	tests/council-synth-credentials.test.ts
+e49883177f5b08b920a7c90c4c0cfd264d3abb6e	quoted credential	tests/council-synth-credentials.test.ts
+ec8307408357af3d0ae59eece957ef3c72bf5c25	quoted credential	tests/council-synth-credentials.test.ts
+ee92b9e4e935922af714b91b2646457faf7e2d4f	quoted credential	tests/council-synth-credentials.test.ts
+ef2c3eb6e295c2cc18fad89fd27f6f4e7a5d1964	quoted credential	tests/council-synth-credentials.test.ts
+f2f8d22a29f3a0beae3232e1060d6a7022c8a057	quoted credential	tests/council-synth-credentials.test.ts
+f7da5a581c5be2b95569b6b2ebe0fe4fdcff9ba3	quoted credential	tests/council-synth-credentials.test.ts
+fcd675c5eb2d2baf7796ec573de62426cb790997	quoted credential	tests/council-synth-credentials.test.ts
+fe76cb3d3931ca464594bbaed60009e870c0a03e	quoted credential	tests/council-synth-credentials.test.ts
+ff557907a59d0f225e26d3d0511eed4768f13a06	quoted credential	tests/council-synth-credentials.test.ts
+50dc6108fc52d14ef822da64efc35b39af66de89	github token	tests/council-synth-format.test.ts
+50dc6108fc52d14ef822da64efc35b39af66de89	quoted credential	tests/council-synth-format.test.ts
+3b92bd10da71af7ce3a081a884b40ac5b505d6a5	basic auth credential	tests/council-synth-labelled.test.ts
+3e6f59859ecab1bb805888e544be567a9b04bf21	credential in connection string	tests/council-synth-labelled.test.ts
+a26789f67bb99b544a406284c0555f756db34887	credential in connection string	tests/council-synth-labelled.test.ts
+d6fea0aed48a06305807bc7439d7ac6bee8c4554	credential in url	tests/council-synth-labelled.test.ts
+20343000485a95080b0e2400107dced057e865c7	openai key	tests/council-synth-labelled.test.ts
+dfc82783e7e9f94fc3206bfc7fecea83836e815f	private key block	tests/council-synth-labelled.test.ts
+a9c3c88eb010d43c522698ae8be610171524d545	quoted credential	tests/council-synth-labelled.test.ts
+b665bd668cf6f85987013a15804e6eb5a07556e0	bearer token	tests/council-synth-redact.test.ts
+ed17a97e4801a9fbf42d172c2e417872ac1a81b7	private key block	tests/council-synth-redact.test.ts
+ccca44e1798a7ed984c37e9ddc755660d7a2b2cf	quoted credential	tests/council-synth-redact.test.ts
+50dc6108fc52d14ef822da64efc35b39af66de89	github token	tests/council-synth.test.ts
+50dc6108fc52d14ef822da64efc35b39af66de89	quoted credential	tests/council-synth.test.ts
+4b9b5b86360034ef7fbc45f9a1d0b69044ff4e45	aws access key	tests/daily.test.ts
+cb319520d51135e2e21889356db7f651da6a97d9	aws access key	tests/daily.test.ts
+ca941c0ee8d38b26a87d6b75d1b2d74553d0026d	bearer token	tests/daily.test.ts
+158439986b93b4eb4b5dd762dedc746f7a351176	credential in connection string	tests/daily.test.ts
+25e7fee1346a8b63ca74234604db21dbd72bed25	credential in connection string	tests/daily.test.ts
+63170d6eb1ad2fa988296538786774233cedd927	credential in connection string	tests/daily.test.ts
+633221f963475a23012c262b75457def33944011	credential in connection string	tests/daily.test.ts
+806b3868c99d241565f1804100c90ff0bf648ee0	credential in connection string	tests/daily.test.ts
+8b5d483f64da0e0641e6e7763bf53c5df95fd3ec	credential in connection string	tests/daily.test.ts
+9d9ad935e30b4ca2d82988e0216a21903cbbdb85	credential in connection string	tests/daily.test.ts
+eb82e9fd638cea1a3d99815d7798f65ee935aebd	credential in connection string	tests/daily.test.ts
+f58fb1f7caf3a1475a718f7c4e9091100dfdc09c	credential in connection string	tests/daily.test.ts
+fb1ac27adc10a47dc8077371a8d80a8fded05db8	credential in connection string	tests/daily.test.ts
+0888295f7da49c834dac9b0fd5858a3faf30e68e	credential in url	tests/daily.test.ts
+9e2fb2ceaec587649e2bc88f5c9e54e92765c03e	credential in url	tests/daily.test.ts
+3ad254f5810cddb3cc60b08aee616a964af32f69	github token	tests/daily.test.ts
+d03ed2dd5e0a9a31aab130f3ab61e491b756f6af	github token	tests/daily.test.ts
+edcf3a1cd0e9af9a19e9e883aaebae35df9548af	openai key	tests/daily.test.ts
+5adba2a765b5eaf6f846058cbaf5f5dd0ad8b515	quoted credential	tests/daily.test.ts
+5d9b40cca51836ef59f0ba0c7677c442bbd9d5a5	quoted credential	tests/daily.test.ts
+6277dc08fb7657175a115627f58f587b6fcfb1d2	quoted credential	tests/daily.test.ts
+9d16131d251080ff855af9ccca0435e56e047401	quoted credential	tests/daily.test.ts
+a14da1c3607fab14427aa767ce4112631cfb19e9	quoted credential	tests/daily.test.ts
+abe456afbd9a4e2019be428df5df9c269152405c	quoted credential	tests/daily.test.ts
+ca4bfca396cb95cb3c2862cf5f077163e727bf28	quoted credential	tests/daily.test.ts
+de8b6321d686ff0cac6a3825b780cc90dba354d2	quoted credential	tests/daily.test.ts
+2b35f5712d131a3de33381c5649e6b2e9d4f6c02	slack token	tests/daily.test.ts
+98de2a07160115903686fc711bbee6fec8543219	slack token	tests/daily.test.ts
+653a29977b6b0de3bb6cc879e8823cea52cf3617	quoted credential	tests/diff-gate.test.ts
+6bd9ff25e849e93fbfc288779416b415a57b5b17	quoted credential	tests/diff-gate.test.ts
+83ac45c895e6024606617c164a5d99b9b0fbdcc6	quoted credential	tests/diff-gate.test.ts
+b4219ee6b1c37f38e8fc2e34b4123a99ca2d89f5	credential in url	tests/improve.test.ts
+2b9084ce1f5c310b73bc7fd0bae0d04ab790abbd	quoted credential	tests/jev-secret-guard.test.ts
+997cdef4417eaf8d51088a667f01c4c6f78ee76f	quoted credential	tests/jev-secret-guard.test.ts
+06dc4dad3bb56cfd03731ef2eb9ea55d4f8cf080	quoted credential	tests/pipeline-stage-client.test.ts
+0db1999f06ccdad72a2a4cdb3c03375172da744a	quoted credential	tests/pipeline-stage-client.test.ts
+5bdf4f25b247504cf514a1b785f4b69fc1ccfa4b	quoted credential	tests/pipeline-stage-client.test.ts
+62bde73ec02ceb381f579ff9826d5cafbe10156c	quoted credential	tests/pipeline-stage-client.test.ts
+93fd3d86a2581087b95a984a3072f87fa147c8f7	quoted credential	tests/pipeline-stage-client.test.ts
+e4378b2d036aa59aef53f2a8beefc319b8960b6c	credential in url	tests/radar-attention.test.ts
+d98c09bfb2ffea15252cabd4c61ba23c6aa784d1	basic auth credential	tests/review-c.test.ts
+0e336e1f23f804dd1cfbbcb432c69297b76023b3	credential in url	tests/review-c.test.ts
+87deef6dd2654d31cec5dd29d607a2728aaadc8e	credential in url	tests/review-c.test.ts
+0d211c1f9750087fcd8737893a0e71b16bbd4126	quoted credential	tests/review-d.test.ts
+1c49f158a110fe112af11ec5a917f60b8ab642d4	basic auth credential	tests/review-f.test.ts
+d98c09bfb2ffea15252cabd4c61ba23c6aa784d1	basic auth credential	tests/review-f.test.ts
+425930960457a67b3d05c76781a6fa3f4b269e9c	credential in url	tests/review-f.test.ts
+553c9247f60cb30c73fcdf9f8dda9f07d6881e1f	credential in url	tests/review-f.test.ts
+87deef6dd2654d31cec5dd29d607a2728aaadc8e	credential in url	tests/review-f.test.ts
+b8a0e087f3d736eeb69552d9b11c78b4ec76e4db	credential in url	tests/review-f.test.ts
+d9db2838cce4e3aac2a7fd09382b32675ac6e873	credential in url	tests/review-f.test.ts
+61fdb910cc4c2a3b51f798a812d476d662956b63	openai key	tests/review-f.test.ts
+ee0f94b688b6c4590418880c1e6d576da2c8c9ac	credential in url	tests/review-j-redact.test.ts
+2c0f5ecf711afcba98398b5528390b3e94bad056	quoted credential	tests/review-j-redact.test.ts
+54034b56cf4e4555edae5be3035ebaf8f7ba38a0	quoted credential	tests/review-j-redact.test.ts
+561fe0dd591f0c2d999c3d7785e91a7f52a7d084	quoted credential	tests/review-j-redact.test.ts
+68a8fa105a09dc60213831b80b62b581e4f435dd	quoted credential	tests/review-j-redact.test.ts
+744733f0d7848a023589ea6d62d157c96b470d47	quoted credential	tests/review-j-redact.test.ts
+77d7b86cb22785c2ac8be6d2270f45561b01c0e7	quoted credential	tests/review-j-redact.test.ts
+8ebda3c6de3a2cdf8055b7104f412525d875334f	quoted credential	tests/review-j-redact.test.ts
+e2179c24f82f8ad05ec1525111b4acaf79c85dfe	quoted credential	tests/review-j-redact.test.ts
+6322802f5077490d234564870116c833b966af89	credential in connection string	tests/review2-j-redact.test.ts
+89cbf92846caf46c4450b22d66b6ef51b79a7284	quoted credential	tests/review2-j-redact.test.ts
+d494d14f598467844a66968400f0ac521e28a4ca	quoted credential	tests/review3-j-notify.test.ts
+ed0573fb58476c9d4eafb72e785b69757936bd17	quoted credential	tests/review3-j-redact.test.ts
+789c7d6bd57aea9e95e2b2a6ccb488fa89cf4ad9	credential in connection string	tests/review4-j-redact.test.ts
+ed81c88d4f87f55efb0d3d3d383651ad52113aab	credential in connection string	tests/review4-j-redact.test.ts
+f8380ad3fb54dcc5bef4ca9ab9775ac7062c6ea6	credential in connection string	tests/review4-j-redact.test.ts
+5d57d04c68fc3b25b56ebe0d3f9f8bc9c0d2a326	credential in url	tests/review4-j-redact.test.ts
+aac4a74596cdd24891d9e08a1e728e37d28568ea	credential in url	tests/review4-j-redact.test.ts
+b6284da3c9a529146e358f3181380b2483de9e1c	credential in url	tests/review4-j-redact.test.ts
+08411e9a065c40cbd7d805d25732715090ca0e4c	credential in connection string	tests/review5-j-redact.test.ts
+377c58b615f090217c4bec6b9accd5fe1d27069d	credential in connection string	tests/review5-j-redact.test.ts
+bf66d5e25e22ce972e39e793e35c8eef4107340f	credential in connection string	tests/review5-j-redact.test.ts
+23f8258e9abc1640e5c19d07e35e60a88d9676a4	quoted credential	tests/review5-j-redact.test.ts
+96e53a626f517eb181111eba36fe1f6179b431cb	quoted credential	tests/review5-j-redact.test.ts
+c714a9d4f47eeb637f6c5830c92cb6466f103900	quoted credential	tests/review5-j-redact.test.ts
+d38c518f850c2057f85e41cf4670bfa5aacaa06c	quoted credential	tests/review5-j-redact.test.ts
+0860350d383c7a9810ee2131c8ab43d795767935	credential in url	tests/security-hardening.test.ts
+78793131ef6cf371f77e331c421b8f0018631d5b	credential in url	tests/security-hardening.test.ts
+7d2ce2c7a97d5713f6fe314290053f44b8a1349a	credential in url	tests/security-hardening.test.ts
+8574a9d338958e01e6ba4612d24a1a237f2b3c89	credential in url	tests/security-hardening.test.ts
+cce88153d011eede170407346ad2b374104f76bf	credential in url	tests/security-hardening.test.ts
+3509681359373c15aef557bcf090333b690262c8	credential in connection string	tests/standup.test.ts
+d020486386d65f56f27a557c5e135b3667bffdfa	credential in connection string	tests/standup.test.ts
