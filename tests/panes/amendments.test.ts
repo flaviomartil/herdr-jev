@@ -153,3 +153,51 @@ test("the hc terminal address wins over a paneId the worker inherited, and other
   expect(readEvents(herdr.runId, e).some((ev) => ev.type === "pane")).toBe(false);
   expect((await statusOf(e, herdr.runId))[0].paneId).toBeNull();
 });
+
+test("cli: --run accepts 1 to 64 lowercase letters, digits and dashes and refuses anything else before creating anything", async () => {
+  const e = env();
+  const args = (run: string | undefined) => ["panes", "start", ...(run === undefined ? ["--run"] : ["--run", run]), "--host", "hc", "--cli", "codex", "--model", "luna", "--prompt", "x", "--cwd", work, "--max-children", "10"];
+  for (const bad of ["Upper", "under_score", "dot.id", "has space", "a/b", "x".repeat(65), ""]) {
+    const out = await capture(() => main(args(bad), e));
+    expect(out.code).toBe(1);
+    expect(json(out)).toMatchObject({ status: "failed", reason: "run_id_invalid" });
+  }
+  const bare = await capture(() => main(args(undefined), e));
+  expect(json(bare)).toMatchObject({ status: "failed", reason: "run_id_invalid" });
+  expect(hcRunLines()).toEqual([]);
+  for (const good of ["a", "7", "-x", `jev-${"0".repeat(60)}`, "app-42-run"]) {
+    const out = await capture(() => main(args(good), e));
+    expect(out.code).toBe(0);
+    expect(json(out)).toMatchObject({ runId: good, status: "started" });
+  }
+});
+
+test("a repeated run id is refused as run_exists and leaves the first run untouched", async () => {
+  const e = env();
+  const ctx = ctxFor(e);
+  const runId = id();
+  const first = await manager.start(ctx, hcInput({ runId, prompt: "original prompt" }));
+  expect(first.status).toBe("started");
+  const eventsBefore = readFileSync(join(runDir(runId, e), "events.jsonl"), "utf8");
+  const registryBefore = readFileSync(join(state.stateDir, "panes", "registry.json"), "utf8");
+  const runs = hcRunLines().length;
+  const again = await manager.start(ctx, hcInput({ runId, prompt: "other prompt", name: "other" }));
+  expect(again).toMatchObject({ runId, status: "failed", reason: "run_exists", paneId: null });
+  expect(readFileSync(join(runDir(runId, e), "prompt.txt"), "utf8")).toBe("original prompt");
+  expect(readFileSync(join(runDir(runId, e), "events.jsonl"), "utf8")).toBe(eventsBefore);
+  expect(readFileSync(join(state.stateDir, "panes", "registry.json"), "utf8")).toBe(registryBefore);
+  expect(hcRunLines().length).toBe(runs);
+  const viaCli = await capture(() => main(["panes", "start", "--run", runId, "--host", "hc", "--cli", "codex", "--model", "luna", "--prompt", "third", "--cwd", work], e));
+  expect(viaCli.code).toBe(1);
+  expect(json(viaCli)).toMatchObject({ runId, status: "failed", reason: "run_exists" });
+  expect(readFileSync(join(runDir(runId, e), "prompt.txt"), "utf8")).toBe("original prompt");
+  const spec = await manager.start(ctx, { runId, cli: "meu-cli", cliSpecArg: JSON.stringify(alwaysSpec), model: "", prompt: "x", cwd: work, host: "hc" });
+  expect(spec.reason).toBe("run_exists");
+  expect(existsSync(join(runDir(runId, e), "cli.json"))).toBe(false);
+});
+
+test("panes help documents --run and its format", async () => {
+  const out = await capture(() => main(["panes", "--help"], env()));
+  expect(out.stdout).toContain("[--run <id>]");
+  expect(out.stdout).toContain("run_exists");
+});

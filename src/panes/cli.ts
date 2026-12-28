@@ -38,6 +38,7 @@ function workerProfile(value: string | undefined): WorkerProfile | undefined | f
   }
 }
 
+const CALLER_RUN_ID = /^[a-z0-9-]{1,64}$/;
 const TEXT_FLAGS = ["prompt", "prompt-file", "cwd", "cli-spec"];
 
 function flags(argv: string[]): { opts: Record<string, string | true>; rest: string[] } {
@@ -91,7 +92,8 @@ const CLIS = ["codex", "agy", "claude", "kimi", "opencode"];
 const PANES_SUBCOMMANDS = ["start", "watch-open", "resume", "event", "pump", "status", "list", "focus", "close", "restart", "send", "tab", "layout", "detach", "abort", "watch"];
 const USAGE = `usage: herdr-jev worker-run ... | herdr-jev panes <${PANES_SUBCOMMANDS.join("|")}>`;
 const PANES_HELP = [
-  "panes start --cli <id> [--model M] [--effort E] (--prompt T | --prompt-file F) [--cwd D] [--host hc] [--parent <t>] [--cli-spec <json|@file>]",
+  "panes start --cli <id> [--model M] [--effort E] (--prompt T | --prompt-file F) [--cwd D] [--run <id>] [--host hc] [--parent <t>] [--cli-spec <json|@file>]",
+  "--run: caller-chosen run id, 1 to 64 of a-z, 0-9 and -; an id that already exists fails with reason run_exists",
   "panes resume <runId> (--prompt T | --prompt-file F) [--host H] [--parent <t>]",
   "limits (start and resume): --parent-depth N, --max-depth N (default 2, every host), --max-children N (default 3 per --parent, hc host)",
   "hc host: one terminal per run; --cli-spec declares a CLI beyond codex, agy, claude, kimi and opencode",
@@ -229,9 +231,14 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           out({ error: `start ${limits.error}` });
           return 2;
         }
+        const requestedRun = opts.run === undefined ? undefined : str(opts.run);
+        if (opts.run !== undefined && (requestedRun === undefined || !CALLER_RUN_ID.test(requestedRun))) {
+          out({ status: "failed", reason: "run_id_invalid", message: "--run must be 1 to 64 characters: lowercase letters, digits and '-'" });
+          return 1;
+        }
         const prompt = opts["stdin-prompt"] ? readFileSync(0, "utf8") : promptText;
         const started = await manager.start(ctx, {
-          runId: str(opts.run) ?? `jev-${randomBytes(5).toString("hex")}`, name: str(opts.name), cli, model: str(opts.model) ?? "", effort: str(opts.effort),
+          runId: requestedRun ?? `jev-${randomBytes(5).toString("hex")}`, name: str(opts.name), cli, model: str(opts.model) ?? "", effort: str(opts.effort),
           ...(specArg ? { cliSpecArg: specArg } : {}),
           prompt, promptFile: str(opts["prompt-file"]), cwd, host: str(opts.host) as HostKind | undefined, tab: str(opts.tab),
           session: str(opts.session), lingerSec: num(opts.linger), timeoutSec: num(opts.timeout), inactivitySec: num(opts.inactivity),
