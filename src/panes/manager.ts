@@ -7,7 +7,7 @@ import { withFileLock } from "../herdr/file-lock.js";
 import { loadCliSpec, checkSpecModel, NATIVE_CLIS } from "./cli-spec.js";
 import type { CliSpec } from "./cli-spec.js";
 import { HerdrSocketClient, resolveHerdrSocketPath } from "../herdr/socket.js";
-import { appendEvent, isFinished, readEvents, runDir, safeRunId, stateRoot, summarize } from "./events.js";
+import { appendEvent, eventsFile, isFinished, readEvents, runDir, safeRunId, stateRoot, summarize } from "./events.js";
 import type { RunSummary } from "./events.js";
 import { createHost, detectHost, processCmd, shq } from "./host.js";
 import type { Cmd, HostKind, PaneHost } from "./host.js";
@@ -25,6 +25,7 @@ export interface Entry {
   name: string;
   cli: string;
   cliSpecFile?: string;
+  resume?: { sessionId?: string; from: string };
   model: string;
   effort: string | null;
   cwd: string;
@@ -137,6 +138,7 @@ export function buildLine(ctx: Ctx, entry: Entry, interactive: boolean): string 
     ...(inactivitySec ? ["--inactivity", String(inactivitySec)] : []),
     ...(entry.failover ? ["--failover"] : []), ...(entry.chain ? ["--chain", shq(entry.chain)] : []), ...(attemptsLeft ? ["--attempts-left", String(attemptsLeft)] : []),
     ...(entry.profile ? ["--worker-profile", shq(entry.profile)] : []), ...(entry.briefFile ? ["--brief-file", shq(entry.briefFile)] : []),
+    ...(entry.resume ? ["--resume", ...(entry.resume.sessionId ? ["--session-id", shq(entry.resume.sessionId)] : [])] : []),
     ...(entry.telemetryOwned ? ["--telemetry-owned"] : [])].join(" ");
   const pump = `${bin} panes pump >/dev/null 2>&1`;
   if (!interactive) return `${worker}; ${pump}`;
@@ -148,6 +150,7 @@ export interface StartInput {
   name?: string;
   cli: string;
   cliSpecArg?: string;
+  resume?: { sessionId?: string; from: string };
   model: string;
   effort?: string;
   prompt?: string;
@@ -285,18 +288,56 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
     ...(input.role ? { role: input.role } : {}),
     ...(input.account ? { account: input.account } : {}),
     ...(input.profile ? { profile: input.profile } : {}), ...(briefFile ? { briefFile } : {}),
-    ...(input.parent ? { parent: input.parent } : {}), depth, ...(cliSpecFile ? { cliSpecFile } : {}),
+    ...(input.parent ? { parent: input.parent } : {}), depth, ...(cliSpecFile ? { cliSpecFile } : {}), ...(input.resume ? { resume: input.resume } : {}),
     ...(hostKind === "hc" ? { maxChildren: input.maxChildren ?? envInt(ctx.env.HERDR_JEV_MAX_CHILDREN, MAX_CHILDREN, 1) } : {}),
   };
   return withLock(ctx, async () => {
     const reg = readRegistry(ctx);
     if (ctx.max) reg.max = ctx.max;
     reg.entries[runId] = entry;
-    appendEvent(runId, { type: "queued", cli: entry.cli, model: entry.model, host: entry.host, name: entry.name }, ctx.env);
+    appendEvent(runId, { type: "queued", cli: entry.cli, model: entry.model, host: entry.host, name: entry.name, ...(entry.resume ? { continuedFrom: entry.resume.from } : {}) }, ctx.env);
     await pumpLocked(ctx, reg);
     writeRegistry(ctx, reg);
     const status = entry.status === "active" ? "started" : entry.status === "queued" ? "queued" : "failed";
     return { runId, status, host: entry.host, paneId: entry.paneId, title: titleOf(entry), depth, ...(status === "failed" ? { reason: "pane host could not start the worker" } : {}) };
+  });
+}
+
+export interface ResumeInput {
+  runId: string;
+  prompt?: string;
+  promptFile?: string;
+  host?: HostKind;
+  parent?: string;
+  parentDepth?: number;
+  maxChildren?: number;
+  maxDepth?: number;
+}
+
+export type ResumeResult = (StartResult & { continuedFrom: string }) | { status: "failed"; reason: string; continuedFrom: string; continuedBy?: string };
+
+export async function resume(ctx: Ctx, input: ResumeInput): Promise<ResumeResult> {
+  const original = input.runId;
+  const refuse = (reason: string, extra: { continuedBy?: string } = {}): ResumeResult => ({ status: "failed", reason, continuedFrom: original, ...extra });
+  if (!/^[A-Za-z0-9_.-]{1,64}$/.test(original) || !existsSync(eventsFile(original, ctx.env))) return refuse("unknown_run");
+  return withFileLock(join(runDir(original, ctx.env), "resume.lock"), async () => {
+    const entry = readRegistry(ctx).entries[original];
+    if (!entry) return refuse("unknown_run");
+    const summary = summaryOf(ctx, entry);
+    if (!isFinished(summary.state)) return refuse("still_running");
+    if (!summary.resumable) return refuse("not_resumable");
+    if (summary.continuedBy) return refuse("already_continued", { continuedBy: summary.continuedBy });
+    const runId = `${original.slice(0, 55)}-c${randomBytes(2).toString("hex")}`;
+    const started = await start(ctx, {
+      runId, name: entry.name, cli: entry.cli, model: entry.model, effort: entry.effort ?? undefined, cwd: entry.cwd, host: input.host,
+      prompt: input.prompt, promptFile: input.promptFile, timeoutSec: entry.timeoutSec ?? undefined, inactivitySec: entry.inactivitySec ?? undefined,
+      telemetryOwned: entry.telemetryOwned, role: entry.role, account: entry.account, profile: entry.profile, briefFile: entry.briefFile,
+      cliSpecArg: entry.cliSpecFile ? `@${entry.cliSpecFile}` : undefined,
+      parent: input.parent, parentDepth: input.parentDepth, maxChildren: input.maxChildren, maxDepth: input.maxDepth,
+      resume: { ...(summary.sessionId ? { sessionId: summary.sessionId } : {}), from: original },
+    });
+    if (started.status !== "failed") appendEvent(original, { type: "continued", by: runId }, ctx.env);
+    return { ...started, continuedFrom: original };
   });
 }
 
@@ -432,7 +473,7 @@ export async function restart(ctx: Ctx, name: string, yes: boolean): Promise<Out
     session: entry.session ?? undefined, lingerSec: entry.lingerSec, timeoutSec: entry.timeoutSec ?? undefined, inactivitySec: entry.inactivitySec ?? undefined,
     telemetryOwned: entry.telemetryOwned, role: entry.role, profile: entry.profile, briefFile: entry.briefFile,
     parent: entry.parent, parentDepth: entry.depth !== undefined ? entry.depth - 1 : undefined, maxChildren: entry.maxChildren,
-    cliSpecArg: entry.cliSpecFile ? `@${entry.cliSpecFile}` : undefined,
+    cliSpecArg: entry.cliSpecFile ? `@${entry.cliSpecFile}` : undefined, resume: entry.resume,
   });
   await withLock(ctx, async () => {
     const reg = readRegistry(ctx);
