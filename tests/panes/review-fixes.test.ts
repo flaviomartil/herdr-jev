@@ -226,3 +226,29 @@ test("panes resume answers unknown_run for any invalid id instead of throwing", 
     expect(json(out)).toMatchObject({ status: "failed", reason: "unknown_run", continuedFrom: bad });
   }
 });
+
+test("relative --cwd and --prompt-file are made absolute before the run is registered", async () => {
+  const e = env();
+  const dir = mkTmp("relative");
+  writeFileSync(join(dir, "task.txt"), "from a relative file");
+  const previous = process.cwd();
+  process.chdir(dir);
+  try {
+    const out = await capture(() => main(["panes", "start", "--host", "hc", "--cli", "codex", "--model", "luna", "--prompt-file", "task.txt", "--cwd", ".", "--max-children", "9"], e));
+    expect(out.code).toBe(0);
+    const entry = manager.resolveEntry(ctxFor(e), json(out).runId)!;
+    expect(entry.promptFile).toBe(join(process.cwd(), "task.txt"));
+    expect(entry.cwd).toBe(process.cwd());
+    expect(hcRunLines().at(-1)).toContain(`--cwd ${process.cwd()}`);
+    expect(hcRunLines().at(-1)).toContain(`--prompt-file '${join(process.cwd(), "task.txt")}'`);
+    const original = json(out).runId as string;
+    appendEvent(original, { type: "start", pid: 0, pgid: 0, cli: "codex", resume: "session", sessionId: "abc" } as never, e);
+    appendEvent(original, { type: "out", line: "x" }, e);
+    finish(original, e);
+    const resumed = await capture(() => main(["panes", "resume", original, "--prompt-file", "task.txt", "--host", "hc", "--max-children", "9"], e));
+    expect(json(resumed).status).toBe("started");
+    expect(manager.resolveEntry(ctxFor(e), json(resumed).runId)!.promptFile).toBe(join(process.cwd(), "task.txt"));
+  } finally {
+    process.chdir(previous);
+  }
+});

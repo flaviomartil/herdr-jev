@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { redactSecrets } from "../herdr/pane-text.js";
 import { loadCliSpec, SAFE_SESSION } from "./cli-spec.js";
 import type { CliSpec } from "./cli-spec.js";
@@ -178,7 +179,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   }
   const [sub, ...args] = rest;
   const ctx: Ctx = { env, cmd: processCmd, max: num(opts.max) };
-  const cwd = str(opts.cwd) ?? process.cwd();
+  const cwd = resolve(str(opts.cwd) ?? process.cwd());
+  const promptFileArg = str(opts["prompt-file"]) ? resolve(str(opts["prompt-file"])!) : undefined;
   try {
     switch (sub) {
       case "start": {
@@ -236,7 +238,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         const started = await manager.start(ctx, {
           runId: requestedRun ?? `jev-${randomBytes(5).toString("hex")}`, name: str(opts.name), cli, model: str(opts.model) ?? "", effort: str(opts.effort),
           ...(specArg ? { cliSpecArg: specArg } : {}),
-          prompt, promptFile: str(opts["prompt-file"]), cwd, host: str(opts.host) as HostKind | undefined, tab: str(opts.tab),
+          prompt, promptFile: promptFileArg, cwd, host: str(opts.host) as HostKind | undefined, tab: str(opts.tab),
           session: str(opts.session), lingerSec: num(opts.linger), timeoutSec: num(opts.timeout), inactivitySec: num(opts.inactivity),
           failover: opts.failover === true, chain: str(opts.chain), attemptsLeft: num(opts["attempts-left"]),
           telemetryOwned: opts["telemetry-owned"] === true,
@@ -262,7 +264,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           return 2;
         }
         const resumed = await manager.resume(ctx, {
-          runId: original, prompt: resumeText, promptFile: str(opts["prompt-file"]), host: str(opts.host) as HostKind | undefined,
+          runId: original, prompt: resumeText, promptFile: promptFileArg, host: str(opts.host) as HostKind | undefined,
           ...(str(opts.parent) ? { parent: str(opts.parent) } : {}), ...resumeLimits,
         });
         out({ ...resumed, ...("runId" in resumed ? { eventsFile: eventsFile(resumed.runId, env) } : {}) });
