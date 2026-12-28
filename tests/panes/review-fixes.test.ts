@@ -6,7 +6,7 @@ import { createTestStateDir } from "../helpers";
 import { appendEvent, readEvents, runDir, summarize } from "../../src/panes/events";
 import { processCmd } from "../../src/panes/host";
 import * as manager from "../../src/panes/manager";
-import { main } from "../../src/panes/cli";
+import { formatFailure, main } from "../../src/panes/cli";
 import { buildDeclaredInvocation, parseCliSpec, SAFE_SESSION } from "../../src/panes/cli-spec";
 import * as workerRun from "../../src/panes/worker-run";
 import { makeFakes, mkTmp } from "./fakes";
@@ -411,4 +411,67 @@ test("a session id known up front only makes a run resumable once the CLI produc
   expect(summarize("c", [start, ev("exit", { code: 0, outcome: "done" })])).toMatchObject({ resumable: true });
   expect(summarize("c", [ev("start", { cli: "codex", resume: "session" }), ev("session", { sessionId: "019abc" })])).toMatchObject({ sessionId: "019abc", resumable: true });
   expect(summarize("c", [ev("start", { cli: "meu-cli", resume: "always" }), ev("exit", { code: 137, outcome: "failed" })])).toMatchObject({ resumable: true });
+});
+
+const expectFailure = (body: Record<string, unknown>, reason: string) => {
+  expect(body).toMatchObject({ status: "failed", reason, paneId: null });
+  expect(typeof body.message).toBe("string");
+  expect((body.message as string).length).toBeGreaterThan(0);
+  expect(body.error).toBe(body.message);
+};
+
+test("every refusal of the manager and of the arguments prints one failure shape with a fixed reason code", async () => {
+  const e = env();
+  const ctx = ctxFor(e);
+  const startArgs = (runId: string, extra: string[] = []) => ["panes", "start", "--run", runId, "--host", "hc", "--cli", "codex", "--model", "luna", "--prompt", "x", "--cwd", work, "--max-children", "9", ...extra];
+  const run = async (argv: string[]) => {
+    const out = await capture(() => main(argv, e));
+    expect(out.code).not.toBe(0);
+    return json(out);
+  };
+  const depth = await run(startArgs(id(), ["--parent-depth", "2"]));
+  expectFailure(depth, "depth");
+  expect(depth).toMatchObject({ limit: 2, depth: 3, host: "hc" });
+  const first = id();
+  expect((await capture(() => main(startArgs(first), e))).code).toBe(0);
+  const exists = await run(startArgs(first));
+  expectFailure(exists, "run_exists");
+  expect(exists.runId).toBe(first);
+  expectFailure(await run(startArgs(id(), ["--cli-spec", "{}"])), "spec_invalid");
+  expectFailure(await run(startArgs("Bad_Id")), "run_id_invalid");
+  expectFailure(await run(["panes", "start", "--host", "hc", "--prompt", "x"]), "usage");
+  expectFailure(await run(["panes", "start", "--host", "hc", "--cli", "codex", "--prompt", "x", "--max-depth", "z"]), "usage");
+  expectFailure(await run(["panes", "resume", "--prompt", "x"]), "usage");
+  const original = id();
+  await manager.start(ctx, hcInput({ runId: original, parent: "t7" }));
+  appendEvent(original, workerStart({ resume: "session", sessionId: "44444444-dddd" }) as never, e);
+  expectFailure(await run(["panes", "resume", original, "--prompt", "x", "--host", "hc"]), "still_running");
+  expectFailure(await run(["panes", "resume", "jevtest-no-such-run", "--prompt", "x"]), "unknown_run");
+  const plain = id();
+  await manager.start(ctx, hcInput({ runId: plain, parent: "t7" }));
+  appendEvent(plain, { type: "start", pid: 0, pgid: 0, cli: "codex" } as never, e);
+  finish(plain, e);
+  expectFailure(await run(["panes", "resume", plain, "--prompt", "x", "--host", "hc"]), "not_resumable");
+  appendEvent(original, { type: "out", line: "x" }, e);
+  finish(original, e);
+  const resumed = json(await capture(() => main(["panes", "resume", original, "--prompt", "x", "--host", "hc", "--max-children", "9"], e)));
+  expect(resumed.status).toBe("started");
+  const again = await run(["panes", "resume", original, "--prompt", "x", "--host", "hc"]);
+  expectFailure(again, "already_continued");
+  expect(again).toMatchObject({ continuedBy: resumed.runId, continuedFrom: original });
+  const originalPath = process.env.PATH;
+  process.env.PATH = mkTmp("no-hc-bin");
+  try {
+    expectFailure(await run(startArgs(id())), "hc_missing");
+  } finally {
+    process.env.PATH = originalPath;
+  }
+  const help = await capture(() => main(["panes", "--help"], e));
+  for (const code of ["usage", "run_id_invalid", "depth", "hc_missing", "run_exists", "spec_invalid", "model_unavailable", "host_failed", "unknown_run", "still_running", "not_resumable", "already_continued"]) expect(help.stdout).toContain(code);
+  const noModel: manager.Ctx = { ...ctx, resolveModel: () => { throw new Error("No configured model"); } };
+  const missingModel = await manager.start(noModel, hcInput({ model: "" }));
+  expectFailure(formatFailure(missingModel as never), "model_unavailable");
+  const broken: manager.Ctx = { ...ctx, cmd: async (argv, o) => (argv[0] === "hc" && argv[1] === "run" ? { ok: false, stdout: "", stderr: "boom" } : processCmd(argv, o)) };
+  const hostFailed = await manager.start(broken, hcInput());
+  expectFailure(formatFailure(hostFailed as never), "host_failed");
 });

@@ -98,8 +98,29 @@ const PANES_HELP = [
   "--run: caller-chosen run id, 1 to 64 of a-z, 0-9 and -; an id that already exists fails with reason run_exists",
   "panes resume <runId> (--prompt T | --prompt-file F) [--host H] [--parent <t>]",
   "limits (start and resume): --parent-depth N, --max-depth N (default 2, every host), --max-children N (default 3 per --parent, hc host)",
+  "failure (start and resume, exit code not 0): {status:\"failed\", reason, message, error, paneId:null}; reason is one of usage, run_id_invalid, depth, hc_missing, run_exists, spec_invalid, model_unavailable, host_failed, unknown_run, still_running, not_resumable, already_continued",
   "hc host: one terminal per run; --cli-spec declares a CLI beyond codex, agy, claude, kimi and opencode",
 ];
+const FAILURE_TEXT: Record<string, string> = {
+  depth: "the run is deeper than the depth ceiling",
+  hc_missing: "hc is not on PATH",
+  run_exists: "a run with this id already exists",
+  spec_invalid: "the CLI spec is invalid",
+  model_unavailable: "no default model for this CLI in the catalog",
+  host_failed: "the pane host could not start the worker",
+  unknown_run: "no run with this id",
+  still_running: "the run is still running",
+  not_resumable: "the run cannot be resumed",
+  already_continued: "the run was already continued",
+};
+
+export function formatFailure(fields: { reason?: string; message?: string } & Record<string, unknown>): Record<string, unknown> {
+  const { reason: given, message: text, ...rest } = fields;
+  const reason = given ?? "host_failed";
+  const message = text ?? FAILURE_TEXT[reason] ?? reason;
+  return { ...rest, status: "failed", reason, message, error: message, paneId: null };
+}
+
 const out = (value: unknown) => process.stdout.write(`${typeof value === "string" ? value : JSON.stringify(value)}\n`);
 
 export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
@@ -180,11 +201,12 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   const [sub, ...args] = rest;
   const ctx: Ctx = { env, cmd: processCmd, max: num(opts.max) };
   const cwd = resolve(str(opts.cwd) ?? process.cwd());
-  const refusal = (reason: string, message?: string, continuedFrom?: string): number => {
-    const runId = str(opts.run);
-    out({ status: "failed", ...(runId ? { runId } : {}), ...(str(opts.host) ? { host: str(opts.host) } : {}), paneId: null, reason, ...(message ? { message } : {}), ...(continuedFrom ? { continuedFrom } : {}), error: message ?? reason });
-    return 2;
+  const failure = (fields: { reason?: string; message?: string } & Record<string, unknown>, exit: number): number => {
+    out(formatFailure(fields));
+    return exit;
   };
+  const usage = (message: string, reason = "usage", exit = 2): number =>
+    failure({ reason, message, ...(str(opts.run) ? { runId: str(opts.run) } : {}), ...(str(opts.host) ? { host: str(opts.host) } : {}), ...(sub === "resume" && args[0] ? { continuedFrom: args[0] } : {}) }, exit);
   const promptFileArg = str(opts["prompt-file"]) ? resolve(str(opts["prompt-file"])!) : undefined;
   try {
     switch (sub) {
@@ -192,43 +214,42 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         const cli = str(opts.cli);
         const specArg = str(opts["cli-spec"]);
         if (opts["cli-spec"] !== undefined && !specArg) {
-          return refusal("spec_invalid", "start --cli-spec needs a JSON object or @file");
+          return usage("start --cli-spec needs a JSON object or @file", "spec_invalid");
         }
         if (!cli || (!specArg && !CLIS.includes(cli))) {
-          return refusal(`start needs --cli ${specArg ? "(the spec id)" : CLIS.join("|")} and a prompt`);
+          return usage(`start needs --cli ${specArg ? "(the spec id)" : CLIS.join("|")} and a prompt`);
         }
         if (specArg && (str(opts.account) || opts.failover === true || str(opts.chain))) {
-          return refusal("start --account, --failover and --chain do not apply to a declared CLI");
+          return usage("start --account, --failover and --chain do not apply to a declared CLI");
         }
         const promptText = str(opts.prompt);
         if (!promptText && !str(opts["prompt-file"]) && opts["stdin-prompt"] !== true) {
-          return refusal("start needs --prompt, --prompt-file or --stdin-prompt");
+          return usage("start needs --prompt, --prompt-file or --stdin-prompt");
         }
         const startRole = role(str(opts.role));
         if (startRole === false) {
-          return refusal(`start --role must be one of ${ROLE_KINDS.join("|")}`);
+          return usage(`start --role must be one of ${ROLE_KINDS.join("|")}`);
         }
         const startProfile = workerProfile(str(opts["worker-profile"]));
         if (startProfile === false) {
-          return refusal("start --worker-profile must be one of default|slim");
+          return usage("start --worker-profile must be one of default|slim");
         }
         const startAccount = specArg ? undefined : declaredAccount(cli, str(opts.account), env);
         if (startAccount === false) {
-          return refusal(`start: account "${str(opts.account)}" is not declared for ${cli}`);
+          return usage(`start: account "${str(opts.account)}" is not declared for ${cli}`);
         }
         try {
           parseChain(str(opts.chain), (base) => listAccounts(base, { configDir: env.HERDR_JEV_CONFIG_DIR }));
         } catch (error) {
-          return refusal(`start: ${error instanceof Error ? error.message : String(error)}`);
+          return usage(`start: ${error instanceof Error ? error.message : String(error)}`);
         }
         const limits = limitFlags(opts);
         if ("error" in limits) {
-          return refusal(`start ${limits.error}`);
+          return usage(`start ${limits.error}`);
         }
         const requestedRun = opts.run === undefined ? undefined : str(opts.run);
         if (opts.run !== undefined && (requestedRun === undefined || !CALLER_RUN_ID.test(requestedRun))) {
-          refusal("run_id_invalid", "--run must be 1 to 64 characters: lowercase letters, digits and '-'");
-          return 1;
+          return usage("--run must be 1 to 64 characters: lowercase letters, digits and '-'", "run_id_invalid", 1);
         }
         const prompt = opts["stdin-prompt"] ? readFileSync(0, "utf8") : promptText;
         const started = await manager.start(ctx, {
@@ -244,25 +265,27 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           ...(str(opts.parent) ? { parent: str(opts.parent) } : {}),
           ...limits,
         });
+        if (started.status === "failed") return failure({ ...started, eventsFile: eventsFile(started.runId, env) }, 1);
         out({ ...started, eventsFile: eventsFile(started.runId, env) });
-        return started.status === "failed" ? 1 : 0;
+        return 0;
       }
       case "resume": {
         const original = args[0];
         const resumeText = str(opts.prompt);
         if (!original || (!resumeText && !str(opts["prompt-file"]))) {
-          return refusal("resume needs a run id and --prompt or --prompt-file", undefined, original);
+          return usage("resume needs a run id and --prompt or --prompt-file");
         }
         const resumeLimits = limitFlags(opts);
         if ("error" in resumeLimits) {
-          return refusal(`resume ${resumeLimits.error}`, undefined, original);
+          return usage(`resume ${resumeLimits.error}`);
         }
         const resumed = await manager.resume(ctx, {
           runId: original, prompt: resumeText, promptFile: promptFileArg, host: str(opts.host) as HostKind | undefined,
           ...(str(opts.parent) ? { parent: str(opts.parent) } : {}), ...resumeLimits,
         });
-        out({ ...resumed, ...("runId" in resumed ? { eventsFile: eventsFile(resumed.runId, env) } : {}) });
-        return resumed.status === "failed" ? 1 : 0;
+        if (resumed.status === "failed") return failure({ ...resumed, ...("runId" in resumed ? { eventsFile: eventsFile(resumed.runId, env) } : {}) }, 1);
+        out({ ...resumed, eventsFile: eventsFile(resumed.runId, env) });
+        return 0;
       }
       case "watch-open": {
         const result = await manager.openWatch(ctx, str(opts.run) ?? "", str(opts.name) ?? "agent", cwd);
@@ -338,10 +361,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (sub === "start" || sub === "resume") {
-      refusal(message);
-      return 1;
-    }
+    if (sub === "start" || sub === "resume") return usage(message, "usage", 1);
     out({ error: message });
     return 1;
   }
