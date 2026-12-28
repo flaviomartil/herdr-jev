@@ -122,3 +122,34 @@ test("cli: panes start on hc reads the parent from HC_TERMINAL", async () => {
   expect(json(out).status).toBe("started");
   expect(hcRunLines().at(-1)).toContain("--parent t6");
 });
+
+const hcInput = (extra: Partial<manager.StartInput> = {}): manager.StartInput => ({ runId: id(), cli: "codex", model: "luna", prompt: "t", cwd: work, host: "hc", ...extra });
+const statusOf = async (e: NodeJS.ProcessEnv, ...ids: string[]) => json(await capture(() => main(["panes", "status", "--runs", ids.join(",")], e))).runs;
+
+test("panes status --runs reports the hc terminal address as paneId, null while queued and set once the pump launches it", async () => {
+  const e = env();
+  const ctx = ctxFor(e);
+  const first = await manager.start(ctx, hcInput({ parent: "t1", maxChildren: 1 }));
+  const second = await manager.start(ctx, hcInput({ parent: "t1", maxChildren: 1 }));
+  expect(first.paneId).toMatch(/^t\d+$/);
+  expect(second.status).toBe("queued");
+  const before = await statusOf(e, first.runId, second.runId);
+  expect(before[0]).toMatchObject({ runId: first.runId, state: "queued", paneId: first.paneId });
+  expect(before[1]).toMatchObject({ runId: second.runId, state: "queued", paneId: null });
+  appendEvent(first.runId, { type: "exit", code: 0, outcome: "done", tail: "ok" }, e);
+  expect(await manager.pump(ctx)).toEqual([second.runId]);
+  const after = await statusOf(e, second.runId);
+  expect(after[0].paneId).toBe(manager.resolveEntry(ctx, second.runId)!.paneId);
+  expect(after[0].paneId).toMatch(/^t\d+$/);
+});
+
+test("the hc terminal address wins over a paneId the worker inherited, and other hosts record no pane event", async () => {
+  const e = env({ HERDR_PANE_ID: "p-origin" });
+  const ctx = ctxFor(e);
+  const started = await manager.start(ctx, hcInput());
+  appendEvent(started.runId, { type: "start", pid: 1, pgid: 1, cli: "codex", paneId: "p-origin" } as never, e);
+  expect((await statusOf(e, started.runId))[0].paneId).toBe(started.paneId);
+  const herdr = await manager.start(ctx, hcInput({ host: "herdr" }));
+  expect(readEvents(herdr.runId, e).some((ev) => ev.type === "pane")).toBe(false);
+  expect((await statusOf(e, herdr.runId))[0].paneId).toBeNull();
+});

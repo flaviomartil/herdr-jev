@@ -9,6 +9,7 @@ export type RunLiveStatus = "working" | "blocked" | "idle" | "error" | "retry";
 export type RunEventType =
   | "queued"
   | "start"
+  | "pane"
   | "session"
   | "continued"
   | "out"
@@ -118,7 +119,7 @@ export interface RunExitEvent {
 
 export interface RunGenericEvent {
   t: number;
-  type: "queued" | "session" | "continued" | "out" | "timeout" | "interrupted" | "detached" | "wait" | "attempt" | "failover" | "failover-end";
+  type: "queued" | "pane" | "session" | "continued" | "out" | "timeout" | "interrupted" | "detached" | "wait" | "attempt" | "failover" | "failover-end";
   [key: string]: unknown;
 }
 
@@ -372,7 +373,7 @@ export function summarize(runId: string, events: RunEvent[]): RunSummary {
     cli: latestString(events, "cli"),
     model: latestString(events, "model"),
     cwd: latestString(events, "cwd"),
-    paneId: latestString(events, "paneId"),
+    paneId: latestString(events.filter((e) => e.type === "pane"), "paneId") ?? latestString(events, "paneId"),
     parent: latestString(events, "parent"),
     parentRunId: latestString(events, "parentRunId"),
     depth: typeof start?.depth === "number" ? start.depth : null,

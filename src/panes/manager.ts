@@ -209,6 +209,7 @@ async function launch(ctx: Ctx, reg: Registry, entry: Entry): Promise<boolean> {
   if (!placed) return false;
   entry.paneId = placed.id;
   entry.status = "active";
+  if (entry.host === "hc") appendEvent(entry.runId, { type: "pane", paneId: placed.id }, ctx.env);
   return true;
 }
 
