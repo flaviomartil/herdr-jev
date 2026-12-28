@@ -4,6 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, 
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { withFileLock } from "../herdr/file-lock.js";
+import { resolveActiveModel } from "../config/catalog.js";
 import { loadCliSpec, checkSpecModel, NATIVE_CLIS } from "./cli-spec.js";
 import type { CliSpec } from "./cli-spec.js";
 import { HerdrSocketClient, resolveHerdrSocketPath } from "../herdr/socket.js";
@@ -19,6 +20,7 @@ export const MAX_VISIBLE = 3;
 export const MAX_CHILDREN = 3;
 export const MAX_DEPTH = 2;
 const DEFAULT_LINGER_SEC = 30;
+const DEFAULT_ROLE: RoleKind = "implementer";
 
 export interface Entry {
   runId: string;
@@ -64,6 +66,7 @@ export interface Ctx {
   cmd: Cmd;
   bin?: string;
   max?: number;
+  resolveModel?: (cli: string, role: RoleKind, account?: string) => string;
 }
 
 const registryFile = (ctx: Ctx) => join(stateRoot(ctx.env), "panes", "registry.json");
@@ -259,6 +262,16 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
   }
   if (depth > maxDepth) return { ...refused, reason: "depth", limit: maxDepth };
   if (hostKind === "hc" && !(await hcAvailable(ctx))) return { ...refused, reason: "hc_missing" };
+  let model = input.model;
+  if (!spec && !model) {
+    const role = input.role ?? DEFAULT_ROLE;
+    try {
+      model = (ctx.resolveModel ?? ((cli, r, account) => resolveActiveModel(cli, r, ctx.env.HERDR_JEV_CONFIG_DIR, account).model))(input.cli, role, input.account);
+    } catch (error) {
+      return { ...refused, reason: "model_unavailable", message: `no default model for ${input.cli} as ${role} in the catalog; pass --model (${error instanceof Error ? error.message : String(error)})` };
+    }
+    if (!model) return { ...refused, reason: "model_unavailable", message: `no default model for ${input.cli} as ${role} in the catalog; pass --model` };
+  }
   return withLock(ctx, async () => {
     const reg = readRegistry(ctx);
     if (reg.entries[runId] || existsSync(eventsFile(runId, ctx.env))) return { ...refused, reason: "run_exists", message: `run ${runId} already exists` };
@@ -284,7 +297,7 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
       chmodSync(briefFile, 0o600);
     }
     const entry: Entry = {
-      runId, name: input.name || runId, cli: input.cli, model: input.model, effort: input.effort ?? null,
+      runId, name: input.name || runId, cli: input.cli, model, effort: input.effort ?? null,
       cwd: input.cwd || process.cwd(), promptFile, host: hostKind, paneId: null,
       tab: input.tab ?? null, status: "queued", session: input.session ?? null, createdAt: Date.now(),
       lingerSec: input.lingerSec ?? DEFAULT_LINGER_SEC, timeoutSec: input.timeoutSec ?? null, inactivitySec: input.inactivitySec ?? null, generation: 1,

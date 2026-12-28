@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createTestStateDir } from "../helpers";
 import { appendEvent, readEvents, runDir, summarize } from "../../src/panes/events";
+import { resolveActiveModel } from "../../src/config/catalog";
 import { processCmd } from "../../src/panes/host";
 import * as manager from "../../src/panes/manager";
 import { main } from "../../src/panes/cli";
@@ -200,4 +201,67 @@ test("panes help documents --run and its format", async () => {
   const out = await capture(() => main(["panes", "--help"], env()));
   expect(out.stdout).toContain("[--run <id>]");
   expect(out.stdout).toContain("run_exists");
+});
+
+const noModel = (extra: Partial<manager.StartInput> = {}): manager.StartInput => ({ runId: id(), cli: "codex", model: "", prompt: "t", cwd: work, host: "hc", parent: `t${counter}`, ...extra });
+const modelArg = (line: string) => /--model '?([^' ]+)'?/.exec(line)?.[1];
+
+test("a native CLI without --model runs on the catalog model for the requested role, or for implementer by default", async () => {
+  const e = env();
+  const ctx = ctxFor(e);
+  for (const cli of ["codex", "agy", "claude", "kimi", "opencode"] as const) {
+    const started = await manager.start(ctx, noModel({ cli }));
+    expect(started.status).toBe("started");
+    const expected = resolveActiveModel(cli, "implementer", undefined).model;
+    expect(manager.resolveEntry(ctx, started.runId)!.model).toBe(expected);
+    expect(modelArg(hcRunLines().at(-1)!)).toBe(expected);
+    expect(readEvents(started.runId, e).find((ev) => ev.type === "queued")!.model).toBe(expected);
+  }
+  const reviewer = await manager.start(ctx, noModel({ cli: "claude", role: "reviewer" }));
+  expect(manager.resolveEntry(ctx, reviewer.runId)!.model).toBe(resolveActiveModel("claude", "reviewer", undefined).model);
+  expect(resolveActiveModel("claude", "reviewer", undefined).model).not.toBe(resolveActiveModel("claude", "implementer", undefined).model);
+});
+
+test("an explicit --model wins over the catalog and an environment override of the catalog is honoured", async () => {
+  const e = env();
+  const ctx = ctxFor(e);
+  const explicit = await manager.start(ctx, noModel({ model: "luna" }));
+  expect(manager.resolveEntry(ctx, explicit.runId)!.model).toBe("luna");
+  process.env.HERDR_JEV_CODEX_IMPLEMENTER = "codex-pinned-model";
+  try {
+    const pinned = await manager.start(ctx, noModel());
+    expect(manager.resolveEntry(ctx, pinned.runId)!.model).toBe("codex-pinned-model");
+  } finally {
+    delete process.env.HERDR_JEV_CODEX_IMPLEMENTER;
+  }
+});
+
+test("when the catalog has no model for the CLI the run fails with model_unavailable and creates nothing", async () => {
+  const e = env();
+  const ctx: manager.Ctx = { ...ctxFor(e), resolveModel: () => { throw new Error("No configured model for codex/implementer"); } };
+  const runId = id();
+  const before = hcRunLines().length;
+  const result = await manager.start(ctx, noModel({ runId }));
+  expect(result).toMatchObject({ runId, status: "failed", reason: "model_unavailable", paneId: null });
+  expect(result.message).toContain("codex");
+  expect(result.message).toContain("--model");
+  expect(hcRunLines().length).toBe(before);
+  expect(existsSync(runDir(runId, e))).toBe(false);
+  const empty: manager.Ctx = { ...ctxFor(e), resolveModel: () => "" };
+  expect((await manager.start(empty, noModel())).reason).toBe("model_unavailable");
+});
+
+test("cli: panes start without --model starts a native CLI, and a declared CLI keeps --model optional", async () => {
+  const e = env();
+  const native = await capture(() => main(["panes", "start", "--host", "hc", "--cli", "codex", "--prompt", "x", "--cwd", work, "--max-children", "9"], e));
+  expect(native.code).toBe(0);
+  expect(json(native).status).toBe("started");
+  expect(modelArg(hcRunLines().at(-1)!)).toBe(resolveActiveModel("codex", "implementer", undefined).model);
+  const role = await capture(() => main(["panes", "start", "--host", "hc", "--cli", "claude", "--role", "reviewer", "--prompt", "x", "--cwd", work, "--max-children", "9"], e));
+  expect(modelArg(hcRunLines().at(-1)!)).toBe(resolveActiveModel("claude", "reviewer", undefined).model);
+  expect(json(role).status).toBe("started");
+  const declared = await capture(() => main(["panes", "start", "--host", "hc", "--cli", "meu-cli", "--cli-spec", JSON.stringify(alwaysSpec), "--prompt", "x", "--cwd", work, "--max-children", "9"], e));
+  expect(json(declared).status).toBe("started");
+  expect((await capture(() => main(["panes", "start", "--host", "hc", "--cli", "bogus", "--prompt", "x"], e))).code).toBe(2);
+  expect((await capture(() => main(["panes", "start", "--host", "hc", "--prompt", "x"], e))).code).toBe(2);
 });

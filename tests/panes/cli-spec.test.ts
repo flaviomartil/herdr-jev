@@ -233,7 +233,6 @@ test("cli: panes start accepts a declared CLI without --model and reports spec_i
   expect(JSON.parse(missingModel.stdout.trim()).reason).toBe("spec_invalid");
   expect((await capture(() => main(flags, e))).code).toBe(2);
   expect((await capture(() => main(["panes", "start", "--host", "hc", "--cli", "bogus", "--model", "m", "--prompt", "x"], e))).code).toBe(2);
-  expect(JSON.parse((await capture(() => main(["panes", "start", "--host", "hc", "--cli", "codex", "--prompt", "x"], e))).stdout.trim()).error).toContain("--model");
   expect((await capture(() => main([...flags, "--cli-spec", JSON.stringify(baseSpec({ args: [] })), "--account", "work"], e))).code).toBe(2);
 });
 
