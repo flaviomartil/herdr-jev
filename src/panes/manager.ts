@@ -216,15 +216,34 @@ async function launch(ctx: Ctx, reg: Registry, entry: Entry): Promise<boolean> {
   return true;
 }
 
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+async function reapLost(ctx: Ctx, entry: Entry): Promise<boolean> {
+  if (entry.status !== "active" || isFinished(summaryOf(ctx, entry).state)) return false;
+  const terminalGone = entry.paneId ? (await hostOf(ctx, entry).state(entry.paneId)) === "gone" : false;
+  const events = readEvents(entry.runId, ctx.env);
+  const wrapper = [...events].reverse().find((e) => e.type === "start")?.wrapperPid;
+  const processGone = typeof wrapper === "number" && wrapper > 1 && !pidAlive(wrapper);
+  if (!terminalGone && !processGone) return false;
+  const summary = summarize(entry.runId, events);
+  if (isFinished(summary.state)) return false;
+  const tail = summary.state === "queued" ? "pane closed before the worker started" : terminalGone ? "worker lost: its terminal ended without an exit event" : "worker lost: its process is gone without an exit event";
+  appendEvent(entry.runId, { type: "exit", code: 1, outcome: "failed", lost: true, tail }, ctx.env);
+  return true;
+}
+
 async function pumpLocked(ctx: Ctx, reg: Registry): Promise<string[]> {
   const started: string[] = [];
   const max = ctx.max ?? reg.max ?? MAX_VISIBLE;
   for (const entry of Object.values(reg.entries)) {
-    if (entry.status !== "active" || !entry.paneId || summaryOf(ctx, entry).state !== "queued") continue;
-    if ((await hostOf(ctx, entry).state(entry.paneId)) === "gone") {
-      entry.status = "closed";
-      appendEvent(entry.runId, { type: "exit", code: 1, outcome: "failed", tail: "pane closed before the worker started" }, ctx.env);
-    }
+    if (await reapLost(ctx, entry)) entry.status = "closed";
   }
   const queued = Object.values(reg.entries).filter((e) => e.status === "queued").sort((a, b) => a.createdAt - b.createdAt);
   for (const entry of queued) {
@@ -345,6 +364,7 @@ export async function resume(ctx: Ctx, input: ResumeInput): Promise<ResumeResult
   return withFileLock(join(runDir(original, ctx.env), "resume.lock"), async () => {
     const entry = readRegistry(ctx).entries[original];
     if (!entry) return refuse("unknown_run");
+    await reapLost(ctx, entry);
     const summary = summaryOf(ctx, entry);
     if (!isFinished(summary.state)) return refuse("still_running");
     if (!summary.resumable) return refuse("not_resumable");
@@ -400,8 +420,20 @@ export function list(ctx: Ctx): (Entry & { state: string; exitCode: number | nul
     });
 }
 
-export function status(ctx: Ctx, runIds: string[]): RunSummary[] {
-  return runIds.map((id) => summarize(id, readEvents(id, ctx.env)));
+export async function status(ctx: Ctx, runIds: string[]): Promise<RunSummary[]> {
+  let entries: Record<string, Entry> = {};
+  try {
+    entries = readRegistry(ctx).entries;
+  } catch {
+    entries = {};
+  }
+  const runs: RunSummary[] = [];
+  for (const id of runIds) {
+    const entry = entries[id];
+    if (entry) await reapLost(ctx, entry);
+    runs.push(summarize(id, readEvents(id, ctx.env)));
+  }
+  return runs;
 }
 
 function stopRun(ctx: Ctx, entry: Entry): void {

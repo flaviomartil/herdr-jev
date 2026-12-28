@@ -286,3 +286,61 @@ test("every failure of panes start and panes resume uses the contract shape and 
   }
   expect(hcRunLines()).toEqual([]);
 });
+
+const deadPid = () => Number(spawnSync("sh", ["-c", "echo $$"], { encoding: "utf8" }).stdout.trim());
+const markFinished = (address: string) => writeFileSync(join(fakes.dir, `hc.finished.${address}`), "");
+const workerStart = (extra: Record<string, unknown> = {}) => ({ type: "start", pid: process.pid, pgid: process.pid, wrapperPid: process.pid, cli: "codex", ...extra });
+const exitOf = (runId: string, e: NodeJS.ProcessEnv) => readEvents(runId, e).filter((ev) => ev.type === "exit");
+
+test("a worker whose terminal ended without an exit event is recorded as lost and frees its parent's slot", async () => {
+  const e = env();
+  const ctx = ctxFor(e);
+  const runs = [];
+  for (let i = 0; i < 4; i++) runs.push(await manager.start(ctx, hcInput({ parent: "t1" })));
+  expect(runs.map((r) => r.status)).toEqual(["started", "started", "started", "queued"]);
+  for (const r of runs.slice(0, 3)) appendEvent(r.runId, workerStart() as never, e);
+  markFinished(runs[0]!.paneId!);
+  expect(await manager.pump(ctx)).toEqual([runs[3]!.runId]);
+  expect(exitOf(runs[0]!.runId, e)).toMatchObject([{ code: 1, outcome: "failed", lost: true }]);
+  expect(summarize(runs[0]!.runId, readEvents(runs[0]!.runId, e))).toMatchObject({ state: "failed", exitCode: 1 });
+  for (const r of runs.slice(1, 3)) expect(summarize(r.runId, readEvents(r.runId, e)).state).toBe("running");
+  expect(hcRunLines().length).toBe(4);
+});
+
+test("a worker process that is gone without an exit event is lost, while a fresh run that has not written start yet is not", async () => {
+  const e = env();
+  const ctx = ctxFor(e);
+  const dead = await manager.start(ctx, hcInput({ parent: "t2" }));
+  const alive = await manager.start(ctx, hcInput({ parent: "t2" }));
+  const fresh = await manager.start(ctx, hcInput({ parent: "t2" }));
+  appendEvent(dead.runId, workerStart({ wrapperPid: deadPid() }) as never, e);
+  appendEvent(alive.runId, workerStart() as never, e);
+  await manager.pump(ctx);
+  expect(exitOf(dead.runId, e)).toMatchObject([{ outcome: "failed", lost: true }]);
+  expect(exitOf(alive.runId, e)).toEqual([]);
+  expect(exitOf(fresh.runId, e)).toEqual([]);
+  expect(summarize(fresh.runId, readEvents(fresh.runId, e)).state).toBe("queued");
+});
+
+test("panes status and panes resume reap a lost run instead of reporting running forever", async () => {
+  const e = env();
+  const ctx = ctxFor(e);
+  const lost = await manager.start(ctx, hcInput({ cli: "claude", model: "claude-haiku-5-5" }));
+  appendEvent(lost.runId, workerStart({ cli: "claude", resume: "session", sessionId: "11111111-aaaa" }) as never, e);
+  appendEvent(lost.runId, { type: "out", line: "partial" }, e);
+  expect(summarize(lost.runId, readEvents(lost.runId, e)).state).toBe("running");
+  markFinished(lost.paneId!);
+  const status = json(await capture(() => main(["panes", "status", "--runs", lost.runId], e))).runs[0];
+  expect(status).toMatchObject({ runId: lost.runId, state: "failed", exitCode: 1 });
+  const stuck = await manager.start(ctx, hcInput({ cli: "claude", model: "claude-haiku-5-5" }));
+  appendEvent(stuck.runId, workerStart({ cli: "claude", resume: "session", sessionId: "22222222-bbbb" }) as never, e);
+  appendEvent(stuck.runId, { type: "out", line: "partial" }, e);
+  markFinished(stuck.paneId!);
+  const resumed = await manager.resume(ctx, { runId: stuck.runId, prompt: "go on", host: "hc", maxChildren: 9 });
+  expect(resumed).toMatchObject({ status: "started", continuedFrom: stuck.runId });
+  expect(exitOf(stuck.runId, e)).toMatchObject([{ lost: true }]);
+  const running = await manager.start(ctx, hcInput({ cli: "claude", model: "claude-haiku-5-5" }));
+  appendEvent(running.runId, workerStart({ cli: "claude" }) as never, e);
+  expect((await manager.resume(ctx, { runId: running.runId, prompt: "x", host: "hc" })).reason).toBe("still_running");
+  expect(json(await capture(() => main(["panes", "status", "--runs", running.runId], e))).runs[0].state).toBe("running");
+});
