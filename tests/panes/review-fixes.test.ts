@@ -475,3 +475,21 @@ test("every refusal of the manager and of the arguments prints one failure shape
   const hostFailed = await manager.start(broken, hcInput());
   expectFailure(formatFailure(hostFailed as never), "host_failed");
 });
+
+test("the capture gives up once its total match time passes the budget, however short each attempt is", () => {
+  const exec = (n: number) => {
+    const began = performance.now();
+    /^(?:a+)+$/.exec("a".repeat(n) + "!");
+    return performance.now() - began;
+  };
+  let n = 14;
+  while (n < 40 && exec(n) < 20) n += 1;
+  expect(exec(n)).toBeLessThan(90);
+  const slow = "a".repeat(n) + "!";
+  const lines = [...Array.from({ length: 150 }, () => slow), "session id: too-late"];
+  const out = workerRunWith(id(), lines, "^(?:a+)+$|session id: (\\S+)");
+  expect(out.result.signal).toBeNull();
+  expect(out.summary).toMatchObject({ state: "done", sessionId: null, resumable: false });
+  expect(out.elapsed).toBeLessThan(15_000);
+}, 60_000);
+
