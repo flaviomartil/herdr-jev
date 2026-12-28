@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { redactSecrets } from "../herdr/pane-text.js";
-import { loadCliSpec } from "./cli-spec.js";
+import { loadCliSpec, SAFE_SESSION } from "./cli-spec.js";
 import type { CliSpec } from "./cli-spec.js";
 import { eventsFile } from "./events.js";
 import * as manager from "./manager.js";
@@ -50,7 +50,7 @@ function flags(argv: string[]): { opts: Record<string, string | true>; rest: str
     if (a.startsWith("--")) {
       const key = a.slice(2);
       const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith("--") && !["yes", "stdin-prompt", "json", "background-only", "failover", "telemetry-owned"].includes(key)) {
+      if (next !== undefined && !next.startsWith("--") && !["yes", "stdin-prompt", "json", "background-only", "failover", "telemetry-owned", "resume"].includes(key)) {
         opts[key] = next;
         i++;
       } else opts[key] = true;
@@ -70,8 +70,22 @@ function limit(value: string | true | undefined, min: number): number | undefine
   const n = Number(text);
   return text.trim() !== "" && Number.isInteger(n) && n >= min ? n : false;
 }
+
+function limitFlags(opts: Record<string, string | true>): { parentDepth?: number; maxChildren?: number; maxDepth?: number } | { error: string } {
+  const parentDepth = limit(opts["parent-depth"], 0);
+  const maxChildren = limit(opts["max-children"], 1);
+  const maxDepth = limit(opts["max-depth"], 0);
+  if (parentDepth === false) return { error: "--parent-depth must be a whole number of at least 0" };
+  if (maxChildren === false) return { error: "--max-children must be a whole number of at least 1" };
+  if (maxDepth === false) return { error: "--max-depth must be a whole number of at least 0" };
+  return {
+    ...(parentDepth !== undefined ? { parentDepth } : {}),
+    ...(maxChildren !== undefined ? { maxChildren } : {}),
+    ...(maxDepth !== undefined ? { maxDepth } : {}),
+  };
+}
 const CLIS = ["codex", "agy", "claude", "kimi", "opencode"];
-const PANES_SUBCOMMANDS = ["start", "watch-open", "event", "pump", "status", "list", "focus", "close", "restart", "send", "tab", "layout", "detach", "abort", "watch"];
+const PANES_SUBCOMMANDS = ["start", "watch-open", "resume", "event", "pump", "status", "list", "focus", "close", "restart", "send", "tab", "layout", "detach", "abort", "watch"];
 const USAGE = `usage: herdr-jev worker-run ... | herdr-jev panes <${PANES_SUBCOMMANDS.join("|")}>`;
 const out = (value: unknown) => process.stdout.write(`${typeof value === "string" ? value : JSON.stringify(value)}\n`);
 
@@ -100,6 +114,15 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     }
     if (spec && (str(opts.account) || opts.failover === true || str(opts.chain))) {
       process.stderr.write("worker-run: --account, --failover and --chain do not apply to a declared CLI\n");
+      return 2;
+    }
+    const resumeId = str(opts["session-id"]);
+    if (resumeId !== undefined && !SAFE_SESSION.test(resumeId)) {
+      process.stderr.write("worker-run: --session-id must be letters, digits, '.', '_' or '-' (up to 128)\n");
+      return 2;
+    }
+    if (opts.resume === true && (opts.failover === true || str(opts.chain))) {
+      process.stderr.write("worker-run: --resume does not combine with --failover or --chain\n");
       return 2;
     }
     const workerRole = role(str(opts.role));
@@ -133,6 +156,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     return run({
       runId: str(opts["run-id"])!, cli, model: str(opts.model) ?? "", effort: str(opts.effort),
       ...(spec ? { cliSpec: spec } : {}),
+      ...(opts.resume === true ? { resume: resumeId ? { sessionId: resumeId } : {} } : {}),
       ...(workerRole ? { role: workerRole } : {}),
       ...(account ? { account } : {}),
       ...(profile ? { profile } : {}), ...(str(opts["brief-file"]) ? { briefFile: str(opts["brief-file"]) } : {}),
@@ -191,12 +215,9 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           out({ error: `start: ${error instanceof Error ? error.message : String(error)}` });
           return 2;
         }
-        const parentDepth = limit(opts["parent-depth"], 0);
-        const maxChildren = limit(opts["max-children"], 1);
-        const maxDepth = limit(opts["max-depth"], 0);
-        const badLimit = parentDepth === false ? "--parent-depth" : maxChildren === false ? "--max-children" : maxDepth === false ? "--max-depth" : undefined;
-        if (badLimit) {
-          out({ error: `start ${badLimit} must be a whole number${badLimit === "--max-children" ? " of at least 1" : " of at least 0"}` });
+        const limits = limitFlags(opts);
+        if ("error" in limits) {
+          out({ error: `start ${limits.error}` });
           return 2;
         }
         const prompt = opts["stdin-prompt"] ? readFileSync(0, "utf8") : promptText;
@@ -211,12 +232,29 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           ...(startAccount ? { account: startAccount } : {}),
           ...(startProfile ? { profile: startProfile } : {}), ...(str(opts["brief-file"]) ? { briefFile: str(opts["brief-file"]) } : {}),
           ...(str(opts.parent) ? { parent: str(opts.parent) } : {}),
-          ...(parentDepth !== undefined ? { parentDepth: parentDepth as number } : {}),
-          ...(maxChildren !== undefined ? { maxChildren: maxChildren as number } : {}),
-          ...(maxDepth !== undefined ? { maxDepth: maxDepth as number } : {}),
+          ...limits,
         });
         out({ ...started, eventsFile: eventsFile(started.runId, env) });
         return started.status === "failed" ? 1 : 0;
+      }
+      case "resume": {
+        const original = args[0];
+        const resumeText = str(opts.prompt);
+        if (!original || (!resumeText && !str(opts["prompt-file"]))) {
+          out({ error: "resume needs a run id and --prompt or --prompt-file" });
+          return 2;
+        }
+        const resumeLimits = limitFlags(opts);
+        if ("error" in resumeLimits) {
+          out({ error: `resume ${resumeLimits.error}` });
+          return 2;
+        }
+        const resumed = await manager.resume(ctx, {
+          runId: original, prompt: resumeText, promptFile: str(opts["prompt-file"]), host: str(opts.host) as HostKind | undefined,
+          ...(str(opts.parent) ? { parent: str(opts.parent) } : {}), ...resumeLimits,
+        });
+        out({ ...resumed, ...("runId" in resumed ? { eventsFile: eventsFile(resumed.runId, env) } : {}) });
+        return resumed.status === "failed" ? 1 : 0;
       }
       case "watch-open": {
         const result = await manager.openWatch(ctx, str(opts.run) ?? "", str(opts.name) ?? "agent", cwd);

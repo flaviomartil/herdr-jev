@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveStateDir } from "../herdr/state-dir.js";
+import { SAFE_SESSION } from "./cli-spec.js";
 
 export type RunOutcome = "queued" | "running" | "done" | "failed" | "timeout" | "interrupted";
 export type RunLiveStatus = "working" | "blocked" | "idle" | "error" | "retry";
@@ -8,6 +9,8 @@ export type RunLiveStatus = "working" | "blocked" | "idle" | "error" | "retry";
 export type RunEventType =
   | "queued"
   | "start"
+  | "session"
+  | "continued"
   | "out"
   | "status"
   | "tool"
@@ -115,7 +118,7 @@ export interface RunExitEvent {
 
 export interface RunGenericEvent {
   t: number;
-  type: "queued" | "out" | "timeout" | "interrupted" | "detached" | "wait" | "attempt" | "failover" | "failover-end";
+  type: "queued" | "session" | "continued" | "out" | "timeout" | "interrupted" | "detached" | "wait" | "attempt" | "failover" | "failover-end";
   [key: string]: unknown;
 }
 
@@ -158,6 +161,10 @@ export interface RunSummary {
   parent: string | null;
   parentRunId: string | null;
   depth: number | null;
+  sessionId: string | null;
+  resumable: boolean;
+  continuedFrom: string | null;
+  continuedBy: string | null;
   lastTool: string | null;
   lastToolSummary: string | null;
   toolCount: number;
@@ -299,6 +306,16 @@ export function exitOutcome(exit: RunExitEvent): "done" | "failed" | "timeout" |
   return "failed";
 }
 
+function sessionOf(events: RunEvent[]): string | null {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const e = events[i]!;
+    if (e.type !== "start" && e.type !== "session") continue;
+    if (typeof e.sessionId === "string" && SAFE_SESSION.test(e.sessionId)) return e.sessionId;
+    if (e.type === "start") break;
+  }
+  return null;
+}
+
 export function summarize(runId: string, events: RunEvent[]): RunSummary {
   const start = [...events].reverse().find((e) => e.type === "start");
   const exit = [...events].reverse().find((e) => e.type === "exit");
@@ -336,6 +353,8 @@ export function summarize(runId: string, events: RunEvent[]): RunSummary {
   const lastTool = lastToolEv ? nonEmptyString(lastToolEv.tool) : null;
   const lastToolSummary = lastToolEv ? (nonEmptyString(lastToolEv.summary) ?? nonEmptyString(lastToolEv.command)) : null;
 
+  const sessionId = sessionOf(events);
+  const continuedBy = [...events].reverse().find((e) => e.type === "continued");
   const outs = events.filter((e) => e.type === "out").map((e) => String(e.line ?? ""));
   const tail = typeof exit?.tail === "string" ? exit.tail : outs.slice(-30).join("\n");
   return {
@@ -357,6 +376,10 @@ export function summarize(runId: string, events: RunEvent[]): RunSummary {
     parent: latestString(events, "parent"),
     parentRunId: latestString(events, "parentRunId"),
     depth: typeof start?.depth === "number" ? start.depth : null,
+    sessionId,
+    resumable: start?.resume === "always" || (start?.resume === "session" && sessionId !== null),
+    continuedFrom: latestString(events, "continuedFrom"),
+    continuedBy: nonEmptyString(continuedBy?.by),
     lastTool,
     lastToolSummary,
     toolCount,

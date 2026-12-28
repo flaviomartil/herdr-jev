@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -10,11 +11,11 @@ import { Health } from "../failover/health.js";
 import { AGY_AUTH_EARLY } from "../failover/outcome/agy.js";
 import { bypassEnabled, resolveAntigravityModel } from "../herdr/launcher.js";
 import { killChildTree, killProcessTree, SPAWN_DETACHED } from "../herdr/process-tree.js";
-import { redactSecrets } from "../herdr/pane-text.js";
+import { ANSI_PATTERN, redactSecrets } from "../herdr/pane-text.js";
 import { safeSpawnArgv } from "../herdr/win-argv.js";
 import { parseModelOverrides } from "../judge/index.js";
 import type { RoleKind } from "../types/index.js";
-import { buildDeclaredInvocation } from "./cli-spec.js";
+import { buildDeclaredInvocation, SAFE_SESSION } from "./cli-spec.js";
 import type { CliSpec } from "./cli-spec.js";
 import { appendEvent, runDir } from "./events.js";
 import { redactCommand, resolveWorkerProfile, slimClaudeFlags, type AccountFiles, type WorkerProfile } from "./slim-prompt.js";
@@ -35,6 +36,7 @@ export interface InvocationInput {
   cli: string;
   cliSpec?: CliSpec;
   resume?: { sessionId?: string };
+  sessionId?: string;
   model: string;
   effort?: string;
   prompt: string;
@@ -53,6 +55,7 @@ export interface InvocationDeps {
   readAccountFiles?: () => AccountFiles;
 }
 
+const CODEX_SESSION_LINE = /^session id:\s*([A-Za-z0-9._-]+)\s*$/i;
 const CODEX_TIER_ALIASES = ["luna", "terra", "sol", "astra"];
 const MODELS_FILE = [".config", "jev", "models.local.yml"];
 
@@ -96,9 +99,24 @@ export function buildInvocation(input: InvocationInput, deps: InvocationDeps = {
   if (input.cli !== "claude" && (input.profile === "slim" || input.briefFile)) {
     process.stderr.write(`herdr-jev: ${input.briefFile ? "--brief-file" : "--worker-profile slim"} ignored, the slim profile only applies to Claude workers (cli ${input.cli})\n`);
   }
+  if (input.resume && input.cli !== "claude" && input.cli !== "codex") throw new Error(`resume is not supported for ${input.cli}`);
   if (input.cli === "codex") {
     const target = codexTarget(input.model, deps);
+    const resumable = !target.profile && !readOnly;
+    if (input.resume) {
+      const sessionId = input.resume.sessionId;
+      if (!resumable) throw new Error("codex cannot resume a run that used a profile or a read-only sandbox");
+      if (!sessionId || !SAFE_SESSION.test(sessionId)) throw new Error("codex resume needs a valid session id");
+      return {
+        argv: ["codex", "exec", "resume", "-m", target.model!,
+          ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []),
+          ...(yolo ? ["--dangerously-bypass-approvals-and-sandbox"] : []),
+          ...(input.resultFile ? ["--output-last-message", input.resultFile] : []), sessionId, "-"],
+        stdin: input.prompt, sessionId, resume: "session", capture: CODEX_SESSION_LINE,
+      };
+    }
     return {
+      ...(resumable ? { resume: "session" as const, capture: CODEX_SESSION_LINE } : {}),
       argv: ["codex", "exec", ...(target.profile ? ["-p", target.profile] : ["--model", target.model!]),
         ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []),
         ...(yolo ? ["--dangerously-bypass-approvals-and-sandbox"] : []),
@@ -123,21 +141,27 @@ export function buildInvocation(input: InvocationInput, deps: InvocationDeps = {
       argv: ["opencode", "run", "--model", input.model, ...(yolo ? ["--auto"] : []), input.prompt],
     };
   }
+  const claudeSession = input.resume ? input.resume.sessionId : input.sessionId;
+  if (input.resume && (!claudeSession || !SAFE_SESSION.test(claudeSession))) throw new Error("claude resume needs a valid session id");
+  const session = claudeSession ? { sessionId: claudeSession, resume: "session" as const } : {};
+  const sessionFlags = claudeSession ? [input.resume ? "--resume" : "--session-id", claudeSession] : [];
   if (resolveWorkerProfile(input.profile, deps.env) === "slim") {
     const lean = slimClaudeFlags({ briefFile: input.briefFile, readOnly, env: deps.env, readFiles: deps.readAccountFiles, promptDir: input.promptDir });
     return {
-      argv: ["claude", "-p", "--model", input.model, ...(effort ? ["--effort", effort] : []),
+      argv: ["claude", "-p", ...sessionFlags, "--model", input.model, ...(effort ? ["--effort", effort] : []),
         ...(yolo ? ["--dangerously-skip-permissions"] : []), ...lean.flags],
       stdin: input.prompt,
       cleanup: lean.cleanup,
+      ...session,
     };
   }
   if (input.briefFile) process.stderr.write("herdr-jev: --brief-file ignored, the slim worker profile is not active\n");
   return {
-    argv: ["claude", "-p", "--model", input.model, ...(effort ? ["--effort", effort] : []),
+    argv: ["claude", "-p", ...sessionFlags, "--model", input.model, ...(effort ? ["--effort", effort] : []),
       ...(yolo ? ["--dangerously-skip-permissions"] : []),
       ...(readOnly ? ["--tools", "Read,Glob,Grep"] : [])],
     stdin: input.prompt,
+    ...session,
   };
 }
 
@@ -424,7 +448,7 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
   try {
     mkdirSync(runDir(opts.runId, env), { recursive: true, mode: 0o700 });
     resetResult(resultFile);
-    invocation = buildInvocation({ cli: opts.cli, cliSpec: opts.cliSpec, resume: opts.resume, model: opts.model, effort: opts.effort, prompt, resultFile, role: opts.role, profile: opts.profile, briefFile: opts.briefFile, promptDir: join(runDir(opts.runId, env), "slim") }, { codexMap: opts.cli === "codex" ? loadCodexMap(env.HOME || homedir()) : undefined, codexProfileExists: (n) => codexProfileExists(n, env.HOME || homedir(), env.CODEX_HOME), env });
+    invocation = buildInvocation({ cli: opts.cli, cliSpec: opts.cliSpec, resume: opts.resume, sessionId: opts.cli === "claude" && !opts.resume ? randomUUID() : undefined, model: opts.model, effort: opts.effort, prompt, resultFile, role: opts.role, profile: opts.profile, briefFile: opts.briefFile, promptDir: join(runDir(opts.runId, env), "slim") }, { codexMap: opts.cli === "codex" ? loadCodexMap(env.HOME || homedir()) : undefined, codexProfileExists: (n) => codexProfileExists(n, env.HOME || homedir(), env.CODEX_HOME), env });
     cleanup = invocation.cleanup;
     argv = (opts.spawnArgv ?? safeSpawnArgv)(invocation.argv, { env });
   } catch (error) {
@@ -501,6 +525,8 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
       ...(parent ? { parent } : {}),
       ...(parentRunId ? { parentRunId } : {}),
       ...(depth !== undefined ? { depth } : {}),
+      ...(invocation.sessionId ? { sessionId: invocation.sessionId } : {}),
+      ...(invocation.resume ? { resume: invocation.resume } : {}),
     }, env);
     reportHerdr(env, opts.cli, "working", `${opts.cli} ${opts.model}`);
 
@@ -533,7 +559,15 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
     };
     arm();
 
+    let sessionSeen = Boolean(invocation.sessionId);
     const line = (rawLine: string, fromStdout = false) => {
+      if (invocation.capture && !sessionSeen) {
+        const captured = invocation.capture.exec(rawLine.replace(ANSI_PATTERN, "").slice(0, 1000))?.[1];
+        if (captured && SAFE_SESSION.test(captured)) {
+          sessionSeen = true;
+          appendEvent(opts.runId, { type: "session", sessionId: captured }, env);
+        }
+      }
       const text = redactSecrets(rawLine).slice(0, MAX_LINE);
       echo(text);
       if (fromStdout) {
