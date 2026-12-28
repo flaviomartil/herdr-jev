@@ -57,10 +57,10 @@ test("hc host creates the terminal with hc run and returns its address as the pa
   expect(manager.resolveEntry(ctxFor(e), runId)).toMatchObject({ host: "hc", paneId: result.paneId, parent: "t7" });
 });
 
-test("hc host passes no --parent when none was given and works without HC_TERMINAL_ID", async () => {
+test("hc host passes --no-parent when none was given and works without HC_TERMINAL_ID", async () => {
   const e = env();
   await manager.start(ctxFor(e), { runId: id(), cli: "codex", model: "luna", prompt: "t", cwd: work, host: "hc" });
-  expect(log().find((l) => l.startsWith("hc run"))).not.toContain("--parent");
+  expect(log().find((l) => l.startsWith("hc run"))).toContain("--no-parent");
 });
 
 test("hc missing from PATH fails with reason hc_missing and creates nothing", async () => {

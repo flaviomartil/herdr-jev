@@ -299,7 +299,7 @@ export function hcHost(cmd: Cmd = processCmd): PaneHost {
     kind: "hc",
     async split(command, cwd, _title, opts) {
       const labels = Object.entries(opts?.labels ?? {}).flatMap(([key, value]) => ["--label", `${key}=${value}`]);
-      const made = await call("run", "--json", "--bg", "--cwd", cwd, ...(opts?.parent ? ["--parent", opts.parent] : []), ...labels, "--", "sh", "-c", command);
+      const made = await call("run", "--json", "--bg", "--cwd", cwd, ...(opts?.parent ? ["--parent", opts.parent] : ["--no-parent"]), ...labels, "--", "sh", "-c", command);
       if (!made.ok) return null;
       const address = (parseJson(made.stdout) as { address?: unknown } | null)?.address;
       return typeof address === "string" && address ? { id: address } : null;

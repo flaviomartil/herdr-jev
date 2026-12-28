@@ -52,15 +52,18 @@ case "$1" in
   --version|-V) echo "hc 0.0.0";;
   run)
     n=$(cat "$FAKE_DIR/hc.n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_DIR/hc.n"
-    cwd=.; shift
+    cwd=.; parent="$HC_TERMINAL_ID"; shift
     while [ $# -gt 0 ]; do
       case "$1" in
         --cwd) cwd="$2"; shift 2;;
-        --parent|--label) shift 2;;
+        --parent) parent="$2"; shift 2;;
+        --no-parent) parent=""; shift;;
+        --label) shift 2;;
         --) shift; break;;
         *) shift;;
       esac
     done
+    printf '%s' "$parent" > "$FAKE_DIR/hc.parent.t$n"
     if [ -n "$FAKE_HC_EXEC" ]; then ( cd "$cwd" && "$@" ) </dev/null >/dev/null 2>&1 & fi
     echo "{\\"address\\":\\"t$n\\",\\"agent\\":\\"sh\\",\\"cwd\\":\\"$cwd\\",\\"state\\":\\"live\\",\\"turn\\":0}";;
   get)
