@@ -38,6 +38,8 @@ function workerProfile(value: string | undefined): WorkerProfile | undefined | f
   }
 }
 
+const TEXT_FLAGS = ["prompt", "prompt-file", "cwd", "cli-spec"];
+
 function flags(argv: string[]): { opts: Record<string, string | true>; rest: string[] } {
   const opts: Record<string, string | true> = {};
   const rest: string[] = [];
@@ -50,7 +52,8 @@ function flags(argv: string[]): { opts: Record<string, string | true>; rest: str
     if (a.startsWith("--")) {
       const key = a.slice(2);
       const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith("--") && !["yes", "stdin-prompt", "json", "background-only", "failover", "telemetry-owned", "resume"].includes(key)) {
+      const takesAny = TEXT_FLAGS.includes(key);
+      if (next !== undefined && (takesAny || !next.startsWith("--")) && !["yes", "stdin-prompt", "json", "background-only", "failover", "telemetry-owned", "resume"].includes(key)) {
         opts[key] = next;
         i++;
       } else opts[key] = true;

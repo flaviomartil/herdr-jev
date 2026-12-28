@@ -1,0 +1,91 @@
+import { afterAll, beforeEach, expect, test } from "bun:test";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createTestStateDir } from "../helpers";
+import { appendEvent, readEvents, runDir, summarize } from "../../src/panes/events";
+import { processCmd } from "../../src/panes/host";
+import * as manager from "../../src/panes/manager";
+import { main } from "../../src/panes/cli";
+import { makeFakes, mkTmp } from "./fakes";
+
+const fakes = makeFakes();
+const base = createTestStateDir();
+const state = { stateDir: base.stateDir };
+const work = mkTmp("amend");
+const env = (extra: Record<string, string> = {}) => fakes.env({ HERDR_JEV_STATE_DIR: state.stateDir, HERDR_JEV_BIN: "/opt/fake/herdr-jev", ...extra });
+const log = () => readFileSync(fakes.log, "utf8").split("\n").filter(Boolean);
+const hcRunLines = () => log().filter((l) => l.startsWith("hc run"));
+const ctxFor = (e: NodeJS.ProcessEnv): manager.Ctx => ({ env: e, cmd: (argv, o) => processCmd(argv, o) });
+let counter = 0;
+const id = () => `jevtest-amd${++counter}`;
+const alwaysSpec = { id: "meu-cli", command: "meu-cli", args: [], prompt: { mode: "stdin" }, resume: { args: ["--continue"] } };
+
+beforeEach(() => {
+  writeFileSync(fakes.log, "");
+  state.stateDir = mkTmp("amend-state");
+  process.env.HERDR_JEV_STATE_DIR = state.stateDir;
+  process.env.PATH = fakes.env().PATH!;
+  process.env.FAKE_LOG = fakes.log;
+  process.env.FAKE_DIR = fakes.dir;
+});
+afterAll(() => base.cleanup());
+
+async function capture(run: () => Promise<number>): Promise<{ code: number; stdout: string }> {
+  const original = process.stdout.write.bind(process.stdout);
+  let stdout = "";
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    stdout += String(chunk);
+    return true;
+  }) as typeof process.stdout.write;
+  try {
+    return { code: await run(), stdout };
+  } finally {
+    process.stdout.write = original;
+  }
+}
+
+const json = (out: { stdout: string }) => JSON.parse(out.stdout.trim());
+
+test("panes start takes --prompt, --prompt-file, --cwd and --cli-spec values that begin with dashes", async () => {
+  const e = env();
+  const runId = id();
+  const prompted = await capture(() => main(["panes", "start", "--run", runId, "--host", "hc", "--cli", "codex", "--model", "luna", "--prompt", "--help explains X", "--cwd", work], e));
+  expect(prompted.code).toBe(0);
+  expect(json(prompted)).toMatchObject({ runId, status: "started" });
+  expect(readFileSync(join(runDir(runId, e), "prompt.txt"), "utf8")).toBe("--help explains X");
+  const second = id();
+  const cwdOut = await capture(() => main(["panes", "start", "--run", second, "--host", "hc", "--cli", "codex", "--model", "luna", "--prompt", "x", "--cwd", "--odd-dir"], e));
+  expect(json(cwdOut).status).toBe("started");
+  expect(hcRunLines().at(-1)).toContain("--cwd --odd-dir");
+  const third = id();
+  const fileOut = await capture(() => main(["panes", "start", "--run", third, "--host", "hc", "--cli", "codex", "--model", "luna", "--prompt-file", "--odd-file.txt", "--cwd", work], e));
+  expect(json(fileOut).status).toBe("started");
+  expect(hcRunLines().at(-1)).toContain("--prompt-file '--odd-file.txt'");
+  const specOut = await capture(() => main(["panes", "start", "--run", id(), "--host", "hc", "--cli", "meu-cli", "--prompt", "x", "--cwd", work, "--cli-spec", "--not-json"], e));
+  expect(specOut.code).toBe(1);
+  expect(json(specOut)).toMatchObject({ status: "failed", reason: "spec_invalid" });
+});
+
+test("panes resume takes a --prompt that begins with dashes", async () => {
+  const e = env();
+  const ctx = ctxFor(e);
+  const original = id();
+  await manager.start(ctx, { runId: original, cli: "meu-cli", cliSpecArg: JSON.stringify(alwaysSpec), model: "", prompt: "first", cwd: work, host: "hc" });
+  appendEvent(original, { type: "start", pid: 0, pgid: 0, cli: "meu-cli", resume: "always" } as never, e);
+  appendEvent(original, { type: "exit", code: 0, outcome: "done", tail: "ok" }, e);
+  const out = await capture(() => main(["panes", "resume", original, "--prompt", "--help again", "--host", "hc"], e));
+  expect(out.code).toBe(0);
+  const result = json(out);
+  expect(result).toMatchObject({ status: "started", continuedFrom: original });
+  expect(readFileSync(join(runDir(result.runId, e), "prompt.txt"), "utf8")).toBe("--help again");
+});
+
+test("other flags still treat a following dashed item as a new flag", async () => {
+  const e = env();
+  const runId = id();
+  const out = await capture(() => main(["panes", "start", "--run", runId, "--host", "hc", "--cli", "codex", "--model", "luna", "--prompt", "x", "--cwd", work, "--yes", "--parent", "t3"], e));
+  expect(json(out).status).toBe("started");
+  expect(hcRunLines().at(-1)).toContain("--parent t3");
+  expect(existsSync(runDir(runId, e))).toBe(true);
+  expect(summarize(runId, readEvents(runId, e)).state).toBe("queued");
+});
