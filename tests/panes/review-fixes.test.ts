@@ -7,7 +7,7 @@ import { appendEvent, readEvents, runDir, summarize } from "../../src/panes/even
 import { processCmd } from "../../src/panes/host";
 import * as manager from "../../src/panes/manager";
 import { main } from "../../src/panes/cli";
-import { buildDeclaredInvocation, SAFE_SESSION } from "../../src/panes/cli-spec";
+import { buildDeclaredInvocation, parseCliSpec, SAFE_SESSION } from "../../src/panes/cli-spec";
 import * as workerRun from "../../src/panes/worker-run";
 import { makeFakes, mkTmp } from "./fakes";
 
@@ -132,3 +132,17 @@ test("the capture only reads the first 200 lines and the first 256 characters of
   const early = workerRunWith(id(), [...noise.slice(0, 199), "session id: in-time"], "session id: (\\S+)");
   expect(early.summary).toMatchObject({ sessionId: "in-time", resumable: true });
 }, 60_000);
+
+test("prompt.separator goes before the request in arg and flag modes and is refused for stdin or when malformed", () => {
+  const base = { id: "meu-cli", command: "meu-cli", args: ["--base"] };
+  const parse = (prompt: Record<string, unknown>) => parseCliSpec({ ...base, prompt });
+  expect(parse({ mode: "arg", separator: "--" }).prompt).toEqual({ mode: "arg", separator: "--" });
+  expect(buildDeclaredInvocation(parse({ mode: "arg", separator: "--" }), { prompt: "-dash request" }).argv).toEqual(["meu-cli", "--base", "--", "-dash request"]);
+  expect(buildDeclaredInvocation(parse({ mode: "flag", flag: "--msg", separator: "--" }), { prompt: "-x" }).argv).toEqual(["meu-cli", "--base", "--msg", "--", "-x"]);
+  expect(buildDeclaredInvocation(parse({ mode: "arg" }), { prompt: "-x" }).argv).toEqual(["meu-cli", "--base", "-x"]);
+  expect(buildDeclaredInvocation(parse({ mode: "flag", flag: "--msg" }), { prompt: "hi" }).argv).toEqual(["meu-cli", "--base", "--msg", "hi"]);
+  expect(() => parse({ mode: "stdin", separator: "--" })).toThrow("prompt.separator");
+  expect(() => parse({ mode: "arg", separator: "" })).toThrow("prompt.separator");
+  expect(() => parse({ mode: "arg", separator: 5 })).toThrow("prompt.separator");
+  expect(() => parse({ mode: "arg", separator: "a\0b" })).toThrow("prompt.separator");
+});

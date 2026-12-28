@@ -11,7 +11,7 @@ export interface CliSpec {
   id: string;
   command: string;
   args: string[];
-  prompt: { mode: "stdin" | "arg" | "flag"; flag?: string };
+  prompt: { mode: "stdin" | "arg" | "flag"; flag?: string; separator?: string };
   resume?: { args: string[]; sessionPattern?: string };
   env?: Record<string, string>;
 }
@@ -47,11 +47,15 @@ export function parseCliSpec(value: unknown): CliSpec {
   if (!isRecord(prompt)) fail("prompt", "must be an object with a mode");
   if (prompt.mode !== "stdin" && prompt.mode !== "arg" && prompt.mode !== "flag") fail("prompt.mode", "must be stdin, arg or flag");
   if (prompt.mode === "flag" && (typeof prompt.flag !== "string" || prompt.flag === "")) fail("prompt.flag", "is required when prompt.mode is flag");
+  const separator = prompt.separator;
+  if (separator !== undefined && (prompt.mode === "stdin" || typeof separator !== "string" || separator === "" || separator.includes("\0"))) {
+    fail("prompt.separator", "must be a non-empty string and applies only to the arg and flag modes");
+  }
   const spec: CliSpec = {
     id,
     command,
     args: [...args],
-    prompt: { mode: prompt.mode, ...(prompt.mode === "flag" ? { flag: prompt.flag as string } : {}) },
+    prompt: { mode: prompt.mode, ...(prompt.mode === "flag" ? { flag: prompt.flag as string } : {}), ...(separator !== undefined ? { separator: separator as string } : {}) },
   };
   if (resume !== undefined) {
     if (!isRecord(resume) || !isStringArray(resume.args)) fail("resume.args", "must be an array of strings");
@@ -125,6 +129,7 @@ export function buildDeclaredInvocation(spec: CliSpec, input: { model?: string; 
   };
   if (spec.prompt.mode === "stdin") return { ...base, stdin: input.prompt };
   if (spec.prompt.mode === "flag") argv.push(spec.prompt.flag!);
+  if (spec.prompt.separator !== undefined) argv.push(spec.prompt.separator);
   argv.push(input.prompt);
   return base;
 }
