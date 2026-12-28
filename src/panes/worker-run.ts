@@ -606,7 +606,7 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
       if (tail.length > TAIL_LINES) tail.shift();
       if (outCount < MAX_OUT_EVENTS) {
         outCount += 1;
-        appendEvent(opts.runId, { type: "out", line: text }, env);
+        appendEvent(opts.runId, { type: "out", line: text, ...(fromStdout ? {} : { stderr: true }) }, env);
       }
     };
     const splitter = (fromStdout: boolean) => {

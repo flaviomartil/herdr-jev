@@ -503,3 +503,26 @@ test("a capture that ends exactly at the 256 character cut is discarded, other c
   expect(whole.summary).toMatchObject({ sessionId: "a".repeat(100), resumable: true });
 }, 60_000);
 
+test("for a session known up front, stderr lines do not make the run resumable and the worker flags them", () => {
+  const ev = (type: string, extra: Record<string, unknown> = {}) => ({ t: 1, type, ...extra }) as never;
+  const start = ev("start", { cli: "claude", resume: "session", sessionId: "55555555-eeee" });
+  expect(summarize("e", [start, ev("out", { line: "oops", stderr: true })])).toMatchObject({ resumable: false });
+  expect(summarize("e", [start, ev("out", { line: "oops", stderr: true }), ev("exit", { code: 1, outcome: "failed" })])).toMatchObject({ resumable: false });
+  expect(summarize("e", [start, ev("out", { line: "oops", stderr: true }), ev("out", { line: "answer" })])).toMatchObject({ resumable: true });
+  expect(summarize("e", [start, ev("out", { line: "legacy line" })])).toMatchObject({ resumable: true });
+  expect(summarize("e", [start, ev("out", { line: "oops", stderr: true }), ev("exit", { code: 0, outcome: "done" })])).toMatchObject({ resumable: true });
+  const dir = mkTmp("streams");
+  const script = join(dir, "meu-cli.sh");
+  writeFileSync(script, "#!/bin/sh\ncat >/dev/null\necho from-stdout\necho from-stderr >&2\nexit 0\n");
+  chmodSync(script, 0o755);
+  const prompt = join(dir, "prompt.txt");
+  writeFileSync(prompt, "task");
+  const e = env();
+  const runId = id();
+  const spec = { id: "meu-cli", command: script, args: [], prompt: { mode: "stdin" } };
+  const ran = spawnSync(process.execPath, [jevBin, "worker-run", "--cli", "meu-cli", "--cli-spec", JSON.stringify(spec), "--prompt-file", prompt, "--run-id", runId, "--cwd", dir], { env: e, encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL" });
+  expect(ran.status).toBe(0);
+  const outs = readEvents(runId, e).filter((x) => x.type === "out");
+  expect(outs.find((x) => x.line === "from-stdout")?.stderr).toBeUndefined();
+  expect(outs.find((x) => x.line === "from-stderr")?.stderr).toBe(true);
+}, 40_000);
