@@ -6,6 +6,8 @@ import { appendEvent, readEvents, runDir, summarize } from "../../src/panes/even
 import { processCmd } from "../../src/panes/host";
 import * as manager from "../../src/panes/manager";
 import { main } from "../../src/panes/cli";
+import { buildDeclaredInvocation, SAFE_SESSION } from "../../src/panes/cli-spec";
+import * as workerRun from "../../src/panes/worker-run";
 import { makeFakes, mkTmp } from "./fakes";
 
 const fakes = makeFakes();
@@ -75,4 +77,24 @@ test("a run with a parent keeps --parent and never --no-parent", async () => {
   expect(hcRunLines().at(-1)).toContain("--parent t4");
   expect(hcRunLines().at(-1)).not.toContain("--no-parent");
   expect(effectiveParent(started.paneId!)).toBe("t4");
+});
+
+test("a session id never starts with a dash, for the summary, the declared CLIs, codex, claude and the worker flag", async () => {
+  for (const bad of ["-x", "--last", "-", ".hidden", "_x", "", "a b", "x".repeat(129)]) expect(SAFE_SESSION.test(bad)).toBe(false);
+  for (const good of ["a", "0", "abc-123", "A.b_c-d", "x".repeat(128)]) expect(SAFE_SESSION.test(good)).toBe(true);
+  const ev = (type: string, extra: Record<string, unknown> = {}) => ({ t: 1, type, ...extra }) as never;
+  expect(summarize("s", [ev("start", { resume: "session", sessionId: "--x" })])).toMatchObject({ sessionId: null, resumable: false });
+  expect(summarize("s", [ev("start", { resume: "session" }), ev("session", { sessionId: "-abc" })])).toMatchObject({ sessionId: null, resumable: false });
+  const spec = { id: "meu-cli", command: "meu-cli", args: [], prompt: { mode: "stdin" as const }, resume: { args: ["--resume", "{session}"], sessionPattern: "id: (\\S+)" } };
+  expect(() => buildDeclaredInvocation(spec, { prompt: "p", resume: { sessionId: "--flag" } })).toThrow("session id");
+  expect(buildDeclaredInvocation(spec, { prompt: "p", resume: { sessionId: "ok-1" } }).argv).toEqual(["meu-cli", "--resume", "ok-1"]);
+  expect(() => workerRun.buildInvocation({ cli: "codex", model: "gpt-5-5", prompt: "p", resume: { sessionId: "--last" } }, { codexProfileExists: () => false })).toThrow("session id");
+  expect(() => workerRun.buildInvocation({ cli: "claude", model: "m", prompt: "p", resume: { sessionId: "-x" } })).toThrow("session id");
+  const stderr = process.stderr.write.bind(process.stderr);
+  process.stderr.write = (() => true) as typeof process.stderr.write;
+  try {
+    expect(await main(["worker-run", "--cli", "codex", "--model", "luna", "--prompt-file", "p.txt", "--run-id", "x", "--resume", "--session-id", "-x"])).toBe(2);
+  } finally {
+    process.stderr.write = stderr;
+  }
 });

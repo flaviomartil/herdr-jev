@@ -130,7 +130,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     }
     const resumeId = str(opts["session-id"]);
     if (resumeId !== undefined && !SAFE_SESSION.test(resumeId)) {
-      process.stderr.write("worker-run: --session-id must be letters, digits, '.', '_' or '-' (up to 128)\n");
+      process.stderr.write("worker-run: --session-id must start with a letter or digit, then letters, digits, '.', '_' or '-' (up to 128)\n");
       return 2;
     }
     if (opts.resume === true && (opts.failover === true || str(opts.chain))) {

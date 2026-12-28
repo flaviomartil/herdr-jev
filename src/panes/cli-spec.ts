@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 
 export const NATIVE_CLIS = ["codex", "agy", "claude", "kimi", "opencode"] as const;
-export const SAFE_SESSION = /^[A-Za-z0-9._-]{1,128}$/;
+export const SAFE_SESSION = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 const ID = /^[a-z0-9-]{1,32}$/;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
