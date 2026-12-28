@@ -508,6 +508,21 @@ herdr-jev panes start|pump|status|list|focus|close|restart|send|tab|layout|abort
 
 `worker-run` runs an external worker in its own process group and appends redacted `start`, `out`, and `exit` events to `<stateDir>/runs/<R>/events.jsonl` (timeouts terminate the entire process group). `panes` manages worker placement through a `PaneHost` (Herdr, tmux, Ghostty, or background) keeping at most 3 visible panes while queuing the rest.
 
+```sh
+herdr-jev panes start --host hc --cli <id> [--model M] [--effort E] (--prompt T | --prompt-file F) --cwd D \
+  [--parent <t>] [--parent-depth N] [--max-children N] [--max-depth N] [--cli-spec <json|@file>]
+herdr-jev panes resume <runId> (--prompt T | --prompt-file F) [--host H] [--parent <t>] \
+  [--parent-depth N] [--max-children N] [--max-depth N]
+```
+
+- **`hc` host**: one terminal per run, created with `hc run --json --bg --label herdr-jev.run=<runId>` (and `--parent <t>`). It is chosen after Herdr when `HC_TERMINAL` (or `HC_TERMINAL_ID`) is set and `hc` is on `PATH`; `--host hc` works without it. The terminal ends with the worker. With `hc` missing the start fails with `reason: "hc_missing"`. When `HC_TERMINAL` is set and stdout is a TTY, `worker-run` writes the OSC 7501 agent status (`working`, then `idle` or `error`).
+- **Output**: one JSON line `{runId, status: started|queued|failed, host, paneId, title, eventsFile, depth, reason?, limit?}`. The exit code is 0 for `started` and `queued`, non-zero for `failed`. `paneId` is null while `queued`.
+- **Children cap** (`hc` host only): at most 3 live runs per `--parent`, runs without a parent counted as one group (`--max-children`, `HERDR_JEV_MAX_CHILDREN`). The next run stays `queued` until `panes pump`, which every worker runs when it ends, frees a slot. It does not touch the global `--max`.
+- **Depth cap** (every host): a child's depth is `--parent-depth` (else `HERDR_JEV_DEPTH`, else 0) plus 1, and the ceiling is `--max-depth` (else `HERDR_JEV_MAX_DEPTH`, else 2). A deeper run fails with `reason: "depth"`, `limit` and `depth`, and nothing is created. The worker line sets `HERDR_JEV_DEPTH`, which the CLI inherits; `RunSummary` and the `start` event carry `depth`.
+- **Declared CLI** (`--cli-spec`, inline JSON or `@file`): `{id, command, args, prompt: {mode: stdin|arg|flag, flag?}, resume?: {args, sessionPattern?}, env?}`. `id` matches `[a-z0-9-]{1,32}`, is not a built-in CLI and equals `--cli`. `{model}` in `args` is replaced by `--model` (an error when none is given). The validated spec is stored in `runs/<id>/cli.json`; an invalid one fails with `reason: "spec_invalid"` and a message naming the field.
+- **Sessions**: `RunSummary` has `sessionId`, `resumable`, `continuedFrom` and `continuedBy`. Claude gets a worker generated `--session-id`; Codex reports its id in the output (resume needs a plain model and a writable sandbox, since `codex exec resume` takes no `-p` or `--sandbox`); kimi, opencode and agy have no confirmed way to learn the id and are not resumable. A declared CLI resumes with `resume.args` (always, or once `sessionPattern`, a regex with one capture group, has matched an output line when the args use `{session}`).
+- **`panes resume <runId>`**: starts a new run with the same CLI, model, effort, role, account, folder and spec, in the resumed form, and prints the start output plus `continuedFrom`; the original gets a `continued` event. It refuses with `unknown_run`, `still_running`, `not_resumable` or `already_continued` (with `continuedBy`), exit code 1, creating nothing. The same caps apply.
+
 ---
 
 ## Jev Office
