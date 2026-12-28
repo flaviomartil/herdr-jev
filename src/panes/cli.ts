@@ -93,6 +93,7 @@ const PANES_SUBCOMMANDS = ["start", "watch-open", "resume", "event", "pump", "st
 const USAGE = `usage: herdr-jev worker-run ... | herdr-jev panes <${PANES_SUBCOMMANDS.join("|")}>`;
 const PANES_HELP = [
   "panes start --cli <id> [--model M] [--effort E] (--prompt T | --prompt-file F) [--cwd D] [--run <id>] [--host hc] [--parent <t>] [--cli-spec <json|@file>]",
+  "--model defaults to the catalog model of the CLI for --role (implementer when omitted); without one the run fails with reason model_unavailable",
   "--run: caller-chosen run id, 1 to 64 of a-z, 0-9 and -; an id that already exists fails with reason run_exists",
   "panes resume <runId> (--prompt T | --prompt-file F) [--host H] [--parent <t>]",
   "limits (start and resume): --parent-depth N, --max-depth N (default 2, every host), --max-children N (default 3 per --parent, hc host)",
@@ -192,8 +193,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           out({ error: "start --cli-spec needs a JSON object or @file" });
           return 2;
         }
-        if (!cli || (!specArg && !CLIS.includes(cli)) || (!specArg && !str(opts.model))) {
-          out({ error: "start needs --cli, --model (optional with --cli-spec) and a prompt" });
+        if (!cli || (!specArg && !CLIS.includes(cli))) {
+          out({ error: `start needs --cli ${specArg ? "(the spec id)" : CLIS.join("|")} and a prompt` });
           return 2;
         }
         if (specArg && (str(opts.account) || opts.failover === true || str(opts.chain))) {
