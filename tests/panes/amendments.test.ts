@@ -7,7 +7,8 @@ import { resolveActiveModel } from "../../src/config/catalog";
 import { processCmd } from "../../src/panes/host";
 import * as manager from "../../src/panes/manager";
 import { main } from "../../src/panes/cli";
-import { makeFakes, mkTmp } from "./fakes";
+import { runWorker } from "../../src/panes/worker-run";
+import { makeFakes, mkTmp, waitFor } from "./fakes";
 
 const fakes = makeFakes();
 const base = createTestStateDir();
@@ -265,3 +266,35 @@ test("cli: panes start without --model starts a native CLI, and a declared CLI k
   expect((await capture(() => main(["panes", "start", "--host", "hc", "--cli", "bogus", "--prompt", "x"], e))).code).toBe(2);
   expect((await capture(() => main(["panes", "start", "--host", "hc", "--prompt", "x"], e))).code).toBe(2);
 });
+
+test.skipIf(process.platform === "win32")("panes status --runs gives a distinct final state for done, failed, timeout and interrupted workers", async () => {
+  const promptFile = join(work, "final-prompt.txt");
+  writeFileSync(promptFile, "do the thing");
+  const run = (runId: string, extra: Record<string, string>, options: { timeoutMs?: number } = {}) => {
+    const e = env(extra);
+    return { e, finished: runWorker({ runId, cli: "codex", model: "luna", promptFile, cwd: work, env: e, echo: () => undefined, timeoutMs: options.timeoutMs ?? 20_000, graceMs: 100 }) };
+  };
+  const done = id();
+  const failed = id();
+  const timedOut = id();
+  const interrupted = id();
+  const e = env();
+  expect(await run(done, {}).finished).toBe(0);
+  expect(await run(failed, { FAKE_EXIT: "3" }).finished).toBe(3);
+  expect(await run(timedOut, { FAKE_SLEEP: "5" }, { timeoutMs: 300 }).finished).toBe(124);
+  const live = run(interrupted, { FAKE_SLEEP: "5" });
+  expect(await waitFor(() => summarize(interrupted, readEvents(interrupted, e)).pid !== null)).toBe(true);
+  expect(summarize(interrupted, readEvents(interrupted, e)).state).toBe("running");
+  process.emit("SIGTERM", "SIGTERM");
+  expect(await live.finished).toBe(130);
+  const runs = await statusOf(e, done, failed, timedOut, interrupted);
+  expect(runs.map((r: { state: string }) => r.state)).toEqual(["done", "failed", "timeout", "interrupted"]);
+  expect(runs.map((r: { exitCode: number }) => r.exitCode)).toEqual([0, 3, 124, 130]);
+  expect(runs.map((r: { status: string | null }) => r.status)).toEqual(["idle", "error", "error", null]);
+  expect(new Set(runs.map((r: { state: string }) => r.state)).size).toBe(4);
+  const exits = [done, failed, timedOut, interrupted].map((runId) => readEvents(runId, e).find((ev) => ev.type === "exit")!.outcome);
+  expect(exits).toEqual(["done", "failed", "timeout", "interrupted"]);
+  const queued = id();
+  await manager.start(ctxFor(e), hcInput({ runId: queued, parent: "t1", maxChildren: 1 }));
+  expect((await statusOf(e, queued))[0].state).toBe("queued");
+}, 60_000);
