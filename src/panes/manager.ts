@@ -259,42 +259,43 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
   }
   if (depth > maxDepth) return { ...refused, reason: "depth", limit: maxDepth };
   if (hostKind === "hc" && !(await hcAvailable(ctx))) return { ...refused, reason: "hc_missing" };
-  let promptFile = input.promptFile;
-  if (!promptFile) {
-    if (input.prompt === undefined) throw new Error("prompt or promptFile required");
-    mkdirSync(runDir(runId, ctx.env), { recursive: true, mode: 0o700 });
-    promptFile = join(runDir(runId, ctx.env), "prompt.txt");
-    writeFileSync(promptFile, input.prompt, { mode: 0o600 });
-  }
-  let cliSpecFile: string | undefined;
-  if (spec) {
-    mkdirSync(runDir(runId, ctx.env), { recursive: true, mode: 0o700 });
-    cliSpecFile = join(runDir(runId, ctx.env), "cli.json");
-    writeFileSync(cliSpecFile, JSON.stringify(spec), { mode: 0o600 });
-  }
-  let briefFile: string | undefined;
-  if (input.briefFile) {
-    const brief = readBrief(resolve(input.briefFile));
-    mkdirSync(runDir(runId, ctx.env), { recursive: true, mode: 0o700 });
-    briefFile = join(runDir(runId, ctx.env), "brief.md");
-    writeFileSync(briefFile, brief, { mode: 0o600 });
-    chmodSync(briefFile, 0o600);
-  }
-  const entry: Entry = {
-    runId, name: input.name || runId, cli: input.cli, model: input.model, effort: input.effort ?? null,
-    cwd: input.cwd || process.cwd(), promptFile, host: hostKind, paneId: null,
-    tab: input.tab ?? null, status: "queued", session: input.session ?? null, createdAt: Date.now(),
-    lingerSec: input.lingerSec ?? DEFAULT_LINGER_SEC, timeoutSec: input.timeoutSec ?? null, inactivitySec: input.inactivitySec ?? null, generation: 1,
-    ...(input.failover ? { failover: true } : {}), ...(input.chain ? { chain: input.chain } : {}), ...(input.attemptsLeft ? { attemptsLeft: input.attemptsLeft } : {}),
-    ...(input.telemetryOwned ? { telemetryOwned: true } : {}),
-    ...(input.role ? { role: input.role } : {}),
-    ...(input.account ? { account: input.account } : {}),
-    ...(input.profile ? { profile: input.profile } : {}), ...(briefFile ? { briefFile } : {}),
-    ...(parent ? { parent } : {}), depth, ...(cliSpecFile ? { cliSpecFile } : {}), ...(input.resume ? { resume: input.resume } : {}),
-    ...(hostKind === "hc" ? { maxChildren: input.maxChildren ?? envInt(ctx.env.HERDR_JEV_MAX_CHILDREN, MAX_CHILDREN, 1) } : {}),
-  };
   return withLock(ctx, async () => {
     const reg = readRegistry(ctx);
+    if (reg.entries[runId] || existsSync(eventsFile(runId, ctx.env))) return { ...refused, reason: "run_exists", message: `run ${runId} already exists` };
+    let promptFile = input.promptFile;
+    if (!promptFile) {
+      if (input.prompt === undefined) throw new Error("prompt or promptFile required");
+      mkdirSync(runDir(runId, ctx.env), { recursive: true, mode: 0o700 });
+      promptFile = join(runDir(runId, ctx.env), "prompt.txt");
+      writeFileSync(promptFile, input.prompt, { mode: 0o600 });
+    }
+    let cliSpecFile: string | undefined;
+    if (spec) {
+      mkdirSync(runDir(runId, ctx.env), { recursive: true, mode: 0o700 });
+      cliSpecFile = join(runDir(runId, ctx.env), "cli.json");
+      writeFileSync(cliSpecFile, JSON.stringify(spec), { mode: 0o600 });
+    }
+    let briefFile: string | undefined;
+    if (input.briefFile) {
+      const brief = readBrief(resolve(input.briefFile));
+      mkdirSync(runDir(runId, ctx.env), { recursive: true, mode: 0o700 });
+      briefFile = join(runDir(runId, ctx.env), "brief.md");
+      writeFileSync(briefFile, brief, { mode: 0o600 });
+      chmodSync(briefFile, 0o600);
+    }
+    const entry: Entry = {
+      runId, name: input.name || runId, cli: input.cli, model: input.model, effort: input.effort ?? null,
+      cwd: input.cwd || process.cwd(), promptFile, host: hostKind, paneId: null,
+      tab: input.tab ?? null, status: "queued", session: input.session ?? null, createdAt: Date.now(),
+      lingerSec: input.lingerSec ?? DEFAULT_LINGER_SEC, timeoutSec: input.timeoutSec ?? null, inactivitySec: input.inactivitySec ?? null, generation: 1,
+      ...(input.failover ? { failover: true } : {}), ...(input.chain ? { chain: input.chain } : {}), ...(input.attemptsLeft ? { attemptsLeft: input.attemptsLeft } : {}),
+      ...(input.telemetryOwned ? { telemetryOwned: true } : {}),
+      ...(input.role ? { role: input.role } : {}),
+      ...(input.account ? { account: input.account } : {}),
+      ...(input.profile ? { profile: input.profile } : {}), ...(briefFile ? { briefFile } : {}),
+      ...(parent ? { parent } : {}), depth, ...(cliSpecFile ? { cliSpecFile } : {}), ...(input.resume ? { resume: input.resume } : {}),
+      ...(hostKind === "hc" ? { maxChildren: input.maxChildren ?? envInt(ctx.env.HERDR_JEV_MAX_CHILDREN, MAX_CHILDREN, 1) } : {}),
+    };
     if (ctx.max) reg.max = ctx.max;
     reg.entries[runId] = entry;
     appendEvent(runId, { type: "queued", cli: entry.cli, model: entry.model, host: entry.host, name: entry.name, ...(entry.resume ? { continuedFrom: entry.resume.from } : {}) }, ctx.env);
