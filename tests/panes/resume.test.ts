@@ -84,7 +84,7 @@ async function finished(ctx: manager.Ctx, e: NodeJS.ProcessEnv, start: Record<st
 
 test("the summary reports sessionId, resumable, continuedFrom and continuedBy from the events", () => {
   expect(summary([ev("start", { cli: "x" })])).toMatchObject({ sessionId: null, resumable: false, continuedFrom: null, continuedBy: null });
-  expect(summary([ev("start", { resume: "session", sessionId: "abc-1" })])).toMatchObject({ sessionId: "abc-1", resumable: true });
+  expect(summary([ev("start", { resume: "session", sessionId: "abc-1" }), ev("out", { line: "hi" })])).toMatchObject({ sessionId: "abc-1", resumable: true });
   expect(summary([ev("start", { resume: "session" })])).toMatchObject({ sessionId: null, resumable: false });
   expect(summary([ev("start", { resume: "session" }), ev("session", { sessionId: "late.id_2" })])).toMatchObject({ sessionId: "late.id_2", resumable: true });
   expect(summary([ev("start", { resume: "always" })])).toMatchObject({ sessionId: null, resumable: true });

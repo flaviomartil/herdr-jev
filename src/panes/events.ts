@@ -379,7 +379,7 @@ export function summarize(runId: string, events: RunEvent[]): RunSummary {
     parentRunId: latestString(events, "parentRunId"),
     depth: typeof start?.depth === "number" ? start.depth : null,
     sessionId,
-    resumable: !movedCli && (start?.resume === "always" || (start?.resume === "session" && sessionId !== null)),
+    resumable: !movedCli && (start?.resume === "always" || (start?.resume === "session" && sessionId !== null && (events.some((e) => e.type === "out" || e.type === "session") || exit?.code === 0))),
     continuedFrom: latestString(events, "continuedFrom"),
     continuedBy: nonEmptyString(continuedBy?.by),
     lastTool,
