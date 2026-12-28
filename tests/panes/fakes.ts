@@ -98,7 +98,7 @@ exit "\${FAKE_EXIT:-0}"
       delete base.TMUX_PANE;
       delete base.TERM_PROGRAM;
       delete base.HERDR_JEV_PANE_HOST;
-      for (const key of ["HC_TERMINAL", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE", "HC_SESSION"]) delete base[key];
+      for (const key of ["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE", "HC_SESSION"]) delete base[key];
       return { ...base, ...extra };
     },
   };

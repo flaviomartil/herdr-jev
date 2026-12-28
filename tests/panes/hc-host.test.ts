@@ -57,7 +57,7 @@ test("hc host creates the terminal with hc run and returns its address as the pa
   expect(manager.resolveEntry(ctxFor(e), runId)).toMatchObject({ host: "hc", paneId: result.paneId, parent: "t7" });
 });
 
-test("hc host passes no --parent when none was given and works without HC_TERMINAL", async () => {
+test("hc host passes no --parent when none was given and works without HC_TERMINAL_ID", async () => {
   const e = env();
   await manager.start(ctxFor(e), { runId: id(), cli: "codex", model: "luna", prompt: "t", cwd: work, host: "hc" });
   expect(log().find((l) => l.startsWith("hc run"))).not.toContain("--parent");
@@ -102,13 +102,13 @@ test("hc host split returns null when hc run fails or prints no address", async 
   expect(await silent.split("true", work, "t")).toBeNull();
 });
 
-test("detection: herdr first, then hc when HC_TERMINAL exists and hc is on PATH, then the rest as before", () => {
+test("detection: herdr first, then hc when HC_TERMINAL_ID exists and hc is on PATH, then the rest as before", () => {
   const has = { platform: "linux" as const, hasBin: () => true };
-  expect(host.detectHost({ HERDR_PANE_ID: "p", HC_TERMINAL: "t1", TMUX: "x" }, has)).toBe("herdr");
-  expect(host.detectHost({ HC_TERMINAL: "t1", TMUX: "x" }, has)).toBe("hc");
-  expect(host.detectHost({ HC_TERMINAL_ID: "t1" }, has)).toBe("hc");
-  expect(host.detectHost({ HC_TERMINAL: "t1", TMUX: "x" }, { platform: "linux", hasBin: (n) => n !== "hc" })).toBe("tmux");
-  expect(host.detectHost({ HC_TERMINAL: "t1" }, { platform: "linux", hasBin: () => false })).toBe("background");
+  expect(host.detectHost({ HERDR_PANE_ID: "p", HC_TERMINAL_ID: "t1", TMUX: "x" }, has)).toBe("herdr");
+  expect(host.detectHost({ HC_TERMINAL_ID: "t1", TMUX: "x" }, has)).toBe("hc");
+  expect(host.detectHost({ HC_TERMINAL: "t1", TMUX: "x" }, has)).toBe("tmux");
+  expect(host.detectHost({ HC_TERMINAL_ID: "t1", TMUX: "x" }, { platform: "linux", hasBin: (n) => n !== "hc" })).toBe("tmux");
+  expect(host.detectHost({ HC_TERMINAL_ID: "t1" }, { platform: "linux", hasBin: () => false })).toBe("background");
   expect(host.detectHost({ TMUX: "x" }, has)).toBe("tmux");
   expect(host.detectHost({}, has)).toBe("background");
   expect(host.detectHost({ HERDR_JEV_PANE_HOST: "hc" }, { platform: "linux", hasBin: () => false })).toBe("hc");
