@@ -89,3 +89,36 @@ test("other flags still treat a following dashed item as a new flag", async () =
   expect(existsSync(runDir(runId, e))).toBe(true);
   expect(summarize(runId, readEvents(runId, e)).state).toBe("queued");
 });
+
+test("on the hc host a run without --parent takes HC_TERMINAL as its parent for the terminal and for the cap", async () => {
+  const e = env({ HC_TERMINAL: "t5" });
+  const ctx = ctxFor(e);
+  const results = [];
+  for (let i = 0; i < 4; i++) results.push(await manager.start(ctx, { runId: id(), cli: "codex", model: "luna", prompt: "t", cwd: work, host: "hc" }));
+  expect(results.map((r) => r.status)).toEqual(["started", "started", "started", "queued"]);
+  expect(hcRunLines().length).toBe(3);
+  for (const line of hcRunLines()) expect(line).toContain("--parent t5");
+  expect(manager.resolveEntry(ctx, results[0]!.runId)!.parent).toBe("t5");
+  const other = await manager.start(ctx, { runId: id(), cli: "codex", model: "luna", prompt: "t", cwd: work, host: "hc", parent: "t9" });
+  expect(other.status).toBe("started");
+  expect(hcRunLines().at(-1)).toContain("--parent t9");
+  expect(hcRunLines().at(-1)).not.toContain("--parent t5");
+});
+
+test("without --parent and without HC_TERMINAL the hc run has no --parent and shares the no-parent group; other hosts ignore HC_TERMINAL", async () => {
+  const bare = ctxFor(env());
+  await manager.start(bare, { runId: id(), cli: "codex", model: "luna", prompt: "t", cwd: work, host: "hc" });
+  expect(hcRunLines().at(-1)).not.toContain("--parent");
+  const e = env({ HC_TERMINAL: "t5", HERDR_PANE_ID: "p-origin" });
+  const ctx = ctxFor(e);
+  const runId = id();
+  await manager.start(ctx, { runId, cli: "codex", model: "luna", prompt: "t", cwd: work, host: "herdr" });
+  expect(manager.resolveEntry(ctx, runId)!.parent).toBeUndefined();
+});
+
+test("cli: panes start on hc reads the parent from HC_TERMINAL", async () => {
+  const e = env({ HC_TERMINAL: "t6" });
+  const out = await capture(() => main(["panes", "start", "--host", "hc", "--cli", "codex", "--model", "luna", "--prompt", "x", "--cwd", work], e));
+  expect(json(out).status).toBe("started");
+  expect(hcRunLines().at(-1)).toContain("--parent t6");
+});
