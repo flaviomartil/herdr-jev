@@ -3,26 +3,13 @@ import { createTestStateDir } from "../helpers";
 import { main } from "../../src/panes/cli";
 import { main as healthMain } from "../../src/failover/cli";
 import { mkTmp } from "./fakes";
+import { capture } from "./suite";
 
 const base = createTestStateDir();
 afterAll(() => base.cleanup());
 beforeEach(() => {
   process.env.HERDR_JEV_STATE_DIR = mkTmp("help-state");
 });
-
-async function capture(run: () => Promise<number>): Promise<{ code: number; stdout: string }> {
-  const original = process.stdout.write.bind(process.stdout);
-  let stdout = "";
-  process.stdout.write = ((chunk: string | Uint8Array) => {
-    stdout += String(chunk);
-    return true;
-  }) as typeof process.stdout.write;
-  try {
-    return { code: await run(), stdout };
-  } finally {
-    process.stdout.write = original;
-  }
-}
 
 test("panes --help prints usage and exits 0", async () => {
   const result = await capture(() => main(["panes", "--help"]));

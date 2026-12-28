@@ -1,34 +1,14 @@
-import { afterAll, beforeEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createTestStateDir } from "../helpers";
 import { appendEvent, readEvents, stateRoot, summarize } from "../../src/panes/events";
 import { createHost, detectHost, processCmd } from "../../src/panes/host";
 import * as manager from "../../src/panes/manager";
 import { main } from "../../src/panes/cli";
-import { makeFakes, mkTmp, waitFor } from "./fakes";
+import { mkTmp, waitFor } from "./fakes";
+import { panesSuite } from "./suite";
 
-const fakes = makeFakes();
-const base = createTestStateDir();
-const state = { stateDir: base.stateDir };
-const work = mkTmp("mgr");
-const env = (extra: Record<string, string> = {}) => ({ ...fakes.env({ HERDR_JEV_STATE_DIR: state.stateDir, HERDR_JEV_BIN: "/opt/fake/herdr-jev", ...extra }) });
-const log = () => readFileSync(fakes.log, "utf8").split("\n").filter(Boolean);
-let counter = 0;
-const id = () => `jevtest-run${++counter}`;
-const ctxFor = (e: NodeJS.ProcessEnv): manager.Ctx => ({ env: e, cmd: (argv, o) => processCmd(argv, o) });
-
-beforeEach(() => {
-  writeFileSync(fakes.log, "");
-  state.stateDir = mkTmp("state");
-  process.env.HERDR_JEV_STATE_DIR = state.stateDir;
-  process.env.PATH = fakes.env().PATH!;
-  process.env.FAKE_LOG = fakes.log;
-  process.env.FAKE_DIR = fakes.dir;
-});
-afterAll(() => base.cleanup());
-
-const finish = (runId: string, e: NodeJS.ProcessEnv) => appendEvent(runId, { type: "exit", code: 0, outcome: "done", tail: "ok" }, e);
+const { fakes, state, work, env, log, ctxFor, finish, id } = panesSuite("mgr", "run", "state");
 
 test("detection order: herdr env, TMUX, ghostty on darwin, background", () => {
   const has = { hasBin: () => true };
