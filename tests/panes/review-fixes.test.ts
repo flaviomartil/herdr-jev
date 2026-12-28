@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createTestStateDir } from "../helpers";
 import { appendEvent, readEvents, runDir, summarize } from "../../src/panes/events";
@@ -98,3 +99,36 @@ test("a session id never starts with a dash, for the summary, the declared CLIs,
     process.stderr.write = stderr;
   }
 });
+
+const jevBin = join(process.cwd(), "bin", "herdr-jev.js");
+function workerRunWith(runId: string, outputLines: string[], pattern: string, timeoutMs = 20_000) {
+  const dir = mkTmp("capture");
+  const script = join(dir, "meu-cli.sh");
+  writeFileSync(script, `#!/bin/sh\ncat >/dev/null\n${outputLines.map((l) => `printf '%s\\n' '${l}'`).join("\n")}\nexit 0\n`);
+  chmodSync(script, 0o755);
+  const spec = { id: "meu-cli", command: script, args: [], prompt: { mode: "stdin" }, resume: { args: ["--resume", "{session}"], sessionPattern: pattern } };
+  const prompt = join(dir, "prompt.txt");
+  writeFileSync(prompt, "task");
+  const e = env();
+  const started = Date.now();
+  const result = spawnSync(process.execPath, [jevBin, "worker-run", "--cli", "meu-cli", "--cli-spec", JSON.stringify(spec), "--prompt-file", prompt, "--run-id", runId, "--cwd", dir], { env: e, encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL" });
+  return { result, elapsed: Date.now() - started, summary: summarize(runId, readEvents(runId, e)) };
+}
+
+test("a catastrophic session pattern cannot stall the worker: the capture is abandoned after one slow line and the run still ends", () => {
+  const out = workerRunWith(id(), [...Array.from({ length: 100 }, () => "a".repeat(40) + "!"), "session id: late-1"], "^(a+)+$");
+  expect(out.result.signal).toBeNull();
+  expect(out.result.status).toBe(0);
+  expect(out.summary).toMatchObject({ state: "done", sessionId: null, resumable: false });
+  expect(out.elapsed).toBeLessThan(15_000);
+}, 40_000);
+
+test("the capture only reads the first 200 lines and the first 256 characters of each line", () => {
+  const noise = Array.from({ length: 200 }, (_, i) => `noise ${i}`);
+  const late = workerRunWith(id(), [...noise, "session id: too-late"], "session id: (\\S+)");
+  expect(late.summary).toMatchObject({ state: "done", sessionId: null, resumable: false });
+  const wide = workerRunWith(id(), ["x".repeat(260) + " session id: too-wide"], "session id: (\\S+)");
+  expect(wide.summary.sessionId).toBeNull();
+  const early = workerRunWith(id(), [...noise.slice(0, 199), "session id: in-time"], "session id: (\\S+)");
+  expect(early.summary).toMatchObject({ sessionId: "in-time", resumable: true });
+}, 60_000);

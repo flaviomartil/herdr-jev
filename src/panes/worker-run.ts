@@ -55,6 +55,9 @@ export interface InvocationDeps {
   readAccountFiles?: () => AccountFiles;
 }
 
+const CAPTURE_MAX_LINES = 200;
+const CAPTURE_MAX_CHARS = 256;
+const CAPTURE_BUDGET_MS = 100;
 const CODEX_SESSION_LINE = /^session id:\s*([A-Za-z0-9._-]+)\s*$/i;
 const CODEX_TIER_ALIASES = ["luna", "terra", "sol", "astra"];
 const MODELS_FILE = [".config", "jev", "models.local.yml"];
@@ -560,9 +563,15 @@ async function executeWorker(opts: WorkerOptions): Promise<WorkerReport> {
     arm();
 
     let sessionSeen = Boolean(invocation.sessionId);
+    let captureLines = 0;
+    let captureOff = false;
     const line = (rawLine: string, fromStdout = false) => {
-      if (invocation.capture && !sessionSeen) {
-        const captured = invocation.capture.exec(rawLine.replace(ANSI_PATTERN, "").slice(0, 1000))?.[1];
+      if (invocation.capture && !sessionSeen && !captureOff) {
+        captureLines += 1;
+        if (captureLines > CAPTURE_MAX_LINES) captureOff = true;
+        const began = performance.now();
+        const captured = captureOff ? undefined : invocation.capture.exec(rawLine.replace(ANSI_PATTERN, "").slice(0, CAPTURE_MAX_CHARS))?.[1];
+        if (performance.now() - began > CAPTURE_BUDGET_MS) captureOff = true;
         if (captured && SAFE_SESSION.test(captured)) {
           sessionSeen = true;
           appendEvent(opts.runId, { type: "session", sessionId: captured }, env);
