@@ -1,19 +1,15 @@
-import { afterAll, beforeEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createTestStateDir } from "../helpers";
 import * as cliSpec from "../../src/panes/cli-spec";
 import { readEvents, runDir, summarize } from "../../src/panes/events";
-import { processCmd } from "../../src/panes/host";
 import * as manager from "../../src/panes/manager";
 import { main } from "../../src/panes/cli";
 import * as workerRun from "../../src/panes/worker-run";
-import { makeFakes, mkTmp, waitFor } from "./fakes";
+import { mkTmp, waitFor } from "./fakes";
+import { capture, panesSuite } from "./suite";
 
-const fakes = makeFakes();
-const base = createTestStateDir();
-const state = { stateDir: base.stateDir };
-const work = mkTmp("spec");
+const { fakes, state, work, env, log, ctxFor, id } = panesSuite("spec", "spec");
 const bin = mkTmp("spec-bin");
 const script = join(bin, "meu-cli.sh");
 writeFileSync(script, `#!/bin/sh
@@ -26,36 +22,7 @@ exit "\${FAKE_EXIT:-0}"
 chmodSync(script, 0o755);
 const promptFile = join(work, "prompt.txt");
 writeFileSync(promptFile, "spec task");
-const env = (extra: Record<string, string> = {}) => fakes.env({ HERDR_JEV_STATE_DIR: state.stateDir, HERDR_JEV_BIN: "/opt/fake/herdr-jev", ...extra });
-const log = () => readFileSync(fakes.log, "utf8").split("\n").filter(Boolean);
-const ctxFor = (e: NodeJS.ProcessEnv): manager.Ctx => ({ env: e, cmd: (argv, o) => processCmd(argv, o) });
-let counter = 0;
-const id = () => `jevtest-spec${++counter}`;
 const baseSpec = (extra: Record<string, unknown> = {}) => ({ id: "meu-cli", command: script, args: ["--model", "{model}", "--yes"], prompt: { mode: "stdin" }, ...extra });
-
-beforeEach(() => {
-  writeFileSync(fakes.log, "");
-  state.stateDir = mkTmp("spec-state");
-  process.env.HERDR_JEV_STATE_DIR = state.stateDir;
-  process.env.PATH = fakes.env().PATH!;
-  process.env.FAKE_LOG = fakes.log;
-  process.env.FAKE_DIR = fakes.dir;
-});
-afterAll(() => base.cleanup());
-
-async function capture(run: () => Promise<number>): Promise<{ code: number; stdout: string }> {
-  const original = process.stdout.write.bind(process.stdout);
-  let stdout = "";
-  process.stdout.write = ((chunk: string | Uint8Array) => {
-    stdout += String(chunk);
-    return true;
-  }) as typeof process.stdout.write;
-  try {
-    return { code: await run(), stdout };
-  } finally {
-    process.stdout.write = original;
-  }
-}
 
 const rejection = (value: unknown): string => {
   try {

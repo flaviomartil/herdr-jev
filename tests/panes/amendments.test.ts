@@ -1,52 +1,16 @@
-import { afterAll, beforeEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { createTestStateDir } from "../helpers";
 import { appendEvent, readEvents, runDir, summarize } from "../../src/panes/events";
 import { resolveActiveModel } from "../../src/config/catalog";
-import { processCmd } from "../../src/panes/host";
 import * as manager from "../../src/panes/manager";
 import { main } from "../../src/panes/cli";
 import { runWorker } from "../../src/panes/worker-run";
-import { makeFakes, mkTmp, waitFor } from "./fakes";
+import { waitFor } from "./fakes";
+import { capture, json, panesSuite } from "./suite";
 
-const fakes = makeFakes();
-const base = createTestStateDir();
-const state = { stateDir: base.stateDir };
-const work = mkTmp("amend");
-const env = (extra: Record<string, string> = {}) => fakes.env({ HERDR_JEV_STATE_DIR: state.stateDir, HERDR_JEV_BIN: "/opt/fake/herdr-jev", ...extra });
-const log = () => readFileSync(fakes.log, "utf8").split("\n").filter(Boolean);
-const hcRunLines = () => log().filter((l) => l.startsWith("hc run"));
-const ctxFor = (e: NodeJS.ProcessEnv): manager.Ctx => ({ env: e, cmd: (argv, o) => processCmd(argv, o) });
-let counter = 0;
-const id = () => `jevtest-amd${++counter}`;
+const { state, work, env, hcRunLines, ctxFor, id, count } = panesSuite("amend", "amd");
 const alwaysSpec = { id: "meu-cli", command: "meu-cli", args: [], prompt: { mode: "stdin" }, resume: { args: ["--continue"] } };
-
-beforeEach(() => {
-  writeFileSync(fakes.log, "");
-  state.stateDir = mkTmp("amend-state");
-  process.env.HERDR_JEV_STATE_DIR = state.stateDir;
-  process.env.PATH = fakes.env().PATH!;
-  process.env.FAKE_LOG = fakes.log;
-  process.env.FAKE_DIR = fakes.dir;
-});
-afterAll(() => base.cleanup());
-
-async function capture(run: () => Promise<number>): Promise<{ code: number; stdout: string }> {
-  const original = process.stdout.write.bind(process.stdout);
-  let stdout = "";
-  process.stdout.write = ((chunk: string | Uint8Array) => {
-    stdout += String(chunk);
-    return true;
-  }) as typeof process.stdout.write;
-  try {
-    return { code: await run(), stdout };
-  } finally {
-    process.stdout.write = original;
-  }
-}
-
-const json = (out: { stdout: string }) => JSON.parse(out.stdout.trim());
 
 test("panes start takes --prompt, --prompt-file, --cwd and --cli-spec values that begin with dashes", async () => {
   const e = env();
@@ -204,7 +168,7 @@ test("panes help documents --run and its format", async () => {
   expect(out.stdout).toContain("run_exists");
 });
 
-const noModel = (extra: Partial<manager.StartInput> = {}): manager.StartInput => ({ runId: id(), cli: "codex", model: "", prompt: "t", cwd: work, host: "hc", parent: `t${counter}`, ...extra });
+const noModel = (extra: Partial<manager.StartInput> = {}): manager.StartInput => ({ runId: id(), cli: "codex", model: "", prompt: "t", cwd: work, host: "hc", parent: `t${count()}`, ...extra });
 const modelArg = (line: string) => /--model '?([^' ]+)'?/.exec(line)?.[1];
 
 test("a native CLI without --model runs on the catalog model for the requested role, or for implementer by default", async () => {

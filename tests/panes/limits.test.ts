@@ -1,51 +1,16 @@
-import { afterAll, beforeEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { createTestStateDir } from "../helpers";
 import { appendEvent, eventsFile, readEvents, runDir, stateRoot, summarize } from "../../src/panes/events";
-import { processCmd } from "../../src/panes/host";
 import * as manager from "../../src/panes/manager";
 import { main } from "../../src/panes/cli";
 import * as workerRun from "../../src/panes/worker-run";
-import { makeFakes, mkTmp, waitFor } from "./fakes";
+import { mkTmp, waitFor } from "./fakes";
+import { capture, panesSuite } from "./suite";
 
-const fakes = makeFakes();
-const base = createTestStateDir();
-const state = { stateDir: base.stateDir };
-const work = mkTmp("limits");
-const env = (extra: Record<string, string> = {}) => fakes.env({ HERDR_JEV_STATE_DIR: state.stateDir, HERDR_JEV_BIN: "/opt/fake/herdr-jev", ...extra });
-const log = () => readFileSync(fakes.log, "utf8").split("\n").filter(Boolean);
-const hcRuns = () => log().filter((l) => l.startsWith("hc run")).length;
-const ctxFor = (e: NodeJS.ProcessEnv): manager.Ctx => ({ env: e, cmd: (argv, o) => processCmd(argv, o) });
-let counter = 0;
-const id = () => `jevtest-lim${++counter}`;
-const input = (extra: Partial<manager.StartInput> = {}): manager.StartInput => ({ runId: id(), cli: "codex", model: "luna", prompt: "t", cwd: work, host: "hc", ...extra });
-const finish = (runId: string, e: NodeJS.ProcessEnv) => appendEvent(runId, { type: "exit", code: 0, outcome: "done", tail: "ok" }, e);
+const { fakes, state, work, env, log, hcRunLines, ctxFor, finish, id, input } = panesSuite("limits", "lim");
+const hcRuns = () => hcRunLines().length;
 const registry = (e: NodeJS.ProcessEnv) => JSON.parse(readFileSync(join(stateRoot(e), "panes", "registry.json"), "utf8"));
-
-beforeEach(() => {
-  writeFileSync(fakes.log, "");
-  state.stateDir = mkTmp("limits-state");
-  process.env.HERDR_JEV_STATE_DIR = state.stateDir;
-  process.env.PATH = fakes.env().PATH!;
-  process.env.FAKE_LOG = fakes.log;
-  process.env.FAKE_DIR = fakes.dir;
-});
-afterAll(() => base.cleanup());
-
-async function capture(run: () => Promise<number>): Promise<{ code: number; stdout: string }> {
-  const original = process.stdout.write.bind(process.stdout);
-  let stdout = "";
-  process.stdout.write = ((chunk: string | Uint8Array) => {
-    stdout += String(chunk);
-    return true;
-  }) as typeof process.stdout.write;
-  try {
-    return { code: await run(), stdout };
-  } finally {
-    process.stdout.write = original;
-  }
-}
 
 test("hc children of one parent are capped at 3 by default; the 4th is queued with no pane and starts when a sibling ends", async () => {
   const e = env();
