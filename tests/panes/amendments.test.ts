@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createTestStateDir } from "../helpers";
 import { appendEvent, readEvents, runDir, summarize } from "../../src/panes/events";
 import { resolveActiveModel } from "../../src/config/catalog";
@@ -58,11 +58,11 @@ test("panes start takes --prompt, --prompt-file, --cwd and --cli-spec values tha
   const second = id();
   const cwdOut = await capture(() => main(["panes", "start", "--run", second, "--host", "hc", "--cli", "codex", "--model", "luna", "--prompt", "x", "--cwd", "--odd-dir"], e));
   expect(json(cwdOut).status).toBe("started");
-  expect(hcRunLines().at(-1)).toContain("--cwd --odd-dir");
+  expect(hcRunLines().at(-1)).toContain(`--cwd ${resolve("--odd-dir")}`);
   const third = id();
   const fileOut = await capture(() => main(["panes", "start", "--run", third, "--host", "hc", "--cli", "codex", "--model", "luna", "--prompt-file", "--odd-file.txt", "--cwd", work], e));
   expect(json(fileOut).status).toBe("started");
-  expect(hcRunLines().at(-1)).toContain("--prompt-file '--odd-file.txt'");
+  expect(hcRunLines().at(-1)).toContain(`--prompt-file '${resolve("--odd-file.txt")}'`);
   const specOut = await capture(() => main(["panes", "start", "--run", id(), "--host", "hc", "--cli", "meu-cli", "--prompt", "x", "--cwd", work, "--cli-spec", "--not-json"], e));
   expect(specOut.code).toBe(1);
   expect(json(specOut)).toMatchObject({ status: "failed", reason: "spec_invalid" });
