@@ -355,6 +355,7 @@ export function summarize(runId: string, events: RunEvent[]): RunSummary {
   const lastToolSummary = lastToolEv ? (nonEmptyString(lastToolEv.summary) ?? nonEmptyString(lastToolEv.command)) : null;
 
   const sessionId = sessionOf(events);
+  const movedCli = events.some((e) => e.type === "failover" && typeof e.to === "string" && e.to !== "") || new Set(events.filter((e) => e.type === "start").map((e) => e.cli)).size > 1;
   const continuedBy = [...events].reverse().find((e) => e.type === "continued");
   const outs = events.filter((e) => e.type === "out").map((e) => String(e.line ?? ""));
   const tail = typeof exit?.tail === "string" ? exit.tail : outs.slice(-30).join("\n");
@@ -378,7 +379,7 @@ export function summarize(runId: string, events: RunEvent[]): RunSummary {
     parentRunId: latestString(events, "parentRunId"),
     depth: typeof start?.depth === "number" ? start.depth : null,
     sessionId,
-    resumable: start?.resume === "always" || (start?.resume === "session" && sessionId !== null),
+    resumable: !movedCli && (start?.resume === "always" || (start?.resume === "session" && sessionId !== null)),
     continuedFrom: latestString(events, "continuedFrom"),
     continuedBy: nonEmptyString(continuedBy?.by),
     lastTool,
