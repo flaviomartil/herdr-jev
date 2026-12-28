@@ -339,7 +339,7 @@ export async function start(ctx: Ctx, input: StartInput): Promise<StartResult> {
     await pumpLocked(ctx, reg);
     writeRegistry(ctx, reg);
     const status = entry.status === "active" ? "started" : entry.status === "queued" ? "queued" : "failed";
-    return { runId, status, host: entry.host, paneId: entry.paneId, title: titleOf(entry), depth, ...(status === "failed" ? { reason: "pane host could not start the worker" } : {}) };
+    return { runId, status, host: entry.host, paneId: entry.paneId, title: titleOf(entry), depth, ...(status === "failed" ? { reason: "host_failed", message: "pane host could not start the worker" } : {}) };
   });
 }
 

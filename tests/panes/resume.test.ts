@@ -277,7 +277,7 @@ test("cli: panes resume prints the start output plus continuedFrom, refuses with
   expect(log().filter((l) => l.startsWith("hc run")).at(-1)).toContain("--parent t2");
   const again = await capture(() => main(["panes", "resume", original, "--prompt-file", promptFile], e));
   expect(again.code).toBe(1);
-  expect(JSON.parse(again.stdout.trim())).toEqual({ status: "failed", reason: "already_continued", continuedFrom: original, continuedBy: json.runId });
+  expect(JSON.parse(again.stdout.trim())).toMatchObject({ status: "failed", reason: "already_continued", paneId: null, continuedFrom: original, continuedBy: json.runId });
   const unknown = await capture(() => main(["panes", "resume", "jevtest-missing", "--prompt", "x"], e));
   expect(unknown.code).toBe(1);
   expect(JSON.parse(unknown.stdout.trim()).reason).toBe("unknown_run");
