@@ -172,3 +172,44 @@ test("a run that finished on another CLI after a failover is not resumable, and 
   const mixed = await finishedRun(ctx, e, [codexStart(), codexStart({ cli: "agy" }), { type: "out", line: "x" }, exitOk]);
   expect(summarize(mixed, readEvents(mixed, e)).resumable).toBe(false);
 });
+
+const osc = (state: string, app: string) => `\x1b]7501;state=${state}:app=${app}\x1b\\`;
+const sinkOf = () => {
+  const written: string[] = [];
+  return { written, isTTY: true, write: (text: string) => void written.push(text) };
+};
+
+test("a missing prompt file still ends the run with an exit event and the error status, never a bare working", async () => {
+  const e = env({ HC_TERMINAL_ID: "t1" });
+  const runId = id();
+  const status = sinkOf();
+  const code = await workerRun.runWorker({ runId, cli: "codex", model: "luna", promptFile: join(work, "missing-prompt.txt"), cwd: work, env: e, echo: () => undefined, agentStatus: status });
+  expect(code).toBe(2);
+  expect(summarize(runId, readEvents(runId, e))).toMatchObject({ state: "failed", exitCode: 2 });
+  expect(summarize(runId, readEvents(runId, e)).tail).toContain("missing-prompt.txt");
+  expect(status.written).toEqual([osc("working", "codex"), osc("error", "codex")]);
+});
+
+test("worker-run refusals that return 2 write an exit event and the error status", async () => {
+  const e = env({ HC_TERMINAL_ID: "t1" });
+  const stderr = process.stderr.write.bind(process.stderr);
+  process.stderr.write = (() => true) as typeof process.stderr.write;
+  const unreadable = id();
+  const badSession = id();
+  try {
+    expect(await main(["worker-run", "--cli", "meu-cli", "--cli-spec", `@${join(work, "no-such-spec.json")}`, "--prompt-file", "p.txt", "--run-id", unreadable], e)).toBe(2);
+    expect(await main(["worker-run", "--cli", "codex", "--model", "luna", "--prompt-file", "p.txt", "--run-id", badSession, "--resume", "--session-id", "-x"], e)).toBe(2);
+  } finally {
+    process.stderr.write = stderr;
+  }
+  for (const runId of [unreadable, badSession]) {
+    expect(summarize(runId, readEvents(runId, e))).toMatchObject({ state: "failed", exitCode: 2 });
+  }
+  expect(summarize(unreadable, readEvents(unreadable, e)).tail).toContain("cli-spec");
+  const status = sinkOf();
+  workerRun.failEarly(id(), "claude", e, "boom", status);
+  expect(status.written).toEqual([osc("error", "claude-code")]);
+  const silent = sinkOf();
+  workerRun.failEarly(id(), "claude", env(), "boom", silent);
+  expect(silent.written).toEqual([]);
+});

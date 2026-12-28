@@ -10,7 +10,7 @@ import { processCmd } from "./host.js";
 import type { HostKind } from "./host.js";
 import { parseChain } from "../failover/failover.js";
 import { runWorkerFailover } from "../failover/worker.js";
-import { runWorker } from "./worker-run.js";
+import { failEarly, runWorker } from "./worker-run.js";
 import type { WorkerCli } from "./worker-run.js";
 import { resolveWorkerProfile } from "./slim-prompt.js";
 import type { WorkerProfile } from "./slim-prompt.js";
@@ -110,55 +110,50 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   }
   if (command === "worker-run") {
     const cli = str(opts.cli);
+    const refuse = (message: string): number => {
+      process.stderr.write(`worker-run: ${message}\n`);
+      failEarly(str(opts["run-id"]), cli ?? "worker", env, `worker-run: ${message}`);
+      return 2;
+    };
     let spec: CliSpec | undefined;
     if (opts["cli-spec"] !== undefined) {
       try {
         spec = loadCliSpec(str(opts["cli-spec"]) ?? "");
       } catch (error) {
-        process.stderr.write(`worker-run: ${error instanceof Error ? error.message : String(error)}\n`);
-        return 2;
+        return refuse(error instanceof Error ? error.message : String(error));
       }
     }
     const required = ["prompt-file", "run-id", ...(spec ? [] : ["model"])].filter((k) => !str(opts[k]));
     if (!cli || (spec ? cli !== spec.id : !CLIS.includes(cli)) || required.length > 0) {
-      process.stderr.write(`worker-run: --cli ${spec ? spec.id : "codex|agy|claude|kimi|opencode"} ${required.map((k) => `--${k}`).join(" ")} required\n`);
-      return 2;
+      return refuse(`--cli ${spec ? spec.id : "codex|agy|claude|kimi|opencode"} ${required.map((k) => `--${k}`).join(" ")} required`);
     }
     if (spec && (str(opts.account) || opts.failover === true || str(opts.chain))) {
-      process.stderr.write("worker-run: --account, --failover and --chain do not apply to a declared CLI\n");
-      return 2;
+      return refuse("--account, --failover and --chain do not apply to a declared CLI");
     }
     const resumeId = str(opts["session-id"]);
     if (resumeId !== undefined && !SAFE_SESSION.test(resumeId)) {
-      process.stderr.write("worker-run: --session-id must start with a letter or digit, then letters, digits, '.', '_' or '-' (up to 128)\n");
-      return 2;
+      return refuse("--session-id must start with a letter or digit, then letters, digits, '.', '_' or '-' (up to 128)");
     }
     if (opts.resume === true && (opts.failover === true || str(opts.chain))) {
-      process.stderr.write("worker-run: --resume does not combine with --failover or --chain\n");
-      return 2;
+      return refuse("--resume does not combine with --failover or --chain");
     }
     const workerRole = role(str(opts.role));
     if (workerRole === false) {
-      process.stderr.write(`worker-run: --role must be one of ${ROLE_KINDS.join("|")}
-`);
-      return 2;
+      return refuse(`--role must be one of ${ROLE_KINDS.join("|")}`);
     }
     const profile = workerProfile(str(opts["worker-profile"]));
     if (profile === false) {
-      process.stderr.write("worker-run: --worker-profile must be one of default|slim\n");
-      return 2;
+      return refuse("--worker-profile must be one of default|slim");
     }
     const account = spec ? undefined : declaredAccount(cli, str(opts.account), env);
     if (account === false) {
-      process.stderr.write(`worker-run: account "${str(opts.account)}" is not declared for ${cli}\n`);
-      return 2;
+      return refuse(`account "${str(opts.account)}" is not declared for ${cli}`);
     }
     let chain: ReturnType<typeof parseChain>;
     try {
       chain = parseChain(str(opts.chain), (base) => listAccounts(base, { configDir: env.HERDR_JEV_CONFIG_DIR }));
     } catch (error) {
-      process.stderr.write(`worker-run: ${error instanceof Error ? error.message : String(error)}\n`);
-      return 2;
+      return refuse(error instanceof Error ? error.message : String(error));
     }
     const timeout = num(opts.timeout);
     const inactivity = num(opts.inactivity);
