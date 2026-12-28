@@ -87,13 +87,19 @@ function limitFlags(opts: Record<string, string | true>): { parentDepth?: number
 const CLIS = ["codex", "agy", "claude", "kimi", "opencode"];
 const PANES_SUBCOMMANDS = ["start", "watch-open", "resume", "event", "pump", "status", "list", "focus", "close", "restart", "send", "tab", "layout", "detach", "abort", "watch"];
 const USAGE = `usage: herdr-jev worker-run ... | herdr-jev panes <${PANES_SUBCOMMANDS.join("|")}>`;
+const PANES_HELP = [
+  "panes start --cli <id> [--model M] [--effort E] (--prompt T | --prompt-file F) [--cwd D] [--host hc] [--parent <t>] [--cli-spec <json|@file>]",
+  "panes resume <runId> (--prompt T | --prompt-file F) [--host H] [--parent <t>]",
+  "limits (start and resume): --parent-depth N, --max-depth N (default 2, every host), --max-children N (default 3 per --parent, hc host)",
+  "hc host: one terminal per run; --cli-spec declares a CLI beyond codex, agy, claude, kimi and opencode",
+];
 const out = (value: unknown) => process.stdout.write(`${typeof value === "string" ? value : JSON.stringify(value)}\n`);
 
 export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const [command, ...tail] = argv;
   const { opts, rest } = flags(tail);
   if (tail[0] === "-h" || tail[0] === "--help" || (command === "worker-run" && opts.help === true)) {
-    out(USAGE);
+    out(command === "panes" ? [USAGE, ...PANES_HELP].join("\n") : USAGE);
     return 0;
   }
   if (command === "worker-run") {

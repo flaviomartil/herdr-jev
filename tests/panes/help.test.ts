@@ -55,3 +55,11 @@ test("health observe keeps --help inside the failure text", async () => {
   expect(healthMain(["--help"], env, (l) => lines.push(l))).toBe(0);
   expect(lines.join("\n")).toContain("usage: herdr-jev health");
 });
+
+test("panes --help lists resume, the hc host, --cli-spec and both ceilings", async () => {
+  const result = await capture(() => main(["panes", "--help"]));
+  expect(result.stdout).toContain("resume");
+  for (const text of ["--host hc", "--cli-spec", "panes resume <runId>", "--max-children", "--max-depth", "--parent-depth"]) expect(result.stdout).toContain(text);
+  const worker = await capture(() => main(["worker-run", "--help"]));
+  expect(worker.stdout).not.toContain("--max-children");
+});
