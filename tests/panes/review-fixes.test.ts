@@ -307,19 +307,74 @@ test("a worker whose terminal ended without an exit event is recorded as lost an
   expect(hcRunLines().length).toBe(4);
 });
 
-test("a worker process that is gone without an exit event is lost, while a fresh run that has not written start yet is not", async () => {
+test("only an explicit finished answer from hc get marks a run lost; not_found, errors, timeouts and unreadable output never do, nor a dead worker pid", async () => {
+  const e = env();
+  const base = ctxFor(e);
+  const runs = [];
+  for (let i = 0; i < 6; i++) {
+    const r = await manager.start(base, hcInput({ parent: `t${10 + i}` }));
+    appendEvent(r.runId, workerStart({ wrapperPid: i === 5 ? deadPid() : process.pid }) as never, e);
+    runs.push(r);
+  }
+  const fresh = await manager.start(base, hcInput({ parent: "t30" }));
+  const asked = (answer: { ok: boolean; stdout: string; stderr: string }): manager.Ctx => ({ ...base, cmd: async (argv, o) => (argv[0] === "hc" && argv[1] === "get" ? answer : processCmd(argv, o)) });
+  const noneLost = () => runs.every((r) => exitOf(r.runId, e).length === 0) && exitOf(fresh.runId, e).length === 0;
+  process.env.FAKE_PANE_GONE = "1";
+  try {
+    await manager.pump(base);
+  } finally {
+    delete process.env.FAKE_PANE_GONE;
+  }
+  expect(noneLost()).toBe(true);
+  await manager.pump(asked({ ok: false, stdout: "", stderr: "boom" }));
+  await manager.pump(asked({ ok: false, stdout: "", stderr: "timed out" }));
+  await manager.pump(asked({ ok: true, stdout: "not json at all", stderr: "" }));
+  await manager.pump(asked({ ok: true, stdout: JSON.stringify({ state: "unknown" }), stderr: "" }));
+  await manager.pump(asked({ ok: true, stdout: JSON.stringify({ address: "t1" }), stderr: "" }));
+  expect(noneLost()).toBe(true);
+  await manager.pump(base);
+  expect(noneLost()).toBe(true);
+  expect(summarize(fresh.runId, readEvents(fresh.runId, e)).state).toBe("queued");
+  markFinished(runs[2]!.paneId!);
+  await manager.pump(base);
+  expect(exitOf(runs[2]!.runId, e)).toMatchObject([{ outcome: "failed", lost: true }]);
+  expect(runs.filter((r) => exitOf(r.runId, e).length > 0).length).toBe(1);
+  expect(exitOf(fresh.runId, e)).toEqual([]);
+});
+
+test("a tmux or background run whose pane state is gone is never marked lost", async () => {
+  const e = env({ TMUX: "/tmp/tmux-fake,1,0", TMUX_PANE: "%0" });
+  const ctx = ctxFor(e);
+  const tmuxRuns = [];
+  for (let i = 0; i < 2; i++) {
+    const r = await manager.start(ctx, hcInput({ host: "tmux" }));
+    appendEvent(r.runId, workerStart() as never, e);
+    tmuxRuns.push(r);
+  }
+  const noop = join(mkTmp("noop-bin"), "noop.sh");
+  writeFileSync(noop, "#!/bin/sh\nexit 0\n");
+  chmodSync(noop, 0o755);
+  const bgEnv = { ...e, HERDR_JEV_BIN: noop };
+  const background = await manager.start(ctxFor(bgEnv), hcInput({ host: "background" }));
+  appendEvent(background.runId, workerStart() as never, e);
+  await new Promise((r) => setTimeout(r, 300));
+  await manager.pump(ctx);
+  await manager.pump(ctxFor(bgEnv));
+  for (const r of [...tmuxRuns, background]) expect(exitOf(r.runId, e)).toEqual([]);
+  expect(summarize(background.runId, readEvents(background.runId, e)).state).toBe("running");
+});
+
+test("an exit that arrives after a lost one is the final state of the run", async () => {
   const e = env();
   const ctx = ctxFor(e);
-  const dead = await manager.start(ctx, hcInput({ parent: "t2" }));
-  const alive = await manager.start(ctx, hcInput({ parent: "t2" }));
-  const fresh = await manager.start(ctx, hcInput({ parent: "t2" }));
-  appendEvent(dead.runId, workerStart({ wrapperPid: deadPid() }) as never, e);
-  appendEvent(alive.runId, workerStart() as never, e);
+  const run = await manager.start(ctx, hcInput({ cli: "claude", model: "claude-haiku-5-5" }));
+  appendEvent(run.runId, workerStart({ cli: "claude", resume: "session", sessionId: "33333333-cccc" }) as never, e);
+  markFinished(run.paneId!);
   await manager.pump(ctx);
-  expect(exitOf(dead.runId, e)).toMatchObject([{ outcome: "failed", lost: true }]);
-  expect(exitOf(alive.runId, e)).toEqual([]);
-  expect(exitOf(fresh.runId, e)).toEqual([]);
-  expect(summarize(fresh.runId, readEvents(fresh.runId, e)).state).toBe("queued");
+  expect(summarize(run.runId, readEvents(run.runId, e))).toMatchObject({ state: "failed", exitCode: 1 });
+  appendEvent(run.runId, { type: "out", line: "late" }, e);
+  appendEvent(run.runId, { type: "exit", code: 0, outcome: "done", tail: "late", result: "answer" }, e);
+  expect(summarize(run.runId, readEvents(run.runId, e))).toMatchObject({ state: "done", exitCode: 0, result: "answer" });
 });
 
 test("panes status and panes resume reap a lost run instead of reporting running forever", async () => {
