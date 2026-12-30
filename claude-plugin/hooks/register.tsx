@@ -1314,7 +1314,19 @@ async function scopedListing(
   const canReuse = () => state.status !== 'ready' && !runtime.skipCacheAfterClear
   if (runtime.pending !== null && canReuse()) await reuseCache()
   if (!reusedCache && runtime.pending !== null) {
-    const [settleStart] = await Promise.all([$.clock.now().catch(() => 0), runtime.pending])
+    const settleStart = await $.clock.now().catch(() => 0)
+    let timer: Timer | undefined
+    const deadline = new Promise<boolean>(resolve => {
+      timer = $.clock.after(1000, () => resolve(false))
+    })
+    try {
+      if (!await Promise.race([runtime.pending.then(() => true), deadline])) {
+        $.ui.log('scope: selection still running after 1s, listing unchanged', { to: 'debug' })
+        return text
+      }
+    } finally {
+      timer?.cancel()
+    }
     const settleEnd = await $.clock.now().catch(() => settleStart)
     const settleMs = settleStart > 0 && settleEnd >= settleStart ? settleEnd - settleStart : 0
     $.ui.log(`scope: skill-select settle in ${settleMs}ms`, { to: 'debug' })
@@ -1323,7 +1335,7 @@ async function scopedListing(
   if (!reusedCache && canReuse()) await reuseCache()
   if (state.status !== 'ready') {
     const detail = state.note !== null ? `${state.status}: ${state.note}` : state.status
-    warnOnce($, runtime, 'select', `skill-select unavailable (${detail}), so the skill listing passed through`)
+    warnOnce($, runtime, 'select', state.note?.startsWith('skill-select unavailable') ? state.note : `skill-select unavailable (${detail}), so the skill listing passed through`)
     return text
   }
   const own = await ownSkills($)

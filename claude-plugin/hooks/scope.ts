@@ -254,8 +254,11 @@ export async function runSkillSelect(
   query: string,
   runbook: string | null,
 ): Promise<CliResult<SkillSelect>> {
-  const argv = ['skill-select', '--client', 'claude', '--query', safeTask(query), ...(runbook === null ? [] : ['--runbook', runbook])]
-  const ran = await runJson(run, { bin: 'ai-harness', cwd }, argv, SELECT_TIMEOUT_MS)
+  const argv = ['skill-select', '--no-shadow-relevance', '--client', 'claude', '--query', safeTask(query), ...(runbook === null ? [] : ['--runbook', runbook])]
+  let ran = await runJson(run, { bin: 'ai-harness', cwd }, argv, SELECT_TIMEOUT_MS)
+  if (!ran.ok && ran.reason.endsWith('unknown_option:--no-shadow-relevance')) {
+    ran = await runJson(run, { bin: 'ai-harness', cwd }, [argv[0]!, ...argv.slice(2)], SELECT_TIMEOUT_MS)
+  }
   if (!ran.ok) return ran
   const parsed = parseSkillSelect(ran.value)
   return parsed === null ? { ok: false, reason: 'ai-harness skill-select output has no selected list' } : { ok: true, value: parsed }

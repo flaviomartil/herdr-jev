@@ -85,12 +85,14 @@ Skills mantidas, na ordem do motivo:
 1. `project` e `built-in`: skills cuja origem é `projectSettings` ou `built-in` em `$.session.usage({ breakdown: 'summary' })`.
 2. `invoked`: qualquer skill que você chamou com `/nome` na sessão (observado em `prompt.submit`).
 3. `always`: `alwaysAllowSkills` (padrão `writing-clearly-and-concisely, harness-router, herdr-jev, ai-harness-context, plugin-authoring, promote, code-review, simplify`), também com prefixo de plugin (`plug:code-review`).
-4. `skill-select`: `selected[].name` e `cliSelected[].name` de `ai-harness skill-select --client claude --query <consulta> [--runbook <id>]`. Roda no `session.start` (depois do `next(e)`, sem bloquear) com a consulta `<pasta> session` e de novo a cada `harness_plan` com o objetivo.
+4. `skill-select`: `selected[].name` e `cliSelected[].name` de `ai-harness skill-select --no-shadow-relevance --client claude --query <consulta> [--runbook <id>]`. Roda no `session.start` (depois do `next(e)`, sem bloquear) com a consulta `<pasta> session` e de novo a cada `harness_plan` com o objetivo.
 5. `route-turn`: `decision.skill` de `herdr-jev route-turn <texto> --json` a cada prompt (limite de 2 s, falha ignorada, nunca bloqueia).
 
 Agentes mantidos: os embutidos (`general-purpose`, `Explore`, `Plan`, `claude-code-guide`, `statusline-setup`, `PlanChecker`), `herdr-jev:*`, os agentes do projeto (`source` `projectSettings`) e `alwaysAllowAgents` (padrão: os agentes do ROUTER do AI Harness). O resto (`unused-agent`, `extra-agent`, `pr-review-toolkit:*`, agentes depreciados) recebe `{ isOffered: false }`.
 
 `scopeMode`: `enforce` (padrão) esconde; `report` não esconde nada mas calcula o recibo (`would hide`); `off` desliga tudo. `runbook` (vazio por padrão) vai em `--runbook`.
+
+A listagem espera até um segundo pela seleção pendente. Se demorar mais, as skills continuam disponíveis e a seleção termina em background. A flag dispensa a consulta de relevância em modo `shadow` e mantém a decisão em modo `live`. Se uma CLI antiga rejeitar explicitamente essa flag, o plugin repete a consulta uma vez sem ela.
 
 Falhas: se o `skill-select` falha, o escopo fica `partial` e nenhuma skill é escondida; formato de listagem desconhecido ou skills do projeto ilegíveis deixam o texto passar sem mudança, com uma linha cinza em `$.ui.log` uma vez só. O escopo zera em `/clear` e `resume` (`classic.SessionStart`). `/harness scope` mostra o recibo (itens mantidos por motivo, escondidos, notas) só na tela; o pane tem a seção `Scope` recolhida.
 

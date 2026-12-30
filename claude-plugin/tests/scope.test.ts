@@ -116,7 +116,7 @@ test('enforce hides skills nothing selected, keeps project, always, selected and
   ready(seen)
   await start($)
   await settle()
-  expect(seen.runs.some(argv => argv[0] === 'ai-harness' && argv[1] === 'skill-select')).toBe(true)
+  expect(seen.runs.some(argv => argv[0] === 'ai-harness' && argv[1] === 'skill-select' && argv.includes('--no-shadow-relevance'))).toBe(true)
 
   const names = listed(await listing($))
   expect(names).toEqual(['tdd', 'code-review', 'repo-skill', 'promote'])
@@ -407,7 +407,7 @@ test('seeded cache filters listing on skill-select timeout and exit-0 non-JSON w
   await $.classic.SessionStart({ source: 'resume', cwd: CWD } as never)
   await settle()
   expect(await listing($)).toBe(LISTING)
-  expect(seen.logs.some(line => line.includes('skill-select unavailable (partial:'))).toBe(true)
+  expect(seen.logs.some(line => line.includes('skill-select unavailable') && !line.includes('partial: skill-select'))).toBe(true)
 })
 
 const seedWarmCache = (seen: Seen) => {
@@ -443,7 +443,7 @@ test('a warm cache answers the first listing without waiting for a pending skill
   expect(seen.logs.some(line => line.includes('reused cached skill-select'))).toBe(true)
 })
 
-test('a cold cache still waits for the pending skill-select', async ($, on) => {
+test('a cold cache waits for a quick selection', async ($, on) => {
   const seen = wire(on)
   mockScopeContext(on, { generationId: 'gen-v1', ledgerMtimeMs: 2000 })
   ready(seen)
@@ -460,6 +460,23 @@ test('a cold cache still waits for the pending skill-select', async ($, on) => {
   expect(await within(waiting, 100)).toBe(never)
   release({ exitCode: 0, stdout: JSON.stringify(seen.skillSelect), stderr: '' })
   expect(listed(await waiting)).toEqual(['tdd', 'code-review', 'repo-skill', 'promote'])
+})
+
+test('a slow cold selection passes the listing through and can finish later', async ($, on) => {
+  const seen = wire(on)
+  mockScopeContext(on, { generationId: 'gen-v1', ledgerMtimeMs: 2000 })
+  ready(seen)
+  let release: (value: { exitCode: number; stdout: string; stderr: string }) => void = () => {}
+  seen.runHook = argv => argv[1] === 'skill-select' ? new Promise(resolve => { release = resolve }) : Promise.resolve(undefined)
+  await start($)
+  await settle()
+  const waiting = listing($)
+  await settle()
+  await seen.clock.advance(1001)
+  expect(await within(waiting, 500)).toBe(LISTING)
+  release({ exitCode: 0, stdout: JSON.stringify(seen.skillSelect), stderr: '' })
+  await settle()
+  expect(listed(await listing($))).toEqual(['tdd', 'code-review', 'repo-skill', 'promote'])
 })
 
 test('cache from another domain is rejected and store write failures log without breaking filtering', async ($, on) => {
@@ -594,4 +611,16 @@ test('session.end deletes terminal auto run key only when pending queue is empty
   await $.session.end({ reason: 'exit', sessionId: 'sess-2' } as never)
   await settle()
   expect(seen.saved.has('harness:auto:sess-2:current')).toBe(true)
+})
+
+test('older selectors retry once only on explicit rejection of the shadow flag', async ($, on) => {
+  const seen = wire(on)
+  ready(seen)
+  seen.runHook = async argv => argv[1] === 'skill-select' && argv.includes('--no-shadow-relevance')
+    ? { exitCode: 1, stdout: '', stderr: 'unknown_option:--no-shadow-relevance' }
+    : undefined
+  await start($)
+  await settle()
+  expect(listed(await listing($))).toEqual(['tdd', 'code-review', 'repo-skill', 'promote'])
+  expect(seen.runs.filter(argv => argv[1] === 'skill-select')).toHaveLength(2)
 })
