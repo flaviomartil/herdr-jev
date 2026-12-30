@@ -133,3 +133,16 @@ test('an item removed while a collection holds an older copy of the run stays re
   await drive(seen)
   expect(tasks(seen)).toEqual(['second queued'])
 })
+
+test('urgent prompts follow explicit /before and stay FIFO without interrupting the worker', { options: { autoDelegate: true } }, async ($, on) => {
+  const seen = wire(on, { store: { [KEY]: active } })
+  await start($)
+  await run($, 'before', 'manual first')
+  for (const [turnId, text] of [['u1', 'Agiliza que a reunião é às 9'], ['r3', 'não é urgente'], ['u2', 'Urgente: revisar']] as const) {
+    await $.prompt.submit({ text, origin: { kind: 'composer' } } as never)
+    await $.turn.start({ text, turnId })
+  }
+  expect(tasks(seen)).toEqual(['manual first', 'Agiliza que a reunião é às 9', 'Urgente: revisar', 'first queued', 'second queued', 'não é urgente'])
+  expect(seen.saved.get(KEY)).toMatchObject({ turn: active.turn, state: 'working' })
+  expect(seen.runs.some(argv => argv[1] === 'mod-route')).toBe(false)
+})

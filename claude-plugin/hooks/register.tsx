@@ -178,7 +178,7 @@ import {
 import type { Gate, LaunchPorts } from './workers'
 import { AUTOMATIC_CONTEXT, AUTOMATIC_DISPATCH_TIMEOUT_MS, automaticCall, automaticResult, automaticSummary } from './automatic'
 import type { Automatic } from './automatic'
-import { beforeCommand, queueCommand } from './queue'
+import { beforeCommand, priorityQueue, queueCommand } from './queue'
 import type { QueueRow } from './queue'
 
 const claimLogAtom = atom({ plugin: 'herdr-jev', key: 'claimLog' } as const, [])
@@ -1630,7 +1630,7 @@ async function queueText($: EngineInterface, command: 'queue' | 'before', args: 
       const edited = edit.rows.find(one => one.turn === editTurn)
       listedQueue = listedQueue.map(one => (edited !== undefined && edit.dropped.includes(one.turn) ? edited : one))
     }
-    const saved = { ...run, pending: edit.rows }
+    const saved = { ...run, pending: priorityQueue(edit.rows) }
     await update($, automaticAtom, () => saved)
     await safeStoreWrite($, `harness:auto:${await $.session.id()}:current`, saved)
     return edit.text
@@ -1653,6 +1653,7 @@ async function saveAutomatic($: EngineInterface, run: Automatic, replace = false
       run = { ...run, pending: [...new Map([...current.pending.filter(task => task.turn !== run.turn), ...(run.pending ?? [])].map(task => [task.turn, task])).values()] }
     }
     if (droppedTurns.size > 0 && run.pending?.length) run = { ...run, pending: run.pending.filter(task => !droppedTurns.has(task.turn)) }
+    if (run.pending?.length) run = { ...run, pending: priorityQueue(run.pending) }
     if (replace) droppedTurns.clear()
     if (!replace && current?.earlyConsults?.length) run = { ...run,
       earlyConsults: [...new Map([...current.earlyConsults, ...(run.earlyConsults ?? [])].map(row => [row.agentId, row])).values()].slice(-32) }

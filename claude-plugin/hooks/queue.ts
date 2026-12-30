@@ -37,3 +37,11 @@ export function beforeCommand(rows: readonly QueueRow[], row: QueueRow, isActive
   if (rows.length >= QUEUE_LIMIT) return 'Herdr-Jev request queue is full; remove an item with /queue rm <n> first.'
   return { rows: [row, ...rows], text: `Queued first: ${row.task}`, dropped: [] }
 }
+
+export function priorityQueue(rows: readonly QueueRow[]): QueueRow[] {
+  const rank = (row: QueueRow) => {
+    if (row.turn.startsWith('before-')) return 0
+    return /^(?:urgente|urgent|agiliza|prioridade (?:alta|máxima|maxima)|priorize agora|asap|p0)(?=$|[\s,:.!-])/i.test(row.task.trimStart()) ? 1 : 2
+  }
+  return [...rows].sort((a, b) => rank(a) - rank(b))
+}
